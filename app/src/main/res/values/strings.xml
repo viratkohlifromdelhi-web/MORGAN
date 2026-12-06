@@ -171,4 +171,8 @@
     <string name="profile_reauth_body">Firebase requires a recent login before sending a Gmail verification link. Enter your current password to continue.</string>
     <string name="profile_reauth_confirm">Continue</string>
     <string name="profile_reauth_cancel">Cancel</string>
+    <string name="startup_firebase_missing_badge">SETUP REQUIRED</string>
+    <string name="startup_firebase_missing_title">Firebase Config Missing</string>
+    <string name="startup_firebase_missing_body">This APK was built without app/google-services.json, so Morgan cannot connect to Firebase Authentication or Firestore yet.</string>
+    <string name="startup_firebase_missing_steps">How to fix:\n1. Open your GitHub repo → Settings → Secrets and variables → Actions.\n2. Add a secret named GOOGLE_SERVICES_JSON containing the full contents of app/google-services.json.\n3. Re-run the Build &amp; Publish Morgan APK workflow (or export an APK directly from AI Studio Settings).</string>
 </resources>
