@@ -1,0 +1,1518 @@
+package com.example.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ChatMessage
+import com.example.data.ChatRepository
+import com.example.data.ChatRoom
+import com.example.data.ChatSchemaConstants
+import com.example.data.GifItem
+import com.example.data.GmailVerifyOutcome
+import com.example.data.MediaProcessor
+import com.example.data.MediaStorageService
+import com.example.data.MessageType
+import com.example.data.PollData
+import com.example.data.PollOption
+import com.example.data.ReplyPreview
+import com.example.data.UiState
+import com.example.data.UserPrivateDetails
+import com.example.data.UserProfile
+import com.example.data.UserSessionLog
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+
+import kotlinx.coroutines.Job
+
+data class ActiveMessagesState(
+    val isLoading: Boolean = false,
+    val messages: List<ChatMessage> = emptyList(),
+    val errorMessage: String? = null,
+    val canLoadOlder: Boolean = false,
+    val isLoadingOlder: Boolean = false,
+    val isSending: Boolean = false
+)
+
+data class MediaUploadState(
+    val isUploading: Boolean = false,
+    val progress: Float = 0f,
+    val statusLabel: String = "",
+    val previewUri: Uri? = null
+)
+
+data class NewChatModalState(
+    val isOpen: Boolean = false,
+    val selectedTab: Int = 0, // 0 = Direct Message, 1 = New Group
+    val userIdInput: String = "",
+    val isSearching: Boolean = false,
+    val searchError: String? = null,
+    val foundUser: UserProfile? = null,
+    val groupName: String = "",
+    val selectedGroupMembers: List<UserProfile> = emptyList(),
+    val isSubmitting: Boolean = false
+)
+
+data class ProfileModalState(
+    val isOpen: Boolean = false,
+    val displayNameInput: String = "",
+    val bioInput: String = "",
+    val statusMessageInput: String = "",
+    val phoneNumberInput: String = "",
+    val gmailInput: String = "",
+    val dateOfBirthInput: String = "",
+    val genderInput: String = "",
+    val cityInput: String = "",
+    val interestsInput: List<String> = emptyList(),
+    val isSaving: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class GifPickerState(
+    val isOpen: Boolean = false,
+    val query: String = "",
+    val isLoading: Boolean = false,
+    val items: List<GifItem> = MediaStorageService.BUILT_IN_REACTIONS
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatWorkspaceViewModel(
+    private val repository: ChatRepository,
+    val currentUserId: String,
+    private val storageService: MediaStorageService = MediaStorageService()
+) : ViewModel() {
+
+    private val _selectedChatId = MutableStateFlow<String?>(null)
+    val selectedChatId: StateFlow<String?> = _selectedChatId.asStateFlow()
+
+    private val _composerText = MutableStateFlow("")
+    val composerText: StateFlow<String> = _composerText.asStateFlow()
+
+    private val _replyTarget = MutableStateFlow<ChatMessage?>(null)
+    val replyTarget: StateFlow<ChatMessage?> = _replyTarget.asStateFlow()
+
+    private val _editingTarget = MutableStateFlow<ChatMessage?>(null)
+    val editingTarget: StateFlow<ChatMessage?> = _editingTarget.asStateFlow()
+
+    private val _uploadState = MutableStateFlow(MediaUploadState())
+    val uploadState: StateFlow<MediaUploadState> = _uploadState.asStateFlow()
+    private var activeUploadJob: Job? = null
+
+    private val _olderMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    private val _pendingMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    private val _isLoadingOlder = MutableStateFlow(false)
+    private val _isSending = MutableStateFlow(false)
+    private val _exhaustedOlder = MutableStateFlow(false)
+    private var oldestLoadedCursor: DocumentSnapshot? = null
+
+    private val _newChatModalState = MutableStateFlow(NewChatModalState())
+    val newChatModalState: StateFlow<NewChatModalState> = _newChatModalState.asStateFlow()
+
+    private val _profileModalState = MutableStateFlow(ProfileModalState())
+    val profileModalState: StateFlow<ProfileModalState> = _profileModalState.asStateFlow()
+
+    private val _gifPickerState = MutableStateFlow(GifPickerState())
+    val gifPickerState: StateFlow<GifPickerState> = _gifPickerState.asStateFlow()
+
+    private val _isPollModalOpen = MutableStateFlow(false)
+    val isPollModalOpen: StateFlow<Boolean> = _isPollModalOpen.asStateFlow()
+
+    private val _isDoodleModalOpen = MutableStateFlow(false)
+    val isDoodleModalOpen: StateFlow<Boolean> = _isDoodleModalOpen.asStateFlow()
+
+    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 6)
+    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    private val _isUploadingAvatar = MutableStateFlow(false)
+    val isUploadingAvatar: StateFlow<Boolean> = _isUploadingAvatar.asStateFlow()
+
+    private val _isVerifyingGmail = MutableStateFlow(false)
+    val isVerifyingGmail: StateFlow<Boolean> = _isVerifyingGmail.asStateFlow()
+
+    private val _showGmailReauthDialog = MutableStateFlow(false)
+    val showGmailReauthDialog: StateFlow<Boolean> = _showGmailReauthDialog.asStateFlow()
+
+    private val _gmailReauthError = MutableStateFlow<String?>(null)
+    val gmailReauthError: StateFlow<String?> = _gmailReauthError.asStateFlow()
+
+    val currentUserProfile: StateFlow<UserProfile?> = repository.observeUserProfile(currentUserId)
+        .catch { error ->
+            val firestoreError = unwrapFirestoreException(error)
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.w(TAG, "Error observing profile", firestoreError ?: error)
+            emit(null)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = null
+        )
+
+    val privateDetails: StateFlow<UserPrivateDetails?> = repository.observePrivateDetails(currentUserId)
+        .catch { error ->
+            val firestoreError = unwrapFirestoreException(error)
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.w(TAG, "Error observing private details", firestoreError ?: error)
+            emit(null)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = null
+        )
+
+    val recentSessions: StateFlow<List<UserSessionLog>> = repository.observeRecentSessions(currentUserId)
+        .catch { error ->
+            val firestoreError = unwrapFirestoreException(error)
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.w(TAG, "Error observing sessions", firestoreError ?: error)
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
+    val chatsState: StateFlow<UiState<List<ChatRoom>>> = repository.observeUserChats(currentUserId)
+        .map<List<ChatRoom>, UiState<List<ChatRoom>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = unwrapFirestoreException(error)
+            if (firestoreError == null && error is CancellationException) throw error
+            val root = firestoreError ?: error
+            Log.w(TAG, "Error observing chats", root)
+            emit(UiState.Error(root.localizedMessage ?: "Unable to load conversations"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    val activeChat: StateFlow<ChatRoom?> = combine(chatsState, selectedChatId) { state, chatId ->
+        if (chatId == null) return@combine null
+        (state as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = null
+    )
+
+    private sealed interface LiveMessagesStream {
+        data object Idle : LiveMessagesStream
+        data object Loading : LiveMessagesStream
+        data class Ready(
+            val messages: List<ChatMessage>,
+            val oldestSnapshot: DocumentSnapshot?,
+            val mightHaveMore: Boolean
+        ) : LiveMessagesStream
+        data class Failed(val message: String) : LiveMessagesStream
+    }
+
+    private val liveMessagesFlow: StateFlow<LiveMessagesStream> = _selectedChatId
+        .flatMapLatest { chatId ->
+            if (chatId == null) {
+                flowOf(LiveMessagesStream.Idle)
+            } else {
+                repository.observeLatestMessages(chatId, currentUserId)
+                    .map<_, LiveMessagesStream> { window ->
+                        if (oldestLoadedCursor == null) {
+                            oldestLoadedCursor = window.oldestSnapshot
+                        }
+                        LiveMessagesStream.Ready(
+                            messages = window.messages,
+                            oldestSnapshot = window.oldestSnapshot,
+                            mightHaveMore = window.mightHaveMore
+                        )
+                    }
+                    .catch { error ->
+                        val firestoreError = unwrapFirestoreException(error)
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val root = firestoreError ?: error
+                        Log.w(TAG, "Error observing messages for $chatId", root)
+                        emit(LiveMessagesStream.Failed(root.localizedMessage ?: "Unable to load messages"))
+                    }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = LiveMessagesStream.Idle
+        )
+
+    val activeMessagesState: StateFlow<ActiveMessagesState> = combine(
+        liveMessagesFlow,
+        _olderMessages,
+        _pendingMessages,
+        _isLoadingOlder,
+        _isSending,
+        _exhaustedOlder
+    ) { values ->
+        val live = values[0] as LiveMessagesStream
+        @Suppress("UNCHECKED_CAST")
+        val older = values[1] as List<ChatMessage>
+        @Suppress("UNCHECKED_CAST")
+        val pending = values[2] as List<ChatMessage>
+        val loadingOlder = values[3] as Boolean
+        val sending = values[4] as Boolean
+        val exhaustedOlder = values[5] as Boolean
+
+        when (live) {
+            LiveMessagesStream.Idle -> ActiveMessagesState()
+            LiveMessagesStream.Loading -> ActiveMessagesState(isLoading = true)
+            is LiveMessagesStream.Failed -> ActiveMessagesState(errorMessage = live.message)
+            is LiveMessagesStream.Ready -> {
+                val liveIds = live.messages.map { it.id }.toSet()
+                val dedupedOlder = older.filter { it.id !in liveIds }
+                val combinedServer = (dedupedOlder + live.messages).sortedBy {
+                    it.createdAt?.toDate()?.time ?: Long.MAX_VALUE
+                }
+                val remainingPending = pending.filter { optimistic ->
+                    live.messages.none { serverMsg ->
+                        serverMsg.senderId == optimistic.senderId &&
+                            serverMsg.text == optimistic.text &&
+                            serverMsg.type == optimistic.type &&
+                            !serverMsg.deleted
+                    }
+                }
+                val canLoadMore = !exhaustedOlder &&
+                    (oldestLoadedCursor != null) &&
+                    (live.mightHaveMore || older.isNotEmpty())
+
+                ActiveMessagesState(
+                    isLoading = false,
+                    messages = combinedServer + remainingPending,
+                    errorMessage = null,
+                    canLoadOlder = canLoadMore,
+                    isLoadingOlder = loadingOlder,
+                    isSending = sending
+                )
+            }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = ActiveMessagesState()
+    )
+
+    init {
+        syncUserProfileOnce()
+    }
+
+    private fun syncUserProfileOnce() {
+        val firebaseUser = Firebase.auth.currentUser ?: return
+        if (firebaseUser.uid != currentUserId) return
+        viewModelScope.launch {
+            repository.upsertUserOnLogin(firebaseUser).onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Profile sync delayed")
+            }
+        }
+    }
+
+    fun selectChat(chatId: String?) {
+        if (_selectedChatId.value == chatId) return
+        _selectedChatId.value = chatId
+        _olderMessages.value = emptyList()
+        _pendingMessages.value = emptyList()
+        _isLoadingOlder.value = false
+        _exhaustedOlder.value = false
+        _replyTarget.value = null
+        _editingTarget.value = null
+        _composerText.value = ""
+        oldestLoadedCursor = null
+        if (chatId != null) {
+            viewModelScope.launch {
+                repository.markChatRead(chatId, currentUserId)
+            }
+        }
+    }
+
+    fun prepareForSignOut() {
+        activeUploadJob?.cancel()
+        _uploadState.value = MediaUploadState()
+        _selectedChatId.value = null
+        _olderMessages.value = emptyList()
+        _pendingMessages.value = emptyList()
+        _replyTarget.value = null
+        _editingTarget.value = null
+    }
+
+    fun updateComposerText(newText: String) {
+        if (newText.length <= ChatSchemaConstants.MAX_MESSAGE_LENGTH) {
+            _composerText.value = newText
+        }
+    }
+
+    fun startReply(message: ChatMessage) {
+        if (message.deleted) return
+        _editingTarget.value = null
+        _replyTarget.value = message
+    }
+
+    fun cancelReply() {
+        _replyTarget.value = null
+    }
+
+    fun startEditing(message: ChatMessage) {
+        if (message.deleted || message.senderId != currentUserId || message.messageType != MessageType.TEXT) return
+        _replyTarget.value = null
+        _editingTarget.value = message
+        _composerText.value = message.text
+    }
+
+    fun cancelEditing() {
+        _editingTarget.value = null
+        _composerText.value = ""
+    }
+
+    fun cancelUpload() {
+        activeUploadJob?.cancel()
+        activeUploadJob = null
+        _uploadState.value = MediaUploadState()
+        _snackbarEvents.tryEmit("Upload cancelled")
+    }
+
+    fun toggleReaction(messageId: String, emoji: String) {
+        val chatId = _selectedChatId.value ?: return
+        viewModelScope.launch {
+            repository.toggleReaction(
+                chatId = chatId,
+                messageId = messageId,
+                emoji = emoji,
+                reactorUid = currentUserId
+            ).onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't update reaction")
+            }
+        }
+    }
+
+    fun pinMessage(message: ChatMessage) {
+        val chatId = _selectedChatId.value ?: return
+        if (message.deleted) return
+        viewModelScope.launch {
+            repository.pinMessage(
+                chatId = chatId,
+                messageId = message.id,
+                snippet = message.previewSnippet()
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Message pinned")
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't pin message")
+            }
+        }
+    }
+
+    fun unpinMessage() {
+        val chatId = _selectedChatId.value ?: return
+        viewModelScope.launch {
+            repository.pinMessage(chatId = chatId, messageId = null, snippet = null)
+        }
+    }
+
+    fun openPollModal() {
+        _isPollModalOpen.value = true
+    }
+
+    fun closePollModal() {
+        _isPollModalOpen.value = false
+    }
+
+    fun openDoodleModal() {
+        _isDoodleModalOpen.value = true
+    }
+
+    fun closeDoodleModal() {
+        _isDoodleModalOpen.value = false
+    }
+
+    fun openGifPicker() {
+        _gifPickerState.update { it.copy(isOpen = true) }
+        searchGifs(_gifPickerState.value.query)
+    }
+
+    fun closeGifPicker() {
+        _gifPickerState.update { it.copy(isOpen = false) }
+    }
+
+    fun updateGifQuery(query: String) {
+        _gifPickerState.update { it.copy(query = query) }
+        searchGifs(query)
+    }
+
+    private fun searchGifs(query: String) {
+        viewModelScope.launch {
+            _gifPickerState.update { it.copy(isLoading = true) }
+            val results = storageService.searchGifs(query)
+            _gifPickerState.update { it.copy(isLoading = false, items = results) }
+        }
+    }
+
+    fun loadOlderMessages() {
+        val chatId = _selectedChatId.value ?: return
+        val cursor = oldestLoadedCursor ?: return
+        if (_isLoadingOlder.value || _exhaustedOlder.value) return
+
+        viewModelScope.launch {
+            _isLoadingOlder.value = true
+            val result = repository.loadOlderMessages(chatId, cursor)
+            result.onSuccess { page ->
+                if (page.messages.isEmpty()) {
+                    _exhaustedOlder.value = true
+                } else {
+                    val existingIds = _olderMessages.value.map { it.id }.toSet()
+                    val newOnes = page.messages.filter { it.id !in existingIds }
+                    _olderMessages.value = newOnes + _olderMessages.value
+                    oldestLoadedCursor = page.oldestSnapshot
+                    if (!page.hasMore) _exhaustedOlder.value = true
+                }
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't load older messages")
+            }
+            _isLoadingOlder.value = false
+        }
+    }
+
+    fun sendMessage() {
+        val chatId = _selectedChatId.value ?: return
+        val text = _composerText.value.trim()
+        if (text.isEmpty() || _isSending.value) return
+
+        val editing = _editingTarget.value
+        if (editing != null) {
+            val isLatest = activeMessagesState.value.messages.lastOrNull { !it.isPendingLocal }?.id == editing.id
+            _editingTarget.value = null
+            _composerText.value = ""
+            _isSending.value = true
+            viewModelScope.launch {
+                repository.editMessage(
+                    chatId = chatId,
+                    messageId = editing.id,
+                    newText = text,
+                    isLatestMessage = isLatest
+                ).onFailure { err ->
+                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't edit message")
+                }
+                _isSending.value = false
+            }
+            return
+        }
+
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val reply = buildCurrentReplyPreview()
+
+        val optimisticId = "pending_${UUID.randomUUID()}"
+        val optimisticMessage = ChatMessage(
+            id = optimisticId,
+            senderId = sender.uid,
+            senderName = sender.displayName,
+            type = MessageType.TEXT.wireValue,
+            text = text,
+            createdAt = Timestamp.now(),
+            replyTo = reply,
+            deleted = false,
+            isPendingLocal = true
+        )
+
+        _pendingMessages.update { it + optimisticMessage }
+        _composerText.value = ""
+        _replyTarget.value = null
+        _isSending.value = true
+
+        viewModelScope.launch {
+            val result = repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.TEXT,
+                text = text,
+                replyTo = reply,
+                otherParticipantIds = activeChat.value?.participantIds.orEmpty()
+            )
+            _pendingMessages.update { list -> list.filterNot { it.id == optimisticId } }
+            result.onSuccess { sentId ->
+                maybeTriggerAriaReply(chatId, MessageType.TEXT, text, sentId, null)
+            }.onFailure { err ->
+                if (_composerText.value.isBlank()) _composerText.value = text
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Message failed to send")
+            }
+            _isSending.value = false
+        }
+    }
+
+    fun sendPhotoUri(context: Context, uri: Uri) {
+        sendPhotoUris(context, listOf(uri))
+    }
+
+    fun sendPhotoUris(context: Context, uris: List<Uri>) {
+        val chatId = _selectedChatId.value ?: return
+        val cappedUris = uris.take(4)
+        if (cappedUris.isEmpty() || _uploadState.value.isUploading) return
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val reply = buildCurrentReplyPreview()
+        val caption = _composerText.value.trim()
+
+        activeUploadJob = viewModelScope.launch {
+            val uploadedUrls = mutableListOf<String>()
+            var totalBytes = 0L
+            var firstFileName = "photo.jpg"
+
+            cappedUris.forEachIndexed { index, uri ->
+                val countLabel = if (cappedUris.size > 1) " (${index + 1}/${cappedUris.size})" else ""
+                _uploadState.value = MediaUploadState(
+                    isUploading = true,
+                    progress = (index.toFloat() / cappedUris.size.toFloat()) + 0.05f / cappedUris.size,
+                    statusLabel = "Compressing photo$countLabel…",
+                    previewUri = uri
+                )
+                val binary = MediaProcessor.compressImageUri(context, uri).getOrElse { err ->
+                    _uploadState.value = MediaUploadState()
+                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't read selected photo")
+                    return@launch
+                }
+                if (index == 0) firstFileName = binary.fileName
+                totalBytes += binary.bytes.size.toLong()
+
+                val uploaded = storageService.uploadMedia(
+                    chatId = chatId,
+                    fileName = binary.fileName,
+                    contentType = binary.contentType,
+                    bytes = binary.bytes,
+                    preferHeavyStorage = false,
+                    onProgress = { p ->
+                        val overall = (index + p) / cappedUris.size.toFloat()
+                        _uploadState.value = MediaUploadState(
+                            isUploading = true,
+                            progress = overall.coerceIn(0.05f, 0.98f),
+                            statusLabel = "Uploading photo$countLabel…",
+                            previewUri = uri
+                        )
+                    }
+                ).getOrElse { err ->
+                    _uploadState.value = MediaUploadState()
+                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Photo upload failed")
+                    return@launch
+                }
+                uploadedUrls.add(uploaded.publicUrl)
+            }
+
+            _composerText.value = ""
+            _replyTarget.value = null
+            val sendRes = repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.IMAGE,
+                text = caption,
+                mediaUrl = uploadedUrls.firstOrNull(),
+                mediaUrls = if (uploadedUrls.size > 1) uploadedUrls else null,
+                fileName = firstFileName,
+                fileSize = totalBytes,
+                replyTo = reply
+            )
+            _uploadState.value = MediaUploadState()
+            activeUploadJob = null
+            sendRes.onSuccess { id ->
+                maybeTriggerAriaReply(
+                    chatId,
+                    MessageType.IMAGE,
+                    caption.ifBlank { if (uploadedUrls.size > 1) "${uploadedUrls.size} photos" else "Photo" },
+                    id,
+                    null
+                )
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to save photo message")
+            }
+        }
+    }
+
+    fun sendVideoUri(context: Context, uri: Uri) {
+        val chatId = _selectedChatId.value ?: return
+        if (_uploadState.value.isUploading) return
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val reply = buildCurrentReplyPreview()
+        val caption = _composerText.value.trim()
+
+        activeUploadJob = viewModelScope.launch {
+            _uploadState.value = MediaUploadState(true, 0.05f, "Preparing video & poster…", uri)
+            val prepared = MediaProcessor.prepareVideoAndThumbnail(
+                context = context,
+                uri = uri,
+                maxBytes = storageService.maxVideoBytes
+            ).getOrElse { err ->
+                _uploadState.value = MediaUploadState()
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't process video")
+                return@launch
+            }
+
+            var thumbUrl: String? = null
+            if (prepared.thumbnailBytes != null) {
+                _uploadState.value = MediaUploadState(true, 0.12f, "Uploading video poster…")
+                thumbUrl = storageService.uploadMedia(
+                    chatId = chatId,
+                    fileName = "thumb_${prepared.fileName.substringBeforeLast('.')}.jpg",
+                    contentType = "image/jpeg",
+                    bytes = prepared.thumbnailBytes,
+                    preferHeavyStorage = false
+                ).getOrNull()?.publicUrl
+            }
+
+            val destLabel = if (storageService.isBackblazeConfigured) "Backblaze B2" else "Supabase"
+            _uploadState.value = MediaUploadState(true, 0.2f, "Uploading video to $destLabel…")
+            val uploaded = storageService.uploadMedia(
+                chatId = chatId,
+                fileName = prepared.fileName,
+                contentType = prepared.contentType,
+                bytes = prepared.videoBytes,
+                preferHeavyStorage = true,
+                onProgress = { p ->
+                    _uploadState.value = MediaUploadState(true, 0.2f + p * 0.78f, "Uploading video…", uri)
+                }
+            ).getOrElse { err ->
+                _uploadState.value = MediaUploadState()
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Video upload failed")
+                return@launch
+            }
+
+            _composerText.value = ""
+            _replyTarget.value = null
+            val sendRes = repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.VIDEO,
+                text = caption,
+                mediaUrl = uploaded.publicUrl,
+                thumbnailUrl = thumbUrl,
+                fileName = prepared.fileName,
+                fileSize = prepared.videoBytes.size.toLong(),
+                replyTo = reply
+            )
+            _uploadState.value = MediaUploadState()
+            sendRes.onSuccess { id ->
+                maybeTriggerAriaReply(chatId, MessageType.VIDEO, prepared.fileName, id, null)
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to save video message")
+            }
+        }
+    }
+
+    fun sendDocumentUri(context: Context, uri: Uri) {
+        val chatId = _selectedChatId.value ?: return
+        if (_uploadState.value.isUploading) return
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val reply = buildCurrentReplyPreview()
+
+        viewModelScope.launch {
+            _uploadState.value = MediaUploadState(true, 0.05f, "Reading file…")
+            val prepared = MediaProcessor.prepareDocumentFile(
+                context = context,
+                uri = uri,
+                maxBytes = storageService.maxFileBytes
+            ).getOrElse { err ->
+                _uploadState.value = MediaUploadState()
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't read selected file")
+                return@launch
+            }
+
+            _uploadState.value = MediaUploadState(true, 0.15f, "Uploading ${prepared.fileName}…")
+            val uploaded = storageService.uploadMedia(
+                chatId = chatId,
+                fileName = prepared.fileName,
+                contentType = prepared.contentType,
+                bytes = prepared.bytes,
+                preferHeavyStorage = prepared.bytes.size > MediaStorageService.HEAVY_FILE_THRESHOLD_BYTES,
+                onProgress = { p ->
+                    _uploadState.value = MediaUploadState(true, 0.15f + p * 0.82f, "Uploading file…")
+                }
+            ).getOrElse { err ->
+                _uploadState.value = MediaUploadState()
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "File upload failed")
+                return@launch
+            }
+
+            _replyTarget.value = null
+            val sendRes = repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.FILE,
+                text = prepared.fileName,
+                mediaUrl = uploaded.publicUrl,
+                fileName = prepared.fileName,
+                fileSize = prepared.bytes.size.toLong(),
+                replyTo = reply
+            )
+            _uploadState.value = MediaUploadState()
+            sendRes.onSuccess { id ->
+                maybeTriggerAriaReply(chatId, MessageType.FILE, prepared.fileName, id, null)
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to save file message")
+            }
+        }
+    }
+
+    fun sendDoodleBitmap(bitmap: Bitmap) {
+        val chatId = _selectedChatId.value ?: return
+        if (_uploadState.value.isUploading) return
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val reply = buildCurrentReplyPreview()
+        closeDoodleModal()
+
+        viewModelScope.launch {
+            _uploadState.value = MediaUploadState(true, 0.1f, "Exporting doodle…")
+            val prepared = MediaProcessor.compressDoodleBitmap(bitmap).getOrElse { err ->
+                _uploadState.value = MediaUploadState()
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't export doodle")
+                return@launch
+            }
+
+            _uploadState.value = MediaUploadState(true, 0.2f, "Uploading doodle…")
+            val uploaded = storageService.uploadMedia(
+                chatId = chatId,
+                fileName = prepared.fileName,
+                contentType = prepared.contentType,
+                bytes = prepared.bytes,
+                preferHeavyStorage = false,
+                onProgress = { p ->
+                    _uploadState.value = MediaUploadState(true, 0.2f + p * 0.78f, "Uploading doodle…")
+                }
+            ).getOrElse { err ->
+                _uploadState.value = MediaUploadState()
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Doodle upload failed")
+                return@launch
+            }
+
+            _replyTarget.value = null
+            val sendRes = repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.IMAGE,
+                text = "Doodle",
+                mediaUrl = uploaded.publicUrl,
+                fileName = prepared.fileName,
+                fileSize = prepared.bytes.size.toLong(),
+                replyTo = reply
+            )
+            _uploadState.value = MediaUploadState()
+            sendRes.onSuccess { id ->
+                maybeTriggerAriaReply(chatId, MessageType.IMAGE, "Doodle", id, null)
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to send doodle")
+            }
+        }
+    }
+
+    fun sendVoiceNoteFile(audioFile: File, durationSec: Int) {
+        val chatId = _selectedChatId.value ?: return
+        if (_uploadState.value.isUploading) return
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val reply = buildCurrentReplyPreview()
+
+        viewModelScope.launch {
+            try {
+                _uploadState.value = MediaUploadState(true, 0.1f, "Uploading voice note…")
+                val bytes = audioFile.readBytes()
+                val uploaded = storageService.uploadMedia(
+                    chatId = chatId,
+                    fileName = audioFile.name,
+                    contentType = "audio/mp4",
+                    bytes = bytes,
+                    preferHeavyStorage = false,
+                    onProgress = { p ->
+                        _uploadState.value = MediaUploadState(true, 0.1f + p * 0.85f, "Uploading voice note…")
+                    }
+                ).getOrElse { err ->
+                    _uploadState.value = MediaUploadState()
+                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Voice note upload failed")
+                    return@launch
+                }
+
+                _replyTarget.value = null
+                val sendRes = repository.sendRichMessage(
+                    chatId = chatId,
+                    senderId = sender.uid,
+                    senderName = sender.displayName,
+                    type = MessageType.AUDIO,
+                    text = "",
+                    mediaUrl = uploaded.publicUrl,
+                    fileName = audioFile.name,
+                    fileSize = bytes.size.toLong(),
+                    durationSec = durationSec.toLong(),
+                    replyTo = reply
+                )
+                _uploadState.value = MediaUploadState()
+                sendRes.onSuccess { id ->
+                    maybeTriggerAriaReply(chatId, MessageType.AUDIO, "Voice note", id, null)
+                }.onFailure { err ->
+                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to save voice note")
+                }
+            } finally {
+                runCatching { audioFile.delete() }
+            }
+        }
+    }
+
+    fun sendPoll(question: String, optionTexts: List<String>, allowMultiple: Boolean) {
+        val chatId = _selectedChatId.value ?: return
+        val trimmedQuestion = question.trim()
+        val cleanOptions = optionTexts.map { it.trim() }.filter { it.isNotEmpty() }.take(6)
+        if (trimmedQuestion.isEmpty() || cleanOptions.size < 2) {
+            _snackbarEvents.tryEmit("Enter a question and at least 2 options.")
+            return
+        }
+
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val reply = buildCurrentReplyPreview()
+        val poll = PollData(
+            question = trimmedQuestion,
+            allowMultiple = allowMultiple,
+            options = cleanOptions.mapIndexed { idx, text ->
+                PollOption(id = "opt_${idx + 1}", text = text, votes = emptyList())
+            }
+        )
+        closePollModal()
+        _replyTarget.value = null
+
+        viewModelScope.launch {
+            val sendRes = repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.POLL,
+                text = trimmedQuestion,
+                poll = poll,
+                replyTo = reply
+            )
+            sendRes.onSuccess { id ->
+                maybeTriggerAriaReply(chatId, MessageType.POLL, trimmedQuestion, id, poll)
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't create poll")
+            }
+        }
+    }
+
+    fun togglePollVote(messageId: String, optionId: String) {
+        val chatId = _selectedChatId.value ?: return
+        viewModelScope.launch {
+            repository.togglePollVote(
+                chatId = chatId,
+                messageId = messageId,
+                optionId = optionId,
+                voterUid = currentUserId
+            ).onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't record vote")
+            }
+        }
+    }
+
+    fun sendGif(gif: GifItem) {
+        val chatId = _selectedChatId.value ?: return
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val reply = buildCurrentReplyPreview()
+        closeGifPicker()
+        _replyTarget.value = null
+
+        viewModelScope.launch {
+            val label = if (gif.emojiBadge.isNotBlank()) "${gif.emojiBadge} ${gif.title}" else gif.title
+            val sendRes = repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.GIF,
+                text = label,
+                mediaUrl = gif.url,
+                replyTo = reply
+            )
+            sendRes.onSuccess { id ->
+                maybeTriggerAriaReply(chatId, MessageType.GIF, label, id, null)
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send GIF")
+            }
+        }
+    }
+
+    fun deleteMessage(message: ChatMessage) {
+        val chatId = _selectedChatId.value ?: return
+        if (message.senderId != currentUserId || message.deleted || message.isPendingLocal) return
+
+        val messages = activeMessagesState.value.messages
+        val isLatest = messages.lastOrNull { !it.isPendingLocal }?.id == message.id
+
+        viewModelScope.launch {
+            val result = repository.softDeleteMessage(
+                chatId = chatId,
+                messageId = message.id,
+                isLatestMessage = isLatest
+            )
+            result.onSuccess {
+                _olderMessages.update { list ->
+                    list.map { item ->
+                        if (item.id == message.id) {
+                            item.copy(text = ChatSchemaConstants.DELETED_MESSAGE_TEXT, deleted = true)
+                        } else {
+                            item
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't delete message")
+            }
+        }
+    }
+
+    // --- Interactive Demo Contact (Aria Chen) ---
+
+    fun openDemoAriaChat() {
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        viewModelScope.launch {
+            val result = repository.getOrCreateDemoAriaChat(me)
+            result.onSuccess { chatId ->
+                closeNewChatModal()
+                selectChat(chatId)
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't open demo chat")
+            }
+        }
+    }
+
+    private fun maybeTriggerAriaReply(
+        chatId: String,
+        sentType: MessageType,
+        sentText: String,
+        sentMessageId: String,
+        pollData: PollData?
+    ) {
+        if (chatId != ChatSchemaConstants.buildDemoChatId(currentUserId)) return
+        viewModelScope.launch {
+            delay(850L)
+            if (sentType == MessageType.POLL && pollData != null && pollData.options.isNotEmpty()) {
+                val chosenOption = pollData.options.first()
+                repository.togglePollVote(
+                    chatId = chatId,
+                    messageId = sentMessageId,
+                    optionId = chosenOption.id,
+                    voterUid = ChatSchemaConstants.DEMO_ARIA_UID
+                )
+            }
+
+            val lower = sentText.lowercase()
+            val replyText = when (sentType) {
+                MessageType.IMAGE ->
+                    if (sentText == "Doodle") "Love that doodle! 🎨 Uploaded cleanly to storage — tap the image to zoom in the lightbox."
+                    else "Crisp photo! 📸 Tap it anytime to open the full-screen zoomable lightbox."
+                MessageType.VIDEO ->
+                    "Got your video clip! 🎬 Only the lightweight poster thumbnail loads until you tap Play to save bandwidth."
+                MessageType.AUDIO ->
+                    "Heard your voice note loud and clear! 🎙️ Try tapping the `1x` speed pill to test `1.5x` and `2x` playback."
+                MessageType.FILE ->
+                    "Received `$sentText`! 📎 Clean file card with size metadata and zero raw blobs stored in Firestore."
+                MessageType.POLL -> {
+                    val pick = pollData?.options?.firstOrNull()?.text ?: "the first option"
+                    "Just voted for **$pick**! 🗳️ Tap any option to toggle your own vote in real time."
+                }
+                MessageType.GIF ->
+                    "Haha, great reaction! $sentText ✨"
+                MessageType.TEXT -> when {
+                    lower.contains("http://") || lower.contains("https://") ->
+                        "Nice link! Notice the domain preview card rendered right below your bubble."
+                    lower.contains("code") || lower.contains("```") ->
+                        "Clean formatting! Here's a quick snippet back:\n```kotlin\nprintln(\"Hello from Morgan!\")\n```\nTap **Copy** on the code block to try it."
+                    lower.contains("hi") || lower.contains("hello") || lower.contains("hey") ->
+                        "Hey there! 👋 Everything is synced in real time via Cloud Firestore. Want to test a **poll**, a *voice note*, or a ~~quick~~ doodle?"
+                    else ->
+                        "Got your message: *\"${sentText.take(80)}\"* ✅ You can long-press any bubble to **Reply**, **Copy**, or **Delete** your own messages."
+                }
+            }
+
+            repository.sendRichMessage(
+                chatId = chatId,
+                senderId = ChatSchemaConstants.DEMO_ARIA_UID,
+                senderName = ChatSchemaConstants.DEMO_ARIA_NAME,
+                type = MessageType.TEXT,
+                text = replyText
+            )
+        }
+    }
+
+    // --- New Chat / Group Modal Controls ---
+
+    fun openNewChatModal() {
+        _newChatModalState.value = NewChatModalState(isOpen = true)
+    }
+
+    fun closeNewChatModal() {
+        _newChatModalState.value = NewChatModalState(isOpen = false)
+    }
+
+    fun selectNewChatTab(tab: Int) {
+        _newChatModalState.update {
+            it.copy(selectedTab = tab, searchError = null, foundUser = null)
+        }
+    }
+
+    fun updateSearchUserIdInput(value: String) {
+        _newChatModalState.update {
+            it.copy(userIdInput = value.replace(" ", "").take(21), searchError = null, foundUser = null)
+        }
+    }
+
+    fun updateGroupNameInput(value: String) {
+        if (value.length <= ChatSchemaConstants.MAX_GROUP_NAME_LENGTH) {
+            _newChatModalState.update { it.copy(groupName = value, searchError = null) }
+        }
+    }
+
+    fun searchUserByUserId(addDirectlyToGroup: Boolean) {
+        val normalizedId = ChatSchemaConstants.normalizeUsername(_newChatModalState.value.userIdInput)
+        if (!ChatSchemaConstants.USERNAME_REGEX.matches(normalizedId)) {
+            _newChatModalState.update {
+                it.copy(searchError = "Enter a valid exact User ID (3–20 lowercase letters, numbers, or _).")
+            }
+            return
+        }
+        val myUsername = currentUserProfile.value?.username?.lowercase()
+        if (normalizedId == myUsername) {
+            _newChatModalState.update { it.copy(searchError = "That's your own User ID.") }
+            return
+        }
+
+        viewModelScope.launch {
+            _newChatModalState.update { it.copy(isSearching = true, searchError = null, foundUser = null) }
+            val result = repository.findUserByExactUsername(normalizedId)
+            result.onSuccess { user ->
+                when {
+                    user == null -> {
+                        _newChatModalState.update {
+                            it.copy(
+                                isSearching = false,
+                                searchError = "No Morgan account found with User ID @$normalizedId."
+                            )
+                        }
+                    }
+                    user.uid == currentUserId -> {
+                        _newChatModalState.update {
+                            it.copy(isSearching = false, searchError = "You can't start a chat with yourself.")
+                        }
+                    }
+                    addDirectlyToGroup -> {
+                        _newChatModalState.update { state ->
+                            val alreadyAdded = state.selectedGroupMembers.any { it.uid == user.uid }
+                            if (alreadyAdded) {
+                                state.copy(isSearching = false, searchError = "${user.displayName} is already added.")
+                            } else if (state.selectedGroupMembers.size >= 24) {
+                                state.copy(isSearching = false, searchError = "Groups support up to 25 members total.")
+                            } else {
+                                state.copy(
+                                    isSearching = false,
+                                    userIdInput = "",
+                                    searchError = null,
+                                    selectedGroupMembers = state.selectedGroupMembers + user
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        _newChatModalState.update {
+                            it.copy(isSearching = false, foundUser = user, searchError = null)
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                _newChatModalState.update {
+                    it.copy(isSearching = false, searchError = err.localizedMessage ?: "Search failed.")
+                }
+            }
+        }
+    }
+
+    fun removeGroupMember(uid: String) {
+        _newChatModalState.update { state ->
+            state.copy(selectedGroupMembers = state.selectedGroupMembers.filterNot { it.uid == uid })
+        }
+    }
+
+    fun startDirectMessageWithFoundUser() {
+        val target = _newChatModalState.value.foundUser ?: return
+        if (_newChatModalState.value.isSubmitting) return
+
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        viewModelScope.launch {
+            _newChatModalState.update { it.copy(isSubmitting = true, searchError = null) }
+            val result = repository.getOrCreateDirectChat(me, target)
+            result.onSuccess { chatId ->
+                closeNewChatModal()
+                selectChat(chatId)
+            }.onFailure { err ->
+                _newChatModalState.update {
+                    it.copy(isSubmitting = false, searchError = err.localizedMessage ?: "Couldn't start DM.")
+                }
+            }
+        }
+    }
+
+    fun createGroupConversation() {
+        val state = _newChatModalState.value
+        if (state.isSubmitting) return
+        val name = state.groupName.trim()
+        if (name.isEmpty()) {
+            _newChatModalState.update { it.copy(searchError = "Please enter a group name.") }
+            return
+        }
+        if (state.selectedGroupMembers.isEmpty()) {
+            _newChatModalState.update { it.copy(searchError = "Add at least one person by User ID.") }
+            return
+        }
+
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        viewModelScope.launch {
+            _newChatModalState.update { it.copy(isSubmitting = true, searchError = null) }
+            val result = repository.createGroupChat(me, name, state.selectedGroupMembers)
+            result.onSuccess { chatId ->
+                closeNewChatModal()
+                selectChat(chatId)
+            }.onFailure { err ->
+                _newChatModalState.update {
+                    it.copy(isSubmitting = false, searchError = err.localizedMessage ?: "Couldn't create group.")
+                }
+            }
+        }
+    }
+
+    // --- Profile, Private Details, Avatar Upload & Optional Gmail Verification ---
+
+    fun openProfileModal() {
+        val profile = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val priv = privateDetails.value
+        _profileModalState.value = ProfileModalState(
+            isOpen = true,
+            displayNameInput = profile.displayName,
+            bioInput = profile.bio,
+            statusMessageInput = profile.statusMessage,
+            phoneNumberInput = priv?.phoneNumber.orEmpty(),
+            gmailInput = priv?.gmail.orEmpty(),
+            dateOfBirthInput = priv?.dateOfBirth.orEmpty(),
+            genderInput = priv?.gender.orEmpty(),
+            cityInput = priv?.city.orEmpty(),
+            interestsInput = profile.interests.ifEmpty { DEFAULT_PROFILE_INTERESTS }
+        )
+    }
+
+    fun closeProfileModal() {
+        _profileModalState.update { it.copy(isOpen = false, errorMessage = null) }
+    }
+
+    fun updateProfileDisplayName(value: String) {
+        if (value.length <= ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH) {
+            _profileModalState.update { it.copy(displayNameInput = value, errorMessage = null) }
+        }
+    }
+
+    fun updateProfileBio(value: String) {
+        if (value.length <= ChatSchemaConstants.MAX_BIO_LENGTH) {
+            _profileModalState.update { it.copy(bioInput = value, errorMessage = null) }
+        }
+    }
+
+    fun updateProfileStatusMessage(value: String) {
+        if (value.length <= ChatSchemaConstants.MAX_STATUS_MESSAGE_LENGTH) {
+            _profileModalState.update { it.copy(statusMessageInput = value, errorMessage = null) }
+        }
+    }
+
+    fun updateProfilePhoneNumber(value: String) {
+        _profileModalState.update { it.copy(phoneNumberInput = value.take(30), errorMessage = null) }
+    }
+
+    fun updateProfileGmail(value: String) {
+        _profileModalState.update { it.copy(gmailInput = value.take(254), errorMessage = null) }
+    }
+
+    fun updateProfileDateOfBirth(value: String) {
+        _profileModalState.update { it.copy(dateOfBirthInput = value.take(20), errorMessage = null) }
+    }
+
+    fun updateProfileGender(value: String) {
+        _profileModalState.update { it.copy(genderInput = value.take(40), errorMessage = null) }
+    }
+
+    fun updateProfileCity(value: String) {
+        _profileModalState.update { it.copy(cityInput = value.take(80), errorMessage = null) }
+    }
+
+    fun toggleProfileInterest(tag: String) {
+        val normalized = if (tag.startsWith("#")) tag else "#$tag"
+        _profileModalState.update { state ->
+            val current = state.interestsInput
+            val next = if (normalized in current) {
+                current.filterNot { it == normalized }
+            } else if (current.size < 10) {
+                current + normalized
+            } else {
+                current
+            }
+            state.copy(interestsInput = next, errorMessage = null)
+        }
+    }
+
+    suspend fun saveOnboardingProfile(
+        displayName: String,
+        bio: String,
+        statusMessage: String,
+        interests: List<String>,
+        phoneNumber: String,
+        gmail: String,
+        dateOfBirth: String,
+        gender: String,
+        city: String,
+        previousGmail: String
+    ): Result<Unit> {
+        val profile = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val priv = privateDetails.value
+        val chatIds = (chatsState.value as? UiState.Success)?.data?.map { it.id }.orEmpty()
+        return repository.saveFullProfileAndDetails(
+            uid = currentUserId,
+            username = profile.username.ifBlank { priv?.username.orEmpty() },
+            displayName = displayName.trim().ifBlank { profile.displayName.ifBlank { "Morgan User" } },
+            bio = bio,
+            statusMessage = statusMessage,
+            photoUrl = profile.photoURL,
+            interests = interests,
+            phoneNumber = phoneNumber,
+            gmail = gmail,
+            dateOfBirth = dateOfBirth,
+            gender = gender,
+            city = city,
+            currentEmailVerified = priv?.emailVerified ?: false,
+            previousGmail = previousGmail,
+            activeChatIds = chatIds
+        )
+    }
+
+    fun saveProfileChanges() {
+        val state = _profileModalState.value
+        if (state.isSaving) return
+        val name = state.displayNameInput.trim()
+        if (name.isEmpty()) {
+            _profileModalState.update { it.copy(errorMessage = "Display name cannot be empty.") }
+            return
+        }
+
+        val profile = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val priv = privateDetails.value
+        val currentPhoto = profile.photoURL
+        val chatIds = (chatsState.value as? UiState.Success)?.data?.map { it.id }.orEmpty()
+
+        viewModelScope.launch {
+            _profileModalState.update { it.copy(isSaving = true, errorMessage = null) }
+            val result = repository.saveFullProfileAndDetails(
+                uid = currentUserId,
+                username = profile.username.ifBlank { priv?.username.orEmpty() },
+                displayName = name,
+                bio = state.bioInput.trim(),
+                statusMessage = state.statusMessageInput.trim(),
+                photoUrl = currentPhoto,
+                interests = state.interestsInput,
+                phoneNumber = state.phoneNumberInput.trim(),
+                gmail = state.gmailInput.trim(),
+                dateOfBirth = state.dateOfBirthInput.trim(),
+                gender = state.genderInput.trim(),
+                city = state.cityInput.trim(),
+                currentEmailVerified = priv?.emailVerified ?: false,
+                previousGmail = priv?.gmail.orEmpty(),
+                activeChatIds = chatIds
+            )
+            result.onSuccess {
+                _profileModalState.update { it.copy(isOpen = false, isSaving = false) }
+                _snackbarEvents.tryEmit("Profile updated")
+            }.onFailure { err ->
+                _profileModalState.update {
+                    it.copy(isSaving = false, errorMessage = err.localizedMessage ?: "Couldn't update profile.")
+                }
+            }
+        }
+    }
+
+    fun uploadAvatarUri(context: Context, uri: Uri) {
+        if (_isUploadingAvatar.value) return
+        val profile = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val chatIds = (chatsState.value as? UiState.Success)?.data?.map { it.id }.orEmpty()
+
+        viewModelScope.launch {
+            _isUploadingAvatar.value = true
+            val compressed = MediaProcessor.compressImageUri(context, uri).getOrElse { err ->
+                _isUploadingAvatar.value = false
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't read selected photo")
+                return@launch
+            }
+            val uploaded = storageService.uploadMedia(
+                chatId = "avatars_$currentUserId",
+                fileName = "avatar_${System.currentTimeMillis()}.jpg",
+                contentType = compressed.contentType,
+                bytes = compressed.bytes,
+                preferHeavyStorage = false
+            ).getOrElse { err ->
+                _isUploadingAvatar.value = false
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Avatar upload failed")
+                return@launch
+            }
+            repository.updateUserAvatar(
+                uid = currentUserId,
+                displayName = profile.displayName.ifBlank { "Morgan User" },
+                username = profile.username,
+                photoUrl = uploaded.publicUrl,
+                activeChatIds = chatIds
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Profile photo updated")
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't save avatar")
+            }
+            _isUploadingAvatar.value = false
+        }
+    }
+
+    fun requestGmailVerification(reauthPassword: String? = null) {
+        val gmail = privateDetails.value?.gmail?.trim().orEmpty()
+        if (gmail.isBlank()) {
+            _snackbarEvents.tryEmit("Add a Gmail address in Edit Profile first.")
+            return
+        }
+        val username = currentUserProfile.value?.username
+            ?.ifBlank { privateDetails.value?.username.orEmpty() }
+            .orEmpty()
+
+        viewModelScope.launch {
+            _isVerifyingGmail.value = true
+            _gmailReauthError.value = null
+            when (val outcome = repository.requestGmailVerification(username, gmail, reauthPassword)) {
+                is GmailVerifyOutcome.VerificationSent -> {
+                    _showGmailReauthDialog.value = false
+                    _snackbarEvents.tryEmit("Verification link sent to ${outcome.gmail}. Tap Check Status after clicking it.")
+                }
+                GmailVerifyOutcome.RequiresReauth -> {
+                    _showGmailReauthDialog.value = true
+                }
+                is GmailVerifyOutcome.StatusUpdated -> {
+                    _showGmailReauthDialog.value = false
+                    _snackbarEvents.tryEmit("Gmail verified!")
+                }
+                is GmailVerifyOutcome.Failure -> {
+                    if (_showGmailReauthDialog.value) {
+                        _gmailReauthError.value = outcome.message
+                    } else {
+                        _snackbarEvents.tryEmit(outcome.message)
+                    }
+                }
+            }
+            _isVerifyingGmail.value = false
+        }
+    }
+
+    fun dismissGmailReauthDialog() {
+        _showGmailReauthDialog.value = false
+        _gmailReauthError.value = null
+    }
+
+    fun checkGmailVerificationStatus() {
+        val gmail = privateDetails.value?.gmail?.trim().orEmpty()
+        val username = currentUserProfile.value?.username
+            ?.ifBlank { privateDetails.value?.username.orEmpty() }
+            .orEmpty()
+
+        viewModelScope.launch {
+            _isVerifyingGmail.value = true
+            when (val outcome = repository.checkGmailVerificationStatus(username, gmail)) {
+                is GmailVerifyOutcome.StatusUpdated -> {
+                    if (outcome.isVerified) {
+                        _snackbarEvents.tryEmit("Gmail verified! You can now log in with your User ID or Gmail.")
+                    } else {
+                        _snackbarEvents.tryEmit("Not verified yet. Open the link sent to your inbox, then tap Check Status.")
+                    }
+                }
+                is GmailVerifyOutcome.Failure -> {
+                    _snackbarEvents.tryEmit(outcome.message)
+                }
+                else -> Unit
+            }
+            _isVerifyingGmail.value = false
+        }
+    }
+
+    fun syncThemePreference(themeName: String) {
+        viewModelScope.launch {
+            repository.updateUserTheme(currentUserId, themeName)
+        }
+    }
+
+    fun emitSnackbar(message: String) {
+        _snackbarEvents.tryEmit(message)
+    }
+
+    private fun buildCurrentReplyPreview(): ReplyPreview? = _replyTarget.value?.let { target ->
+        ReplyPreview(
+            messageId = target.id,
+            senderName = target.senderName.ifBlank { "Member" },
+            textSnippet = target.previewSnippet().take(ChatSchemaConstants.MAX_REPLY_SNIPPET_LENGTH)
+        )
+    }
+
+    private fun fallbackCurrentUserProfile(): UserProfile {
+        val fb = Firebase.auth.currentUser
+        val email = fb?.email?.trim()?.lowercase().orEmpty()
+        val derivedUsername = email.substringBefore("@")
+            .let { ChatSchemaConstants.normalizeUsername(it) }
+            .takeIf { ChatSchemaConstants.USERNAME_REGEX.matches(it) }
+            .orEmpty()
+        val name = fb?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: derivedUsername.ifBlank { "Morgan User" }
+        return UserProfile(
+            id = currentUserId,
+            uid = currentUserId,
+            username = derivedUsername,
+            displayName = name,
+            email = email,
+            photoURL = fb?.photoUrl?.toString().orEmpty(),
+            bio = ""
+        )
+    }
+
+    private fun unwrapFirestoreException(error: Throwable): FirebaseFirestoreException? =
+        generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+
+    companion object {
+        private const val TAG = "ChatWorkspaceVM"
+        private const val STOP_TIMEOUT_MILLIS = 5000L
+        val DEFAULT_PROFILE_INTERESTS = listOf("#Minimalism", "#Design", "#Music", "#Photography", "#Coffee")
+        val SUGGESTED_INTERESTS = listOf(
+            "#Minimalism", "#Design", "#Music", "#Photography", "#Coffee",
+            "#Cinema", "#Art", "#Tech", "#Travel", "#Fitness", "#Gaming", "#Cooking"
+        )
+    }
+}

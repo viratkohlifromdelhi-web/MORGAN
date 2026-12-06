@@ -1,0 +1,877 @@
+package com.example.ui.components
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrokenImage
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Poll
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.SubcomposeAsyncImage
+import com.example.data.AudioPlaybackUiState
+import com.example.data.ChatMessage
+import com.example.data.ChatSchemaConstants
+import com.example.data.MediaStorageService
+import com.example.data.PollData
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+@Composable
+fun ImageMessageBlock(
+    message: ChatMessage,
+    isOwnMessage: Boolean,
+    textColor: Color,
+    onOpenLightbox: (String) -> Unit,
+    onCopyCode: (String) -> Unit
+) {
+    val urls = message.resolvedImageUrls
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        when (urls.size) {
+            0 -> Unit
+            1 -> {
+                SinglePhotoTile(
+                    url = urls.first(),
+                    contentDescription = message.text.ifBlank { "Shared image" },
+                    isOwnMessage = isOwnMessage,
+                    textColor = textColor,
+                    onClick = { onOpenLightbox(urls.first()) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 148.dp, max = 256.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .testTag("image_message_${message.id}")
+                )
+            }
+            2 -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(172.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .testTag("image_mosaic_${message.id}"),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    urls.forEach { url ->
+                        SinglePhotoTile(
+                            url = url,
+                            contentDescription = "Shared photo",
+                            isOwnMessage = isOwnMessage,
+                            textColor = textColor,
+                            onClick = { onOpenLightbox(url) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                    }
+                }
+            }
+            3 -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(196.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .testTag("image_mosaic_${message.id}"),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    SinglePhotoTile(
+                        url = urls[0],
+                        contentDescription = "Shared photo 1",
+                        isOwnMessage = isOwnMessage,
+                        textColor = textColor,
+                        onClick = { onOpenLightbox(urls[0]) },
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(0.9f)
+                            .fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        SinglePhotoTile(
+                            url = urls[1],
+                            contentDescription = "Shared photo 2",
+                            isOwnMessage = isOwnMessage,
+                            textColor = textColor,
+                            onClick = { onOpenLightbox(urls[1]) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        SinglePhotoTile(
+                            url = urls[2],
+                            contentDescription = "Shared photo 3",
+                            isOwnMessage = isOwnMessage,
+                            textColor = textColor,
+                            onClick = { onOpenLightbox(urls[2]) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                    }
+                }
+            }
+            else -> {
+                // 2x2 rounded collage grid with +N overflow badge if > 4
+                val extraCount = (urls.size - 4).coerceAtLeast(0)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(216.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .testTag("image_mosaic_${message.id}"),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        SinglePhotoTile(
+                            url = urls[0],
+                            contentDescription = "Shared photo 1",
+                            isOwnMessage = isOwnMessage,
+                            textColor = textColor,
+                            onClick = { onOpenLightbox(urls[0]) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                        SinglePhotoTile(
+                            url = urls[1],
+                            contentDescription = "Shared photo 2",
+                            isOwnMessage = isOwnMessage,
+                            textColor = textColor,
+                            onClick = { onOpenLightbox(urls[1]) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        SinglePhotoTile(
+                            url = urls[2],
+                            contentDescription = "Shared photo 3",
+                            isOwnMessage = isOwnMessage,
+                            textColor = textColor,
+                            onClick = { onOpenLightbox(urls[2]) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(8.dp))
+                        ) {
+                            SinglePhotoTile(
+                                url = urls[3],
+                                contentDescription = "Shared photo 4",
+                                isOwnMessage = isOwnMessage,
+                                textColor = textColor,
+                                onClick = { onOpenLightbox(urls[3]) },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (extraCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.52f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "+$extraCount",
+                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (message.text.isNotBlank() && message.text != "Doodle") {
+            MarkdownMessageContent(
+                text = message.text,
+                isOwnMessage = isOwnMessage,
+                textColor = textColor,
+                onCopyCode = onCopyCode
+            )
+        }
+    }
+}
+
+@Composable
+private fun SinglePhotoTile(
+    url: String,
+    contentDescription: String,
+    isOwnMessage: Boolean,
+    textColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shimmerBrush = rememberShimmerBrush()
+    Surface(
+        color = Color.Black.copy(alpha = 0.08f),
+        modifier = modifier.clickable(enabled = url.isNotBlank(), onClick = onClick)
+    ) {
+        SubcomposeAsyncImage(
+            model = url,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+            loading = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .heightIn(min = 120.dp)
+                        .background(shimmerBrush)
+                )
+            },
+            error = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .heightIn(min = 120.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BrokenImage,
+                        contentDescription = "Unable to load image",
+                        tint = if (isOwnMessage) Color.White.copy(alpha = 0.7f) else textColor.copy(alpha = 0.6f),
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun VideoMessageBlock(
+    message: ChatMessage,
+    isOwnMessage: Boolean,
+    textColor: Color,
+    onPlayVideo: (String) -> Unit,
+    onCopyCode: (String) -> Unit
+) {
+    val videoUrl = message.mediaUrl.orEmpty()
+    val posterUrl = message.thumbnailUrl.orEmpty()
+    val sizeLabel = ChatSchemaConstants.formatFileSize(message.fileSize)
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF0E1B18))
+                .clickable(enabled = videoUrl.isNotBlank()) { onPlayVideo(videoUrl) }
+                .testTag("video_message_${message.id}"),
+            contentAlignment = Alignment.Center
+        ) {
+            if (posterUrl.isNotBlank()) {
+                SubcomposeAsyncImage(
+                    model = posterUrl,
+                    contentDescription = "Video thumbnail",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.28f))
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Videocam,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.25f),
+                    modifier = Modifier.size(64.dp)
+                )
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.68f),
+                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f)),
+                modifier = Modifier.size(54.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play video",
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = Color.Black.copy(alpha = 0.64f),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp)
+            ) {
+                Text(
+                    text = "Video • $sizeLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        if (message.text.isNotBlank()) {
+            MarkdownMessageContent(
+                text = message.text,
+                isOwnMessage = isOwnMessage,
+                textColor = textColor,
+                onCopyCode = onCopyCode
+            )
+        }
+    }
+}
+
+@Composable
+fun AudioMessageBlock(
+    message: ChatMessage,
+    isOwnMessage: Boolean,
+    textColor: Color,
+    audioState: AudioPlaybackUiState,
+    onTogglePlay: (String, String) -> Unit,
+    onSeek: (String, Float) -> Unit,
+    onCycleSpeed: (String) -> Unit
+) {
+    val isActive = audioState.activeMessageId == message.id
+    val isPlaying = isActive && audioState.isPlaying
+    val isBuffering = isActive && audioState.isBuffering
+    val totalSec = ((message.durationSec ?: 0L).toInt()).coerceAtLeast(1)
+    val durationMs = if (isActive && audioState.durationMs > 0) audioState.durationMs else totalSec * 1000
+    val positionMs = if (isActive) audioState.positionMs else 0
+    val progress = (positionMs.toFloat() / durationMs.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    val displayTimeSec = if (isActive && positionMs > 0) positionMs / 1000 else totalSec
+    val speedLabel = when (audioState.speed) {
+        1.5f -> "1.5x"
+        2.0f -> "2x"
+        else -> "1x"
+    }
+
+    val accentContainer = if (isOwnMessage) {
+        Color.White.copy(alpha = 0.18f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val accentContent = if (isOwnMessage) {
+        Color.White
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val activeBarColor = if (isOwnMessage) Color.White else MaterialTheme.colorScheme.primary
+    val inactiveBarColor = textColor.copy(alpha = 0.28f)
+
+    // Deterministic natural-looking equalizer bars seeded by message.id
+    val barHeights = remember(message.id) {
+        val seed = abs(message.id.hashCode())
+        List(26) { i ->
+            val wave = sin((i * 0.72 + (seed % 11)).toDouble()).toFloat()
+            val detail = ((seed / (i + 1) + i * 17) % 10) / 10f
+            (0.28f + abs(wave) * 0.45f + detail * 0.25f).coerceIn(0.22f, 1.0f)
+        }
+    }
+
+    val pulseTransition = rememberInfiniteTransition(label = "voice_pulse")
+    val livePulse by pulseTransition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(380, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_scale"
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .testTag("audio_message_${message.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        IconButton(
+            onClick = {
+                val url = message.mediaUrl.orEmpty()
+                if (url.isNotBlank()) onTogglePlay(message.id, url)
+            },
+            colors = IconButtonDefaults.iconButtonColors(
+                containerColor = accentContainer,
+                contentColor = accentContent
+            ),
+            modifier = Modifier
+                .size(44.dp)
+                .testTag("audio_play_button_${message.id}")
+        ) {
+            if (isBuffering) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = accentContent
+                )
+            } else {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause voice note" else "Play voice note",
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            // Animated Equalizer Waveform with Tap & Drag Scrubbing
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(30.dp)
+                    .pointerInput(message.id, isActive) {
+                        detectTapGestures { offset ->
+                            val fraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            if (isActive) {
+                                onSeek(message.id, fraction)
+                            } else {
+                                val url = message.mediaUrl.orEmpty()
+                                if (url.isNotBlank()) onTogglePlay(message.id, url)
+                            }
+                        }
+                    }
+                    .pointerInput(message.id, isActive) {
+                        detectHorizontalDragGestures { change, _ ->
+                            if (isActive) {
+                                change.consume()
+                                val fraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                onSeek(message.id, fraction)
+                            }
+                        }
+                    }
+                    .testTag("audio_waveform_${message.id}")
+            ) {
+                val barCount = barHeights.size
+                val slotWidth = size.width / barCount
+                val barWidth = (slotWidth * 0.56f).coerceIn(3f, 8f)
+                val activeCutoff = (progress * barCount).toInt()
+
+                barHeights.forEachIndexed { idx, normalizedHeight ->
+                    val isPlayed = idx <= activeCutoff && (isActive && positionMs > 0)
+                    val isCurrentHead = isPlaying && idx == activeCutoff
+                    val dynamicScale = if (isCurrentHead) livePulse else 1f
+                    val h = (size.height * normalizedHeight * dynamicScale).coerceIn(6f, size.height)
+                    val top = (size.height - h) / 2f
+                    val left = idx * slotWidth + (slotWidth - barWidth) / 2f
+
+                    drawRoundRect(
+                        color = if (isPlayed) activeBarColor else inactiveBarColor,
+                        topLeft = Offset(left, top),
+                        size = Size(barWidth, h),
+                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = ChatSchemaConstants.formatDuration(displayTimeSec),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = textColor.copy(alpha = 0.85f)
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = accentContainer,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { onCycleSpeed(message.id) }
+                        .testTag("audio_speed_${message.id}")
+                ) {
+                    Text(
+                        text = speedLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = accentContent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FileMessageBlock(
+    message: ChatMessage,
+    isOwnMessage: Boolean,
+    textColor: Color
+) {
+    val context = LocalContext.current
+    val fileUrl = message.mediaUrl.orEmpty()
+    val name = message.fileName?.ifBlank { message.text } ?: message.text.ifBlank { "Document" }
+    val sizeText = ChatSchemaConstants.formatFileSize(message.fileSize)
+
+    val cardBg = if (isOwnMessage) {
+        Color.Black.copy(alpha = 0.2f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val iconBg = if (isOwnMessage) {
+        Color.White.copy(alpha = 0.16f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val iconTint = if (isOwnMessage) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = cardBg,
+        border = BorderStroke(
+            1.dp,
+            if (isOwnMessage) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = fileUrl.isNotBlank()) {
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fileUrl))
+                    context.startActivity(intent)
+                }
+            }
+            .testTag("file_message_${message.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(iconBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Description,
+                    contentDescription = "File attachment",
+                    tint = iconTint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = textColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "$sizeText • Tap to download",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = textColor.copy(alpha = 0.78f)
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Rounded.Download,
+                contentDescription = "Download file",
+                tint = textColor.copy(alpha = 0.9f),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun PollMessageBlock(
+    message: ChatMessage,
+    poll: PollData,
+    currentUserId: String,
+    isOwnMessage: Boolean,
+    textColor: Color,
+    onToggleVote: (String, String) -> Unit
+) {
+    val totalVotes = poll.totalVotes
+    val subtitleColor = textColor.copy(alpha = 0.78f)
+    val barFillColor = if (isOwnMessage) {
+        Color.White.copy(alpha = 0.24f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+    }
+    val optionBgColor = if (isOwnMessage) {
+        Color.Black.copy(alpha = 0.18f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val optionBorderColor = if (isOwnMessage) {
+        Color.White.copy(alpha = 0.22f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("poll_message_${message.id}"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Poll,
+                contentDescription = null,
+                tint = textColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = poll.question,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = textColor
+            )
+        }
+
+        Text(
+            text = buildString {
+                append(if (poll.allowMultiple) "Multiple choices allowed" else "Select one")
+                append(" • ")
+                append(if (totalVotes == 1) "1 vote" else "$totalVotes votes")
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = subtitleColor
+        )
+
+        poll.options.forEach { option ->
+            val hasVoted = currentUserId in option.votes
+            val fraction = if (totalVotes > 0) option.votes.size.toFloat() / totalVotes.toFloat() else 0f
+            val animatedFraction by animateFloatAsState(targetValue = fraction, label = "poll_bar")
+            val percent = (fraction * 100f).roundToInt()
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = optionBgColor,
+                border = BorderStroke(
+                    width = if (hasVoted) 1.5.dp else 1.dp,
+                    color = if (hasVoted) textColor else optionBorderColor
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onToggleVote(message.id, option.id) }
+                    .testTag("poll_option_${message.id}_${option.id}")
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (animatedFraction > 0.005f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(animatedFraction)
+                                .matchParentSize()
+                                .background(barFillColor)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (hasVoted) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = if (hasVoted) "Voted" else "Not voted",
+                            tint = if (hasVoted) textColor else subtitleColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = option.text,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (hasVoted) FontWeight.SemiBold else FontWeight.Normal
+                            ),
+                            color = textColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "$percent%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = subtitleColor
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GifMessageBlock(
+    message: ChatMessage,
+    isOwnMessage: Boolean,
+    textColor: Color
+) {
+    val url = message.mediaUrl.orEmpty()
+    if (url.startsWith("http://") || url.startsWith("https://")) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color.Black.copy(alpha = 0.08f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 120.dp, max = 210.dp)
+                .testTag("gif_message_${message.id}")
+        ) {
+            SubcomposeAsyncImage(
+                model = url,
+                contentDescription = message.text.ifBlank { "Reaction GIF" },
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxWidth(),
+                loading = {
+                    val shimmer = rememberShimmerBrush()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .background(shimmer)
+                    )
+                }
+            )
+        }
+    } else {
+        val builtIn = MediaStorageService.BUILT_IN_REACTIONS.firstOrNull { it.url == url }
+        val emoji = builtIn?.emojiBadge ?: "✨"
+        val title = builtIn?.title ?: message.text.ifBlank { "Reaction" }
+        val gradient = if (isOwnMessage) {
+            Brush.linearGradient(
+                listOf(
+                    MaterialTheme.colorScheme.primary,
+                    MaterialTheme.colorScheme.primaryContainer
+                )
+            )
+        } else {
+            Brush.linearGradient(
+                listOf(
+                    MaterialTheme.colorScheme.secondaryContainer,
+                    MaterialTheme.colorScheme.primaryContainer
+                )
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(gradient)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .testTag("gif_sticker_${message.id}"),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = emoji,
+                    fontSize = 44.sp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (isOwnMessage) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        }
+    }
+}

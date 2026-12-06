@@ -1,0 +1,493 @@
+package com.example.data
+
+import android.util.Log
+import com.google.firebase.Firebase
+import com.google.firebase.auth.EmailAuthProvider
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.auth.userProfileChangeRequest
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+private const val AUTH_TAG = "MorganAuth"
+
+sealed interface AuthOutcome {
+    data class Success(val uid: String, val isNewSignup: Boolean) : AuthOutcome
+    data class Failure(val message: String) : AuthOutcome
+}
+
+sealed interface GmailVerifyOutcome {
+    data class VerificationSent(val gmail: String) : GmailVerifyOutcome
+    data object RequiresReauth : GmailVerifyOutcome
+    data class StatusUpdated(val isVerified: Boolean, val activeAuthEmail: String) : GmailVerifyOutcome
+    data class Failure(val message: String) : GmailVerifyOutcome
+}
+
+fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
+    val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        trySend(firebaseAuth.currentUser)
+    }
+    addAuthStateListener(listener)
+    awaitClose { removeAuthStateListener(listener) }
+}
+
+object UserIdAuthService {
+
+    suspend fun signUpWithUserId(
+        db: FirebaseFirestore,
+        rawUserId: String,
+        password: String,
+        rawDisplayName: String
+    ): AuthOutcome {
+        val userId = ChatSchemaConstants.normalizeUsername(rawUserId)
+        if (!ChatSchemaConstants.USERNAME_REGEX.matches(userId)) {
+            return AuthOutcome.Failure("User ID must be 3–20 characters using only lowercase letters, numbers, or underscores.")
+        }
+        if (password.length < ChatSchemaConstants.MIN_PASSWORD_LENGTH) {
+            return AuthOutcome.Failure("Password must be at least ${ChatSchemaConstants.MIN_PASSWORD_LENGTH} characters.")
+        }
+        val displayName = rawDisplayName.trim()
+            .ifBlank { userId }
+            .take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
+
+        val authEmail = ChatSchemaConstants.syntheticAuthEmail(userId)
+
+        return try {
+            // 1. Single-doc availability check on usernames/{userId}
+            val usernameDocRef = db.collection("usernames").document(userId)
+            val existingUsername = usernameDocRef.get().await()
+            if (existingUsername.exists()) {
+                return AuthOutcome.Failure("User ID @$userId is already taken. Try another one.")
+            }
+
+            // 2. Create Firebase Auth account (passwords are hashed strictly by Firebase Auth — never stored in Firestore)
+            val authResult = Firebase.auth
+                .createUserWithEmailAndPassword(authEmail, password)
+                .await()
+            val firebaseUser = authResult.user
+                ?: return AuthOutcome.Failure("Account creation failed. Please try again.")
+            val uid = firebaseUser.uid
+
+            runCatching {
+                firebaseUser.updateProfile(
+                    userProfileChangeRequest { this.displayName = displayName }
+                ).await()
+            }
+
+            // 3. Atomically write usernames/{userId}, users/{uid}, users/{uid}/private/details, and initial session log
+            val device = DeviceMetadataCollector.collect()
+            val userDocRef = db.collection("users").document(uid)
+            val privateDetailsRef = userDocRef.collection("private").document("details")
+            val sessionRef = userDocRef.collection("sessions").document()
+
+            val batch = db.batch()
+            batch.set(
+                usernameDocRef,
+                mapOf(
+                    "uid" to uid,
+                    "authEmail" to authEmail,
+                    "pendingEmail" to null,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                userDocRef,
+                mapOf(
+                    "uid" to uid,
+                    "username" to userId,
+                    "displayName" to displayName,
+                    "photoURL" to "",
+                    "bio" to "",
+                    "statusMessage" to "",
+                    "interests" to emptyList<String>(),
+                    "theme" to "noir",
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "totalChats" to 0,
+                    "totalMessagesSent" to 0,
+                    "totalMediaUploaded" to 0
+                )
+            )
+            batch.set(
+                privateDetailsRef,
+                mapOf(
+                    "username" to userId,
+                    "phoneNumber" to "",
+                    "gmail" to "",
+                    "emailVerified" to false,
+                    "dateOfBirth" to "",
+                    "gender" to "",
+                    "city" to "",
+                    "deviceManufacturer" to device.deviceManufacturer,
+                    "deviceModel" to device.deviceModel,
+                    "deviceBrand" to device.deviceBrand,
+                    "androidVersion" to device.androidVersion,
+                    "sdkInt" to device.sdkInt,
+                    "locale" to device.locale,
+                    "timeZone" to device.timeZone,
+                    "appVersion" to device.appVersion,
+                    "loginCount" to 1,
+                    "lastLoginAt" to FieldValue.serverTimestamp(),
+                    "accountCreatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                sessionRef,
+                mapOf(
+                    "loggedInAt" to FieldValue.serverTimestamp(),
+                    "deviceModel" to device.deviceModel,
+                    "androidVersion" to device.androidVersion,
+                    "timeZone" to device.timeZone,
+                    "locale" to device.locale,
+                    "loginMethod" to "signup"
+                )
+            )
+
+            try {
+                batch.commit().await()
+            } catch (writeErr: Exception) {
+                Log.e(AUTH_TAG, "Failed to initialize Firestore records after signup", writeErr)
+                runCatching { firebaseUser.delete().await() }
+                return AuthOutcome.Failure(
+                    "Could not finish creating @$userId. It may have just been claimed — please try again."
+                )
+            }
+
+            AuthOutcome.Success(uid = uid, isNewSignup = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Sign-up failed: ${e.message}")
+            AuthOutcome.Failure(mapAuthError(e, isSignup = true))
+        }
+    }
+
+    suspend fun signInWithUserIdOrGmail(
+        db: FirebaseFirestore,
+        rawIdentifier: String,
+        password: String
+    ): AuthOutcome {
+        val cleaned = rawIdentifier.trim().lowercase(Locale.US)
+        if (cleaned.isEmpty()) {
+            return AuthOutcome.Failure("Enter your User ID or verified Gmail.")
+        }
+        if (password.isEmpty()) {
+            return AuthOutcome.Failure("Enter your password.")
+        }
+
+        return try {
+            val loginMethod: String
+            var promotedUsername: String? = null
+            var promotedEmail: String? = null
+            var resolvedUsernameForRecord: String? = null
+
+            val firebaseUser: FirebaseUser = if (cleaned.contains("@")) {
+                loginMethod = "gmail"
+                val result = Firebase.auth.signInWithEmailAndPassword(cleaned, password).await()
+                result.user ?: return AuthOutcome.Failure("Sign-in failed. Please try again.")
+            } else {
+                loginMethod = "userid"
+                val userId = ChatSchemaConstants.normalizeUsername(cleaned)
+                if (!ChatSchemaConstants.USERNAME_REGEX.matches(userId)) {
+                    return AuthOutcome.Failure("Enter a valid User ID (3–20 lowercase letters, numbers, underscores) or Gmail.")
+                }
+                resolvedUsernameForRecord = userId
+
+                val usernameSnap = db.collection("usernames").document(userId).get().await()
+                if (!usernameSnap.exists()) {
+                    return AuthOutcome.Failure("No Morgan account found for @$userId.")
+                }
+                val authEmail = usernameSnap.getString("authEmail")
+                    ?.trim()
+                    ?.lowercase(Locale.US)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: ChatSchemaConstants.syntheticAuthEmail(userId)
+                val pendingEmail = usernameSnap.getString("pendingEmail")
+                    ?.trim()
+                    ?.lowercase(Locale.US)
+                    ?.takeIf { it.isNotBlank() }
+
+                try {
+                    val result = Firebase.auth.signInWithEmailAndPassword(authEmail, password).await()
+                    result.user ?: return AuthOutcome.Failure("Sign-in failed. Please try again.")
+                } catch (primaryErr: Exception) {
+                    val shouldRetryPending = !pendingEmail.isNullOrBlank() &&
+                        pendingEmail != authEmail &&
+                        (primaryErr is FirebaseAuthInvalidCredentialsException ||
+                            primaryErr is FirebaseAuthInvalidUserException)
+                    if (!shouldRetryPending) throw primaryErr
+
+                    // User clicked their optional Gmail verification link while logged out — retry with pendingEmail
+                    val retryResult = Firebase.auth
+                        .signInWithEmailAndPassword(pendingEmail!!, password)
+                        .await()
+                    promotedUsername = userId
+                    promotedEmail = pendingEmail
+                    retryResult.user ?: return AuthOutcome.Failure("Sign-in failed. Please try again.")
+                }
+            }
+
+            // Record login telemetry, increment loginCount, and promote pendingEmail if verified
+            recordLoginMetadata(
+                db = db,
+                firebaseUser = firebaseUser,
+                loginMethod = loginMethod,
+                resolvedUsername = resolvedUsernameForRecord,
+                promotedUsername = promotedUsername,
+                promotedEmail = promotedEmail
+            )
+
+            AuthOutcome.Success(uid = firebaseUser.uid, isNewSignup = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Sign-in failed: ${e.message}")
+            AuthOutcome.Failure(mapAuthError(e, isSignup = false))
+        }
+    }
+
+    private suspend fun recordLoginMetadata(
+        db: FirebaseFirestore,
+        firebaseUser: FirebaseUser,
+        loginMethod: String,
+        resolvedUsername: String?,
+        promotedUsername: String?,
+        promotedEmail: String?
+    ) {
+        val uid = firebaseUser.uid
+        val device = DeviceMetadataCollector.collect()
+        try {
+            val userRef = db.collection("users").document(uid)
+            val privateRef = userRef.collection("private").document("details")
+            val sessionRef = userRef.collection("sessions").document()
+
+            val batch = db.batch()
+            if (promotedUsername != null && promotedEmail != null) {
+                batch.update(
+                    db.collection("usernames").document(promotedUsername),
+                    mapOf(
+                        "authEmail" to promotedEmail,
+                        "pendingEmail" to null
+                    )
+                )
+            }
+
+            val privatePayload = mutableMapOf<String, Any>(
+                "deviceManufacturer" to device.deviceManufacturer,
+                "deviceModel" to device.deviceModel,
+                "deviceBrand" to device.deviceBrand,
+                "androidVersion" to device.androidVersion,
+                "sdkInt" to device.sdkInt,
+                "locale" to device.locale,
+                "timeZone" to device.timeZone,
+                "appVersion" to device.appVersion,
+                "loginCount" to FieldValue.increment(1L),
+                "lastLoginAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!resolvedUsername.isNullOrBlank()) {
+                privatePayload["username"] = resolvedUsername
+            }
+            if (promotedEmail != null) {
+                privatePayload["gmail"] = promotedEmail
+                privatePayload["emailVerified"] = true
+            }
+            batch.set(privateRef, privatePayload, SetOptions.merge())
+
+            batch.set(
+                sessionRef,
+                mapOf(
+                    "loggedInAt" to FieldValue.serverTimestamp(),
+                    "deviceModel" to device.deviceModel,
+                    "androidVersion" to device.androidVersion,
+                    "timeZone" to device.timeZone,
+                    "locale" to device.locale,
+                    "loginMethod" to loginMethod
+                )
+            )
+            batch.commit().await()
+
+            runCatching {
+                userRef.update("lastSeen", FieldValue.serverTimestamp()).await()
+            }
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Non-fatal login telemetry write skipped: ${e.message}")
+        }
+    }
+
+    suspend fun requestGmailVerification(
+        db: FirebaseFirestore,
+        username: String,
+        rawGmail: String,
+        reauthPassword: String? = null
+    ): GmailVerifyOutcome {
+        val currentUser = Firebase.auth.currentUser
+            ?: return GmailVerifyOutcome.Failure("Sign in again to verify your Gmail.")
+        val normalizedGmail = rawGmail.trim().lowercase(Locale.US)
+        if (!normalizedGmail.contains("@") || !normalizedGmail.contains(".") || normalizedGmail.length !in 5..254) {
+            return GmailVerifyOutcome.Failure("Enter a valid Gmail address before verifying.")
+        }
+
+        return try {
+            if (!reauthPassword.isNullOrEmpty()) {
+                val activeEmail = currentUser.email
+                    ?: return GmailVerifyOutcome.Failure("Current login email unavailable for re-authentication.")
+                val credential = EmailAuthProvider.getCredential(activeEmail, reauthPassword)
+                currentUser.reauthenticate(credential).await()
+            }
+
+            currentUser.verifyBeforeUpdateEmail(normalizedGmail).await()
+
+            val normalizedUsername = ChatSchemaConstants.normalizeUsername(username)
+            val batch = db.batch()
+            if (ChatSchemaConstants.USERNAME_REGEX.matches(normalizedUsername)) {
+                batch.update(
+                    db.collection("usernames").document(normalizedUsername),
+                    mapOf("pendingEmail" to normalizedGmail)
+                )
+            }
+            batch.set(
+                db.collection("users").document(currentUser.uid).collection("private").document("details"),
+                mapOf(
+                    "gmail" to normalizedGmail,
+                    "emailVerified" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            batch.commit().await()
+
+            GmailVerifyOutcome.VerificationSent(normalizedGmail)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: FirebaseAuthRecentLoginRequiredException) {
+            GmailVerifyOutcome.RequiresReauth
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Gmail verification request failed: ${e.message}")
+            GmailVerifyOutcome.Failure(mapAuthError(e, isSignup = false))
+        }
+    }
+
+    suspend fun checkGmailVerificationStatus(
+        db: FirebaseFirestore,
+        username: String,
+        savedGmail: String
+    ): GmailVerifyOutcome {
+        val currentUser = Firebase.auth.currentUser
+            ?: return GmailVerifyOutcome.Failure("You are signed out.")
+        return try {
+            currentUser.reload().await()
+            val refreshedUser = Firebase.auth.currentUser ?: currentUser
+            val activeAuthEmail = refreshedUser.email?.trim()?.lowercase(Locale.US).orEmpty()
+            val targetGmail = savedGmail.trim().lowercase(Locale.US)
+            val isVerified = refreshedUser.isEmailVerified &&
+                activeAuthEmail.isNotBlank() &&
+                !activeAuthEmail.endsWith("@${ChatSchemaConstants.INTERNAL_AUTH_DOMAIN}") &&
+                (targetGmail.isBlank() || activeAuthEmail == targetGmail)
+
+            val batch = db.batch()
+            val privateUpdate = mutableMapOf<String, Any>(
+                "emailVerified" to isVerified,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (isVerified && activeAuthEmail.isNotBlank()) {
+                privateUpdate["gmail"] = activeAuthEmail
+            }
+            batch.set(
+                db.collection("users").document(refreshedUser.uid).collection("private").document("details"),
+                privateUpdate,
+                SetOptions.merge()
+            )
+
+            val normalizedUsername = ChatSchemaConstants.normalizeUsername(username)
+            if (isVerified && ChatSchemaConstants.USERNAME_REGEX.matches(normalizedUsername) && activeAuthEmail.isNotBlank()) {
+                batch.update(
+                    db.collection("usernames").document(normalizedUsername),
+                    mapOf(
+                        "authEmail" to activeAuthEmail,
+                        "pendingEmail" to null
+                    )
+                )
+            }
+            batch.commit().await()
+
+            GmailVerifyOutcome.StatusUpdated(
+                isVerified = isVerified,
+                activeAuthEmail = activeAuthEmail
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Status check failed: ${e.message}")
+            GmailVerifyOutcome.Failure(e.localizedMessage ?: "Couldn't refresh verification status.")
+        }
+    }
+
+    private fun mapAuthError(error: Exception, isSignup: Boolean): String {
+        if (error is FirebaseAuthUserCollisionException) {
+            return if (isSignup) {
+                "That User ID is already registered. Choose another one."
+            } else {
+                "That Gmail address is already linked to another account."
+            }
+        }
+        if (error is FirebaseAuthException) {
+            return when (error.errorCode) {
+                "ERROR_OPERATION_NOT_ALLOWED" ->
+                    "Enable Email/Password in Firebase Console → Authentication → Sign-in method (leave Email link off) to use User ID sign-in."
+                "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
+                    "Incorrect User ID/Gmail or password. Double-check and try again."
+                "ERROR_USER_NOT_FOUND" ->
+                    "No account found with those credentials."
+                "ERROR_WEAK_PASSWORD" ->
+                    "Password is too weak. Use at least 6 characters."
+                "ERROR_INVALID_EMAIL" ->
+                    "Please enter a valid email address."
+                "ERROR_TOO_MANY_REQUESTS" ->
+                    "Too many attempts. Please wait a moment and try again."
+                "ERROR_NETWORK_REQUEST_FAILED" ->
+                    "Network error. Check your internet connection and retry."
+                else -> error.localizedMessage ?: "Authentication failed. Please try again."
+            }
+        }
+        return error.localizedMessage ?: "Authentication failed. Please try again."
+    }
+}
+
+fun signOutUser(
+    scope: CoroutineScope,
+    beforeSignOut: () -> Unit = {},
+    onSignOutComplete: () -> Unit = {}
+) {
+    scope.launch {
+        withContext(NonCancellable) {
+            beforeSignOut()
+            try {
+                Firebase.auth.signOut()
+            } catch (e: Exception) {
+                Log.w(AUTH_TAG, "Sign-out error: ${e.message}")
+            } finally {
+                onSignOutComplete()
+            }
+        }
+    }
+}

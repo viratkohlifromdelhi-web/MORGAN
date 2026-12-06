@@ -1,0 +1,588 @@
+package com.example.ui
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Login
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.AuthOutcome
+import com.example.data.ChatRepository
+import com.example.data.ChatSchemaConstants
+import com.example.data.ThemeMode
+import com.example.data.UserIdAuthService
+import com.example.ui.components.GradientActionButton
+import com.example.ui.components.ScallopedStickerBadge
+import com.example.ui.theme.CandyOrange
+import com.example.ui.theme.MorganThemeDefaults
+import kotlinx.coroutines.launch
+
+@Composable
+fun AuthScreen(
+    themeMode: ThemeMode,
+    onCycleTheme: () -> Unit,
+    onAuthSuccess: (uid: String, isNewSignup: Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val db = remember(context) { ChatRepository.createConfiguredFirestore(context.applicationContext) }
+    val chatColors = MorganThemeDefaults.chatColors
+
+    // 0 = Log In, 1 = Sign Up
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var loginIdentifier by rememberSaveable { mutableStateOf("") }
+    var loginPassword by rememberSaveable { mutableStateOf("") }
+    var signupUserId by rememberSaveable { mutableStateOf("") }
+    var signupPassword by rememberSaveable { mutableStateOf("") }
+    var signupDisplayName by rememberSaveable { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+
+    var isSubmitting by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    val normalizedSignupId = ChatSchemaConstants.normalizeUsername(signupUserId)
+    val isSignupIdValid = ChatSchemaConstants.USERNAME_REGEX.matches(normalizedSignupId)
+
+    val submitLogin: () -> Unit = {
+        if (!isSubmitting) {
+            errorMessage = null
+            isSubmitting = true
+            scope.launch {
+                when (val outcome = UserIdAuthService.signInWithUserIdOrGmail(db, loginIdentifier, loginPassword)) {
+                    is AuthOutcome.Success -> {
+                        isSubmitting = false
+                        onAuthSuccess(outcome.uid, false)
+                    }
+                    is AuthOutcome.Failure -> {
+                        isSubmitting = false
+                        errorMessage = outcome.message
+                    }
+                }
+            }
+        }
+    }
+
+    val submitSignup: () -> Unit = {
+        if (!isSubmitting) {
+            errorMessage = null
+            isSubmitting = true
+            scope.launch {
+                when (
+                    val outcome = UserIdAuthService.signUpWithUserId(
+                        db = db,
+                        rawUserId = signupUserId,
+                        password = signupPassword,
+                        rawDisplayName = signupDisplayName
+                    )
+                ) {
+                    is AuthOutcome.Success -> {
+                        isSubmitting = false
+                        onAuthSuccess(outcome.uid, true)
+                    }
+                    is AuthOutcome.Failure -> {
+                        isSubmitting = false
+                        errorMessage = outcome.message
+                    }
+                }
+            }
+        }
+    }
+
+    val backgroundBrush = if (chatColors.isNoirDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF151020),
+                MaterialTheme.colorScheme.background,
+                Color(0xFF0B0B0E)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                MaterialTheme.colorScheme.background,
+                Color(0xFFFAF7F0)
+            )
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(backgroundBrush)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .imePadding()
+    ) {
+        // Quick Noir Social <-> Candy Pop pill switcher in top corner
+        Surface(
+            onClick = onCycleTheme,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(16.dp)
+                .testTag("auth_theme_toggle_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = if (chatColors.isNoirDark) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
+                    contentDescription = stringResource(R.string.chats_theme_toggle_desc),
+                    tint = chatColors.displayAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (chatColors.isNoirDark) {
+                        stringResource(R.string.theme_noir_label)
+                    } else {
+                        stringResource(R.string.theme_candy_label)
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 32.dp)
+                .widthIn(max = 460.dp)
+                .align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Spacer(modifier = Modifier.height(28.dp))
+
+            ScallopedStickerBadge(
+                label = stringResource(R.string.auth_instant_badge),
+                compact = false,
+                tiltDegrees = -2.5f
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = stringResource(R.string.app_name).uppercase(),
+                style = MaterialTheme.typography.displayLarge.copy(fontWeight = FontWeight.Black),
+                color = if (chatColors.isNoirDark) Color.White else chatColors.displayAccent,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = stringResource(R.string.auth_tagline),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 10.dp)
+            )
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // Main Auth Card
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp)
+                ) {
+                    // Segmented Log In / Sign Up pill bar
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            AuthModeSegment(
+                                label = stringResource(R.string.auth_tab_login),
+                                selected = selectedTab == 0,
+                                isNoirDark = chatColors.isNoirDark,
+                                onClick = {
+                                    selectedTab = 0
+                                    errorMessage = null
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("auth_tab_login")
+                            )
+                            AuthModeSegment(
+                                label = stringResource(R.string.auth_tab_signup),
+                                selected = selectedTab == 1,
+                                isNoirDark = chatColors.isNoirDark,
+                                onClick = {
+                                    selectedTab = 1
+                                    errorMessage = null
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("auth_tab_signup")
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    AnimatedVisibility(
+                        visible = errorMessage != null,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 14.dp)
+                        ) {
+                            Text(
+                                text = errorMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        label = "auth_tab_transition"
+                    ) { tab ->
+                        if (tab == 0) {
+                            // --- LOG IN FORM ---
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = loginIdentifier,
+                                    onValueChange = {
+                                        loginIdentifier = it
+                                        errorMessage = null
+                                    },
+                                    label = { Text(stringResource(R.string.auth_login_identifier_label)) },
+                                    placeholder = { Text(stringResource(R.string.auth_login_identifier_placeholder)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AlternateEmail,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Email,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("login_identifier_input")
+                                )
+
+                                OutlinedTextField(
+                                    value = loginPassword,
+                                    onValueChange = {
+                                        loginPassword = it
+                                        errorMessage = null
+                                    },
+                                    label = { Text(stringResource(R.string.auth_password_label)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                            Icon(
+                                                imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = stringResource(R.string.auth_toggle_password_desc)
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Password,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = { submitLogin() }),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("login_password_input")
+                                )
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                GradientActionButton(
+                                    text = if (isSubmitting) {
+                                        stringResource(R.string.auth_signing_in)
+                                    } else {
+                                        stringResource(R.string.auth_login_cta)
+                                    },
+                                    icon = Icons.Rounded.Login,
+                                    isLoading = isSubmitting,
+                                    enabled = !isSubmitting && loginIdentifier.isNotBlank() && loginPassword.isNotEmpty(),
+                                    onClick = submitLogin,
+                                    modifier = Modifier.testTag("login_submit_button")
+                                )
+                            }
+                        } else {
+                            // --- INSTANT SIGN UP FORM ---
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = signupUserId,
+                                    onValueChange = { raw ->
+                                        signupUserId = raw.replace(" ", "").take(21)
+                                        errorMessage = null
+                                    },
+                                    label = { Text(stringResource(R.string.auth_userid_label)) },
+                                    placeholder = { Text(stringResource(R.string.auth_userid_placeholder)) },
+                                    prefix = { Text("@") },
+                                    trailingIcon = {
+                                        if (isSignupIdValid) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = "Valid User ID",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    },
+                                    supportingText = {
+                                        Text(
+                                            text = if (signupUserId.isNotBlank() && !isSignupIdValid) {
+                                                stringResource(R.string.auth_userid_hint_error)
+                                            } else {
+                                                stringResource(R.string.auth_userid_hint)
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (signupUserId.isNotBlank() && !isSignupIdValid) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Ascii,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("signup_userid_input")
+                                )
+
+                                OutlinedTextField(
+                                    value = signupPassword,
+                                    onValueChange = {
+                                        signupPassword = it
+                                        errorMessage = null
+                                    },
+                                    label = { Text(stringResource(R.string.auth_password_label)) },
+                                    placeholder = { Text(stringResource(R.string.auth_password_min_hint)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                            Icon(
+                                                imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = stringResource(R.string.auth_toggle_password_desc)
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Password,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("signup_password_input")
+                                )
+
+                                OutlinedTextField(
+                                    value = signupDisplayName,
+                                    onValueChange = {
+                                        if (it.length <= ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH) {
+                                            signupDisplayName = it
+                                        }
+                                    },
+                                    label = { Text(stringResource(R.string.auth_display_name_optional)) },
+                                    placeholder = { Text(stringResource(R.string.auth_display_name_placeholder)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Badge,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Words,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = { submitSignup() }),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("signup_display_name_input")
+                                )
+
+                                Text(
+                                    text = stringResource(R.string.auth_no_verification_note),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                GradientActionButton(
+                                    text = if (isSubmitting) {
+                                        stringResource(R.string.auth_creating_account)
+                                    } else {
+                                        stringResource(R.string.auth_signup_cta)
+                                    },
+                                    icon = Icons.Rounded.PersonAdd,
+                                    isLoading = isSubmitting,
+                                    enabled = !isSubmitting && isSignupIdValid && signupPassword.length >= ChatSchemaConstants.MIN_PASSWORD_LENGTH,
+                                    onClick = submitSignup,
+                                    modifier = Modifier.testTag("signup_submit_button")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthModeSegment(
+    label: String,
+    selected: Boolean,
+    isNoirDark: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bg = when {
+        selected && isNoirDark -> Color.White
+        selected && !isNoirDark -> CandyOrange
+        else -> Color.Transparent
+    }
+    val fg = when {
+        selected && isNoirDark -> Color(0xFF0B0B0E)
+        selected && !isNoirDark -> Color.White
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = bg,
+        modifier = modifier.height(44.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                ),
+                color = fg
+            )
+        }
+    }
+}

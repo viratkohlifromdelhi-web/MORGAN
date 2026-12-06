@@ -1,0 +1,371 @@
+package com.example.data
+
+import android.os.Build
+import androidx.annotation.Keep
+import com.example.BuildConfig
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
+import com.google.firebase.firestore.ServerTimestamp
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}
+
+enum class MessageType(val wireValue: String) {
+    TEXT("text"),
+    IMAGE("image"),
+    VIDEO("video"),
+    AUDIO("audio"),
+    FILE("file"),
+    POLL("poll"),
+    GIF("gif");
+
+    companion object {
+        fun fromWire(raw: String?): MessageType =
+            entries.firstOrNull { it.wireValue == raw } ?: TEXT
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val email: String = "",
+    val photoURL: String = "",
+    val bio: String = "",
+    val statusMessage: String = "",
+    val interests: List<String> = emptyList(),
+    val theme: String = "noir",
+    @ServerTimestamp val lastSeen: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val totalChats: Int = 0,
+    val totalMessagesSent: Int = 0,
+    val totalMediaUploaded: Int = 0
+) {
+    @get:Exclude
+    val handleLabel: String
+        get() = when {
+            username.isNotBlank() -> "@$username"
+            email.isNotBlank() -> "@${email.substringBefore("@")}"
+            else -> "@morgan"
+        }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserPrivateDetails(
+    val username: String = "",
+    val phoneNumber: String = "",
+    val gmail: String = "",
+    val emailVerified: Boolean = false,
+    val dateOfBirth: String = "",
+    val gender: String = "",
+    val city: String = "",
+    val deviceManufacturer: String = "",
+    val deviceModel: String = "",
+    val deviceBrand: String = "",
+    val androidVersion: String = "",
+    val sdkInt: Int = 0,
+    val locale: String = "",
+    val timeZone: String = "",
+    val appVersion: String = "",
+    val loginCount: Int = 0,
+    val lastLoginAt: Timestamp? = null,
+    val accountCreatedAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserSessionLog(
+    @DocumentId val id: String = "",
+    val loggedInAt: Timestamp? = null,
+    val deviceModel: String = "",
+    val androidVersion: String = "",
+    val timeZone: String = "",
+    val locale: String = "",
+    val loginMethod: String = "userid"
+)
+
+data class DeviceMetadata(
+    val deviceManufacturer: String,
+    val deviceModel: String,
+    val deviceBrand: String,
+    val androidVersion: String,
+    val sdkInt: Int,
+    val locale: String,
+    val timeZone: String,
+    val appVersion: String
+)
+
+object DeviceMetadataCollector {
+    fun collect(): DeviceMetadata {
+        return DeviceMetadata(
+            deviceManufacturer = Build.MANUFACTURER.orEmpty().take(80),
+            deviceModel = Build.MODEL.orEmpty().take(80),
+            deviceBrand = Build.BRAND.orEmpty().take(80),
+            androidVersion = Build.VERSION.RELEASE.orEmpty().take(40),
+            sdkInt = Build.VERSION.SDK_INT.coerceIn(0, 100),
+            locale = Locale.getDefault().toLanguageTag().take(40),
+            timeZone = TimeZone.getDefault().id.take(80),
+            appVersion = BuildConfig.VERSION_NAME.take(40)
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ParticipantSummary(
+    val displayName: String = "",
+    val photoURL: String = "",
+    val username: String = ""
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ChatRoom(
+    @DocumentId val id: String = "",
+    @get:PropertyName("isGroup")
+    @PropertyName("isGroup")
+    val isGroup: Boolean = false,
+    val groupName: String? = null,
+    val participantIds: List<String> = emptyList(),
+    val participantInfo: Map<String, ParticipantSummary> = emptyMap(),
+    val lastMessageText: String = "",
+    val lastMessageSenderId: String = "",
+    @ServerTimestamp val lastMessageAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    val pinnedMessageId: String? = null,
+    val pinnedMessageText: String? = null,
+    val lastReadAt: Map<String, Timestamp> = emptyMap(),
+    val unreadCount: Map<String, Int> = emptyMap()
+) {
+    val isDemoChat: Boolean
+        get() = participantIds.contains(ChatSchemaConstants.DEMO_ARIA_UID)
+
+    fun unreadCountFor(uid: String): Int = (unreadCount[uid] ?: 0).coerceAtLeast(0)
+
+    fun displayTitle(currentUserId: String): String {
+        if (isGroup) {
+            return groupName?.takeIf { it.isNotBlank() } ?: "Group Chat"
+        }
+        val otherUid = participantIds.firstOrNull { it != currentUserId }
+        val other = otherUid?.let { participantInfo[it] }
+        return other?.displayName?.takeIf { it.isNotBlank() } ?: "Direct Message"
+    }
+
+    fun displayHandle(currentUserId: String): String {
+        if (isGroup) return ""
+        val otherUid = participantIds.firstOrNull { it != currentUserId } ?: return ""
+        val username = participantInfo[otherUid]?.username.orEmpty()
+        return if (username.isNotBlank()) "@$username" else ""
+    }
+
+    fun displayPhotoUrl(currentUserId: String): String {
+        if (isGroup) return ""
+        val otherUid = participantIds.firstOrNull { it != currentUserId }
+        return otherUid?.let { participantInfo[it]?.photoURL }.orEmpty()
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ReplyPreview(
+    val messageId: String = "",
+    val senderName: String = "",
+    val textSnippet: String = ""
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PollOption(
+    val id: String = "",
+    val text: String = "",
+    val votes: List<String> = emptyList()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PollData(
+    val question: String = "",
+    val allowMultiple: Boolean = false,
+    val options: List<PollOption> = emptyList()
+) {
+    val totalVotes: Int
+        get() = options.sumOf { it.votes.size }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ChatMessage(
+    @DocumentId val id: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val type: String = MessageType.TEXT.wireValue,
+    val text: String = "",
+    val mediaUrl: String? = null,
+    val mediaUrls: List<String> = emptyList(),
+    val thumbnailUrl: String? = null,
+    val fileName: String? = null,
+    val fileSize: Long? = null,
+    val durationSec: Long? = null,
+    val poll: PollData? = null,
+    val reactions: Map<String, List<String>> = emptyMap(),
+    val edited: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    val replyTo: ReplyPreview? = null,
+    val deleted: Boolean = false,
+    @get:Exclude val isPendingLocal: Boolean = false
+) {
+    @get:Exclude
+    val messageType: MessageType
+        get() = MessageType.fromWire(type)
+
+    @get:Exclude
+    val resolvedImageUrls: List<String>
+        get() = when {
+            mediaUrls.isNotEmpty() -> mediaUrls
+            !mediaUrl.isNullOrBlank() -> listOf(mediaUrl)
+            else -> emptyList()
+        }
+
+    fun previewSnippet(): String {
+        if (deleted) return ChatSchemaConstants.DELETED_MESSAGE_TEXT
+        return when (messageType) {
+            MessageType.TEXT -> text
+            MessageType.IMAGE -> text.ifBlank { "Photo" }
+            MessageType.VIDEO -> text.ifBlank { "Video" }
+            MessageType.AUDIO -> "Voice note (${ChatSchemaConstants.formatDuration((durationSec ?: 0L).toInt())})"
+            MessageType.FILE -> fileName?.ifBlank { "File attachment" } ?: "File attachment"
+            MessageType.POLL -> "Poll: ${poll?.question ?: text}"
+            MessageType.GIF -> text.ifBlank { "GIF" }
+        }
+    }
+}
+
+object ChatSchemaConstants {
+    const val DELETED_MESSAGE_TEXT = "This message was deleted"
+    const val DEMO_ARIA_UID = "morgan_demo_aria"
+    const val DEMO_ARIA_NAME = "Aria Chen (Demo)"
+    const val DEMO_ARIA_USERNAME = "aria_demo"
+    const val INTERNAL_AUTH_DOMAIN = "chatapp.local"
+    val USERNAME_REGEX = Regex("^[a-z0-9_]{3,20}$")
+    const val MIN_PASSWORD_LENGTH = 6
+    const val MAX_MESSAGE_LENGTH = 2000
+    const val MAX_DISPLAY_NAME_LENGTH = 60
+    const val MAX_BIO_LENGTH = 200
+    const val MAX_STATUS_MESSAGE_LENGTH = 140
+    const val MAX_GROUP_NAME_LENGTH = 80
+    const val MAX_POLL_QUESTION_LENGTH = 240
+    const val MAX_REPLY_SNIPPET_LENGTH = 160
+    const val MESSAGE_PAGE_SIZE = 30L
+
+    fun normalizeUsername(raw: String): String =
+        raw.trim().removePrefix("@").lowercase(Locale.US)
+
+    fun isValidUsername(raw: String): Boolean =
+        USERNAME_REGEX.matches(normalizeUsername(raw))
+
+    fun syntheticAuthEmail(normalizedUsername: String): String =
+        "$normalizedUsername@$INTERNAL_AUTH_DOMAIN"
+
+    fun buildDirectChatId(uidA: String, uidB: String): String =
+        listOf(uidA, uidB).sorted().joinToString("_")
+
+    fun buildDemoChatId(uid: String): String = "${uid}_${DEMO_ARIA_UID}"
+
+    fun initialsFor(name: String): String {
+        val parts = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return when {
+            parts.isEmpty() -> "?"
+            parts.size == 1 -> parts[0].take(2).uppercase(Locale.getDefault())
+            else -> "${parts.first().first()}${parts.last().first()}".uppercase(Locale.getDefault())
+        }
+    }
+
+    fun formatFileSize(bytes: Long?): String {
+        val safe = (bytes ?: 0L).coerceAtLeast(0L)
+        return when {
+            safe < 1024 -> "$safe B"
+            safe < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", safe / 1024.0)
+            else -> String.format(Locale.US, "%.1f MB", safe / (1024.0 * 1024.0))
+        }
+    }
+
+    fun formatDuration(seconds: Int): String {
+        val safe = seconds.coerceAtLeast(0)
+        val mins = safe / 60
+        val secs = safe % 60
+        return String.format(Locale.US, "%d:%02d", mins, secs)
+    }
+
+    fun formatRelativeTimestamp(timestamp: Timestamp?): String {
+        val date = timestamp?.toDate() ?: return ""
+        val now = Calendar.getInstance()
+        val target = Calendar.getInstance().apply { time = date }
+        val diffMillis = (now.timeInMillis - target.timeInMillis).coerceAtLeast(0L)
+        val diffMinutes = diffMillis / 60_000L
+
+        return when {
+            diffMinutes < 1 -> "Now"
+            diffMinutes < 60 -> "${diffMinutes}m"
+            isSameDay(now, target) -> SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
+            isYesterday(now, target) -> "Yesterday"
+            now.get(Calendar.YEAR) == target.get(Calendar.YEAR) ->
+                SimpleDateFormat("MMM d", Locale.getDefault()).format(date)
+            else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(date)
+        }
+    }
+
+    fun formatMessageTime(timestamp: Timestamp?): String {
+        val date = timestamp?.toDate() ?: Date()
+        return SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
+    }
+
+    fun formatDayHeader(timestamp: Timestamp?): String {
+        val date = timestamp?.toDate() ?: Date()
+        val now = Calendar.getInstance()
+        val target = Calendar.getInstance().apply { time = date }
+        return when {
+            isSameDay(now, target) -> "Today"
+            isYesterday(now, target) -> "Yesterday"
+            now.get(Calendar.YEAR) == target.get(Calendar.YEAR) ->
+                SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(date)
+            else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(date)
+        }
+    }
+
+    fun dayBucketKey(timestamp: Timestamp?): String {
+        val date = timestamp?.toDate() ?: Date()
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date)
+    }
+
+    fun isWithinGroupingWindow(earlier: Timestamp?, later: Timestamp?, maxGapMillis: Long = 120_000L): Boolean {
+        if (earlier == null || later == null) return true
+        val diff = kotlin.math.abs(later.toDate().time - earlier.toDate().time)
+        return diff <= maxGapMillis
+    }
+
+    private fun isSameDay(a: Calendar, b: Calendar): Boolean =
+        a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
+            a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+
+    private fun isYesterday(now: Calendar, target: Calendar): Boolean {
+        val yesterday = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
+        return isSameDay(yesterday, target)
+    }
+}

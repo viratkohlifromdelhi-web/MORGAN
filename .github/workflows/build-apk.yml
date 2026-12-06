@@ -1,0 +1,111 @@
+name: Build & Publish Morgan APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-morgan-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build Android APK & Update GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Decode consistent signing keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+
+      - name: Configure optional environment secrets
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          B2_PRESIGN_URL: ${{ secrets.B2_PRESIGN_URL }}
+          GIPHY_API_KEY: ${{ secrets.GIPHY_API_KEY }}
+        run: |
+          cp .env.example .env
+          set_env() {
+            local key="$1"
+            local val="$2"
+            if [ -n "$val" ]; then
+              grep -v "^${key}=" .env > .env.tmp || true
+              mv .env.tmp .env
+              printf '%s=%s\n' "$key" "$val" >> .env
+            fi
+          }
+          set_env "SUPABASE_URL" "${SUPABASE_URL}"
+          set_env "SUPABASE_PUBLISHABLE_KEY" "${SUPABASE_PUBLISHABLE_KEY}"
+          set_env "B2_PRESIGN_URL" "${B2_PRESIGN_URL}"
+          set_env "GIPHY_API_KEY" "${GIPHY_API_KEY}"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Prepare APK file
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk morgan-latest.apk
+          ls -lh morgan-latest.apk
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: morgan-latest-apk
+          path: morgan-latest.apk
+          retention-days: 30
+
+      - name: Publish or Update Latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="latest"
+          APK="morgan-latest.apk"
+          COMMIT_SHORT="${GITHUB_SHA::7}"
+          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          NOTES="Automated Morgan Android APK build.
+
+          - **Commit:** \`${COMMIT_SHORT}\`
+          - **Built:** ${BUILD_DATE}
+          - **Install / Update:** Tap **${APK}** below to download and install directly on your Android device."
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "$TAG"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+            gh release edit "$TAG" --title "Morgan Android APK (Latest)" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" "$APK" --title "Morgan Android APK (Latest)" --notes "$NOTES" --latest
+          fi

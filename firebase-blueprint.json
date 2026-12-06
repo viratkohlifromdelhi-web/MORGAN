@@ -1,0 +1,430 @@
+{
+  "entities": {
+    "Username": {
+      "title": "Username",
+      "description": "Single-document lookup mapping lowercase User ID to Firebase Auth UID and login email under usernames/{username}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID that owns this User ID."
+        },
+        "authEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Current Firebase Auth login email (initially <userid>@chatapp.local, promoted to verified Gmail if verified)."
+        },
+        "pendingEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Optional Gmail address awaiting optional post-login verification link click."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable reservation timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "authEmail",
+        "createdAt"
+      ]
+    },
+    "User": {
+      "title": "User",
+      "description": "Public chat user profile stored under users/{uid}. Sensitive personal and device fields live strictly under users/{uid}/private/details.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "username": {
+          "type": "string",
+          "description": "Unique lowercase User ID (3-20 characters, letters, numbers, underscores)."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User's editable display name (1-60 characters)."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Optional legacy email field kept only for backward compatibility."
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Public profile avatar URL (e.g., Supabase Storage chat-media) or empty string."
+        },
+        "bio": {
+          "type": "string",
+          "description": "Editable user bio (0-200 characters)."
+        },
+        "statusMessage": {
+          "type": "string",
+          "description": "Short editable status vibe line (0-140 characters)."
+        },
+        "interests": {
+          "type": "array",
+          "description": "Optional list of up to 12 hashtag interest strings displayed on the Magazine Profile."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["noir", "candy"],
+          "description": "Preferred visual theme mode ('noir' or 'candy')."
+        },
+        "lastSeen": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on login and profile activity."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Account creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last profile update server timestamp."
+        },
+        "totalChats": {
+          "type": "integer",
+          "description": "Count of chats created or joined by the user."
+        },
+        "totalMessagesSent": {
+          "type": "integer",
+          "description": "Cumulative count of messages sent by the user."
+        },
+        "totalMediaUploaded": {
+          "type": "integer",
+          "description": "Cumulative count of media items uploaded by the user."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "photoURL",
+        "bio",
+        "lastSeen"
+      ]
+    },
+    "UserPrivateDetails": {
+      "title": "UserPrivateDetails",
+      "description": "Strictly owner-only personal contact info and device metadata stored under users/{uid}/private/details.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "description": "Owner's lowercase User ID."
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Optional user phone number saved without mandatory verification."
+        },
+        "gmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Optional Gmail address saved without mandatory verification."
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "True if the user opted in to Gmail verification and clicked the verification link."
+        },
+        "dateOfBirth": {
+          "type": "string",
+          "description": "Optional birthday string (e.g., YYYY-MM-DD)."
+        },
+        "gender": {
+          "type": "string",
+          "description": "Optional self-described gender."
+        },
+        "city": {
+          "type": "string",
+          "description": "Optional city or location."
+        },
+        "deviceManufacturer": {
+          "type": "string",
+          "description": "Device manufacturer from android.os.Build.MANUFACTURER."
+        },
+        "deviceModel": {
+          "type": "string",
+          "description": "Device model from android.os.Build.MODEL."
+        },
+        "deviceBrand": {
+          "type": "string",
+          "description": "Device brand from android.os.Build.BRAND."
+        },
+        "androidVersion": {
+          "type": "string",
+          "description": "Android release version from android.os.Build.VERSION.RELEASE."
+        },
+        "sdkInt": {
+          "type": "integer",
+          "description": "Android API level from android.os.Build.VERSION.SDK_INT."
+        },
+        "locale": {
+          "type": "string",
+          "description": "Active device locale tag."
+        },
+        "timeZone": {
+          "type": "string",
+          "description": "Active device time zone ID."
+        },
+        "appVersion": {
+          "type": "string",
+          "description": "Installed Morgan app version name."
+        },
+        "loginCount": {
+          "type": "integer",
+          "description": "Incremented count of successful sign-ins."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest sign-in."
+        },
+        "accountCreatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of account creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest personal/device update."
+        }
+      },
+      "required": [
+        "emailVerified",
+        "updatedAt"
+      ]
+    },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Immutable per-login audit entry stored under users/{uid}/sessions/{sessionId}.",
+      "type": "object",
+      "properties": {
+        "loggedInAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when login occurred."
+        },
+        "deviceModel": {
+          "type": "string",
+          "description": "Device model used to sign in."
+        },
+        "androidVersion": {
+          "type": "string",
+          "description": "Android OS release version."
+        },
+        "timeZone": {
+          "type": "string",
+          "description": "Device time zone ID."
+        },
+        "locale": {
+          "type": "string",
+          "description": "Device locale tag."
+        },
+        "loginMethod": {
+          "type": "string",
+          "enum": ["userid", "gmail", "signup"],
+          "description": "Identifier flow used to authenticate."
+        }
+      },
+      "required": [
+        "loggedInAt",
+        "deviceModel",
+        "androidVersion",
+        "timeZone",
+        "locale",
+        "loginMethod"
+      ]
+    },
+    "Chat": {
+      "title": "Chat",
+      "description": "Direct message, group conversation, or personal demo sandbox stored under chats/{chatId}.",
+      "type": "object",
+      "properties": {
+        "isGroup": {
+          "type": "boolean",
+          "description": "True for group conversations, false for 1-on-1 direct messages."
+        },
+        "groupName": {
+          "type": "string",
+          "description": "Group conversation title (required for groups, null or omitted for DMs)."
+        },
+        "participantIds": {
+          "type": "array",
+          "description": "Bounded array of participant UIDs (2-25 members)."
+        },
+        "participantInfo": {
+          "type": "object",
+          "description": "Denormalized map of { [uid]: { displayName, photoURL, username } } for zero-extra-read chat list rendering."
+        },
+        "lastMessageText": {
+          "type": "string",
+          "description": "Preview text of the most recent message."
+        },
+        "lastMessageSenderId": {
+          "type": "string",
+          "description": "UID of the sender of the most recent message, or empty string if none."
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest message via FieldValue.serverTimestamp()."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation server timestamp via FieldValue.serverTimestamp()."
+        },
+        "pinnedMessageId": {
+          "type": "string",
+          "description": "Optional ID of a pinned message in this conversation."
+        },
+        "pinnedMessageText": {
+          "type": "string",
+          "description": "Short preview text of the pinned message."
+        },
+        "lastReadAt": {
+          "type": "object",
+          "description": "Optional per-user map { [uid]: Timestamp } updated when opening a conversation."
+        },
+        "unreadCount": {
+          "type": "object",
+          "description": "Optional per-user map { [uid]: Int } tracking unread message badges."
+        }
+      },
+      "required": [
+        "isGroup",
+        "participantIds",
+        "participantInfo",
+        "lastMessageText",
+        "lastMessageSenderId",
+        "lastMessageAt",
+        "createdAt"
+      ]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Rich chat message (text, image, video, audio, file, poll, or gif) stored under chats/{chatId}/messages/{messageId}.",
+      "type": "object",
+      "properties": {
+        "senderId": {
+          "type": "string",
+          "description": "UID of the authenticated sender (or morgan_demo_aria inside the user's own demo sandbox chat)."
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Denormalized sender display name at send time."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["text", "image", "video", "audio", "file", "poll", "gif"],
+          "description": "Message payload type."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message text, caption, poll title, or label (0-2000 characters; non-empty for text messages)."
+        },
+        "mediaUrl": {
+          "type": "string",
+          "description": "Public URL returned by Supabase Storage, Backblaze B2, or GIF picker."
+        },
+        "mediaUrls": {
+          "type": "array",
+          "description": "Optional list of 2-4 image URLs rendered as a 2x2 mosaic collage bubble."
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "Lightweight JPEG first-frame poster URL for video attachments."
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Sanitized attachment filename."
+        },
+        "fileSize": {
+          "type": "integer",
+          "description": "Attachment file size in bytes (max 50 MB)."
+        },
+        "durationSec": {
+          "type": "integer",
+          "description": "Voice note duration in seconds."
+        },
+        "poll": {
+          "type": "object",
+          "description": "Group poll structure { question, allowMultiple, options: [{ id, text, votes: [uid] }] }."
+        },
+        "reactions": {
+          "type": "object",
+          "description": "Map of emoji string to list of participant UIDs who reacted."
+        },
+        "edited": {
+          "type": "boolean",
+          "description": "True if the sender edited the text message after sending."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation server timestamp via FieldValue.serverTimestamp()."
+        },
+        "replyTo": {
+          "type": "object",
+          "description": "Optional quoted message preview { messageId, senderName, textSnippet }."
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "Soft-delete flag (false on create, true once deleted by original sender)."
+        }
+      },
+      "required": [
+        "senderId",
+        "senderName",
+        "text",
+        "createdAt",
+        "deleted"
+      ]
+    }
+  },
+  "firestore": {
+    "/usernames/{username}": {
+      "schema": {
+        "$ref": "#/entities/Username"
+      },
+      "description": "Single-document User ID lookup (list strictly denied) mapping lowercase userId to uid and Firebase Auth email."
+    },
+    "/users/{uid}": {
+      "schema": {
+        "$ref": "#/entities/User"
+      },
+      "description": "Public user profiles readable by signed-in users for chat display and User ID lookup; writable only by the owning user."
+    },
+    "/users/{uid}/private/details": {
+      "schema": {
+        "$ref": "#/entities/UserPrivateDetails"
+      },
+      "description": "Strictly owner-only personal data (phone, Gmail, DOB, gender, city) and device metadata."
+    },
+    "/users/{uid}/sessions/{sessionId}": {
+      "schema": {
+        "$ref": "#/entities/UserSession"
+      },
+      "description": "Strictly owner-only immutable login session audit log."
+    },
+    "/chats/{chatId}": {
+      "schema": {
+        "$ref": "#/entities/Chat"
+      },
+      "description": "1-on-1 DMs (deterministic sorted uidA_uidB ID), group conversations, and personal demo sandbox rooms restricted strictly to participants."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/Message"
+      },
+      "description": "Real-time text, media, voice, poll, and GIF messages scoped to parent chat participants with sender-only soft delete and participant poll voting."
+    }
+  }
+}

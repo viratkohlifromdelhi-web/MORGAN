@@ -1,0 +1,1241 @@
+package com.example.data
+
+import android.content.Context
+import android.util.Log
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.firestoreSettings
+import com.google.firebase.firestore.persistentCacheSettings
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.util.Locale
+
+data class MessageWindowSnapshot(
+    val messages: List<ChatMessage>,
+    val oldestSnapshot: DocumentSnapshot?,
+    val mightHaveMore: Boolean
+)
+
+data class OlderMessagesPage(
+    val messages: List<ChatMessage>,
+    val oldestSnapshot: DocumentSnapshot?,
+    val hasMore: Boolean
+)
+
+class ChatRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        createConfiguredFirestore(context)
+    )
+
+    companion object {
+        private const val TAG = "ChatRepository"
+
+        fun createConfiguredFirestore(context: Context): FirebaseFirestore {
+            val databaseId = context.applicationContext.getString(R.string.firestore_database_id)
+            val firestore = FirebaseFirestore.getInstance(databaseId)
+            try {
+                firestore.firestoreSettings = firestoreSettings {
+                    setLocalCacheSettings(persistentCacheSettings {})
+                }
+            } catch (e: IllegalStateException) {
+                Log.d(TAG, "Firestore settings already configured: ${e.message}")
+            }
+            return firestore
+        }
+    }
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in before accessing Firestore.")
+    }
+
+    suspend fun upsertUserOnLogin(firebaseUser: FirebaseUser): Result<UserProfile> {
+        val uid = firebaseUser.uid
+        val path = "users/$uid"
+        return try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Signed-in user mismatch during profile upsert." }
+
+            val rawEmail = firebaseUser.email?.trim()?.lowercase(Locale.US).orEmpty()
+            val derivedUsername = rawEmail.substringBefore("@")
+                .let { ChatSchemaConstants.normalizeUsername(it) }
+                .takeIf { ChatSchemaConstants.USERNAME_REGEX.matches(it) }
+                .orEmpty()
+            val fallbackName = firebaseUser.displayName
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: derivedUsername.ifBlank { "Morgan User" }
+            val safeName = fallbackName.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
+            val safePhoto = firebaseUser.photoUrl?.toString()?.take(1000).orEmpty()
+
+            val docRef = db.collection("users").document(uid)
+            val existing = docRef.get().await()
+
+            if (!existing.exists()) {
+                val createPayload = mapOf(
+                    "uid" to uid,
+                    "username" to derivedUsername,
+                    "displayName" to safeName,
+                    "photoURL" to safePhoto,
+                    "bio" to "",
+                    "statusMessage" to "",
+                    "interests" to emptyList<String>(),
+                    "theme" to "noir",
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "totalChats" to 0,
+                    "totalMessagesSent" to 0,
+                    "totalMediaUploaded" to 0
+                )
+                docRef.set(createPayload).await()
+                Result.success(
+                    UserProfile(
+                        id = uid,
+                        uid = uid,
+                        username = derivedUsername,
+                        displayName = safeName,
+                        photoURL = safePhoto,
+                        bio = "",
+                        lastSeen = Timestamp.now()
+                    )
+                )
+            } else {
+                val existingProfile = existing.toUserProfile()
+                val updatePayload = mutableMapOf<String, Any>(
+                    "lastSeen" to FieldValue.serverTimestamp()
+                )
+                if (existingProfile.displayName.isBlank()) {
+                    updatePayload["displayName"] = safeName
+                }
+                if (existingProfile.username.isBlank() && derivedUsername.isNotBlank()) {
+                    updatePayload["username"] = derivedUsername
+                }
+                docRef.update(updatePayload).await()
+                Result.success(existingProfile)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeUserProfile(uid: String): Flow<UserProfile?> = flow {
+        require(uid.isNotBlank()) { "UID must not be blank" }
+        val path = "users/$uid"
+        emitAll(
+            db.collection("users").document(uid)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) snapshot.toUserProfile() else null
+                }
+                .catch { error ->
+                    val firestoreError = unwrapFirestoreException(error)
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observePrivateDetails(uid: String): Flow<UserPrivateDetails?> = flow {
+        require(uid.isNotBlank()) { "UID must not be blank" }
+        val path = "users/$uid/private/details"
+        emitAll(
+            db.collection("users").document(uid)
+                .collection("private").document("details")
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) snapshot.toPrivateDetails() else null
+                }
+                .catch { error ->
+                    val firestoreError = unwrapFirestoreException(error)
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeRecentSessions(uid: String, limit: Long = 5L): Flow<List<UserSessionLog>> = flow {
+        require(uid.isNotBlank()) { "UID must not be blank" }
+        val path = "users/$uid/sessions"
+        emitAll(
+            db.collection("users").document(uid)
+                .collection("sessions")
+                .orderBy("loggedInAt", Query.Direction.DESCENDING)
+                .limit(limit)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.map { it.toUserSessionLog() }
+                }
+                .catch { error ->
+                    val firestoreError = unwrapFirestoreException(error)
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveFullProfileAndDetails(
+        uid: String,
+        username: String,
+        displayName: String,
+        bio: String,
+        statusMessage: String,
+        photoUrl: String,
+        interests: List<String>,
+        phoneNumber: String,
+        gmail: String,
+        dateOfBirth: String,
+        gender: String,
+        city: String,
+        currentEmailVerified: Boolean,
+        previousGmail: String,
+        activeChatIds: List<String>
+    ): Result<Unit> {
+        val path = "users/$uid"
+        return try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Refusing cross-user profile update." }
+            val trimmedName = displayName.trim()
+            val trimmedBio = bio.trim()
+            val trimmedStatus = statusMessage.trim().take(ChatSchemaConstants.MAX_STATUS_MESSAGE_LENGTH)
+            val trimmedPhone = phoneNumber.trim().take(30)
+            val normalizedGmail = gmail.trim().lowercase(Locale.US).take(254)
+            val trimmedDob = dateOfBirth.trim().take(20)
+            val trimmedGender = gender.trim().take(40)
+            val trimmedCity = city.trim().take(80)
+            val trimmedPhoto = photoUrl.trim().take(1000)
+
+            require(trimmedName.isNotEmpty() && trimmedName.length <= ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH) {
+                "Display name must be between 1 and ${ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH} characters."
+            }
+            require(trimmedBio.length <= ChatSchemaConstants.MAX_BIO_LENGTH) {
+                "Bio must be ${ChatSchemaConstants.MAX_BIO_LENGTH} characters or fewer."
+            }
+            if (normalizedGmail.isNotEmpty()) {
+                require(normalizedGmail.contains("@") && normalizedGmail.length >= 3) {
+                    "Enter a valid Gmail address or leave it blank."
+                }
+            }
+
+            val cleanedInterests = interests
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { if (it.startsWith("#")) it.take(24) else "#${it.take(23)}" }
+                .distinct()
+                .take(12)
+
+            val gmailChanged = normalizedGmail != previousGmail.trim().lowercase(Locale.US)
+            val verifiedAfterSave = if (gmailChanged) false else currentEmailVerified
+            val device = DeviceMetadataCollector.collect()
+
+            val userUpdates = mapOf(
+                "displayName" to trimmedName,
+                "bio" to trimmedBio,
+                "statusMessage" to trimmedStatus,
+                "photoURL" to trimmedPhoto,
+                "interests" to cleanedInterests,
+                "lastSeen" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val privatePayload = mutableMapOf<String, Any>(
+                "phoneNumber" to trimmedPhone,
+                "gmail" to normalizedGmail,
+                "emailVerified" to verifiedAfterSave,
+                "dateOfBirth" to trimmedDob,
+                "gender" to trimmedGender,
+                "city" to trimmedCity,
+                "deviceManufacturer" to device.deviceManufacturer,
+                "deviceModel" to device.deviceModel,
+                "deviceBrand" to device.deviceBrand,
+                "androidVersion" to device.androidVersion,
+                "sdkInt" to device.sdkInt,
+                "locale" to device.locale,
+                "timeZone" to device.timeZone,
+                "appVersion" to device.appVersion,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val cleanUsername = ChatSchemaConstants.normalizeUsername(username)
+            if (ChatSchemaConstants.USERNAME_REGEX.matches(cleanUsername)) {
+                privatePayload["username"] = cleanUsername
+            }
+
+            val batch = db.batch()
+            val userRef = db.collection("users").document(uid)
+            val privateRef = userRef.collection("private").document("details")
+            batch.update(userRef, userUpdates)
+            batch.set(privateRef, privatePayload, com.google.firebase.firestore.SetOptions.merge())
+            activeChatIds.take(25).forEach { chatId ->
+                val chatRef = db.collection("chats").document(chatId)
+                batch.update(
+                    chatRef,
+                    mapOf(
+                        "participantInfo.$uid" to mapOf(
+                            "displayName" to trimmedName,
+                            "photoURL" to trimmedPhoto,
+                            "username" to cleanUsername
+                        )
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUserAvatar(
+        uid: String,
+        displayName: String,
+        username: String,
+        photoUrl: String,
+        activeChatIds: List<String>
+    ): Result<Unit> {
+        val path = "users/$uid"
+        return try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Refusing cross-user avatar update." }
+            val safePhoto = photoUrl.trim().take(1000)
+            val safeName = displayName.trim().ifBlank { "Morgan User" }.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
+            val cleanUsername = ChatSchemaConstants.normalizeUsername(username)
+
+            val batch = db.batch()
+            val userRef = db.collection("users").document(uid)
+            batch.update(
+                userRef,
+                mapOf(
+                    "photoURL" to safePhoto,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "lastSeen" to FieldValue.serverTimestamp()
+                )
+            )
+            activeChatIds.take(25).forEach { chatId ->
+                val chatRef = db.collection("chats").document(chatId)
+                batch.update(
+                    chatRef,
+                    mapOf(
+                        "participantInfo.$uid" to mapOf(
+                            "displayName" to safeName,
+                            "photoURL" to safePhoto,
+                            "username" to cleanUsername
+                        )
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUserTheme(uid: String, themeName: String): Result<Unit> {
+        val path = "users/$uid"
+        return try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Refusing cross-user theme update." }
+            val normalized = if (themeName == "candy") "candy" else "noir"
+            db.collection("users").document(uid)
+                .update(mapOf("theme" to normalized))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markChatRead(chatId: String, uid: String): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Authenticated user mismatch." }
+            db.collection("chats").document(chatId)
+                .update(
+                    mapOf(
+                        "lastReadAt.$uid" to FieldValue.serverTimestamp(),
+                        "unreadCount.$uid" to 0
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun findUserByExactUsername(rawUserId: String): Result<UserProfile?> {
+        val normalized = ChatSchemaConstants.normalizeUsername(rawUserId)
+        val path = "usernames/$normalized"
+        return try {
+            requireUserId()
+            require(ChatSchemaConstants.USERNAME_REGEX.matches(normalized)) {
+                "Enter a valid User ID (3–20 lowercase letters, numbers, or underscores)."
+            }
+            val usernameDoc = db.collection("usernames").document(normalized).get().await()
+            if (!usernameDoc.exists()) {
+                return Result.success(null)
+            }
+            val targetUid = usernameDoc.getString("uid")?.takeIf { it.isNotBlank() }
+                ?: return Result.success(null)
+            val userSnap = db.collection("users").document(targetUid).get().await()
+            if (!userSnap.exists()) {
+                return Result.success(null)
+            }
+            Result.success(userSnap.toUserProfile())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun requestGmailVerification(
+        username: String,
+        gmail: String,
+        reauthPassword: String? = null
+    ): GmailVerifyOutcome = UserIdAuthService.requestGmailVerification(
+        db = db,
+        username = username,
+        rawGmail = gmail,
+        reauthPassword = reauthPassword
+    )
+
+    suspend fun checkGmailVerificationStatus(
+        username: String,
+        savedGmail: String
+    ): GmailVerifyOutcome = UserIdAuthService.checkGmailVerificationStatus(
+        db = db,
+        username = username,
+        savedGmail = savedGmail
+    )
+
+    fun observeUserChats(uid: String): Flow<List<ChatRoom>> = flow {
+        require(uid.isNotBlank()) { "UID must not be blank" }
+        val path = "chats"
+        emitAll(
+            db.collection("chats")
+                .whereArrayContains("participantIds", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents
+                        .map { it.toChatRoom() }
+                        .sortedByDescending { chat ->
+                            (chat.lastMessageAt ?: chat.createdAt)?.toDate()?.time ?: 0L
+                        }
+                }
+                .catch { error ->
+                    val firestoreError = unwrapFirestoreException(error)
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun getOrCreateDirectChat(
+        currentUser: UserProfile,
+        otherUser: UserProfile
+    ): Result<String> {
+        val chatId = ChatSchemaConstants.buildDirectChatId(currentUser.uid, otherUser.uid)
+        val path = "chats/$chatId"
+        return try {
+            val uid = requireUserId()
+            check(uid == currentUser.uid) { "Authenticated user mismatch." }
+            require(currentUser.uid != otherUser.uid) { "You cannot start a direct message with yourself." }
+
+            val chatRef = db.collection("chats").document(chatId)
+            val existing = chatRef.get().await()
+            if (existing.exists()) {
+                return Result.success(chatId)
+            }
+
+            val participants = listOf(currentUser.uid, otherUser.uid).sorted()
+            val participantInfo = mapOf(
+                currentUser.uid to mapOf(
+                    "displayName" to currentUser.displayName.ifBlank { "Morgan User" },
+                    "photoURL" to currentUser.photoURL,
+                    "username" to currentUser.username
+                ),
+                otherUser.uid to mapOf(
+                    "displayName" to otherUser.displayName.ifBlank { "Morgan User" },
+                    "photoURL" to otherUser.photoURL,
+                    "username" to otherUser.username
+                )
+            )
+            val payload = mapOf(
+                "isGroup" to false,
+                "participantIds" to participants,
+                "participantInfo" to participantInfo,
+                "lastMessageText" to "",
+                "lastMessageSenderId" to "",
+                "lastMessageAt" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            chatRef.set(payload).await()
+            runCatching {
+                db.collection("users").document(uid)
+                    .update("totalChats", FieldValue.increment(1L))
+                    .await()
+            }
+            Result.success(chatId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getOrCreateDemoAriaChat(currentUser: UserProfile): Result<String> {
+        val chatId = ChatSchemaConstants.buildDemoChatId(currentUser.uid)
+        val path = "chats/$chatId"
+        return try {
+            val uid = requireUserId()
+            check(uid == currentUser.uid) { "Authenticated user mismatch." }
+
+            val chatRef = db.collection("chats").document(chatId)
+            val existing = chatRef.get().await()
+            if (existing.exists()) {
+                return Result.success(chatId)
+            }
+
+            val welcomeText = "Hi ${currentUser.displayName.substringBefore(" ").ifBlank { "there" }}! 👋 " +
+                "I'm **Aria**, your demo contact in Morgan.\n\n" +
+                "Try sending a *photo*, short video, voice note, doodle, GIF, `inline code`, or a live poll — I'll respond right away!\n\n" +
+                "```kotlin\nval status = \"Morgan Phase 2 Ready\"\n```"
+
+            val chatPayload = mapOf(
+                "isGroup" to false,
+                "participantIds" to listOf(currentUser.uid, ChatSchemaConstants.DEMO_ARIA_UID),
+                "participantInfo" to mapOf(
+                    currentUser.uid to mapOf(
+                        "displayName" to currentUser.displayName.ifBlank { "Morgan User" },
+                        "photoURL" to currentUser.photoURL,
+                        "username" to currentUser.username
+                    ),
+                    ChatSchemaConstants.DEMO_ARIA_UID to mapOf(
+                        "displayName" to ChatSchemaConstants.DEMO_ARIA_NAME,
+                        "photoURL" to "",
+                        "username" to ChatSchemaConstants.DEMO_ARIA_USERNAME
+                    )
+                ),
+                "lastMessageText" to "Hi! I'm Aria, your demo contact in Morgan.",
+                "lastMessageSenderId" to ChatSchemaConstants.DEMO_ARIA_UID,
+                "lastMessageAt" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            chatRef.set(chatPayload).await()
+
+            val welcomeMsgRef = chatRef.collection("messages").document()
+            val msgPayload = mapOf(
+                "senderId" to ChatSchemaConstants.DEMO_ARIA_UID,
+                "senderName" to ChatSchemaConstants.DEMO_ARIA_NAME,
+                "type" to MessageType.TEXT.wireValue,
+                "text" to welcomeText,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "deleted" to false
+            )
+            welcomeMsgRef.set(msgPayload).await()
+
+            Result.success(chatId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createGroupChat(
+        currentUser: UserProfile,
+        groupName: String,
+        otherMembers: List<UserProfile>
+    ): Result<String> {
+        var path = "chats"
+        return try {
+            val uid = requireUserId()
+            check(uid == currentUser.uid) { "Authenticated user mismatch." }
+            val trimmedGroup = groupName.trim()
+            require(trimmedGroup.isNotEmpty() && trimmedGroup.length <= ChatSchemaConstants.MAX_GROUP_NAME_LENGTH) {
+                "Group name must be 1 to ${ChatSchemaConstants.MAX_GROUP_NAME_LENGTH} characters."
+            }
+            val uniqueMembers = (listOf(currentUser) + otherMembers)
+                .distinctBy { it.uid }
+                .filter { it.uid.isNotBlank() }
+            require(uniqueMembers.size in 2..25) {
+                "A group needs between 2 and 25 participants."
+            }
+
+            val chatRef = db.collection("chats").document()
+            path = chatRef.path
+
+            val participantIds = uniqueMembers.map { it.uid }
+            val participantInfo = uniqueMembers.associate { member ->
+                member.uid to mapOf(
+                    "displayName" to member.displayName.ifBlank { "Morgan User" },
+                    "photoURL" to member.photoURL,
+                    "username" to member.username
+                )
+            }
+            val payload = mapOf(
+                "isGroup" to true,
+                "groupName" to trimmedGroup,
+                "participantIds" to participantIds,
+                "participantInfo" to participantInfo,
+                "lastMessageText" to "",
+                "lastMessageSenderId" to "",
+                "lastMessageAt" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            chatRef.set(payload).await()
+            runCatching {
+                db.collection("users").document(uid)
+                    .update("totalChats", FieldValue.increment(1L))
+                    .await()
+            }
+            Result.success(chatRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeLatestMessages(chatId: String, currentUid: String): Flow<MessageWindowSnapshot> = flow {
+        require(chatId.isNotBlank()) { "chatId must not be blank" }
+        val path = "chats/$chatId/messages"
+        emitAll(
+            db.collection("chats")
+                .document(chatId)
+                .collection("messages")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(ChatSchemaConstants.MESSAGE_PAGE_SIZE)
+                .snapshots()
+                .map { snapshot ->
+                    val docs = snapshot.documents
+                    val chronological = docs.map { it.toChatMessage() }.reversed()
+                    MessageWindowSnapshot(
+                        messages = chronological,
+                        oldestSnapshot = docs.lastOrNull(),
+                        mightHaveMore = docs.size >= ChatSchemaConstants.MESSAGE_PAGE_SIZE.toInt()
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = unwrapFirestoreException(error)
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == currentUid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun loadOlderMessages(
+        chatId: String,
+        cursor: DocumentSnapshot
+    ): Result<OlderMessagesPage> {
+        val path = "chats/$chatId/messages"
+        return try {
+            requireUserId()
+            val snapshot = db.collection("chats")
+                .document(chatId)
+                .collection("messages")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .startAfter(cursor)
+                .limit(ChatSchemaConstants.MESSAGE_PAGE_SIZE)
+                .get()
+                .await()
+            val docs = snapshot.documents
+            val chronological = docs.map { it.toChatMessage() }.reversed()
+            Result.success(
+                OlderMessagesPage(
+                    messages = chronological,
+                    oldestSnapshot = docs.lastOrNull(),
+                    hasMore = docs.size >= ChatSchemaConstants.MESSAGE_PAGE_SIZE.toInt()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendRichMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        type: MessageType,
+        text: String,
+        mediaUrl: String? = null,
+        mediaUrls: List<String>? = null,
+        thumbnailUrl: String? = null,
+        fileName: String? = null,
+        fileSize: Long? = null,
+        durationSec: Long? = null,
+        poll: PollData? = null,
+        replyTo: ReplyPreview? = null,
+        otherParticipantIds: List<String> = emptyList()
+    ): Result<String> {
+        var path = "chats/$chatId/messages"
+        return try {
+            val uid = requireUserId()
+            val isDemoBot = chatId == ChatSchemaConstants.buildDemoChatId(uid) &&
+                senderId == ChatSchemaConstants.DEMO_ARIA_UID
+            check(uid == senderId || isDemoBot) { "Unauthorized sender ID for message write." }
+
+            val trimmed = text.trim()
+            if (type == MessageType.TEXT) {
+                require(trimmed.isNotEmpty() && trimmed.length <= ChatSchemaConstants.MAX_MESSAGE_LENGTH) {
+                    "Message must be between 1 and ${ChatSchemaConstants.MAX_MESSAGE_LENGTH} characters."
+                }
+            } else {
+                require(trimmed.length <= ChatSchemaConstants.MAX_MESSAGE_LENGTH) {
+                    "Caption must be ${ChatSchemaConstants.MAX_MESSAGE_LENGTH} characters or fewer."
+                }
+            }
+
+            val messageRef = db.collection("chats")
+                .document(chatId)
+                .collection("messages")
+                .document()
+            path = messageRef.path
+
+            val replyMap = replyTo?.let { reply ->
+                mapOf(
+                    "messageId" to reply.messageId,
+                    "senderName" to reply.senderName.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH).ifBlank { "Member" },
+                    "textSnippet" to reply.textSnippet.take(ChatSchemaConstants.MAX_REPLY_SNIPPET_LENGTH).ifBlank { "Message" }
+                )
+            }
+
+            val pollMap = poll?.let { p ->
+                mapOf(
+                    "question" to p.question.trim().take(ChatSchemaConstants.MAX_POLL_QUESTION_LENGTH),
+                    "allowMultiple" to p.allowMultiple,
+                    "options" to p.options.map { opt ->
+                        mapOf(
+                            "id" to opt.id,
+                            "text" to opt.text.trim().take(120),
+                            "votes" to opt.votes
+                        )
+                    }
+                )
+            }
+
+            val messagePayload = mapOf<String, Any?>(
+                "senderId" to senderId,
+                "senderName" to senderName.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH).ifBlank { "Morgan User" },
+                "type" to type.wireValue,
+                "text" to trimmed,
+                "mediaUrl" to mediaUrl?.take(2048),
+                "mediaUrls" to mediaUrls?.take(4)?.takeIf { it.isNotEmpty() },
+                "thumbnailUrl" to thumbnailUrl?.take(2048),
+                "fileName" to fileName?.take(255),
+                "fileSize" to fileSize,
+                "durationSec" to durationSec,
+                "poll" to pollMap,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "replyTo" to replyMap,
+                "deleted" to false
+            ).filterValues { it != null }
+
+            val preview = when (type) {
+                MessageType.TEXT -> trimmed
+                MessageType.IMAGE -> trimmed.ifBlank {
+                    if ((mediaUrls?.size ?: 0) > 1) "${mediaUrls?.size} photos" else "Photo"
+                }
+                MessageType.VIDEO -> trimmed.ifBlank { "Video" }
+                MessageType.AUDIO -> "Voice note (${ChatSchemaConstants.formatDuration((durationSec ?: 0L).toInt())})"
+                MessageType.FILE -> "File: ${fileName ?: "Attachment"}"
+                MessageType.POLL -> "Poll: ${poll?.question ?: trimmed}"
+                MessageType.GIF -> trimmed.ifBlank { "GIF" }
+            }.take(ChatSchemaConstants.MAX_MESSAGE_LENGTH)
+
+            val chatRef = db.collection("chats").document(chatId)
+            val chatUpdates = mutableMapOf<String, Any>(
+                "lastMessageText" to preview,
+                "lastMessageSenderId" to senderId,
+                "lastMessageAt" to FieldValue.serverTimestamp(),
+                "lastReadAt.$senderId" to FieldValue.serverTimestamp(),
+                "unreadCount.$senderId" to 0
+            )
+            otherParticipantIds
+                .filter { it.isNotBlank() && it != senderId && it != ChatSchemaConstants.DEMO_ARIA_UID }
+                .take(24)
+                .forEach { otherUid ->
+                    chatUpdates["unreadCount.$otherUid"] = FieldValue.increment(1L)
+                }
+
+            val batch = db.batch()
+            batch.set(messageRef, messagePayload)
+            batch.update(chatRef, chatUpdates)
+            batch.commit().await()
+            if (uid == senderId) {
+                runCatching {
+                    val statUpdates = mutableMapOf<String, Any>(
+                        "totalMessagesSent" to FieldValue.increment(1L),
+                        "lastSeen" to FieldValue.serverTimestamp()
+                    )
+                    if (type in setOf(MessageType.IMAGE, MessageType.VIDEO, MessageType.AUDIO, MessageType.FILE)) {
+                        statUpdates["totalMediaUploaded"] = FieldValue.increment((mediaUrls?.size ?: 1).toLong())
+                    }
+                    db.collection("users").document(uid).update(statUpdates).await()
+                }
+            }
+            Result.success(messageRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun togglePollVote(
+        chatId: String,
+        messageId: String,
+        optionId: String,
+        voterUid: String
+    ): Result<Unit> {
+        val path = "chats/$chatId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val isDemoVoter = chatId == ChatSchemaConstants.buildDemoChatId(uid) &&
+                voterUid == ChatSchemaConstants.DEMO_ARIA_UID
+            check(uid == voterUid || isDemoVoter) { "Voter mismatch." }
+
+            val messageRef = db.collection("chats")
+                .document(chatId)
+                .collection("messages")
+                .document(messageId)
+
+            db.runTransaction { transaction ->
+                val snapshot = transaction.get(messageRef)
+                val message = snapshot.toChatMessage()
+                val poll = message.poll ?: throw IllegalStateException("Message is not a poll")
+                if (message.deleted) return@runTransaction
+
+                val alreadyVotedTarget = poll.options
+                    .firstOrNull { it.id == optionId }
+                    ?.votes
+                    ?.contains(voterUid) == true
+
+                val updatedOptions = poll.options.map { opt ->
+                    val nextVotes = when {
+                        opt.id == optionId && alreadyVotedTarget -> opt.votes.filterNot { it == voterUid }
+                        opt.id == optionId -> (opt.votes + voterUid).distinct()
+                        !poll.allowMultiple -> opt.votes.filterNot { it == voterUid }
+                        else -> opt.votes
+                    }
+                    mapOf(
+                        "id" to opt.id,
+                        "text" to opt.text,
+                        "votes" to nextVotes
+                    )
+                }
+
+                val updatedPollMap = mapOf(
+                    "question" to poll.question,
+                    "allowMultiple" to poll.allowMultiple,
+                    "options" to updatedOptions
+                )
+                transaction.update(messageRef, mapOf("poll" to updatedPollMap))
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun softDeleteMessage(
+        chatId: String,
+        messageId: String,
+        isLatestMessage: Boolean
+    ): Result<Unit> {
+        val path = "chats/$chatId/messages/$messageId"
+        return try {
+            requireUserId()
+            require(chatId.isNotBlank() && messageId.isNotBlank()) { "Invalid chat or message ID" }
+
+            val messageRef = db.collection("chats")
+                .document(chatId)
+                .collection("messages")
+                .document(messageId)
+
+            val batch = db.batch()
+            batch.update(
+                messageRef,
+                mapOf(
+                    "text" to ChatSchemaConstants.DELETED_MESSAGE_TEXT,
+                    "deleted" to true
+                )
+            )
+            if (isLatestMessage) {
+                val chatRef = db.collection("chats").document(chatId)
+                batch.update(
+                    chatRef,
+                    mapOf("lastMessageText" to ChatSchemaConstants.DELETED_MESSAGE_TEXT)
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleReaction(
+        chatId: String,
+        messageId: String,
+        emoji: String,
+        reactorUid: String
+    ): Result<Unit> {
+        val path = "chats/$chatId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val isDemoReactor = chatId == ChatSchemaConstants.buildDemoChatId(uid) &&
+                reactorUid == ChatSchemaConstants.DEMO_ARIA_UID
+            check(uid == reactorUid || isDemoReactor) { "Reactor mismatch." }
+
+            val messageRef = db.collection("chats")
+                .document(chatId)
+                .collection("messages")
+                .document(messageId)
+
+            db.runTransaction { transaction ->
+                val snapshot = transaction.get(messageRef)
+                val msg = snapshot.toChatMessage()
+                if (msg.deleted) return@runTransaction
+
+                val nextReactions = msg.reactions.mapValues { it.value.toMutableList() }.toMutableMap()
+                val voters = nextReactions.getOrPut(emoji) { mutableListOf() }
+                if (reactorUid in voters) {
+                    voters.remove(reactorUid)
+                } else {
+                    voters.add(reactorUid)
+                }
+                if (voters.isEmpty()) {
+                    nextReactions.remove(emoji)
+                }
+                transaction.update(messageRef, mapOf("reactions" to nextReactions))
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun editMessage(
+        chatId: String,
+        messageId: String,
+        newText: String,
+        isLatestMessage: Boolean
+    ): Result<Unit> {
+        val path = "chats/$chatId/messages/$messageId"
+        return try {
+            requireUserId()
+            val trimmed = newText.trim()
+            require(trimmed.isNotEmpty() && trimmed.length <= ChatSchemaConstants.MAX_MESSAGE_LENGTH) {
+                "Edited message must be 1-${ChatSchemaConstants.MAX_MESSAGE_LENGTH} characters."
+            }
+            val messageRef = db.collection("chats")
+                .document(chatId)
+                .collection("messages")
+                .document(messageId)
+
+            val batch = db.batch()
+            batch.update(
+                messageRef,
+                mapOf(
+                    "text" to trimmed,
+                    "edited" to true
+                )
+            )
+            if (isLatestMessage) {
+                val chatRef = db.collection("chats").document(chatId)
+                batch.update(chatRef, mapOf("lastMessageText" to trimmed))
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pinMessage(
+        chatId: String,
+        messageId: String?,
+        snippet: String?
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            val chatRef = db.collection("chats").document(chatId)
+            chatRef.update(
+                mapOf(
+                    "pinnedMessageId" to messageId,
+                    "pinnedMessageText" to snippet?.take(180)
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun unwrapFirestoreException(error: Throwable): FirebaseFirestoreException? =
+        generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+
+    private fun DocumentSnapshot.toUserProfile(): UserProfile {
+        val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        val rawInterests = get("interests") as? List<*>
+        val interests = rawInterests?.mapNotNull { it as? String }.orEmpty()
+        return UserProfile(
+            id = id,
+            uid = getString("uid") ?: id,
+            username = getString("username").orEmpty(),
+            displayName = getString("displayName").orEmpty(),
+            email = getString("email").orEmpty(),
+            photoURL = getString("photoURL").orEmpty(),
+            bio = getString("bio").orEmpty(),
+            statusMessage = getString("statusMessage").orEmpty(),
+            interests = interests,
+            theme = getString("theme") ?: "noir",
+            lastSeen = getTimestamp("lastSeen", behavior),
+            createdAt = getTimestamp("createdAt", behavior),
+            updatedAt = getTimestamp("updatedAt", behavior),
+            totalChats = (get("totalChats") as? Number)?.toInt() ?: 0,
+            totalMessagesSent = (get("totalMessagesSent") as? Number)?.toInt() ?: 0,
+            totalMediaUploaded = (get("totalMediaUploaded") as? Number)?.toInt() ?: 0
+        )
+    }
+
+    private fun DocumentSnapshot.toPrivateDetails(): UserPrivateDetails {
+        val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        return UserPrivateDetails(
+            username = getString("username").orEmpty(),
+            phoneNumber = getString("phoneNumber").orEmpty(),
+            gmail = getString("gmail").orEmpty(),
+            emailVerified = getBoolean("emailVerified") ?: false,
+            dateOfBirth = getString("dateOfBirth").orEmpty(),
+            gender = getString("gender").orEmpty(),
+            city = getString("city").orEmpty(),
+            deviceManufacturer = getString("deviceManufacturer").orEmpty(),
+            deviceModel = getString("deviceModel").orEmpty(),
+            deviceBrand = getString("deviceBrand").orEmpty(),
+            androidVersion = getString("androidVersion").orEmpty(),
+            sdkInt = (get("sdkInt") as? Number)?.toInt() ?: 0,
+            locale = getString("locale").orEmpty(),
+            timeZone = getString("timeZone").orEmpty(),
+            appVersion = getString("appVersion").orEmpty(),
+            loginCount = (get("loginCount") as? Number)?.toInt() ?: 0,
+            lastLoginAt = getTimestamp("lastLoginAt", behavior),
+            accountCreatedAt = getTimestamp("accountCreatedAt", behavior),
+            updatedAt = getTimestamp("updatedAt", behavior)
+        )
+    }
+
+    private fun DocumentSnapshot.toUserSessionLog(): UserSessionLog {
+        val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        return UserSessionLog(
+            id = id,
+            loggedInAt = getTimestamp("loggedInAt", behavior),
+            deviceModel = getString("deviceModel").orEmpty(),
+            androidVersion = getString("androidVersion").orEmpty(),
+            timeZone = getString("timeZone").orEmpty(),
+            locale = getString("locale").orEmpty(),
+            loginMethod = getString("loginMethod") ?: "userid"
+        )
+    }
+
+    private fun DocumentSnapshot.toChatRoom(): ChatRoom {
+        val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        val rawIds = get("participantIds") as? List<*>
+        val participantIds = rawIds?.mapNotNull { it as? String }.orEmpty()
+
+        val rawInfo = get("participantInfo") as? Map<*, *>
+        val participantInfo = buildMap {
+            rawInfo?.forEach { (k, v) ->
+                val uidKey = k as? String ?: return@forEach
+                val entry = v as? Map<*, *> ?: return@forEach
+                val name = entry["displayName"] as? String ?: ""
+                val photo = entry["photoURL"] as? String ?: ""
+                val uname = entry["username"] as? String ?: ""
+                put(uidKey, ParticipantSummary(displayName = name, photoURL = photo, username = uname))
+            }
+        }
+
+        val rawLastRead = get("lastReadAt") as? Map<*, *>
+        val lastReadAt = buildMap {
+            rawLastRead?.forEach { (k, v) ->
+                val uidKey = k as? String ?: return@forEach
+                val ts = v as? Timestamp ?: return@forEach
+                put(uidKey, ts)
+            }
+        }
+
+        val rawUnread = get("unreadCount") as? Map<*, *>
+        val unreadCount = buildMap {
+            rawUnread?.forEach { (k, v) ->
+                val uidKey = k as? String ?: return@forEach
+                val count = (v as? Number)?.toInt() ?: return@forEach
+                put(uidKey, count)
+            }
+        }
+
+        return ChatRoom(
+            id = id,
+            isGroup = getBoolean("isGroup") ?: false,
+            groupName = getString("groupName"),
+            participantIds = participantIds,
+            participantInfo = participantInfo,
+            lastMessageText = getString("lastMessageText").orEmpty(),
+            lastMessageSenderId = getString("lastMessageSenderId").orEmpty(),
+            lastMessageAt = getTimestamp("lastMessageAt", behavior),
+            createdAt = getTimestamp("createdAt", behavior),
+            pinnedMessageId = getString("pinnedMessageId"),
+            pinnedMessageText = getString("pinnedMessageText"),
+            lastReadAt = lastReadAt,
+            unreadCount = unreadCount
+        )
+    }
+
+    private fun DocumentSnapshot.toChatMessage(): ChatMessage {
+        val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        val rawReply = get("replyTo") as? Map<*, *>
+        val replyPreview = rawReply?.let { map ->
+            val msgId = map["messageId"] as? String ?: ""
+            val senderName = map["senderName"] as? String ?: ""
+            val snippet = map["textSnippet"] as? String ?: ""
+            if (msgId.isNotBlank()) {
+                ReplyPreview(messageId = msgId, senderName = senderName, textSnippet = snippet)
+            } else {
+                null
+            }
+        }
+
+        val rawPoll = get("poll") as? Map<*, *>
+        val pollData = rawPoll?.let { map ->
+            val question = map["question"] as? String ?: ""
+            val allowMultiple = map["allowMultiple"] as? Boolean ?: false
+            val rawOptions = map["options"] as? List<*>
+            val options = rawOptions?.mapIndexedNotNull { idx, item ->
+                val optMap = item as? Map<*, *> ?: return@mapIndexedNotNull null
+                val optId = optMap["id"] as? String ?: "opt_$idx"
+                val optText = optMap["text"] as? String ?: ""
+                val votes = (optMap["votes"] as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                PollOption(id = optId, text = optText, votes = votes)
+            }.orEmpty()
+            if (question.isNotBlank() && options.size >= 2) {
+                PollData(question = question, allowMultiple = allowMultiple, options = options)
+            } else {
+                null
+            }
+        }
+
+        val rawMediaUrls = get("mediaUrls") as? List<*>
+        val mediaUrls = rawMediaUrls?.mapNotNull { it as? String }.orEmpty()
+
+        val rawReactions = get("reactions") as? Map<*, *>
+        val reactions = buildMap {
+            rawReactions?.forEach { (k, v) ->
+                val emoji = k as? String ?: return@forEach
+                val voters = (v as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                if (voters.isNotEmpty()) put(emoji, voters)
+            }
+        }
+
+        return ChatMessage(
+            id = id,
+            senderId = getString("senderId").orEmpty(),
+            senderName = getString("senderName").orEmpty(),
+            type = getString("type") ?: MessageType.TEXT.wireValue,
+            text = getString("text").orEmpty(),
+            mediaUrl = getString("mediaUrl"),
+            mediaUrls = mediaUrls,
+            thumbnailUrl = getString("thumbnailUrl"),
+            fileName = getString("fileName"),
+            fileSize = (get("fileSize") as? Number)?.toLong(),
+            durationSec = (get("durationSec") as? Number)?.toLong(),
+            poll = pollData,
+            reactions = reactions,
+            edited = getBoolean("edited") ?: false,
+            createdAt = getTimestamp("createdAt", behavior),
+            replyTo = replyPreview,
+            deleted = getBoolean("deleted") ?: false,
+            isPendingLocal = false
+        )
+    }
+}
