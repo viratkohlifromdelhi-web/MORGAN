@@ -39,10 +39,11 @@ data class OlderMessagesPage(
 
 class ChatRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = FirebaseProvider.getAuth().getOrThrow()
 ) {
     constructor(context: Context) : this(
-        createConfiguredFirestore(context)
+        createConfiguredFirestore(context),
+        FirebaseProvider.getAuth(context.applicationContext).getOrThrow()
     )
 
     companion object {

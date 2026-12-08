@@ -1,6 +1,19 @@
 package com.example
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.graphics.Color as AndroidColor
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.util.TypedValue
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -67,10 +80,178 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        setContent {
-            MorganAppRoot()
+
+        // 1. MIUI-proof Safe-Boot check BEFORE Compose or Firebase touches anything.
+        val savedCrash = CrashStore.readCrash(this)
+        if (savedCrash != null) {
+            showNativeCrashFallback(savedCrash)
+            return
         }
+
+        // 2. Guard edge-to-edge / window inset setup cleanly for MIUI Android 11-13 devices.
+        runCatching { enableEdgeToEdge() }
+
+        // 3. Wrap Compose startup in try/catch so even immediate onCreate errors display on-screen.
+        try {
+            setContent {
+                MorganAppRoot()
+            }
+        } catch (t: Throwable) {
+            CrashStore.saveCrash(this, Thread.currentThread().name, t)
+            val report = CrashStore.readCrash(this) ?: SavedCrashReport(
+                title = t::class.java.simpleName.ifBlank { "StartupError" },
+                summary = t.localizedMessage ?: "Failed while starting Morgan.",
+                stackTrace = android.util.Log.getStackTraceString(t),
+                timestamp = ""
+            )
+            showNativeCrashFallback(report)
+        }
+    }
+
+    /**
+     * Pure native Android View fallback (zero Compose / Firebase / Material3 dependencies).
+     * Runs directly inside MainActivity so MIUI / HyperOS cannot block it.
+     */
+    private fun showNativeCrashFallback(report: SavedCrashReport) {
+        val dp = { value: Int ->
+            TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                value.toFloat(),
+                resources.displayMetrics
+            ).toInt()
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(AndroidColor.parseColor("#0B0B0F"))
+            setPadding(dp(20), dp(48), dp(20), dp(28))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val badgeView = TextView(this).apply {
+            text = "SAFE-BOOT CRASH DIAGNOSTICS"
+            setTextColor(AndroidColor.parseColor("#0B0B0F"))
+            textSize = 11f
+            setTypeface(Typeface.DEFAULT_BOLD)
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = GradientDrawable().apply {
+                setColor(AndroidColor.parseColor("#D4FF33"))
+                cornerRadius = dp(999).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+
+        val titleView = TextView(this).apply {
+            text = "Morgan hit a startup error (${report.title})"
+            setTextColor(AndroidColor.parseColor("#F5F5FA"))
+            textSize = 20f
+            setTypeface(Typeface.DEFAULT_BOLD)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+
+        val summaryView = TextView(this).apply {
+            text = report.summary.ifBlank {
+                "Tap Copy Error below to share the exact crash trace, or Clear & Retry App."
+            }
+            setTextColor(AndroidColor.parseColor("#A5A7B8"))
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+
+        val buttonRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+
+        val copyButton = Button(this).apply {
+            text = "Copy Error"
+            isAllCaps = false
+            setTextColor(AndroidColor.WHITE)
+            setTypeface(Typeface.DEFAULT_BOLD)
+            background = GradientDrawable().apply {
+                setColor(AndroidColor.parseColor("#9B5DE5"))
+                cornerRadius = dp(14).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                marginEnd = dp(10)
+            }
+            setOnClickListener {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Morgan Crash Report", report.stackTrace))
+                Toast.makeText(this@MainActivity, "Crash log copied", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val retryButton = Button(this).apply {
+            text = "Clear & Retry App"
+            isAllCaps = false
+            setTextColor(AndroidColor.parseColor("#0B0B0F"))
+            setTypeface(Typeface.DEFAULT_BOLD)
+            background = GradientDrawable().apply {
+                setColor(AndroidColor.parseColor("#FF9F1C"))
+                cornerRadius = dp(14).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+            setOnClickListener {
+                CrashStore.clearCrash(this@MainActivity)
+                val relaunch = Intent(this@MainActivity, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                }
+                startActivity(relaunch)
+                finish()
+            }
+        }
+
+        buttonRow.addView(copyButton)
+        buttonRow.addView(retryButton)
+
+        val scrollView = ScrollView(this).apply {
+            isFillViewport = true
+            background = GradientDrawable().apply {
+                setColor(AndroidColor.parseColor("#16161F"))
+                setStroke(dp(1), AndroidColor.parseColor("#2B2C3B"))
+                cornerRadius = dp(16).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
+        val traceView = TextView(this).apply {
+            text = report.stackTrace
+            setTextColor(AndroidColor.parseColor("#E6E8F5"))
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+
+        scrollView.addView(traceView)
+        root.addView(badgeView)
+        root.addView(titleView)
+        root.addView(summaryView)
+        root.addView(buttonRow)
+        root.addView(scrollView)
+
+        setContentView(root)
     }
 }
 

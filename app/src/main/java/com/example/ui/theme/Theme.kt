@@ -289,8 +289,13 @@ fun MorganTheme(
         themeSettings.accentPalette == AccentPalette.DYNAMIC &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     ) {
-        val dynamic = if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        if (useDark && themeSettings.oledPureBlack) {
+        val dynamic = runCatching {
+            if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }.getOrNull()
+        if (dynamic == null) {
+            if (useDark) buildNoirDarkColorScheme(AccentPalette.NOIR_GRADIENT, themeSettings.oledPureBlack)
+            else buildCandyLightColorScheme(AccentPalette.NOIR_GRADIENT)
+        } else if (useDark && themeSettings.oledPureBlack) {
             dynamic.copy(
                 background = OledPureBlackBackground,
                 surface = OledSurface,

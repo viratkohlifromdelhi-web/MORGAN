@@ -2,18 +2,16 @@ package com.example
 
 import android.app.ActivityManager
 import android.app.Application
-import android.content.Intent
 import android.os.Build
 import android.os.Process
 import android.util.Log
 import com.example.data.FirebaseProvider
-import kotlin.system.exitProcess
 
 /**
  * Lightweight Application entry point.
  * Does ZERO heavy work or Firebase calls on startup—only binds context and installs
- * a crash-safe global UncaughtExceptionHandler that routes fatal errors to CrashActivity
- * in the isolated ":crash" process.
+ * a MIUI-proof UncaughtExceptionHandler that synchronously persists stack traces to
+ * SharedPreferences ("morgan_crash") before delegating to the default system handler.
  */
 class App : Application() {
 
@@ -30,28 +28,15 @@ class App : Application() {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
                 Log.e(TAG, "Uncaught exception on thread ${thread.name}", throwable)
-                val intent = Intent(this, CrashActivity::class.java).apply {
-                    addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_CLEAR_TASK or
-                            Intent.FLAG_ACTIVITY_NO_ANIMATION
-                    )
-                    putExtra(CrashActivity.EXTRA_ERROR_TITLE, throwable::class.java.simpleName)
-                    putExtra(
-                        CrashActivity.EXTRA_ERROR_SUMMARY,
-                        throwable.localizedMessage ?: "Uncaught exception on ${thread.name}"
-                    )
-                    putExtra(CrashActivity.EXTRA_STACK_TRACE, Log.getStackTraceString(throwable))
-                }
-                startActivity(intent)
-            } catch (launchErr: Throwable) {
-                Log.e(TAG, "Failed to launch CrashActivity", launchErr)
-                previousHandler?.uncaughtException(thread, throwable)
-                return@setDefaultUncaughtExceptionHandler
+                CrashStore.saveCrash(this, thread.name, throwable)
+            } catch (saveErr: Throwable) {
+                Log.e(TAG, "Failed to save crash trace", saveErr)
             }
-
-            Process.killProcess(Process.myPid())
-            exitProcess(10)
+            if (previousHandler != null) {
+                previousHandler.uncaughtException(thread, throwable)
+            } else {
+                Process.killProcess(Process.myPid())
+            }
         }
     }
 

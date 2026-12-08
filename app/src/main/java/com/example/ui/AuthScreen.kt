@@ -83,8 +83,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AuthOutcome
-import com.example.data.ChatRepository
 import com.example.data.ChatSchemaConstants
+import com.example.data.FirebaseProvider
 import com.example.data.ThemeMode
 import com.example.data.UserIdAuthService
 import com.example.ui.components.GradientActionButton
@@ -102,8 +102,6 @@ fun AuthScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-    val db = remember(context) { ChatRepository.createConfiguredFirestore(context.applicationContext) }
     val chatColors = MorganThemeDefaults.chatColors
 
     // 0 = Log In, 1 = Sign Up
@@ -134,10 +132,16 @@ fun AuthScreen(
             val activity = context.findActivity()
             if (clientId != null && activity != null) {
                 isGoogleSigningIn = true
-                val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-                val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
                 scope.launch {
                     try {
+                        val db = FirebaseProvider.getFirestore(context.applicationContext).getOrElse { err ->
+                            isGoogleSigningIn = false
+                            errorMessage = err.localizedMessage ?: "Firebase is not configured for this build."
+                            return@launch
+                        }
+                        val credentialManager = CredentialManager.create(activity)
+                        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+                        val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
                         val cred = credentialManager.getCredential(activity, request).credential
                         if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                             val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
@@ -182,6 +186,11 @@ fun AuthScreen(
             errorMessage = null
             isSubmitting = true
             scope.launch {
+                val db = FirebaseProvider.getFirestore(context.applicationContext).getOrElse { err ->
+                    isSubmitting = false
+                    errorMessage = err.localizedMessage ?: "Firebase is not configured for this build."
+                    return@launch
+                }
                 when (val outcome = UserIdAuthService.signInWithUserIdOrGmail(db, loginIdentifier, loginPassword)) {
                     is AuthOutcome.Success -> {
                         isSubmitting = false
@@ -201,6 +210,11 @@ fun AuthScreen(
             errorMessage = null
             isSubmitting = true
             scope.launch {
+                val db = FirebaseProvider.getFirestore(context.applicationContext).getOrElse { err ->
+                    isSubmitting = false
+                    errorMessage = err.localizedMessage ?: "Firebase is not configured for this build."
+                    return@launch
+                }
                 when (
                     val outcome = UserIdAuthService.signUpWithUserId(
                         db = db,

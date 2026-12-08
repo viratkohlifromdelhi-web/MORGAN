@@ -5,9 +5,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 enum class ThemeMode {
@@ -64,7 +66,9 @@ class ThemePreferences(private val context: Context) {
     private val oledPureBlackKey = booleanPreferencesKey("oled_pure_black")
     private val chatWallpaperKey = stringPreferencesKey("chat_wallpaper")
 
-    val settingsFlow: Flow<ThemeSettings> = context.applicationContext.themeDataStore.data.map { prefs ->
+    val settingsFlow: Flow<ThemeSettings> = context.applicationContext.themeDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs ->
         val mode = ThemeMode.entries.firstOrNull { it.name == prefs[themeModeKey] } ?: ThemeMode.DARK
         val accent = AccentPalette.entries.firstOrNull { it.name == prefs[accentPaletteKey] } ?: AccentPalette.NOIR_GRADIENT
         val oled = prefs[oledPureBlackKey] ?: false

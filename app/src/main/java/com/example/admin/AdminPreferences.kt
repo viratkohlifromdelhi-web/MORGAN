@@ -6,9 +6,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
 
@@ -56,7 +58,9 @@ class AdminPreferences(
     private val opponentControlKey = booleanPreferencesKey("admin_opponent_ctrl_$uid")
     private val pinHashKey = stringPreferencesKey("admin_pin_hash_$uid")
 
-    val settingsFlow: Flow<AdminSettings> = context.applicationContext.adminDataStore.data.map { prefs ->
+    val settingsFlow: Flow<AdminSettings> = context.applicationContext.adminDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs ->
         AdminSettings(
             masterEnabled = prefs[masterKey] ?: false,
             manualDicePicker = prefs[manualDiceKey] ?: true,
