@@ -653,5 +653,51 @@ test("users/{uid}/sessions/{sessionId} allows owner create/read, blocks cross-us
   );
 });
 
+// --- 11. Admin Role Anti-Escalation & Console-Provisioned Admin Profile Updates ---
+test("Clients cannot self-promote isAdmin on create/update, while Console-set admins can still update profile fields", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Client CANNOT create account with isAdmin: true
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      displayName: "Rogue Alice",
+      photoURL: "",
+      bio: "",
+      lastSeen: pastDate(2000),
+      isAdmin: true,
+    })
+  );
+
+  // Seed Bob as a real Console-provisioned admin
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("users").doc(BOB_UID).set({
+      uid: BOB_UID,
+      displayName: "Admin Bob",
+      photoURL: "",
+      bio: "Founder",
+      lastSeen: pastDate(5000),
+      isAdmin: true,
+    });
+  });
+
+  // Admin Bob CAN read his own doc (including isAdmin: true) and update allowed profile fields
+  await assertSucceeds(bobDb.collection("users").doc(BOB_UID).get());
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).update({
+      bio: "Updated admin bio",
+      lastSeen: pastDate(1000),
+    })
+  );
+
+  // Admin Bob CANNOT alter isAdmin from the client either
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).update({
+      isAdmin: false,
+    })
+  );
+});
+
 
 

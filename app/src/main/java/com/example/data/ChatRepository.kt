@@ -49,16 +49,7 @@ class ChatRepository(
         private const val TAG = "ChatRepository"
 
         fun createConfiguredFirestore(context: Context): FirebaseFirestore {
-            val databaseId = context.applicationContext.getString(R.string.firestore_database_id)
-            val firestore = FirebaseFirestore.getInstance(databaseId)
-            try {
-                firestore.firestoreSettings = firestoreSettings {
-                    setLocalCacheSettings(persistentCacheSettings {})
-                }
-            } catch (e: IllegalStateException) {
-                Log.d(TAG, "Firestore settings already configured: ${e.message}")
-            }
-            return firestore
+            return FirebaseProvider.getFirestore(context.applicationContext).getOrThrow()
         }
     }
 

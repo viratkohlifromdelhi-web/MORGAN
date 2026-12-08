@@ -54,7 +54,10 @@ data class UserProfile(
     @ServerTimestamp val updatedAt: Timestamp? = null,
     val totalChats: Int = 0,
     val totalMessagesSent: Int = 0,
-    val totalMediaUploaded: Int = 0
+    val totalMediaUploaded: Int = 0,
+    @get:PropertyName("isAdmin")
+    @PropertyName("isAdmin")
+    val isAdmin: Boolean = false
 ) {
     @get:Exclude
     val handleLabel: String

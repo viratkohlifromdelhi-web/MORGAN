@@ -50,7 +50,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.AccentPalette
 import com.example.data.ChatRepository
-import com.example.data.FirebaseInitHelper
+import com.example.data.FirebaseProvider
 import com.example.data.FirebaseStartupState
 import com.example.data.ThemeMode
 import com.example.data.ThemePreferences
@@ -62,8 +62,6 @@ import com.example.ui.CompleteProfileScreen
 import com.example.ui.MorganWorkspaceScreen
 import com.example.ui.components.ScallopedStickerBadge
 import com.example.ui.theme.MorganTheme
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -86,7 +84,7 @@ fun MorganAppRoot() {
     )
 
     val firebaseState = remember(context) {
-        FirebaseInitHelper.ensureInitialized(context.applicationContext)
+        FirebaseProvider.ensureInitialized(context.applicationContext)
     }
 
     val setThemeMode: (ThemeMode) -> Unit = { mode ->
@@ -113,55 +111,70 @@ fun MorganAppRoot() {
                 }
 
                 FirebaseStartupState.Ready -> {
-                    val auth = remember { Firebase.auth }
-                    val authFlow = remember(auth) { auth.authStateFlow() }
-                    val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = auth.currentUser)
-                    var pendingOnboardingUid by rememberSaveable { mutableStateOf<String?>(null) }
-
-                    val user = currentUser
-                    if (user == null) {
-                        AuthScreen(
-                            themeMode = themeSettings.themeMode,
-                            onCycleTheme = cycleThemeMode,
-                            onAuthSuccess = { uid, isNewSignup ->
-                                if (isNewSignup) {
-                                    pendingOnboardingUid = uid
-                                }
-                            }
+                    val authResult = remember(context) { FirebaseProvider.getAuth(context.applicationContext) }
+                    val auth = authResult.getOrNull()
+                    if (auth == null) {
+                        FirebaseConfigMissingScreen(
+                            detail = authResult.exceptionOrNull()?.localizedMessage
+                                ?: "Firebase Authentication could not be initialized."
                         )
                     } else {
-                        val uid = user.uid
-                        key(uid) {
-                            val workspaceViewModel: ChatWorkspaceViewModel = viewModel(
-                                key = uid,
-                                factory = viewModelFactory {
-                                    initializer {
-                                        val app = checkNotNull(this[APPLICATION_KEY]) {
-                                            "APPLICATION_KEY missing from CreationExtras"
-                                        }
-                                        val db = ChatRepository.createConfiguredFirestore(app)
-                                        ChatWorkspaceViewModel(
-                                            repository = ChatRepository(db),
-                                            currentUserId = uid
-                                        )
+                        val authFlow = remember(auth) { auth.authStateFlow() }
+                        val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = auth.currentUser)
+                        var pendingOnboardingUid by rememberSaveable { mutableStateOf<String?>(null) }
+
+                        val user = currentUser
+                        if (user == null) {
+                            AuthScreen(
+                                themeMode = themeSettings.themeMode,
+                                onCycleTheme = cycleThemeMode,
+                                onAuthSuccess = { uid, isNewSignup ->
+                                    if (isNewSignup) {
+                                        pendingOnboardingUid = uid
                                     }
                                 }
                             )
-                            if (pendingOnboardingUid == uid) {
-                                CompleteProfileScreen(
-                                    viewModel = workspaceViewModel,
-                                    onDone = { pendingOnboardingUid = null }
-                                )
-                            } else {
-                                MorganWorkspaceScreen(
-                                    viewModel = workspaceViewModel,
-                                    themeSettings = themeSettings,
-                                    onSelectThemeMode = setThemeMode,
-                                    onCycleTheme = cycleThemeMode,
-                                    onSelectAccentPalette = setAccentPalette,
-                                    onToggleOledPureBlack = setOledPureBlack,
-                                    onCycleChatWallpaper = cycleChatWallpaper
-                                )
+                        } else {
+                            val uid = user.uid
+                            key(uid) {
+                                val firestoreResult = remember(context, uid) {
+                                    FirebaseProvider.getFirestore(context.applicationContext)
+                                }
+                                val firestore = firestoreResult.getOrNull()
+                                if (firestore == null) {
+                                    FirebaseConfigMissingScreen(
+                                        detail = firestoreResult.exceptionOrNull()?.localizedMessage
+                                            ?: "Cloud Firestore could not be initialized."
+                                    )
+                                } else {
+                                    val workspaceViewModel: ChatWorkspaceViewModel = viewModel(
+                                        key = uid,
+                                        factory = viewModelFactory {
+                                            initializer {
+                                                ChatWorkspaceViewModel(
+                                                    repository = ChatRepository(firestore, auth),
+                                                    currentUserId = uid
+                                                )
+                                            }
+                                        }
+                                    )
+                                    if (pendingOnboardingUid == uid) {
+                                        CompleteProfileScreen(
+                                            viewModel = workspaceViewModel,
+                                            onDone = { pendingOnboardingUid = null }
+                                        )
+                                    } else {
+                                        MorganWorkspaceScreen(
+                                            viewModel = workspaceViewModel,
+                                            themeSettings = themeSettings,
+                                            onSelectThemeMode = setThemeMode,
+                                            onCycleTheme = cycleThemeMode,
+                                            onSelectAccentPalette = setAccentPalette,
+                                            onToggleOledPureBlack = setOledPureBlack,
+                                            onCycleChatWallpaper = cycleChatWallpaper
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

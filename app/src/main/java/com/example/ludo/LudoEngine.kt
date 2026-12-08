@@ -221,13 +221,15 @@ object LudoEngine {
     }
 
     /**
-     * Checks whether moving `seat`'s token from `step` by `dice` captures an unprotected opponent token.
+     * Checks whether moving `seat`'s token onto `targetStep` captures an unprotected opponent token.
+     * Skips any opponent seat currently protected by `shieldedSeats`.
      * Returns Pair(capturedSeat, capturedTokenIdx) or null.
      */
     fun findCapturableOpponent(
         tokens: Map<Int, List<Int>>,
         movingSeat: Int,
-        targetStep: Int
+        targetStep: Int,
+        shieldedSeats: Set<Int> = emptySet()
     ): Pair<Int, Int>? {
         val targetGlobal = toGlobalOuterIndex(movingSeat, targetStep) ?: return null
         if (isSafeGlobalTile(targetGlobal)) return null
@@ -235,6 +237,7 @@ object LudoEngine {
         // Group opponent tokens on targetGlobal by opponent seat
         for ((oppSeat, oppTokens) in tokens) {
             if (oppSeat == movingSeat) continue
+            if (oppSeat in shieldedSeats) continue
             val matchingIndices = oppTokens.indices.filter { idx ->
                 toGlobalOuterIndex(oppSeat, oppTokens[idx]) == targetGlobal
             }
@@ -244,6 +247,93 @@ object LudoEngine {
             }
         }
         return null
+    }
+
+    /**
+     * Returns true if a token at `step` on the outer track is NOT on a safe square and has at
+     * least one opponent token sitting 1..6 tiles behind it on the outer loop.
+     */
+    fun isTokenInDanger(tokens: Map<Int, List<Int>>, seat: Int, step: Int): Boolean {
+        val myGlobal = toGlobalOuterIndex(seat, step) ?: return false
+        if (isSafeGlobalTile(myGlobal)) return false
+        val loopSize = OUTER_LOOP.size
+        for ((oppSeat, oppTokens) in tokens) {
+            if (oppSeat == seat) continue
+            for (oppStep in oppTokens) {
+                val oppGlobal = toGlobalOuterIndex(oppSeat, oppStep) ?: continue
+                val distanceBehind = (myGlobal - oppGlobal + loopSize) % loopSize
+                if (distanceBehind in 1..6 && oppStep + distanceBehind <= OUTER_LAST_STEP) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Auto-Lucky smart dice engine for Admin:
+     * Evaluates all legal dice values 1..6 for `seat` and picks the highest-advantage roll:
+     *   Priority 1: Lands a token exactly into Home (step + d == 56)
+     *   Priority 2: Captures an opponent's unprotected token on the outer track
+     *   Priority 3: Unlocks a token from base (d == 6 when tokens are at -1)
+     *   Priority 4: Moves a token in danger onto a Safe square/home lane or out of 1..6 range
+     *   Priority 5: Lands on a safe tile or advances the furthest movable token cleanly.
+     */
+    fun pickSmartAdminDice(
+        game: LudoGameState,
+        seat: Int,
+        shieldedSeats: Set<Int> = emptySet()
+    ): Int {
+        val seatTokens = game.tokensForSeat(seat)
+        var bestDice = 6
+        var bestScore = Int.MIN_VALUE
+
+        for (dice in 1..6) {
+            val validIndices = getValidTokenIndices(game, seat, dice)
+            if (validIndices.isEmpty()) continue
+
+            var diceBestScore = Int.MIN_VALUE
+            for (idx in validIndices) {
+                val currentStep = seatTokens[idx]
+                val targetStep = if (currentStep == BASE_STEP) START_STEP else currentStep + dice
+                val targetGlobal = toGlobalOuterIndex(seat, targetStep)
+                val landsHome = targetStep == HOME_STEP
+                val captures = findCapturableOpponent(
+                    tokens = game.tokens,
+                    movingSeat = seat,
+                    targetStep = targetStep,
+                    shieldedSeats = shieldedSeats
+                ) != null
+                val unlocks = currentStep == BASE_STEP && dice == 6
+                val currentlyInDanger = currentStep in START_STEP..OUTER_LAST_STEP &&
+                    isTokenInDanger(game.tokens, seat, currentStep)
+                val targetIsSafe = targetStep >= HOME_LANE_START_STEP ||
+                    (targetGlobal != null && isSafeGlobalTile(targetGlobal))
+                val targetInDanger = targetStep in START_STEP..OUTER_LAST_STEP &&
+                    !targetIsSafe &&
+                    isTokenInDanger(game.tokens, seat, targetStep)
+
+                val score = when {
+                    landsHome -> 100_000 + currentStep
+                    captures -> 50_000 + targetStep * 10
+                    unlocks -> 30_000 + (if (seatTokens.count { it == BASE_STEP } == TOKENS_PER_SEAT) 5_000 else 0)
+                    currentlyInDanger && targetIsSafe -> 22_000 + targetStep
+                    currentlyInDanger && !targetInDanger -> 18_000 + targetStep
+                    targetIsSafe -> 12_000 + targetStep
+                    !targetInDanger -> 6_000 + targetStep * 10 + dice
+                    else -> 2_000 + targetStep * 5 + dice
+                }
+                if (score > diceBestScore) {
+                    diceBestScore = score
+                }
+            }
+
+            if (diceBestScore > bestScore) {
+                bestScore = diceBestScore
+                bestDice = dice
+            }
+        }
+        return bestDice
     }
 
     /**
@@ -278,7 +368,8 @@ object LudoEngine {
         seat: Int,
         dice: Int,
         activeSeats: List<Int>,
-        nowMs: Long
+        nowMs: Long,
+        ignoreTripleSixPenalty: Boolean = false
     ): RollOutcome? {
         if (game.phase != LudoGamePhase.ROLL || game.turnSeat != seat || dice !in 1..6) {
             return null
@@ -287,8 +378,8 @@ object LudoEngine {
         val nextSeq = game.seq + 1L
         val nextSixes = if (dice == 6) game.consecutiveSixes + 1 else 0
 
-        // 3 consecutive sixes penalty: forfeit turn immediately
-        if (nextSixes >= 3) {
+        // 3 consecutive sixes penalty: forfeit turn immediately unless Admin has No 3-Sixes Penalty enabled
+        if (nextSixes >= 3 && !ignoreTripleSixPenalty) {
             val nextTurn = nextActiveSeat(seat, activeSeats, game.finishOrder)
             val updated = game.copy(
                 seq = nextSeq,
@@ -365,7 +456,9 @@ object LudoEngine {
         seat: Int,
         tokenIdx: Int,
         activeSeats: List<Int>,
-        nowMs: Long
+        nowMs: Long,
+        shieldedSeats: Set<Int> = emptySet(),
+        grantExtraTurnOverride: Boolean = false
     ): MoveOutcome? {
         if (game.phase != LudoGamePhase.MOVE || game.turnSeat != seat) return null
         val dice = game.diceValue
@@ -380,11 +473,12 @@ object LudoEngine {
         val updatedSeatTokens = mutableTokens.getOrPut(seat) { MutableList(4) { BASE_STEP } }
         updatedSeatTokens[tokenIdx] = toStep
 
-        // Capture check on unprotected outer tile
+        // Capture check on unprotected outer tile (respecting shielded Admin seats)
         val captureTarget = findCapturableOpponent(
             tokens = mutableTokens.mapValues { it.value.toList() },
             movingSeat = seat,
-            targetStep = toStep
+            targetStep = toStep,
+            shieldedSeats = shieldedSeats
         )
         var capturedSeat = -1
         var capturedTokenIdx = -1
@@ -413,8 +507,9 @@ object LudoEngine {
             }
         }
 
-        // Extra turn rules: rolled 6 (1st or 2nd), captured opponent, or reached Home — unless seat finished all 4 tokens
-        val grantExtraTurn = !matchFinished && !seatFinishedNow && (dice == 6 || captured || reachedHome)
+        // Extra turn rules: rolled 6, captured opponent, reached Home, or Admin instant extra turn
+        val grantExtraTurn = !matchFinished && !seatFinishedNow &&
+            (dice == 6 || captured || reachedHome || grantExtraTurnOverride)
         val nextTurnSeat = if (matchFinished) {
             seat
         } else if (grantExtraTurn) {
@@ -455,6 +550,128 @@ object LudoEngine {
             reachedHome = reachedHome,
             seatFinishedNow = seatFinishedNow,
             matchFinished = matchFinished
+        )
+    }
+
+    /**
+     * Admin Instant Tool: Moves one base token (-1) for `seat` directly to Start (0).
+     */
+    fun applyForceUnlockToken(
+        game: LudoGameState,
+        seat: Int,
+        nowMs: Long
+    ): LudoGameState? {
+        if (game.phase == LudoGamePhase.FINISHED) return null
+        val seatTokens = game.tokensForSeat(seat)
+        val baseIdx = seatTokens.indexOfFirst { it == BASE_STEP }
+        if (baseIdx < 0) return null
+
+        val mutableTokens = game.tokens.mapValues { it.value.toMutableList() }.toMutableMap()
+        val updated = mutableTokens.getOrPut(seat) { MutableList(4) { BASE_STEP } }
+        updated[baseIdx] = START_STEP
+        val nextSeq = game.seq + 1L
+        return game.copy(
+            seq = nextSeq,
+            turnStartedAt = nowMs,
+            tokens = mutableTokens.mapValues { it.value.toList() },
+            lastAction = LudoLastAction(
+                seq = nextSeq,
+                type = LudoActionType.MOVE,
+                seat = seat,
+                tokenIdx = baseIdx,
+                fromStep = BASE_STEP,
+                toStep = START_STEP,
+                dice = 6
+            )
+        )
+    }
+
+    /**
+     * Admin Instant Tool: Jumps the furthest unfinished token of `seat` directly into Home (56).
+     */
+    fun applyJumpTokenHome(
+        game: LudoGameState,
+        seat: Int,
+        activeSeats: List<Int>,
+        nowMs: Long
+    ): MoveOutcome? {
+        if (game.phase == LudoGamePhase.FINISHED) return null
+        val seatTokens = game.tokensForSeat(seat)
+        val targetIdx = seatTokens.indices
+            .filter { seatTokens[it] < HOME_STEP }
+            .maxByOrNull { seatTokens[it] } ?: return null
+        val fromStep = seatTokens[targetIdx]
+
+        val mutableTokens = game.tokens.mapValues { it.value.toMutableList() }.toMutableMap()
+        val updated = mutableTokens.getOrPut(seat) { MutableList(4) { BASE_STEP } }
+        updated[targetIdx] = HOME_STEP
+
+        val finalTokens = mutableTokens.mapValues { it.value.toList() }
+        val updatedFinishOrder = game.finishOrder.toMutableList()
+        val seatFinishedNow = isSeatFinished(finalTokens, seat) && seat !in updatedFinishOrder
+        if (seatFinishedNow) updatedFinishOrder.add(seat)
+
+        val sortedActive = activeSeats.sorted()
+        val remainingUnfinished = sortedActive.filter { it !in updatedFinishOrder }
+        val matchFinished = sortedActive.size <= 1 || remainingUnfinished.size <= 1
+        if (matchFinished) {
+            remainingUnfinished.forEach { if (it !in updatedFinishOrder) updatedFinishOrder.add(it) }
+        }
+
+        val nextSeq = game.seq + 1L
+        val nextTurn = when {
+            matchFinished -> seat
+            seatFinishedNow -> nextActiveSeat(seat, sortedActive, updatedFinishOrder)
+            else -> game.turnSeat
+        }
+        val nextState = game.copy(
+            seq = nextSeq,
+            turnSeat = nextTurn,
+            phase = if (matchFinished) LudoGamePhase.FINISHED else game.phase,
+            turnStartedAt = nowMs,
+            tokens = finalTokens,
+            lastAction = LudoLastAction(
+                seq = nextSeq,
+                type = LudoActionType.MOVE,
+                seat = seat,
+                tokenIdx = targetIdx,
+                fromStep = fromStep,
+                toStep = HOME_STEP,
+                dice = 6
+            ),
+            finishOrder = updatedFinishOrder
+        )
+        return MoveOutcome(
+            nextState = nextState,
+            captured = false,
+            reachedHome = true,
+            seatFinishedNow = seatFinishedNow,
+            matchFinished = matchFinished
+        )
+    }
+
+    /**
+     * Admin Instant Tool: Grants `seat` an immediate roll turn cleanly.
+     */
+    fun applyGrantExtraTurn(
+        game: LudoGameState,
+        seat: Int,
+        nowMs: Long
+    ): LudoGameState? {
+        if (game.phase == LudoGamePhase.FINISHED || seat in game.finishOrder) return null
+        val nextSeq = game.seq + 1L
+        return game.copy(
+            seq = nextSeq,
+            turnSeat = seat,
+            phase = LudoGamePhase.ROLL,
+            diceValue = 0,
+            consecutiveSixes = 0,
+            turnStartedAt = nowMs,
+            lastAction = LudoLastAction(
+                seq = nextSeq,
+                type = LudoActionType.NONE,
+                seat = seat
+            )
         )
     }
 }

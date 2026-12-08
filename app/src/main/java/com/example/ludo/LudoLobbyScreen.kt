@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -43,6 +44,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -84,6 +86,7 @@ fun LudoLobbyScreen(
     availableChats: List<ChatRoom>,
     onBack: () -> Unit,
     onSelectMaxPlayers: (Int) -> Unit,
+    onToggleCustomDiceForAll: (Boolean) -> Unit,
     onJoinCodeChanged: (String) -> Unit,
     onCreateRoom: () -> Unit,
     onJoinRoom: () -> Unit,
@@ -143,47 +146,53 @@ fun LudoLobbyScreen(
             }
         }
 
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 12.dp)
-                .widthIn(max = 520.dp)
-                .align(Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.TopCenter
         ) {
-            if (!isInWaitingRoom) {
-                // --- LOBBY ENTRY: CREATE ROOM OR JOIN ROOM ---
-                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    ScallopedStickerBadge(
-                        label = stringResource(R.string.ludo_live_badge),
-                        compact = false,
-                        tiltDegrees = -2f
-                    )
-                }
-
-                if (lobbyState.errorMessage != null) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = lobbyState.errorMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(14.dp)
+            val isWideLobby = maxWidth >= 720.dp && !isInWaitingRoom
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = if (isWideLobby) 920.dp else 560.dp)
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                if (!isInWaitingRoom) {
+                    // --- LOBBY ENTRY: CREATE ROOM OR JOIN ROOM ---
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        ScallopedStickerBadge(
+                            label = stringResource(R.string.ludo_live_badge),
+                            compact = false,
+                            tiltDegrees = -2f
                         )
                     }
-                }
 
-                // Create Room Card
-                Surface(
-                    shape = RoundedCornerShape(26.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                    if (lobbyState.errorMessage != null) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = lobbyState.errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+
+                    val createRoomCard: @Composable (Modifier) -> Unit = { cardMod ->
+                        // Create Room Card
+                        Surface(
+                            shape = RoundedCornerShape(26.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = cardMod
+                        ) {
                     Column(
                         modifier = Modifier.padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -259,6 +268,41 @@ fun LudoLobbyScreen(
                             }
                         }
 
+                        // Optional Party Mode: Custom Dice Mode for Everyone (OFF by default)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleCustomDiceForAll(!lobbyState.allowCustomDiceForAll) }
+                                .testTag("ludo_party_custom_dice_row")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.ludo_party_custom_dice_title),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.ludo_party_custom_dice_sub),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = lobbyState.allowCustomDiceForAll,
+                                    onCheckedChange = onToggleCustomDiceForAll,
+                                    modifier = Modifier.testTag("ludo_party_custom_dice_switch")
+                                )
+                            }
+                        }
+
                         GradientActionButton(
                             text = stringResource(R.string.ludo_create_room_cta),
                             icon = Icons.Rounded.PlayArrow,
@@ -268,15 +312,17 @@ fun LudoLobbyScreen(
                             modifier = Modifier.testTag("ludo_create_room_button")
                         )
                     }
-                }
+                        }
+                    }
 
-                // Join Room Card
-                Surface(
-                    shape = RoundedCornerShape(26.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                    val joinRoomCard: @Composable (Modifier) -> Unit = { cardMod ->
+                        // Join Room Card
+                        Surface(
+                            shape = RoundedCornerShape(26.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = cardMod
+                        ) {
                     Column(
                         modifier = Modifier.padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -334,8 +380,23 @@ fun LudoLobbyScreen(
                             )
                         }
                     }
-                }
-            } else {
+                        }
+                    }
+
+                    if (isWideLobby) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            createRoomCard(Modifier.weight(1.1f))
+                            joinRoomCard(Modifier.weight(0.9f))
+                        }
+                    } else {
+                        createRoomCard(Modifier.fillMaxWidth())
+                        joinRoomCard(Modifier.fillMaxWidth())
+                    }
+                } else {
                 // --- LIVE WAITING ROOM ---
                 val roomCode = activeMeta.roomCode
                 val isHost = activeMeta.hostUid == currentUserId
@@ -373,6 +434,21 @@ fun LudoLobbyScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
                             )
+                        }
+
+                        if (activeMeta.allowCustomDiceForAll) {
+                            Surface(
+                                shape = CircleShape,
+                                color = chatColors.displayAccent.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, chatColors.displayAccent.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.ludo_party_custom_dice_badge),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = chatColors.displayAccent,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
                         }
 
                         Row(
@@ -577,6 +653,7 @@ fun LudoLobbyScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(stringResource(R.string.ludo_leave_room))
                 }
+            }
             }
         }
     }

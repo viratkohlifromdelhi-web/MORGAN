@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -369,5 +370,180 @@ private fun LudoChatRow(message: LudoChatMessage) {
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f)
         )
+    }
+}
+
+/**
+ * Permanently docked Live In-Game Chat + Quick Reactions side panel for Expanded Landscape tablets
+ * (e.g., Redmi Pad 2 Pro 12.1-inch). Keeps board 100% unobstructed while chatting live at 120 Hz.
+ */
+@Composable
+fun LudoDockedChatPanel(
+    chatMessagesFlow: StateFlow<List<LudoChatMessage>>,
+    onSendQuickReaction: (String) -> Unit,
+    onSendTextMessage: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val chatMessages by chatMessagesFlow.collectAsStateWithLifecycle()
+    val chatColors = MorganThemeDefaults.chatColors
+    var draft by rememberSaveable { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(chatMessages.size) {
+        if (chatMessages.isNotEmpty()) {
+            listState.animateScrollToItem(chatMessages.lastIndex)
+        }
+    }
+
+    val sendDraft = {
+        val clean = draft.trim().take(180)
+        if (clean.isNotEmpty()) {
+            onSendTextMessage(clean)
+            draft = ""
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = if (chatColors.isNoirDark) Color(0xFF13131A) else Color(0xFFFDFCFB),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 2.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("ludo_docked_chat_panel")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChatBubble,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = stringResource(R.string.ludo_chat_title),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            // Scrollable live room chat feed
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (chatMessages.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.ludo_chat_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(chatMessages, key = { it.id }) { msg ->
+                            LudoChatRow(message = msg)
+                        }
+                    }
+                }
+            }
+
+            // One-tap quick reactions row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LUDO_QUICK_REACTIONS.forEach { reaction ->
+                    Surface(
+                        onClick = { onSendQuickReaction(reaction) },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.testTag("ludo_docked_reaction_$reaction")
+                    ) {
+                        Text(
+                            text = reaction,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+
+            // Always-ready message composer
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { if (it.length <= 180) draft = it },
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.ludo_chat_input_placeholder),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(22.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { sendDraft() }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("ludo_docked_chat_input")
+                )
+                Surface(
+                    onClick = sendDraft,
+                    enabled = draft.isNotBlank(),
+                    shape = CircleShape,
+                    color = if (draft.isNotBlank()) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("ludo_docked_chat_send")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = stringResource(R.string.chats_send_desc),
+                            tint = if (draft.isNotBlank()) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }

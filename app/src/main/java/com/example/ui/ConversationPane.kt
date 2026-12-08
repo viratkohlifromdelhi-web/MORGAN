@@ -3,6 +3,7 @@ package com.example.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -367,11 +368,17 @@ fun ConversationPane(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Main Feed + Floating Bars (softly blurred when context overlay is active)
+        // Main Feed + Floating Bars (softly blurred when context overlay is active on Android 12+)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (actionTargetMessage != null) Modifier.blur(12.dp) else Modifier)
+                .then(
+                    if (actionTargetMessage != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Modifier.blur(12.dp)
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             // 1. Underlying Message Feed (scrolls seamlessly behind translucent header & pill composer)
             when {
@@ -1079,7 +1086,7 @@ private fun SwipeableMessageBubbleRow(
                     border = border,
                     tonalElevation = if (isOwnMessage) 0.dp else 1.dp,
                     modifier = Modifier
-                        .widthIn(min = minWidth, max = 304.dp)
+                        .widthIn(min = minWidth, max = 520.dp)
                         .alpha(if (message.isPendingLocal) 0.72f else 1f)
                         .clip(bubbleShape)
                         .pointerInput(message.id, message.deleted) {

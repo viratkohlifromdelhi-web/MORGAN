@@ -4,6 +4,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +44,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,10 +54,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -105,9 +115,14 @@ fun ChatListPane(
     onCycleTheme: () -> Unit,
     hasOngoingLudoRoom: Boolean = false,
     onOpenLudo: () -> Unit = {},
+    onOpenAdminPanel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
+    val isAdmin = currentUser?.isAdmin == true
+    val haptics = LocalHapticFeedback.current
+    var titleTapCount by remember { mutableIntStateOf(0) }
+    var lastTitleTapMs by remember { mutableLongStateOf(0L) }
 
     Box(
         modifier = modifier
@@ -141,7 +156,28 @@ fun ChatListPane(
                             style = MaterialTheme.typography.headlineLarge.copy(
                                 fontWeight = FontWeight.ExtraBold
                             ),
-                            color = MaterialTheme.colorScheme.onBackground
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = if (isAdmin) {
+                                Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastTitleTapMs <= 1200L) {
+                                        titleTapCount += 1
+                                    } else {
+                                        titleTapCount = 1
+                                    }
+                                    lastTitleTapMs = now
+                                    if (titleTapCount >= 3) {
+                                        titleTapCount = 0
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onOpenAdminPanel()
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            }
                         )
                     }
 
@@ -174,17 +210,50 @@ fun ChatListPane(
 
                     Spacer(modifier = Modifier.width(4.dp))
 
-                    // Custom-drawn Ludo Board/Dice Top Bar Action with subtle active room glow
-                    IconButton(
-                        onClick = onOpenLudo,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("header_ludo_button")
-                    ) {
-                        LudoTopBarEmblem(
-                            hasActiveRoom = hasOngoingLudoRoom,
-                            size = 24.dp
-                        )
+                    // Custom-drawn Ludo Board/Dice Top Bar Action (1.5s hold opens Admin Panel strictly for admins)
+                    if (isAdmin) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        var heldForAdmin = false
+                                        val releasedEarly = withTimeoutOrNull(1500L) {
+                                            waitForUpOrCancellation()
+                                        }
+                                        if (releasedEarly == null) {
+                                            heldForAdmin = true
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onOpenAdminPanel()
+                                            waitForUpOrCancellation()
+                                        }
+                                        if (!heldForAdmin && releasedEarly != null) {
+                                            onOpenLudo()
+                                        }
+                                    }
+                                }
+                                .testTag("header_ludo_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LudoTopBarEmblem(
+                                hasActiveRoom = hasOngoingLudoRoom,
+                                size = 24.dp
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onOpenLudo,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("header_ludo_button")
+                        ) {
+                            LudoTopBarEmblem(
+                                hasActiveRoom = hasOngoingLudoRoom,
+                                size = 24.dp
+                            )
+                        }
                     }
 
                     IconButton(

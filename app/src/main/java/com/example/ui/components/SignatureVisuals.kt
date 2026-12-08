@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -348,6 +350,165 @@ fun FloatingPillNavDock(
                 )
             }
         }
+    }
+}
+
+/**
+ * Sleek left Navigation Rail for Medium & Expanded screens (>= 600.dp, including Redmi Pad 2 Pro).
+ * Keeps Chats, Groups, Profile, New Chat, and Ludo cleanly accessible with 48dp+ touch targets.
+ */
+@Composable
+fun MorganNavigationRail(
+    activeTab: WorkspaceNavTab,
+    hasOngoingLudoRoom: Boolean,
+    onSelectTab: (WorkspaceNavTab) -> Unit,
+    onNewChat: () -> Unit,
+    onOpenLudo: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val chatColors = MorganThemeDefaults.chatColors
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 2.dp,
+        modifier = modifier
+            .width(84.dp)
+            .fillMaxHeight()
+            .testTag("morgan_navigation_rail")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(vertical = 16.dp, horizontal = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Primary '+' New Chat Gradient FAB
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(chatColors.ctaGradientBrush)
+                    .clickable(onClick = onNewChat)
+                    .testTag("rail_new_chat_fab"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = stringResource(R.string.chats_new_chat),
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            RailNavItem(
+                selected = activeTab == WorkspaceNavTab.CHATS,
+                label = stringResource(R.string.nav_tab_chats),
+                icon = if (activeTab == WorkspaceNavTab.CHATS) Icons.Rounded.ChatBubble else Icons.Outlined.ChatBubbleOutline,
+                onClick = { onSelectTab(WorkspaceNavTab.CHATS) },
+                modifier = Modifier.testTag("rail_tab_chats")
+            )
+
+            RailNavItem(
+                selected = activeTab == WorkspaceNavTab.GROUPS,
+                label = stringResource(R.string.nav_tab_groups),
+                icon = if (activeTab == WorkspaceNavTab.GROUPS) Icons.Rounded.Groups else Icons.Outlined.Groups,
+                onClick = { onSelectTab(WorkspaceNavTab.GROUPS) },
+                modifier = Modifier.testTag("rail_tab_groups")
+            )
+
+            RailNavItem(
+                selected = activeTab == WorkspaceNavTab.PROFILE,
+                label = stringResource(R.string.nav_tab_profile),
+                icon = if (activeTab == WorkspaceNavTab.PROFILE) Icons.Rounded.Person else Icons.Outlined.PersonOutline,
+                onClick = { onSelectTab(WorkspaceNavTab.PROFILE) },
+                modifier = Modifier.testTag("rail_tab_profile")
+            )
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            // Quick Ludo Arena Rail Entry
+            Surface(
+                onClick = onOpenLudo,
+                shape = RoundedCornerShape(18.dp),
+                color = if (hasOngoingLudoRoom) {
+                    chatColors.displayAccent.copy(alpha = 0.18f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (hasOngoingLudoRoom) chatColors.displayAccent else MaterialTheme.colorScheme.outlineVariant
+                ),
+                modifier = Modifier
+                    .size(52.dp)
+                    .testTag("rail_ludo_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    com.example.ludo.LudoTopBarEmblem(
+                        hasActiveRoom = hasOngoingLudoRoom,
+                        size = 24.dp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RailNavItem(
+    selected: Boolean,
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val chatColors = MorganThemeDefaults.chatColors
+    val pillBg by animateColorAsState(
+        targetValue = if (selected) chatColors.dockActivePill else Color.Transparent,
+        label = "rail_bg"
+    )
+    val iconFg by animateColorAsState(
+        targetValue = if (selected) chatColors.dockActiveContent else MaterialTheme.colorScheme.onSurfaceVariant,
+        label = "rail_fg"
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(56.dp)
+                .height(36.dp)
+                .clip(CircleShape)
+                .background(pillBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = iconFg,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
     }
 }
 

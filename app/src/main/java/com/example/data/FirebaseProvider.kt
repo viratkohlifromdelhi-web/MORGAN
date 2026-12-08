@@ -1,0 +1,233 @@
+package com.example.data
+
+import android.content.Context
+import android.util.Log
+import com.example.BuildConfig
+import com.example.R
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.firestoreSettings
+import com.google.firebase.firestore.persistentCacheSettings
+
+/**
+ * Thread-safe, lazy, crash-safe Firebase initializer for Auth, Firestore, and Realtime Database.
+ *
+ * - Never calls FirebaseAuth / FirebaseFirestore / FirebaseDatabase eagerly on app launch.
+ * - NEVER calls bare FirebaseDatabase.getInstance() without an explicit RTDB URL, preventing
+ *   runtime DatabaseException crashes when google-services.json lacks a firebase_url entry.
+ */
+object FirebaseProvider {
+    private const val TAG = "FirebaseProvider"
+    private const val PLACEHOLDER_PROJECT_ID = "remixed-project-id"
+
+    /**
+     * Explicit Singapore (asia-southeast1) Realtime Database URL for this Firebase project.
+     * Can also be overridden via FIREBASE_RTDB_URL in .env / Secrets or google-services.json firebase_url.
+     */
+    const val RTDB_URL = "https://gen-lang-client-0754090753-default-rtdb.asia-southeast1.firebasedatabase.app"
+
+    @Volatile
+    private var appContextRef: Context? = null
+
+    @Volatile
+    private var cachedAuth: FirebaseAuth? = null
+
+    @Volatile
+    private var cachedFirestore: FirebaseFirestore? = null
+
+    @Volatile
+    private var cachedRealtimeDb: FirebaseDatabase? = null
+
+    @Volatile
+    var lastRealtimeError: String? = null
+        private set
+
+    fun bindContext(context: Context) {
+        if (appContextRef == null) {
+            appContextRef = context.applicationContext
+        }
+    }
+
+    fun ensureInitialized(context: Context): FirebaseStartupState {
+        val appContext = context.applicationContext
+        bindContext(appContext)
+        return runCatching {
+            val existing = FirebaseApp.getApps(appContext)
+            if (existing.isNotEmpty()) {
+                val projectId = existing.first().options.projectId.orEmpty()
+                if (projectId == PLACEHOLDER_PROJECT_ID) {
+                    return@runCatching FirebaseStartupState.Unavailable(
+                        "Placeholder Firebase configuration detected (project_id = $PLACEHOLDER_PROJECT_ID)."
+                    )
+                }
+                return@runCatching FirebaseStartupState.Ready
+            }
+
+            // Standard auto-init from google-services.json generated resources
+            val defaultApp = FirebaseApp.initializeApp(appContext)
+            if (defaultApp != null) {
+                val projectId = defaultApp.options.projectId.orEmpty()
+                if (projectId == PLACEHOLDER_PROJECT_ID) {
+                    return@runCatching FirebaseStartupState.Unavailable(
+                        "Placeholder Firebase configuration detected (project_id = $PLACEHOLDER_PROJECT_ID)."
+                    )
+                }
+                return@runCatching FirebaseStartupState.Ready
+            }
+
+            // Fallback lookup across both applicationId and library namespace packages
+            val appId = readStringResource(appContext, "google_app_id")
+            val apiKey = readStringResource(appContext, "google_api_key")
+            val projectId = readStringResource(appContext, "project_id")
+            val senderId = readStringResource(appContext, "gcm_defaultSenderId")
+            val storageBucket = readStringResource(appContext, "google_storage_bucket")
+            val dbUrl = readStringResource(appContext, "firebase_database_url")
+
+            if (!appId.isNullOrBlank() &&
+                !apiKey.isNullOrBlank() &&
+                !projectId.isNullOrBlank() &&
+                projectId != PLACEHOLDER_PROJECT_ID
+            ) {
+                val optionsBuilder = FirebaseOptions.Builder()
+                    .setApplicationId(appId)
+                    .setApiKey(apiKey)
+                    .setProjectId(projectId)
+                if (!senderId.isNullOrBlank()) {
+                    optionsBuilder.setGcmSenderId(senderId)
+                }
+                if (!storageBucket.isNullOrBlank()) {
+                    optionsBuilder.setStorageBucket(storageBucket)
+                }
+                val effectiveDbUrl = dbUrl?.takeIf { it.startsWith("https://") } ?: RTDB_URL
+                optionsBuilder.setDatabaseUrl(effectiveDbUrl)
+                FirebaseApp.initializeApp(appContext, optionsBuilder.build())
+                FirebaseStartupState.Ready
+            } else {
+                Log.e(TAG, "Firebase resources missing (app/google-services.json was not bundled in this APK).")
+                FirebaseStartupState.Unavailable(
+                    "app/google-services.json was not bundled when this APK was built."
+                )
+            }
+        }.getOrElse { err ->
+            Log.e(TAG, "Firebase initialization failed", err)
+            FirebaseStartupState.Unavailable(
+                err.localizedMessage ?: "Firebase failed to initialize on startup."
+            )
+        }
+    }
+
+    fun getAuth(context: Context? = appContextRef): Result<FirebaseAuth> = runCatching {
+        cachedAuth?.let { return@runCatching it }
+        synchronized(this) {
+            cachedAuth?.let { return@runCatching it }
+            context?.let { ctx ->
+                val state = ensureInitialized(ctx)
+                if (state is FirebaseStartupState.Unavailable) {
+                    throw IllegalStateException(state.reason)
+                }
+            }
+            val instance = FirebaseAuth.getInstance()
+            cachedAuth = instance
+            instance
+        }
+    }
+
+    fun getFirestore(context: Context? = appContextRef): Result<FirebaseFirestore> = runCatching {
+        cachedFirestore?.let { return@runCatching it }
+        synchronized(this) {
+            cachedFirestore?.let { return@runCatching it }
+            val ctx = context?.applicationContext ?: appContextRef
+                ?: throw IllegalStateException("Application context not bound before Firestore access.")
+            val state = ensureInitialized(ctx)
+            if (state is FirebaseStartupState.Unavailable) {
+                throw IllegalStateException(state.reason)
+            }
+            val databaseId = runCatching { ctx.getString(R.string.firestore_database_id) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: "(default)"
+            val firestore = FirebaseFirestore.getInstance(databaseId)
+            runCatching {
+                firestore.firestoreSettings = firestoreSettings {
+                    setLocalCacheSettings(persistentCacheSettings {})
+                }
+            }.onFailure { e ->
+                Log.d(TAG, "Firestore settings already configured: ${e.message}")
+            }
+            cachedFirestore = firestore
+            firestore
+        }
+    }
+
+    fun resolveRealtimeDatabaseUrl(context: Context? = appContextRef): String {
+        val envOverride = runCatching { BuildConfig.FIREBASE_RTDB_URL }.getOrNull()?.trim().orEmpty()
+        if (envOverride.startsWith("https://") && !envOverride.contains("YOUR_") && !envOverride.contains("PASTE_")) {
+            return envOverride
+        }
+        val appDbUrl = runCatching { FirebaseApp.getInstance().options.databaseUrl }
+            .getOrNull()
+            ?.trim()
+            .orEmpty()
+        if (appDbUrl.startsWith("https://")) {
+            return appDbUrl
+        }
+        val resUrl = context?.let { readStringResource(it.applicationContext, "firebase_database_url") }
+            ?.trim()
+            .orEmpty()
+        if (resUrl.startsWith("https://")) {
+            return resUrl
+        }
+        if (RTDB_URL.startsWith("https://") && !RTDB_URL.contains("PASTE_")) {
+            return RTDB_URL
+        }
+        val projectId = runCatching { FirebaseApp.getInstance().options.projectId }.getOrNull().orEmpty()
+        if (projectId.isNotBlank() && projectId != PLACEHOLDER_PROJECT_ID) {
+            return "https://${projectId}-default-rtdb.asia-southeast1.firebasedatabase.app"
+        }
+        return RTDB_URL
+    }
+
+    /**
+     * Lazily creates the Realtime Database instance using an explicit RTDB URL.
+     * NEVER calls bare FirebaseDatabase.getInstance().
+     */
+    fun getRealtimeDatabase(context: Context? = appContextRef): Result<FirebaseDatabase> = runCatching {
+        cachedRealtimeDb?.let { return@runCatching it }
+        synchronized(this) {
+            cachedRealtimeDb?.let { return@runCatching it }
+            val ctx = context?.applicationContext ?: appContextRef
+            if (ctx != null) {
+                val state = ensureInitialized(ctx)
+                if (state is FirebaseStartupState.Unavailable) {
+                    throw IllegalStateException(state.reason)
+                }
+            }
+            val url = resolveRealtimeDatabaseUrl(ctx)
+            require(url.startsWith("https://")) {
+                "Realtime Database URL is not configured. Add FIREBASE_RTDB_URL or update google-services.json."
+            }
+            val db = FirebaseDatabase.getInstance(url)
+            cachedRealtimeDb = db
+            lastRealtimeError = null
+            db
+        }
+    }.onFailure { err ->
+        lastRealtimeError = err.localizedMessage ?: "Realtime Database is unavailable."
+        Log.e(TAG, "Failed to initialize Firebase Realtime Database", err)
+    }
+
+    private fun readStringResource(context: Context, name: String): String? {
+        val packages = listOf(context.packageName, "com.example").distinct()
+        for (pkg in packages) {
+            val resId = context.resources.getIdentifier(name, "string", pkg)
+            if (resId != 0) {
+                val value = runCatching { context.getString(resId) }.getOrNull()
+                if (!value.isNullOrBlank()) return value
+            }
+        }
+        return null
+    }
+}

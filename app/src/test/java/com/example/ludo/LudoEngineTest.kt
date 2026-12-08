@@ -1,7 +1,9 @@
 package com.example.ludo
 
+import com.example.admin.AdminPinHasher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -240,5 +242,135 @@ class LudoEngineTest {
         assertEquals("🎲 Join my Ludo Room: K7M9QP", invite)
         assertEquals("K7M9QP", LudoInviteCodec.extractRoomCode(invite))
         assertNull(LudoInviteCodec.extractRoomCode("Hello world"))
+    }
+
+    @Test
+    fun adminNoTripleSixPenaltyAllowsThirdSixAndKeepsTurn() {
+        val activeSeats = listOf(0, 2)
+        val initial = LudoGameState(
+            seq = 5,
+            turnSeat = 0,
+            phase = LudoGamePhase.ROLL,
+            consecutiveSixes = 2,
+            tokens = mapOf(0 to listOf(0, -1, -1, -1), 2 to listOf(-1, -1, -1, -1))
+        )
+        val outcome = LudoEngine.applyRoll(
+            game = initial,
+            seat = 0,
+            dice = 6,
+            activeSeats = activeSeats,
+            nowMs = 1500L,
+            ignoreTripleSixPenalty = true
+        )
+        assertNotNull(outcome)
+        assertFalse(outcome!!.wasTripleSix)
+        assertEquals(0, outcome.nextState.turnSeat)
+        assertEquals(LudoGamePhase.MOVE, outcome.nextState.phase)
+        assertEquals(6, outcome.nextState.diceValue)
+    }
+
+    @Test
+    fun adminTokenShieldPreventsOpponentCaptureOnNonSafeTile() {
+        val activeSeats = listOf(0, 2)
+        // Seat 2 is shielded at step 2 (global 28, non-safe); Seat 0 lands on global 28 with dice 3
+        val game = LudoGameState(
+            seq = 10,
+            turnSeat = 0,
+            phase = LudoGamePhase.MOVE,
+            diceValue = 3,
+            tokens = mapOf(
+                0 to listOf(25, -1, -1, -1),
+                2 to listOf(2, -1, -1, -1)
+            )
+        )
+        val move = LudoEngine.applyMove(
+            game = game,
+            seat = 0,
+            tokenIdx = 0,
+            activeSeats = activeSeats,
+            nowMs = 2000L,
+            shieldedSeats = setOf(2)
+        )
+        assertNotNull(move)
+        assertFalse(move!!.captured)
+        assertEquals(2, move.nextState.tokensForSeat(2)[0]) // Shielded token remains safe on board!
+        assertEquals(28, move.nextState.tokensForSeat(0)[0])
+        assertEquals(2, move.nextState.turnSeat) // Opponent does NOT get capture bonus turn
+    }
+
+    @Test
+    fun adminAutoLuckyPrioritizesHomeThenCaptureThenUnlockThenSafe() {
+        // Priority 1: exact Home entry (52 + 4 = 56) beats Capture on 3 and Unlock on 6
+        val homeGame = LudoGameState(
+            turnSeat = 0,
+            phase = LudoGamePhase.ROLL,
+            tokens = mapOf(
+                0 to listOf(-1, 52, 25, -1),
+                2 to listOf(2, -1, -1, -1) // global 28 -> seat 0 at 25 could capture on 3
+            )
+        )
+        assertEquals(4, LudoEngine.pickSmartAdminDice(homeGame, seat = 0))
+
+        // Priority 2: capture opponent (25 + 3 = 28) beats unlock on 6
+        val captureGame = LudoGameState(
+            turnSeat = 0,
+            phase = LudoGamePhase.ROLL,
+            tokens = mapOf(
+                0 to listOf(-1, 10, 25, -1),
+                2 to listOf(2, -1, -1, -1)
+            )
+        )
+        assertEquals(3, LudoEngine.pickSmartAdminDice(captureGame, seat = 0))
+
+        // Priority 3: unlock token from base on 6 when no home or capture available
+        val unlockGame = LudoGameState(
+            turnSeat = 0,
+            phase = LudoGamePhase.ROLL,
+            tokens = mapOf(
+                0 to listOf(-1, -1, -1, -1),
+                2 to listOf(-1, -1, -1, -1)
+            )
+        )
+        assertEquals(6, LudoEngine.pickSmartAdminDice(unlockGame, seat = 0))
+    }
+
+    @Test
+    fun adminInstantTokenToolsWorkPurelyAndCleanly() {
+        val activeSeats = listOf(0, 2)
+        val baseGame = LudoGameState(
+            seq = 12,
+            turnSeat = 2,
+            phase = LudoGamePhase.ROLL,
+            tokens = mapOf(
+                0 to listOf(-1, 14, -1, -1),
+                2 to listOf(5, -1, -1, -1)
+            )
+        )
+
+        val unlocked = LudoEngine.applyForceUnlockToken(baseGame, seat = 0, nowMs = 3000L)
+        assertNotNull(unlocked)
+        assertEquals(0, unlocked!!.tokensForSeat(0)[0])
+        assertEquals(13L, unlocked.seq)
+
+        val extraTurn = LudoEngine.applyGrantExtraTurn(unlocked, seat = 0, nowMs = 3100L)
+        assertNotNull(extraTurn)
+        assertEquals(0, extraTurn!!.turnSeat)
+        assertEquals(LudoGamePhase.ROLL, extraTurn.phase)
+
+        val jumpedHome = LudoEngine.applyJumpTokenHome(extraTurn, seat = 0, activeSeats = activeSeats, nowMs = 3200L)
+        assertNotNull(jumpedHome)
+        // Token 1 was furthest (step 14), so it jumps straight into HOME_STEP (56)
+        assertEquals(LudoEngine.HOME_STEP, jumpedHome!!.nextState.tokensForSeat(0)[1])
+    }
+
+    @Test
+    fun adminPinHasherProducesSaltedSha256AndVerifiesAccurately() {
+        val hashA = AdminPinHasher.hashPin(uid = "admin_uid_1", rawPin = "2468")
+        val hashB = AdminPinHasher.hashPin(uid = "admin_uid_2", rawPin = "2468")
+        assertEquals(64, hashA.length)
+        assertNotEquals(hashA, hashB)
+        assertTrue(AdminPinHasher.verifyPin("admin_uid_1", "2468", hashA))
+        assertFalse(AdminPinHasher.verifyPin("admin_uid_1", "1111", hashA))
+        assertTrue(AdminPinHasher.verifyPin("admin_uid_1", "", ""))
     }
 }

@@ -70,7 +70,8 @@ service cloud.firestore {
              (!('theme' in data) || data.theme == null || data.theme in ['noir', 'candy']) &&
              (!('totalChats' in data) || data.totalChats == null || (data.totalChats is int && data.totalChats >= 0)) &&
              (!('totalMessagesSent' in data) || data.totalMessagesSent == null || (data.totalMessagesSent is int && data.totalMessagesSent >= 0)) &&
-             (!('totalMediaUploaded' in data) || data.totalMediaUploaded == null || (data.totalMediaUploaded is int && data.totalMediaUploaded >= 0));
+             (!('totalMediaUploaded' in data) || data.totalMediaUploaded == null || (data.totalMediaUploaded is int && data.totalMediaUploaded >= 0)) &&
+             (!('isAdmin' in data) || data.isAdmin is bool);
     }
 
     function isValidPrivateDetails(data) {
@@ -226,6 +227,7 @@ service cloud.firestore {
                        request.auth.uid == uid &&
                        incoming().uid == existing().uid &&
                        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       (!('isAdmin' in existing()) ? !('isAdmin' in incoming()) : incoming().isAdmin == existing().isAdmin) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'username', 'displayName', 'email', 'photoURL', 'bio',
                          'statusMessage', 'lastSeen', 'updatedAt', 'interests', 'theme',

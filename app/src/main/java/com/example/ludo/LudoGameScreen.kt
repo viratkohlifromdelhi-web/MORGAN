@@ -20,12 +20,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,6 +42,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.AlertDialog
@@ -56,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
@@ -74,12 +79,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.admin.AdminSettings
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.theme.NoirGradientAmber
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.cos
 import kotlin.math.sin
@@ -92,14 +100,30 @@ fun LudoGameScreen(
     isChatExpandedFlow: StateFlow<Boolean>,
     unreadCountFlow: StateFlow<Int>,
     reactionBubblesFlow: StateFlow<Map<Int, LudoReactionBubble>>,
+    queuedDiceFlow: StateFlow<Int?>,
+    isAdminDockExpandedFlow: StateFlow<Boolean>,
+    adminOverridesFlow: StateFlow<LudoAdminOverrides>,
+    isAdmin: Boolean,
+    adminSettings: AdminSettings,
     isMuted: Boolean,
     onMinimizeToChats: () -> Unit,
     onToggleMute: () -> Unit,
-    onRollDice: () -> Unit,
+    onRollDice: (Int?) -> Unit,
     onTokenTapped: (Int) -> Unit,
     onToggleChatExpanded: () -> Unit,
     onSendQuickReaction: (String) -> Unit,
     onSendChatMessage: (String) -> Unit,
+    onToggleAdminDock: () -> Unit,
+    onCloseAdminDock: () -> Unit,
+    onQueueDice: (Int?) -> Unit,
+    onToggleAdminAutoLucky: (Boolean) -> Unit,
+    onToggleAdminTokenShield: (Boolean) -> Unit,
+    onToggleAdminNoTripleSix: (Boolean) -> Unit,
+    onSetOpponentNextDice: (seat: Int, diceOrNull: Int?) -> Unit,
+    onForceUnlockAdminToken: () -> Unit,
+    onGrantAdminExtraTurn: () -> Unit,
+    onJumpAdminTokenHome: () -> Unit,
+    onPanicPlayNormal: () -> Unit,
     onRematch: () -> Unit,
     onLeaveRoom: () -> Unit,
     modifier: Modifier = Modifier
@@ -126,261 +150,161 @@ fun LudoGameScreen(
 
     val isMatchFinished = meta?.status == LudoRoomStatus.FINISHED || game.phase == LudoGamePhase.FINISHED
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .padding(bottom = 112.dp), // Reserve clean room for bottom quick-reaction & chat bar
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Compact Game Top Bar
+        val isTabletSplitArena = maxWidth >= 840.dp && maxWidth > maxHeight
+
+        if (isTabletSplitArena) {
+            // Expanded Landscape Split Arena (e.g., Redmi Pad 2 Pro 12.1-inch 2560x1600):
+            // Left ~62%: 1:1 Square Ludo Board + 4 Corner HUDs | Right ~38% (min 320dp): Docked Live Chat + Admin Dock
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(end = 14.dp)
             ) {
-                IconButton(
-                    onClick = onMinimizeToChats,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("ludo_game_minimize_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.chats_back_desc),
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        LudoTopBarEmblem(hasActiveRoom = true, size = 16.dp)
-                        Text(
-                            text = meta?.roomCode.orEmpty(),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.weight(1f))
-
-                IconButton(
-                    onClick = onToggleMute,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("ludo_mute_toggle_button")
-                ) {
-                    Icon(
-                        imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = stringResource(R.string.ludo_mute_toggle_desc),
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        if (isMatchFinished) onLeaveRoom() else showLeaveConfirm = true
-                    },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("ludo_leave_match_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
-                        contentDescription = stringResource(R.string.ludo_leave_room),
-                        tint = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
-
-            // Top Corner Player HUD Row: Seat 0 (Red, top-left) & Seat 1 (Green, top-right)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp)
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PlayerCornerHudCard(
-                    seat = LudoSeat.RED,
-                    player = boardState.playerBySeat(0),
-                    isActiveTurn = game.turnSeat == 0 && !isMatchFinished,
-                    isMe = mySeat == 0,
-                    canRoll = isMyRollPhase && mySeat == 0,
-                    diceValue = if (boardState.isDiceRollingOptimistic && game.turnSeat == 0) {
-                        boardState.optimisticDiceFace
-                    } else if (game.turnSeat == 0) {
-                        game.diceValue
-                    } else {
-                        0
-                    },
-                    isRolling = boardState.isDiceRollingOptimistic && game.turnSeat == 0,
-                    timerFraction = boardState.turnRemainingFraction,
-                    timerSeconds = boardState.turnRemainingSeconds,
-                    finishRank = game.finishOrder.indexOf(0).takeIf { it >= 0 }?.plus(1),
-                    reactionBubble = reactionBubbles[0],
-                    alignEnd = false,
-                    onRollDice = onRollDice,
-                    modifier = Modifier.weight(1f)
-                )
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                PlayerCornerHudCard(
-                    seat = LudoSeat.GREEN,
-                    player = boardState.playerBySeat(1),
-                    isActiveTurn = game.turnSeat == 1 && !isMatchFinished,
-                    isMe = mySeat == 1,
-                    canRoll = isMyRollPhase && mySeat == 1,
-                    diceValue = if (boardState.isDiceRollingOptimistic && game.turnSeat == 1) {
-                        boardState.optimisticDiceFace
-                    } else if (game.turnSeat == 1) {
-                        game.diceValue
-                    } else {
-                        0
-                    },
-                    isRolling = boardState.isDiceRollingOptimistic && game.turnSeat == 1,
-                    timerFraction = boardState.turnRemainingFraction,
-                    timerSeconds = boardState.turnRemainingSeconds,
-                    finishRank = game.finishOrder.indexOf(1).takeIf { it >= 0 }?.plus(1),
-                    reactionBubble = reactionBubbles[1],
-                    alignEnd = true,
-                    onRollDice = onRollDice,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            // Center GPU-Cached Square Ludo Board
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                LudoBoardCanvas(
+                LudoBoardAndHudColumn(
+                    boardState = boardState,
                     game = game,
-                    activeSeats = boardState.activeSeats,
+                    meta = meta,
                     mySeat = mySeat,
+                    isMyRollPhase = isMyRollPhase,
                     isMyMovePhase = isMyMovePhase,
                     validTokenIndices = validTokenIndices,
+                    isMatchFinished = isMatchFinished,
+                    isAdmin = isAdmin,
+                    adminSettings = adminSettings,
+                    isMuted = isMuted,
+                    reactionBubbles = reactionBubbles,
+                    isNoirDark = chatColors.isNoirDark,
+                    maxHudWidth = 660.dp,
+                    bottomReservePadding = 8.dp,
+                    onMinimizeToChats = onMinimizeToChats,
+                    onToggleMute = onToggleMute,
+                    onRequestLeave = {
+                        if (isMatchFinished) onLeaveRoom() else showLeaveConfirm = true
+                    },
+                    onToggleAdminDock = onToggleAdminDock,
+                    onRollDice = { onRollDice(null) },
                     onTokenTapped = onTokenTapped,
-                    modifier = Modifier.widthIn(max = 480.dp)
+                    modifier = Modifier
+                        .weight(0.62f)
+                        .fillMaxHeight()
                 )
 
-                // Floating subtle action banner ("3x Sixes! Turn Passed", "No moves", "Captured!")
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = boardState.bannerMessage != null,
-                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                    exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                Column(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 12.dp)
+                        .weight(0.38f)
+                        .widthIn(min = 320.dp)
+                        .fillMaxHeight()
+                        .padding(start = 8.dp, top = 10.dp, bottom = 10.dp)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (chatColors.isNoirDark) Color(0xEB15151E) else Color(0xEB14141A),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                        shadowElevation = 6.dp
-                    ) {
-                        Text(
-                            text = boardState.bannerMessage.orEmpty(),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
-                        )
-                    }
+                    LudoDockedChatPanel(
+                        chatMessagesFlow = chatMessagesFlow,
+                        onSendQuickReaction = onSendQuickReaction,
+                        onSendTextMessage = onSendChatMessage,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    LudoAdminOverlay(
+                        isAdmin = isAdmin,
+                        adminSettings = adminSettings,
+                        allowCustomDiceForAll = meta?.allowCustomDiceForAll == true,
+                        isMatchFinished = isMatchFinished,
+                        mySeat = mySeat,
+                        isMyRollPhase = isMyRollPhase,
+                        orderedPlayers = boardState.orderedPlayers,
+                        queuedDiceFlow = queuedDiceFlow,
+                        isAdminDockExpandedFlow = isAdminDockExpandedFlow,
+                        adminOverridesFlow = adminOverridesFlow,
+                        onQueueDice = onQueueDice,
+                        onDirectRollDice = { face -> onRollDice(face) },
+                        onCloseAdminDock = onCloseAdminDock,
+                        onToggleAutoLucky = onToggleAdminAutoLucky,
+                        onToggleTokenShield = onToggleAdminTokenShield,
+                        onToggleNoTripleSix = onToggleAdminNoTripleSix,
+                        onSetOpponentNextDice = onSetOpponentNextDice,
+                        onForceUnlockToken = onForceUnlockAdminToken,
+                        onGrantExtraTurn = onGrantAdminExtraTurn,
+                        onJumpTokenHome = onJumpAdminTokenHome,
+                        onPanicPlayNormal = onPanicPlayNormal,
+                        embeddedInSidePane = true
+                    )
                 }
             }
-
-            // Bottom Corner Player HUD Row: Seat 3 (Blue, bottom-left) & Seat 2 (Yellow, bottom-right)
-            Row(
+        } else {
+            // Phones, Portrait Tablets, Foldables & HyperOS Split-Screen / Floating Windows
+            LudoBoardAndHudColumn(
+                boardState = boardState,
+                game = game,
+                meta = meta,
+                mySeat = mySeat,
+                isMyRollPhase = isMyRollPhase,
+                isMyMovePhase = isMyMovePhase,
+                validTokenIndices = validTokenIndices,
+                isMatchFinished = isMatchFinished,
+                isAdmin = isAdmin,
+                adminSettings = adminSettings,
+                isMuted = isMuted,
+                reactionBubbles = reactionBubbles,
+                isNoirDark = chatColors.isNoirDark,
+                maxHudWidth = 580.dp,
+                bottomReservePadding = 112.dp,
+                onMinimizeToChats = onMinimizeToChats,
+                onToggleMute = onToggleMute,
+                onRequestLeave = {
+                    if (isMatchFinished) onLeaveRoom() else showLeaveConfirm = true
+                },
+                onToggleAdminDock = onToggleAdminDock,
+                onRollDice = { onRollDice(null) },
+                onTokenTapped = onTokenTapped,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp)
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PlayerCornerHudCard(
-                    seat = LudoSeat.BLUE,
-                    player = boardState.playerBySeat(3),
-                    isActiveTurn = game.turnSeat == 3 && !isMatchFinished,
-                    isMe = mySeat == 3,
-                    canRoll = isMyRollPhase && mySeat == 3,
-                    diceValue = if (boardState.isDiceRollingOptimistic && game.turnSeat == 3) {
-                        boardState.optimisticDiceFace
-                    } else if (game.turnSeat == 3) {
-                        game.diceValue
-                    } else {
-                        0
-                    },
-                    isRolling = boardState.isDiceRollingOptimistic && game.turnSeat == 3,
-                    timerFraction = boardState.turnRemainingFraction,
-                    timerSeconds = boardState.turnRemainingSeconds,
-                    finishRank = game.finishOrder.indexOf(3).takeIf { it >= 0 }?.plus(1),
-                    reactionBubble = reactionBubbles[3],
-                    alignEnd = false,
-                    onRollDice = onRollDice,
-                    modifier = Modifier.weight(1f)
-                )
+                    .fillMaxSize()
+                    .statusBarsPadding()
+            )
 
-                Spacer(modifier = Modifier.width(8.dp))
+            // Decoupled Admin Dock / Party Custom Dice Strip floating right above bottom chat bar
+            LudoAdminOverlay(
+                isAdmin = isAdmin,
+                adminSettings = adminSettings,
+                allowCustomDiceForAll = meta?.allowCustomDiceForAll == true,
+                isMatchFinished = isMatchFinished,
+                mySeat = mySeat,
+                isMyRollPhase = isMyRollPhase,
+                orderedPlayers = boardState.orderedPlayers,
+                queuedDiceFlow = queuedDiceFlow,
+                isAdminDockExpandedFlow = isAdminDockExpandedFlow,
+                adminOverridesFlow = adminOverridesFlow,
+                onQueueDice = onQueueDice,
+                onDirectRollDice = { face -> onRollDice(face) },
+                onCloseAdminDock = onCloseAdminDock,
+                onToggleAutoLucky = onToggleAdminAutoLucky,
+                onToggleTokenShield = onToggleAdminTokenShield,
+                onToggleNoTripleSix = onToggleAdminNoTripleSix,
+                onSetOpponentNextDice = onSetOpponentNextDice,
+                onForceUnlockToken = onForceUnlockAdminToken,
+                onGrantExtraTurn = onGrantAdminExtraTurn,
+                onJumpTokenHome = onJumpAdminTokenHome,
+                onPanicPlayNormal = onPanicPlayNormal,
+                embeddedInSidePane = false,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
 
-                PlayerCornerHudCard(
-                    seat = LudoSeat.YELLOW,
-                    player = boardState.playerBySeat(2),
-                    isActiveTurn = game.turnSeat == 2 && !isMatchFinished,
-                    isMe = mySeat == 2,
-                    canRoll = isMyRollPhase && mySeat == 2,
-                    diceValue = if (boardState.isDiceRollingOptimistic && game.turnSeat == 2) {
-                        boardState.optimisticDiceFace
-                    } else if (game.turnSeat == 2) {
-                        game.diceValue
-                    } else {
-                        0
-                    },
-                    isRolling = boardState.isDiceRollingOptimistic && game.turnSeat == 2,
-                    timerFraction = boardState.turnRemainingFraction,
-                    timerSeconds = boardState.turnRemainingSeconds,
-                    finishRank = game.finishOrder.indexOf(2).takeIf { it >= 0 }?.plus(1),
-                    reactionBubble = reactionBubbles[2],
-                    alignEnd = true,
-                    onRollDice = onRollDice,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            // Decoupled In-Game Chat + Quick Reaction Bar docked at bottom
+            LudoInGameChatOverlay(
+                chatMessagesFlow = chatMessagesFlow,
+                isChatExpandedFlow = isChatExpandedFlow,
+                unreadCountFlow = unreadCountFlow,
+                onToggleExpanded = onToggleChatExpanded,
+                onSendQuickReaction = onSendQuickReaction,
+                onSendTextMessage = onSendChatMessage,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
         }
-
-        // Decoupled In-Game Chat + Quick Reaction Bar docked at bottom
-        LudoInGameChatOverlay(
-            chatMessagesFlow = chatMessagesFlow,
-            isChatExpandedFlow = isChatExpandedFlow,
-            unreadCountFlow = unreadCountFlow,
-            onToggleExpanded = onToggleChatExpanded,
-            onSendQuickReaction = onSendQuickReaction,
-            onSendTextMessage = onSendChatMessage,
-            modifier = Modifier.align(Alignment.BottomCenter)
-        )
 
         // Celebration Confetti + Podium Results Overlay on Match Finish
         if (isMatchFinished) {
@@ -420,6 +344,278 @@ fun LudoGameScreen(
 }
 
 @Composable
+private fun LudoBoardAndHudColumn(
+    boardState: LudoBoardUiState,
+    game: LudoGameState,
+    meta: LudoRoomMeta?,
+    mySeat: Int?,
+    isMyRollPhase: Boolean,
+    isMyMovePhase: Boolean,
+    validTokenIndices: List<Int>,
+    isMatchFinished: Boolean,
+    isAdmin: Boolean,
+    adminSettings: AdminSettings,
+    isMuted: Boolean,
+    reactionBubbles: Map<Int, LudoReactionBubble>,
+    isNoirDark: Boolean,
+    maxHudWidth: Dp,
+    bottomReservePadding: Dp,
+    onMinimizeToChats: () -> Unit,
+    onToggleMute: () -> Unit,
+    onRequestLeave: () -> Unit,
+    onToggleAdminDock: () -> Unit,
+    onRollDice: () -> Unit,
+    onTokenTapped: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val showAdminDot = isAdmin && adminSettings.masterEnabled && !isMatchFinished
+
+    Column(
+        modifier = modifier.padding(bottom = bottomReservePadding),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Compact Game Top Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onMinimizeToChats,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("ludo_game_minimize_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.chats_back_desc),
+                    tint = MaterialTheme.colorScheme.onBackground
+                )
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LudoTopBarEmblem(hasActiveRoom = true, size = 16.dp)
+                    Text(
+                        text = meta?.roomCode.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            IconButton(
+                onClick = onToggleMute,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("ludo_mute_toggle_button")
+            ) {
+                Icon(
+                    imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = stringResource(R.string.ludo_mute_toggle_desc),
+                    tint = MaterialTheme.colorScheme.onBackground
+                )
+            }
+
+            IconButton(
+                onClick = onRequestLeave,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("ludo_leave_match_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                    contentDescription = stringResource(R.string.ludo_leave_room),
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+
+        // Top Corner Player HUD Row: Seat 0 (Red, top-left) & Seat 1 (Green, top-right)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = maxHudWidth)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PlayerCornerHudCard(
+                seat = LudoSeat.RED,
+                player = boardState.playerBySeat(0),
+                isActiveTurn = game.turnSeat == 0 && !isMatchFinished,
+                isMe = mySeat == 0,
+                canRoll = isMyRollPhase && mySeat == 0,
+                diceValue = if (boardState.isDiceRollingOptimistic && game.turnSeat == 0) {
+                    boardState.optimisticDiceFace
+                } else if (game.turnSeat == 0) {
+                    game.diceValue
+                } else {
+                    0
+                },
+                isRolling = boardState.isDiceRollingOptimistic && game.turnSeat == 0,
+                timerFraction = boardState.turnRemainingFraction,
+                timerSeconds = boardState.turnRemainingSeconds,
+                finishRank = game.finishOrder.indexOf(0).takeIf { it >= 0 }?.plus(1),
+                reactionBubble = reactionBubbles[0],
+                alignEnd = false,
+                showAdminTrigger = showAdminDot && mySeat == 0,
+                onToggleAdminDock = onToggleAdminDock,
+                onRollDice = onRollDice,
+                modifier = Modifier.weight(1f)
+            )
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            PlayerCornerHudCard(
+                seat = LudoSeat.GREEN,
+                player = boardState.playerBySeat(1),
+                isActiveTurn = game.turnSeat == 1 && !isMatchFinished,
+                isMe = mySeat == 1,
+                canRoll = isMyRollPhase && mySeat == 1,
+                diceValue = if (boardState.isDiceRollingOptimistic && game.turnSeat == 1) {
+                    boardState.optimisticDiceFace
+                } else if (game.turnSeat == 1) {
+                    game.diceValue
+                } else {
+                    0
+                },
+                isRolling = boardState.isDiceRollingOptimistic && game.turnSeat == 1,
+                timerFraction = boardState.turnRemainingFraction,
+                timerSeconds = boardState.turnRemainingSeconds,
+                finishRank = game.finishOrder.indexOf(1).takeIf { it >= 0 }?.plus(1),
+                reactionBubble = reactionBubbles[1],
+                alignEnd = true,
+                showAdminTrigger = showAdminDot && mySeat == 1,
+                onToggleAdminDock = onToggleAdminDock,
+                onRollDice = onRollDice,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Center GPU-Cached Strictly 1:1 Square Ludo Board (sized by minOf(maxWidth, maxHeight))
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val boardSize = minOf(maxWidth, maxHeight).coerceAtLeast(180.dp)
+            LudoBoardCanvas(
+                game = game,
+                activeSeats = boardState.activeSeats,
+                mySeat = mySeat,
+                isMyMovePhase = isMyMovePhase,
+                validTokenIndices = validTokenIndices,
+                onTokenTapped = onTokenTapped,
+                modifier = Modifier.size(boardSize)
+            )
+
+            // Floating subtle action banner ("3x Sixes! Turn Passed", "No moves", "Captured!")
+            androidx.compose.animation.AnimatedVisibility(
+                visible = boardState.bannerMessage != null,
+                enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (isNoirDark) Color(0xEB15151E) else Color(0xEB14141A),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                    shadowElevation = 6.dp
+                ) {
+                    Text(
+                        text = boardState.bannerMessage.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                    )
+                }
+            }
+        }
+
+        // Bottom Corner Player HUD Row: Seat 3 (Blue, bottom-left) & Seat 2 (Yellow, bottom-right)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = maxHudWidth)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PlayerCornerHudCard(
+                seat = LudoSeat.BLUE,
+                player = boardState.playerBySeat(3),
+                isActiveTurn = game.turnSeat == 3 && !isMatchFinished,
+                isMe = mySeat == 3,
+                canRoll = isMyRollPhase && mySeat == 3,
+                diceValue = if (boardState.isDiceRollingOptimistic && game.turnSeat == 3) {
+                    boardState.optimisticDiceFace
+                } else if (game.turnSeat == 3) {
+                    game.diceValue
+                } else {
+                    0
+                },
+                isRolling = boardState.isDiceRollingOptimistic && game.turnSeat == 3,
+                timerFraction = boardState.turnRemainingFraction,
+                timerSeconds = boardState.turnRemainingSeconds,
+                finishRank = game.finishOrder.indexOf(3).takeIf { it >= 0 }?.plus(1),
+                reactionBubble = reactionBubbles[3],
+                alignEnd = false,
+                showAdminTrigger = showAdminDot && mySeat == 3,
+                onToggleAdminDock = onToggleAdminDock,
+                onRollDice = onRollDice,
+                modifier = Modifier.weight(1f)
+            )
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            PlayerCornerHudCard(
+                seat = LudoSeat.YELLOW,
+                player = boardState.playerBySeat(2),
+                isActiveTurn = game.turnSeat == 2 && !isMatchFinished,
+                isMe = mySeat == 2,
+                canRoll = isMyRollPhase && mySeat == 2,
+                diceValue = if (boardState.isDiceRollingOptimistic && game.turnSeat == 2) {
+                    boardState.optimisticDiceFace
+                } else if (game.turnSeat == 2) {
+                    game.diceValue
+                } else {
+                    0
+                },
+                isRolling = boardState.isDiceRollingOptimistic && game.turnSeat == 2,
+                timerFraction = boardState.turnRemainingFraction,
+                timerSeconds = boardState.turnRemainingSeconds,
+                finishRank = game.finishOrder.indexOf(2).takeIf { it >= 0 }?.plus(1),
+                reactionBubble = reactionBubbles[2],
+                alignEnd = true,
+                showAdminTrigger = showAdminDot && mySeat == 2,
+                onToggleAdminDock = onToggleAdminDock,
+                onRollDice = onRollDice,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
 private fun PlayerCornerHudCard(
     seat: LudoSeat,
     player: LudoPlayer?,
@@ -433,6 +629,8 @@ private fun PlayerCornerHudCard(
     finishRank: Int?,
     reactionBubble: LudoReactionBubble?,
     alignEnd: Boolean,
+    showAdminTrigger: Boolean,
+    onToggleAdminDock: () -> Unit,
     onRollDice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -536,6 +734,31 @@ private fun PlayerCornerHudCard(
                     color = if (seat == LudoSeat.YELLOW) Color(0xFF141418) else Color.White,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
+            }
+        }
+
+        // Subtle low-opacity crown dot trigger strictly visible ONLY on Admin's own HUD card when Master is ON
+        if (showAdminTrigger) {
+            Surface(
+                onClick = onToggleAdminDock,
+                shape = CircleShape,
+                color = Color(0xFF14141C).copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, NoirGradientAmber.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .align(if (alignEnd) Alignment.TopStart else Alignment.TopEnd)
+                    .offset(x = if (alignEnd) (-4).dp else 4.dp, y = (-6).dp)
+                    .size(22.dp)
+                    .alpha(0.72f)
+                    .testTag("ludo_admin_hud_trigger")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = stringResource(R.string.admin_dock_trigger_desc),
+                        tint = NoirGradientAmber,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
             }
         }
     }

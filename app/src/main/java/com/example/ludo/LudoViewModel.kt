@@ -18,10 +18,12 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.example.admin.AdminSettings
 import kotlin.random.Random
 
 data class LudoLobbyUiState(
     val selectedMaxPlayers: Int = 4,
+    val allowCustomDiceForAll: Boolean = false,
     val joinCodeInput: String = "",
     val isBusy: Boolean = false,
     val errorMessage: String? = null
@@ -74,6 +76,19 @@ class LudoViewModel(
     private val _isMuted = MutableStateFlow(false)
     val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
 
+    // Decoupled Admin / Party Custom Dice state — never causes board recomposition when toggled
+    private val _adminOverrides = MutableStateFlow(LudoAdminOverrides())
+    val adminOverrides: StateFlow<LudoAdminOverrides> = _adminOverrides.asStateFlow()
+
+    private val _queuedDice = MutableStateFlow<Int?>(null)
+    val queuedDice: StateFlow<Int?> = _queuedDice.asStateFlow()
+
+    private val _isAdminDockExpanded = MutableStateFlow(false)
+    val isAdminDockExpanded: StateFlow<Boolean> = _isAdminDockExpanded.asStateFlow()
+
+    private var isAdminUser: Boolean = false
+    private var currentAdminSettings: AdminSettings = AdminSettings()
+
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
@@ -83,26 +98,61 @@ class LudoViewModel(
     private var seenChatIds: MutableSet<String> = mutableSetOf()
     private var initialChatLoaded = false
 
+    private var serverOffsetJob: Job? = null
     private var metaJob: Job? = null
     private var gameJob: Job? = null
     private var chatJob: Job? = null
+    private var adminOverridesJob: Job? = null
     private var timerJob: Job? = null
     private var autoActionJob: Job? = null
     private var bannerClearJob: Job? = null
     private var offlineStartMs: Long? = null
     private var offlineTrackedSeat: Int = -1
     private var lastTimeoutAttemptSeq: Long = -1L
+    private var lastSyncedShieldKey: String? = null
 
-    init {
-        viewModelScope.launch {
+    /**
+     * Attaches the lightweight RTDB server time offset listener ONLY when the user opens Ludo
+     * or joins a room — NEVER eagerly on app launch.
+     */
+    fun ensureRealtimeConnected() {
+        if (serverOffsetJob?.isActive == true) return
+        serverOffsetJob = viewModelScope.launch {
             repository.observeServerTimeOffset()
                 .catch { Log.w(TAG, "Server time offset error: ${it.message}") }
                 .collect { offset -> serverTimeOffsetMs = offset }
         }
     }
 
+    fun updateAdminContext(isAdmin: Boolean, settings: AdminSettings) {
+        val wasAdmin = isAdminUser
+        isAdminUser = isAdmin
+        currentAdminSettings = if (isAdmin) settings else AdminSettings()
+        if (!isAdmin || !settings.masterEnabled) {
+            _isAdminDockExpanded.value = false
+            if (_boardState.value.meta?.allowCustomDiceForAll != true) {
+                _queuedDice.value = null
+            }
+        }
+        val activeCode = _boardState.value.activeRoomCode
+        if (activeCode != null) {
+            if (isAdmin && !wasAdmin && adminOverridesJob == null) {
+                startAdminOverridesObserver(activeCode)
+            } else if (!isAdmin && adminOverridesJob != null) {
+                adminOverridesJob?.cancel()
+                adminOverridesJob = null
+                _adminOverrides.value = LudoAdminOverrides()
+            }
+            syncShieldIfNeeded()
+        }
+    }
+
     fun selectMaxPlayers(count: Int) {
         _lobbyState.update { it.copy(selectedMaxPlayers = count.coerceIn(2, 4), errorMessage = null) }
+    }
+
+    fun setAllowCustomDiceForAll(enabled: Boolean) {
+        _lobbyState.update { it.copy(allowCustomDiceForAll = enabled) }
     }
 
     fun updateJoinCode(raw: String) {
@@ -134,7 +184,9 @@ class LudoViewModel(
 
     fun createRoom(username: String, displayName: String, photoUrl: String) {
         if (_lobbyState.value.isBusy) return
+        ensureRealtimeConnected()
         val maxPlayers = _lobbyState.value.selectedMaxPlayers
+        val allowCustomDice = _lobbyState.value.allowCustomDiceForAll
         viewModelScope.launch {
             _lobbyState.update { it.copy(isBusy = true, errorMessage = null) }
             val result = repository.createRoom(
@@ -142,7 +194,8 @@ class LudoViewModel(
                 username = username,
                 displayName = displayName,
                 photoUrl = photoUrl,
-                maxPlayers = maxPlayers
+                maxPlayers = maxPlayers,
+                allowCustomDiceForAll = allowCustomDice
             )
             _lobbyState.update { it.copy(isBusy = false) }
             result.onSuccess { code ->
@@ -165,6 +218,7 @@ class LudoViewModel(
         // Already inside this room
         if (_boardState.value.activeRoomCode == code) return
         if (_lobbyState.value.isBusy) return
+        ensureRealtimeConnected()
 
         viewModelScope.launch {
             _lobbyState.update { it.copy(isBusy = true, errorMessage = null) }
@@ -212,22 +266,102 @@ class LudoViewModel(
 
     fun leaveRoom() {
         val code = _boardState.value.activeRoomCode ?: return
+        val mySeat = _boardState.value.playerByUid(currentUserId)?.seat
         detachRoomListeners()
         _boardState.value = LudoBoardUiState()
         _chatMessages.value = emptyList()
         _reactionBubbles.value = emptyMap()
         _unreadChatCount.value = 0
         _isChatExpanded.value = false
+        _queuedDice.value = null
+        _isAdminDockExpanded.value = false
+        _adminOverrides.value = LudoAdminOverrides()
+        lastSyncedShieldKey = null
         viewModelScope.launch {
+            if (isAdminUser && mySeat != null) {
+                repository.syncSeatShield(code, mySeat, shielded = false)
+            }
             repository.leaveRoom(code, currentUserId)
         }
     }
 
+    fun toggleAdminDockExpanded() {
+        if (!isAdminUser || !currentAdminSettings.masterEnabled) return
+        _isAdminDockExpanded.update { !it }
+    }
+
+    fun setAdminDockExpanded(expanded: Boolean) {
+        _isAdminDockExpanded.value = expanded && isAdminUser && currentAdminSettings.masterEnabled
+    }
+
+    fun queueDice(value: Int?) {
+        val isCustomAllowed = (isAdminUser && currentAdminSettings.masterEnabled) ||
+            _boardState.value.meta?.allowCustomDiceForAll == true
+        if (!isCustomAllowed) {
+            _queuedDice.value = null
+            return
+        }
+        _queuedDice.value = value?.takeIf { it in 1..6 }
+    }
+
+    fun setOpponentNextDice(targetSeat: Int, diceOrNull: Int?) {
+        if (!isAdminUser || !currentAdminSettings.masterEnabled) return
+        val code = _boardState.value.activeRoomCode ?: return
+        viewModelScope.launch {
+            repository.setOpponentNextDice(code, targetSeat, diceOrNull)
+        }
+    }
+
+    fun forceUnlockAdminToken() {
+        if (!isAdminUser || !currentAdminSettings.masterEnabled) return
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
+        val mySeat = state.playerByUid(currentUserId)?.seat ?: return
+        viewModelScope.launch {
+            repository.commitForceUnlockToken(code, mySeat)
+        }
+    }
+
+    fun jumpAdminTokenHome() {
+        if (!isAdminUser || !currentAdminSettings.masterEnabled) return
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
+        val mySeat = state.playerByUid(currentUserId)?.seat ?: return
+        viewModelScope.launch {
+            repository.commitJumpTokenHome(code, mySeat)
+        }
+    }
+
+    fun grantAdminExtraTurn() {
+        if (!isAdminUser || !currentAdminSettings.masterEnabled) return
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
+        val mySeat = state.playerByUid(currentUserId)?.seat ?: return
+        viewModelScope.launch {
+            repository.commitGrantExtraTurn(code, mySeat)
+        }
+    }
+
+    fun triggerPanicPlayNormal(onDisableMaster: () -> Unit) {
+        val state = _boardState.value
+        val code = state.activeRoomCode
+        val mySeat = state.playerByUid(currentUserId)?.seat
+        _queuedDice.value = null
+        _isAdminDockExpanded.value = false
+        currentAdminSettings = currentAdminSettings.copy(masterEnabled = false)
+        onDisableMaster()
+        if (code != null) {
+            viewModelScope.launch {
+                repository.clearAdminOverridesForRoom(code, mySeat)
+            }
+        }
+    }
+
     /**
-     * Optimistic dice roll: immediately starts local tumble animation + sound while committing
-     * atomically to RTDB so turn latency feels instantaneous.
+     * Optimistic dice roll: plays the exact normal tumble animation & sound while committing
+     * atomically to RTDB. Honors silent Admin queued/Auto-Lucky dice or Party Mode dice when enabled.
      */
-    fun onRollDiceTapped() {
+    fun onRollDiceTapped(directDiceOverride: Int? = null) {
         val state = _boardState.value
         val code = state.activeRoomCode ?: return
         val myPlayer = state.playerByUid(currentUserId) ?: return
@@ -236,21 +370,52 @@ class LudoViewModel(
         if (game.phase != LudoGamePhase.ROLL || game.turnSeat != myPlayer.seat) return
         if (state.isDiceRollingOptimistic) return
 
-        val rolledDice = Random.nextInt(1, 7)
+        val adminActive = isAdminUser && currentAdminSettings.masterEnabled
+        val partyCustomActive = state.meta.allowCustomDiceForAll
+        val manualChoice = directDiceOverride?.takeIf { it in 1..6 } ?: _queuedDice.value
+        val forcedDice: Int? = when {
+            adminActive -> manualChoice ?: if (currentAdminSettings.autoLuckyEnabled) {
+                LudoEngine.pickSmartAdminDice(
+                    game = game,
+                    seat = myPlayer.seat,
+                    shieldedSeats = _adminOverrides.value.shieldedSeats
+                )
+            } else {
+                null
+            }
+            partyCustomActive -> manualChoice
+            else -> null
+        }
+
+        // Clear queued number silently after consuming
+        if (manualChoice != null) {
+            _queuedDice.value = null
+        }
+
+        val rolledDice = forcedDice ?: Random.nextInt(1, 7)
+        val ignoreTripleSix = adminActive && currentAdminSettings.noTripleSixPenalty
         soundEffects.playDiceRoll()
 
         viewModelScope.launch {
             _boardState.update { it.copy(isDiceRollingOptimistic = true, optimisticDiceFace = Random.nextInt(1, 7)) }
 
-            // Fire RTDB write immediately in parallel with quick local 220ms tumble visual
+            var committedFace: Int = rolledDice
+            // Fire RTDB write immediately in parallel with identical 220ms tumble visual
             val commitJob = launch {
                 repository.commitRoll(
                     roomCode = code,
                     seat = myPlayer.seat,
                     dice = rolledDice,
                     actorUid = currentUserId,
-                    resetMissedTurns = true
-                ).onFailure { err ->
+                    resetMissedTurns = true,
+                    forcedDice = forcedDice,
+                    allowForcedDice = adminActive || partyCustomActive,
+                    ignoreTripleSixPenalty = ignoreTripleSix
+                ).onSuccess { resolved ->
+                    if (resolved != null && resolved in 1..6) {
+                        committedFace = resolved
+                    }
+                }.onFailure { err ->
                     _toastEvents.tryEmit(err.localizedMessage ?: "Roll sync failed")
                 }
             }
@@ -259,9 +424,8 @@ class LudoViewModel(
                 delay(45L)
                 _boardState.update { it.copy(optimisticDiceFace = Random.nextInt(1, 7)) }
             }
-            _boardState.update { it.copy(optimisticDiceFace = rolledDice) }
             commitJob.join()
-            _boardState.update { it.copy(isDiceRollingOptimistic = false) }
+            _boardState.update { it.copy(optimisticDiceFace = committedFace, isDiceRollingOptimistic = false) }
         }
     }
 
@@ -338,8 +502,13 @@ class LudoViewModel(
                         _boardState.update { cur ->
                             cur.copy(meta = meta, players = players)
                         }
+                        syncShieldIfNeeded()
                     }
                 }
+        }
+
+        if (isAdminUser) {
+            startAdminOverridesObserver(roomCode)
         }
 
         // 2. Game state listener (isolated from chat)
@@ -558,24 +727,53 @@ class LudoViewModel(
         }
     }
 
+    private fun startAdminOverridesObserver(roomCode: String) {
+        adminOverridesJob?.cancel()
+        adminOverridesJob = viewModelScope.launch {
+            repository.observeAdminOverrides(roomCode)
+                .catch { Log.w(TAG, "Admin overrides error: ${it.message}") }
+                .collect { overrides ->
+                    _adminOverrides.value = overrides
+                }
+        }
+    }
+
+    private fun syncShieldIfNeeded() {
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
+        val mySeat = state.playerByUid(currentUserId)?.seat ?: return
+        val shouldShield = isAdminUser && currentAdminSettings.masterEnabled && currentAdminSettings.tokenShieldEnabled
+        val key = "$code:$mySeat:$shouldShield"
+        if (lastSyncedShieldKey == key) return
+        lastSyncedShieldKey = key
+        viewModelScope.launch {
+            repository.syncSeatShield(code, mySeat, shouldShield)
+        }
+    }
+
     private fun detachRoomListeners() {
         metaJob?.cancel()
         gameJob?.cancel()
         chatJob?.cancel()
+        adminOverridesJob?.cancel()
         timerJob?.cancel()
         autoActionJob?.cancel()
         bannerClearJob?.cancel()
         metaJob = null
         gameJob = null
         chatJob = null
+        adminOverridesJob = null
         timerJob = null
         autoActionJob = null
         bannerClearJob = null
+        lastSyncedShieldKey = null
         repository.detachPresence()
     }
 
     override fun onCleared() {
         val activeCode = _boardState.value.activeRoomCode
+        serverOffsetJob?.cancel()
+        serverOffsetJob = null
         detachRoomListeners()
         soundEffects.release()
         if (activeCode != null) {

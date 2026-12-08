@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.net.Uri
+import android.os.Build
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -214,7 +215,13 @@ fun UploadingMediaBubble(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .blur(10.dp)
+                                .then(
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        Modifier.blur(10.dp)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         )
                     } else {
                         Icon(

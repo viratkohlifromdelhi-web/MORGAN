@@ -100,7 +100,14 @@ data class LudoRoomMeta(
     val hostUid: String = "",
     val maxPlayers: Int = 4,
     val status: LudoRoomStatus = LudoRoomStatus.WAITING,
-    val createdAt: Long = 0L
+    val createdAt: Long = 0L,
+    val allowCustomDiceForAll: Boolean = false
+)
+
+@Immutable
+data class LudoAdminOverrides(
+    val nextDice: Map<Int, Int> = emptyMap(),
+    val shieldedSeats: Set<Int> = emptySet()
 )
 
 @Immutable

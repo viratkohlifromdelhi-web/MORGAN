@@ -30,6 +30,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
+import com.example.admin.AdminPanelScreen
+import com.example.admin.AdminPreferences
+import com.example.admin.AdminSettings
 import com.example.data.AccentPalette
 import com.example.data.ThemeMode
 import com.example.data.ThemeSettings
@@ -41,7 +44,9 @@ import com.example.ludo.LudoRepository
 import com.example.ludo.LudoRoomStatus
 import com.example.ludo.LudoViewModel
 import com.example.ui.components.FloatingPillNavDock
+import com.example.ui.components.MorganNavigationRail
 import com.example.ui.components.WorkspaceNavTab
+import kotlinx.coroutines.launch
 
 @Composable
 fun MorganWorkspaceScreen(
@@ -86,6 +91,13 @@ fun MorganWorkspaceScreen(
     var lightboxPhotoUrl by remember { mutableStateOf<String?>(null) }
     var activeVideoUrl by remember { mutableStateOf<String?>(null) }
     var isLudoOverlayOpen by remember { mutableStateOf(false) }
+    var isAdminPanelOpen by remember { mutableStateOf(false) }
+
+    val isCurrentUserAdmin = currentUser?.isAdmin == true
+    val adminPreferences = remember(context, viewModel.currentUserId) {
+        AdminPreferences(context, viewModel.currentUserId)
+    }
+    val adminSettings by adminPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = AdminSettings())
 
     val ludoViewModel: LudoViewModel = viewModel(
         key = "ludo_${viewModel.currentUserId}",
@@ -103,6 +115,35 @@ fun MorganWorkspaceScreen(
     val ludoMuted by ludoViewModel.isMuted.collectAsStateWithLifecycle()
     val ludoCodeCopiedMsg = stringResource(R.string.ludo_code_copied)
     val hasOngoingLudoRoom = ludoBoardState.activeRoomCode != null
+
+    LaunchedEffect(isCurrentUserAdmin, adminSettings) {
+        if (!isCurrentUserAdmin) {
+            isAdminPanelOpen = false
+        }
+        ludoViewModel.updateAdminContext(
+            isAdmin = isCurrentUserAdmin,
+            settings = adminSettings
+        )
+    }
+
+    // Never attach Ludo RTDB listeners at app launch — only connect once the user opens Ludo
+    LaunchedEffect(isLudoOverlayOpen) {
+        if (isLudoOverlayOpen) {
+            ludoViewModel.ensureRealtimeConnected()
+        }
+    }
+
+    val handleOpenAdminPanel: () -> Unit = {
+        if (isCurrentUserAdmin) {
+            isAdminPanelOpen = true
+        }
+    }
+
+    val handlePanicPlayNormal: () -> Unit = {
+        ludoViewModel.triggerPanicPlayNormal {
+            scope.launch { adminPreferences.resetToNormalMode() }
+        }
+    }
 
     val handleJoinLudoInvite: (String) -> Unit = { roomCode ->
         val profile = currentUser
@@ -138,6 +179,7 @@ fun MorganWorkspaceScreen(
             ludoViewModel.leaveRoom()
         }
         isLudoOverlayOpen = false
+        isAdminPanelOpen = false
         viewModel.closeProfileModal()
         signOutUser(
             scope = scope,
@@ -161,13 +203,30 @@ fun MorganWorkspaceScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val isTwoPane = maxWidth >= 700.dp
+            val isMediumOrExpanded = maxWidth >= 600.dp
+            val isExpanded = maxWidth >= 840.dp
+            val listPaneWidth = if (isExpanded) 372.dp else 332.dp
 
-            if (isTwoPane) {
+            if (isMediumOrExpanded) {
                 Row(modifier = Modifier.fillMaxSize()) {
+                    // Left Navigation Rail on Medium & Expanded Tablets (Redmi Pad 2 Pro portrait & landscape)
+                    MorganNavigationRail(
+                        activeTab = activeTab,
+                        hasOngoingLudoRoom = hasOngoingLudoRoom,
+                        onSelectTab = handleSelectTab,
+                        onNewChat = viewModel::openNewChatModal,
+                        onOpenLudo = { isLudoOverlayOpen = true }
+                    )
+
+                    VerticalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        thickness = 1.dp,
+                        modifier = Modifier.fillMaxHeight()
+                    )
+
                     Box(
                         modifier = Modifier
-                            .width(360.dp)
+                            .width(listPaneWidth)
                             .fillMaxHeight()
                     ) {
                         if (activeTab == WorkspaceNavTab.PROFILE) {
@@ -185,6 +244,8 @@ fun MorganWorkspaceScreen(
                                 onEditProfile = viewModel::openProfileModal,
                                 onSelectThemeMode = handleSelectThemeMode,
                                 onSignOut = handleSignOut,
+                                isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
+                                onOpenAdminPanel = handleOpenAdminPanel,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -210,16 +271,10 @@ fun MorganWorkspaceScreen(
                                 onCycleTheme = handleCycleTheme,
                                 hasOngoingLudoRoom = hasOngoingLudoRoom,
                                 onOpenLudo = { isLudoOverlayOpen = true },
+                                onOpenAdminPanel = handleOpenAdminPanel,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-
-                        FloatingPillNavDock(
-                            activeTab = activeTab,
-                            onSelectTab = handleSelectTab,
-                            onNewChat = viewModel::openNewChatModal,
-                            modifier = Modifier.align(Alignment.BottomCenter)
-                        )
                     }
 
                     VerticalDivider(
@@ -350,6 +405,8 @@ fun MorganWorkspaceScreen(
                                 onEditProfile = viewModel::openProfileModal,
                                 onSelectThemeMode = handleSelectThemeMode,
                                 onSignOut = handleSignOut,
+                                isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
+                                onOpenAdminPanel = handleOpenAdminPanel,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -375,6 +432,7 @@ fun MorganWorkspaceScreen(
                                 onCycleTheme = handleCycleTheme,
                                 hasOngoingLudoRoom = hasOngoingLudoRoom,
                                 onOpenLudo = { isLudoOverlayOpen = true },
+                                onOpenAdminPanel = handleOpenAdminPanel,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -407,6 +465,11 @@ fun MorganWorkspaceScreen(
                     isChatExpandedFlow = ludoViewModel.isChatExpanded,
                     unreadCountFlow = ludoViewModel.unreadChatCount,
                     reactionBubblesFlow = ludoViewModel.reactionBubbles,
+                    queuedDiceFlow = ludoViewModel.queuedDice,
+                    isAdminDockExpandedFlow = ludoViewModel.isAdminDockExpanded,
+                    adminOverridesFlow = ludoViewModel.adminOverrides,
+                    isAdmin = isCurrentUserAdmin,
+                    adminSettings = adminSettings,
                     isMuted = ludoMuted,
                     onMinimizeToChats = { isLudoOverlayOpen = false },
                     onToggleMute = ludoViewModel::toggleMute,
@@ -419,6 +482,23 @@ fun MorganWorkspaceScreen(
                     onSendChatMessage = { text ->
                         ludoViewModel.sendInGameChat(text, isQuickEmoji = false)
                     },
+                    onToggleAdminDock = ludoViewModel::toggleAdminDockExpanded,
+                    onCloseAdminDock = { ludoViewModel.setAdminDockExpanded(false) },
+                    onQueueDice = ludoViewModel::queueDice,
+                    onToggleAdminAutoLucky = { enabled ->
+                        scope.launch { adminPreferences.setAutoLuckyEnabled(enabled) }
+                    },
+                    onToggleAdminTokenShield = { enabled ->
+                        scope.launch { adminPreferences.setTokenShieldEnabled(enabled) }
+                    },
+                    onToggleAdminNoTripleSix = { enabled ->
+                        scope.launch { adminPreferences.setNoTripleSixPenalty(enabled) }
+                    },
+                    onSetOpponentNextDice = ludoViewModel::setOpponentNextDice,
+                    onForceUnlockAdminToken = ludoViewModel::forceUnlockAdminToken,
+                    onGrantAdminExtraTurn = ludoViewModel::grantAdminExtraTurn,
+                    onJumpAdminTokenHome = ludoViewModel::jumpAdminTokenHome,
+                    onPanicPlayNormal = handlePanicPlayNormal,
                     onRematch = ludoViewModel::requestRematch,
                     onLeaveRoom = ludoViewModel::leaveRoom,
                     modifier = Modifier.fillMaxSize()
@@ -432,6 +512,7 @@ fun MorganWorkspaceScreen(
                     availableChats = allChats,
                     onBack = { isLudoOverlayOpen = false },
                     onSelectMaxPlayers = ludoViewModel::selectMaxPlayers,
+                    onToggleCustomDiceForAll = ludoViewModel::setAllowCustomDiceForAll,
                     onJoinCodeChanged = ludoViewModel::updateJoinCode,
                     onCreateRoom = {
                         val profile = currentUser
@@ -461,6 +542,42 @@ fun MorganWorkspaceScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+        }
+
+        // Strict Admin-Only Control Panel Overlay (never rendered unless users/{uid}.isAdmin == true)
+        if (isAdminPanelOpen && isCurrentUserAdmin) {
+            AdminPanelScreen(
+                uid = viewModel.currentUserId,
+                adminHandle = currentUser?.handleLabel ?: "@admin",
+                settings = adminSettings,
+                onClose = { isAdminPanelOpen = false },
+                onToggleMaster = { enabled ->
+                    scope.launch { adminPreferences.setMasterEnabled(enabled) }
+                },
+                onToggleManualDice = { enabled ->
+                    scope.launch { adminPreferences.setManualDicePicker(enabled) }
+                },
+                onToggleAutoLucky = { enabled ->
+                    scope.launch { adminPreferences.setAutoLuckyEnabled(enabled) }
+                },
+                onToggleNoTripleSix = { enabled ->
+                    scope.launch { adminPreferences.setNoTripleSixPenalty(enabled) }
+                },
+                onToggleTokenShield = { enabled ->
+                    scope.launch { adminPreferences.setTokenShieldEnabled(enabled) }
+                },
+                onToggleOpponentControl = { enabled ->
+                    scope.launch { adminPreferences.setOpponentControlEnabled(enabled) }
+                },
+                onSavePin = { rawPin ->
+                    scope.launch { adminPreferences.savePin(rawPin) }
+                },
+                onClearPin = {
+                    scope.launch { adminPreferences.clearPin() }
+                },
+                onPlayNormalReset = handlePanicPlayNormal,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         SnackbarHost(

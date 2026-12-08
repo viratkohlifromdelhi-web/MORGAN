@@ -21,11 +21,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Edit
@@ -42,6 +44,7 @@ import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -101,6 +104,8 @@ fun MagazineProfileScreen(
     onEditProfile: () -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSignOut: () -> Unit,
+    isAdminModeActive: Boolean = false,
+    onOpenAdminPanel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -122,10 +127,16 @@ fun MagazineProfileScreen(
         if (uri != null) onUploadAvatar(uri)
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(bgColor)
+            .background(bgColor),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 760.dp)
             .verticalScroll(rememberScrollState())
             .padding(bottom = 120.dp)
             .testTag("magazine_profile_screen")
@@ -611,6 +622,97 @@ fun MagazineProfileScreen(
 
             Spacer(modifier = Modifier.height(22.dp))
 
+            // 5b. Admin Panel Entry Card — strictly rendered ONLY when Firestore users/{uid}.isAdmin == true
+            if (userProfile?.isAdmin == true) {
+                Surface(
+                    onClick = onOpenAdminPanel,
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(
+                        width = if (isAdminModeActive) 1.6.dp else 1.dp,
+                        color = if (isAdminModeActive) NoirGradientAmber else NoirGradientPurple.copy(alpha = 0.55f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_admin_panel_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        NoirGradientPurple.copy(alpha = 0.16f),
+                                        NoirGradientAmber.copy(alpha = 0.10f)
+                                    )
+                                )
+                            )
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = NoirGradientPurple.copy(alpha = 0.22f),
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = NoirGradientAmber,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.profile_admin_card_title),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isAdminModeActive) {
+                                        NoirGradientAmber.copy(alpha = 0.24f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    }
+                                ) {
+                                    Text(
+                                        text = if (isAdminModeActive) "ON" else "OFF",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = if (isAdminModeActive) NoirGradientAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isAdminModeActive) {
+                                    stringResource(R.string.profile_admin_card_sub_on)
+                                } else {
+                                    stringResource(R.string.profile_admin_card_sub_off)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(22.dp))
+            }
+
             // 6. Dual Signature Theme Switcher (Noir Social <-> Candy Pop)
             Text(
                 text = stringResource(R.string.profile_appearance).uppercase(),
@@ -687,6 +789,7 @@ fun MagazineProfileScreen(
                 )
             }
         }
+    }
     }
 }
 
