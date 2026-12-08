@@ -564,6 +564,27 @@ class ChatWorkspaceViewModel(
         }
     }
 
+    fun sendLudoInviteToChat(chatId: String, roomCode: String) {
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val targetChat = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+        val inviteText = com.example.ludo.LudoInviteCodec.formatInviteMessage(roomCode)
+        viewModelScope.launch {
+            repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.TEXT,
+                text = inviteText,
+                replyTo = null,
+                otherParticipantIds = targetChat?.participantIds.orEmpty()
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Ludo invite sent to ${targetChat?.displayTitle(currentUserId) ?: "chat"}!")
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send Ludo invite")
+            }
+        }
+    }
+
     fun sendPhotoUri(context: Context, uri: Uri) {
         sendPhotoUris(context, listOf(uri))
     }

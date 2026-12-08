@@ -1,0 +1,908 @@
+package com.example.ludo
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.ui.components.GradientActionButton
+import com.example.ui.components.UserAvatar
+import com.example.ui.theme.MorganThemeDefaults
+import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.cos
+import kotlin.math.sin
+
+@Composable
+fun LudoGameScreen(
+    currentUserId: String,
+    boardState: LudoBoardUiState,
+    chatMessagesFlow: StateFlow<List<LudoChatMessage>>,
+    isChatExpandedFlow: StateFlow<Boolean>,
+    unreadCountFlow: StateFlow<Int>,
+    reactionBubblesFlow: StateFlow<Map<Int, LudoReactionBubble>>,
+    isMuted: Boolean,
+    onMinimizeToChats: () -> Unit,
+    onToggleMute: () -> Unit,
+    onRollDice: () -> Unit,
+    onTokenTapped: (Int) -> Unit,
+    onToggleChatExpanded: () -> Unit,
+    onSendQuickReaction: (String) -> Unit,
+    onSendChatMessage: (String) -> Unit,
+    onRematch: () -> Unit,
+    onLeaveRoom: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val chatColors = MorganThemeDefaults.chatColors
+    val reactionBubbles by reactionBubblesFlow.collectAsStateWithLifecycle()
+    var showLeaveConfirm by remember { mutableStateOf(false) }
+
+    val meta = boardState.meta
+    val game = boardState.game
+    val myPlayer = boardState.playerByUid(currentUserId)
+    val mySeat = myPlayer?.seat
+    val isMyTurn = mySeat != null && game.turnSeat == mySeat && game.phase != LudoGamePhase.FINISHED
+    val isMyRollPhase = isMyTurn && game.phase == LudoGamePhase.ROLL
+    val isMyMovePhase = isMyTurn && game.phase == LudoGamePhase.MOVE
+
+    val validTokenIndices = remember(game.seq, mySeat, game.phase, game.diceValue) {
+        if (isMyMovePhase && mySeat != null) {
+            LudoEngine.getValidTokenIndices(game, mySeat, game.diceValue)
+        } else {
+            emptyList()
+        }
+    }
+
+    val isMatchFinished = meta?.status == LudoRoomStatus.FINISHED || game.phase == LudoGamePhase.FINISHED
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(bottom = 112.dp), // Reserve clean room for bottom quick-reaction & chat bar
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Compact Game Top Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onMinimizeToChats,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("ludo_game_minimize_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.chats_back_desc),
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LudoTopBarEmblem(hasActiveRoom = true, size = 16.dp)
+                        Text(
+                            text = meta?.roomCode.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                IconButton(
+                    onClick = onToggleMute,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("ludo_mute_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = stringResource(R.string.ludo_mute_toggle_desc),
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        if (isMatchFinished) onLeaveRoom() else showLeaveConfirm = true
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("ludo_leave_match_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                        contentDescription = stringResource(R.string.ludo_leave_room),
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+
+            // Top Corner Player HUD Row: Seat 0 (Red, top-left) & Seat 1 (Green, top-right)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PlayerCornerHudCard(
+                    seat = LudoSeat.RED,
+                    player = boardState.playerBySeat(0),
+                    isActiveTurn = game.turnSeat == 0 && !isMatchFinished,
+                    isMe = mySeat == 0,
+                    canRoll = isMyRollPhase && mySeat == 0,
+                    diceValue = if (boardState.isDiceRollingOptimistic && game.turnSeat == 0) {
+                        boardState.optimisticDiceFace
+                    } else if (game.turnSeat == 0) {
+                        game.diceValue
+                    } else {
+                        0
+                    },
+                    isRolling = boardState.isDiceRollingOptimistic && game.turnSeat == 0,
+                    timerFraction = boardState.turnRemainingFraction,
+                    timerSeconds = boardState.turnRemainingSeconds,
+                    finishRank = game.finishOrder.indexOf(0).takeIf { it >= 0 }?.plus(1),
+                    reactionBubble = reactionBubbles[0],
+                    alignEnd = false,
+                    onRollDice = onRollDice,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                PlayerCornerHudCard(
+                    seat = LudoSeat.GREEN,
+                    player = boardState.playerBySeat(1),
+                    isActiveTurn = game.turnSeat == 1 && !isMatchFinished,
+                    isMe = mySeat == 1,
+                    canRoll = isMyRollPhase && mySeat == 1,
+                    diceValue = if (boardState.isDiceRollingOptimistic && game.turnSeat == 1) {
+                        boardState.optimisticDiceFace
+                    } else if (game.turnSeat == 1) {
+                        game.diceValue
+                    } else {
+                        0
+                    },
+                    isRolling = boardState.isDiceRollingOptimistic && game.turnSeat == 1,
+                    timerFraction = boardState.turnRemainingFraction,
+                    timerSeconds = boardState.turnRemainingSeconds,
+                    finishRank = game.finishOrder.indexOf(1).takeIf { it >= 0 }?.plus(1),
+                    reactionBubble = reactionBubbles[1],
+                    alignEnd = true,
+                    onRollDice = onRollDice,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Center GPU-Cached Square Ludo Board
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                LudoBoardCanvas(
+                    game = game,
+                    activeSeats = boardState.activeSeats,
+                    mySeat = mySeat,
+                    isMyMovePhase = isMyMovePhase,
+                    validTokenIndices = validTokenIndices,
+                    onTokenTapped = onTokenTapped,
+                    modifier = Modifier.widthIn(max = 480.dp)
+                )
+
+                // Floating subtle action banner ("3x Sixes! Turn Passed", "No moves", "Captured!")
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = boardState.bannerMessage != null,
+                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                    exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (chatColors.isNoirDark) Color(0xEB15151E) else Color(0xEB14141A),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        shadowElevation = 6.dp
+                    ) {
+                        Text(
+                            text = boardState.bannerMessage.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+
+            // Bottom Corner Player HUD Row: Seat 3 (Blue, bottom-left) & Seat 2 (Yellow, bottom-right)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PlayerCornerHudCard(
+                    seat = LudoSeat.BLUE,
+                    player = boardState.playerBySeat(3),
+                    isActiveTurn = game.turnSeat == 3 && !isMatchFinished,
+                    isMe = mySeat == 3,
+                    canRoll = isMyRollPhase && mySeat == 3,
+                    diceValue = if (boardState.isDiceRollingOptimistic && game.turnSeat == 3) {
+                        boardState.optimisticDiceFace
+                    } else if (game.turnSeat == 3) {
+                        game.diceValue
+                    } else {
+                        0
+                    },
+                    isRolling = boardState.isDiceRollingOptimistic && game.turnSeat == 3,
+                    timerFraction = boardState.turnRemainingFraction,
+                    timerSeconds = boardState.turnRemainingSeconds,
+                    finishRank = game.finishOrder.indexOf(3).takeIf { it >= 0 }?.plus(1),
+                    reactionBubble = reactionBubbles[3],
+                    alignEnd = false,
+                    onRollDice = onRollDice,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                PlayerCornerHudCard(
+                    seat = LudoSeat.YELLOW,
+                    player = boardState.playerBySeat(2),
+                    isActiveTurn = game.turnSeat == 2 && !isMatchFinished,
+                    isMe = mySeat == 2,
+                    canRoll = isMyRollPhase && mySeat == 2,
+                    diceValue = if (boardState.isDiceRollingOptimistic && game.turnSeat == 2) {
+                        boardState.optimisticDiceFace
+                    } else if (game.turnSeat == 2) {
+                        game.diceValue
+                    } else {
+                        0
+                    },
+                    isRolling = boardState.isDiceRollingOptimistic && game.turnSeat == 2,
+                    timerFraction = boardState.turnRemainingFraction,
+                    timerSeconds = boardState.turnRemainingSeconds,
+                    finishRank = game.finishOrder.indexOf(2).takeIf { it >= 0 }?.plus(1),
+                    reactionBubble = reactionBubbles[2],
+                    alignEnd = true,
+                    onRollDice = onRollDice,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Decoupled In-Game Chat + Quick Reaction Bar docked at bottom
+        LudoInGameChatOverlay(
+            chatMessagesFlow = chatMessagesFlow,
+            isChatExpandedFlow = isChatExpandedFlow,
+            unreadCountFlow = unreadCountFlow,
+            onToggleExpanded = onToggleChatExpanded,
+            onSendQuickReaction = onSendQuickReaction,
+            onSendTextMessage = onSendChatMessage,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+
+        // Celebration Confetti + Podium Results Overlay on Match Finish
+        if (isMatchFinished) {
+            LudoPodiumOverlay(
+                boardState = boardState,
+                onRematch = onRematch,
+                onExit = onLeaveRoom
+            )
+        }
+    }
+
+    if (showLeaveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLeaveConfirm = false },
+            title = { Text(stringResource(R.string.ludo_leave_confirm_title)) },
+            text = { Text(stringResource(R.string.ludo_leave_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLeaveConfirm = false
+                        onLeaveRoom()
+                    }
+                ) {
+                    Text(
+                        text = stringResource(R.string.ludo_leave_room),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeaveConfirm = false }) {
+                    Text(stringResource(R.string.profile_reauth_cancel))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PlayerCornerHudCard(
+    seat: LudoSeat,
+    player: LudoPlayer?,
+    isActiveTurn: Boolean,
+    isMe: Boolean,
+    canRoll: Boolean,
+    diceValue: Int,
+    isRolling: Boolean,
+    timerFraction: Float,
+    timerSeconds: Int,
+    finishRank: Int?,
+    reactionBubble: LudoReactionBubble?,
+    alignEnd: Boolean,
+    onRollDice: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (player == null) {
+        Spacer(modifier = modifier.height(64.dp))
+        return
+    }
+
+    Box(modifier = modifier) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = if (isActiveTurn) {
+                seat.color.copy(alpha = 0.16f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
+            },
+            border = BorderStroke(
+                width = if (isActiveTurn) 1.8.dp else 1.dp,
+                color = if (isActiveTurn) seat.color else MaterialTheme.colorScheme.outlineVariant
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (alignEnd) {
+                    if (isActiveTurn || diceValue > 0) {
+                        TumblingDiceBox(
+                            seat = seat,
+                            diceValue = diceValue,
+                            isRolling = isRolling,
+                            canRoll = canRoll,
+                            onRoll = onRollDice
+                        )
+                    }
+                    PlayerHudMetaText(
+                        player = player,
+                        seat = seat,
+                        isMe = isMe,
+                        isActiveTurn = isActiveTurn,
+                        timerSeconds = timerSeconds,
+                        finishRank = finishRank,
+                        alignEnd = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PlayerAvatarWithTimerRing(
+                        player = player,
+                        seat = seat,
+                        isActiveTurn = isActiveTurn,
+                        timerFraction = timerFraction
+                    )
+                } else {
+                    PlayerAvatarWithTimerRing(
+                        player = player,
+                        seat = seat,
+                        isActiveTurn = isActiveTurn,
+                        timerFraction = timerFraction
+                    )
+                    PlayerHudMetaText(
+                        player = player,
+                        seat = seat,
+                        isMe = isMe,
+                        isActiveTurn = isActiveTurn,
+                        timerSeconds = timerSeconds,
+                        finishRank = finishRank,
+                        alignEnd = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isActiveTurn || diceValue > 0) {
+                        TumblingDiceBox(
+                            seat = seat,
+                            diceValue = diceValue,
+                            isRolling = isRolling,
+                            canRoll = canRoll,
+                            onRoll = onRollDice
+                        )
+                    }
+                }
+            }
+        }
+
+        // Brief 2.5s floating reaction speech bubble right beside the player's avatar corner
+        AnimatedVisibility(
+            visible = reactionBubble != null,
+            enter = fadeIn() + scaleIn(initialScale = 0.7f),
+            exit = fadeOut() + scaleOut(targetScale = 0.7f),
+            modifier = Modifier
+                .align(if (alignEnd) Alignment.TopEnd else Alignment.TopStart)
+                .offset(y = (-18).dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = seat.color,
+                shadowElevation = 6.dp
+            ) {
+                Text(
+                    text = reactionBubble?.text.orEmpty(),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = if (seat == LudoSeat.YELLOW) Color(0xFF141418) else Color.White,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerAvatarWithTimerRing(
+    player: LudoPlayer,
+    seat: LudoSeat,
+    isActiveTurn: Boolean,
+    timerFraction: Float
+) {
+    val smoothSweep by animateFloatAsState(
+        targetValue = if (isActiveTurn) timerFraction.coerceIn(0f, 1f) * 360f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = LinearEasing),
+        label = "turn_timer_ring"
+    )
+    Box(
+        modifier = Modifier.size(46.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                color = seat.color.copy(alpha = 0.22f),
+                style = Stroke(width = 3.dp.toPx())
+            )
+            if (isActiveTurn) {
+                val ringColor = if (timerFraction < 0.28f) Color(0xFFFF3B5C) else seat.color
+                drawArc(
+                    color = ringColor,
+                    startAngle = -90f,
+                    sweepAngle = smoothSweep,
+                    useCenter = false,
+                    style = Stroke(width = 3.4.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+        }
+        UserAvatar(
+            name = player.displayName.ifBlank { player.username },
+            photoUrl = player.photoUrl,
+            size = 36.dp
+        )
+        // Live online indicator dot
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .size(11.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.background)
+                .padding(1.5.dp)
+                .clip(CircleShape)
+                .background(if (player.online) LudoSeat.GREEN.color else Color.Gray)
+        )
+    }
+}
+
+@Composable
+private fun PlayerHudMetaText(
+    player: LudoPlayer,
+    seat: LudoSeat,
+    isMe: Boolean,
+    isActiveTurn: Boolean,
+    timerSeconds: Int,
+    finishRank: Int?,
+    alignEnd: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start
+    ) {
+        Text(
+            text = if (isMe) "${player.handle} (You)" else player.handle,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            when {
+                finishRank != null -> {
+                    val medal = when (finishRank) {
+                        1 -> "🥇 1st"
+                        2 -> "🥈 2nd"
+                        3 -> "🥉 3rd"
+                        else -> "#$finishRank"
+                    }
+                    Text(
+                        text = medal,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = LudoSeat.YELLOW.color
+                    )
+                }
+                player.missedTurns >= 3 -> {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Text(
+                            text = "AFK / Auto",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                isActiveTurn -> {
+                    Text(
+                        text = "${timerSeconds}s • ${seat.label}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = seat.color
+                    )
+                }
+                else -> {
+                    Text(
+                        text = if (player.online) seat.label else "Offline",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TumblingDiceBox(
+    seat: LudoSeat,
+    diceValue: Int,
+    isRolling: Boolean,
+    canRoll: Boolean,
+    onRoll: () -> Unit
+) {
+    val haptics = LocalHapticFeedback.current
+    val pulse = rememberInfiniteTransition(label = "dice_pulse")
+    val readyScale by pulse.animateFloat(
+        initialValue = 1f,
+        targetValue = if (canRoll) 1.09f else 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(650, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dice_scale"
+    )
+    val tumbleAngle by animateFloatAsState(
+        targetValue = if (isRolling) 360f else 0f,
+        animationSpec = if (isRolling) tween(220, easing = LinearEasing) else spring(),
+        label = "dice_tumble"
+    )
+
+    val face = diceValue.coerceIn(1, 6)
+    val showQuestion = diceValue == 0 && !isRolling
+
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .scale(if (canRoll) readyScale else 1f)
+            .rotate(tumbleAngle)
+            .clip(RoundedCornerShape(13.dp))
+            .clickable(enabled = canRoll) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onRoll()
+            }
+            .testTag("ludo_dice_button_${seat.index}"),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(44.dp)) {
+            val w = size.width
+            val h = size.height
+            // 3D-style elevated die body
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    colors = if (canRoll) {
+                        listOf(Color.White, Color(0xFFF0EFEA))
+                    } else {
+                        listOf(Color(0xFFF6F6F8), Color(0xFFDDE0E8))
+                    }
+                ),
+                size = Size(w, h),
+                cornerRadius = CornerRadius(w * 0.24f, w * 0.24f)
+            )
+            drawRoundRect(
+                color = if (canRoll) seat.color else Color(0xFF8B8D9C),
+                size = Size(w, h),
+                cornerRadius = CornerRadius(w * 0.24f, w * 0.24f),
+                style = Stroke(width = if (canRoll) 3.dp.toPx() else 1.8.dp.toPx())
+            )
+
+            val pipColor = if (face == 6 && !showQuestion) LudoSeat.RED.color else Color(0xFF14141A)
+            val pipR = w * 0.088f
+            val l = w * 0.27f
+            val c = w * 0.50f
+            val r = w * 0.73f
+
+            val pips = if (showQuestion) {
+                // Draw subtle 5-pip invite pattern when ready to roll
+                listOf(Offset(c, c))
+            } else {
+                when (face) {
+                    1 -> listOf(Offset(c, c))
+                    2 -> listOf(Offset(l, l), Offset(r, r))
+                    3 -> listOf(Offset(l, l), Offset(c, c), Offset(r, r))
+                    4 -> listOf(Offset(l, l), Offset(r, l), Offset(l, r), Offset(r, r))
+                    5 -> listOf(Offset(l, l), Offset(r, l), Offset(c, c), Offset(l, r), Offset(r, r))
+                    else -> listOf(
+                        Offset(l, l), Offset(r, l),
+                        Offset(l, c), Offset(r, c),
+                        Offset(l, r), Offset(r, r)
+                    )
+                }
+            }
+            pips.forEach { pt ->
+                drawCircle(
+                    color = if (showQuestion) seat.color else pipColor,
+                    radius = if (showQuestion) pipR * 1.45f else pipR,
+                    center = pt
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LudoPodiumOverlay(
+    boardState: LudoBoardUiState,
+    onRematch: () -> Unit,
+    onExit: () -> Unit
+) {
+    val confettiTransition = rememberInfiniteTransition(label = "ludo_confetti")
+    val confettiPhase by confettiTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "confetti_fall"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .testTag("ludo_podium_overlay"),
+        contentAlignment = Alignment.Center
+    ) {
+        // Lightweight GPU confetti celebration burst
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val colors = listOf(
+                LudoSeat.RED.color,
+                LudoSeat.GREEN.color,
+                LudoSeat.YELLOW.color,
+                LudoSeat.BLUE.color,
+                Color(0xFF9B5DE5)
+            )
+            for (i in 0 until 36) {
+                val seed = i * 37.3f
+                val x = ((sin(seed) * 0.5f + 0.5f) * size.width) + cos(confettiPhase * 6.28f + i) * 18f
+                val y = ((confettiPhase + (i % 12) / 12f) % 1f) * size.height
+                drawCircle(
+                    color = colors[i % colors.size].copy(alpha = 0.85f),
+                    radius = (4f + (i % 5) * 1.6f),
+                    center = Offset(x, y)
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 420.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.EmojiEvents,
+                    contentDescription = null,
+                    tint = LudoSeat.YELLOW.color,
+                    modifier = Modifier.size(48.dp)
+                )
+                Text(
+                    text = stringResource(R.string.ludo_match_complete_title),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Black),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
+                )
+
+                val rankings = boardState.game.finishOrder.ifEmpty { boardState.activeSeats }
+                rankings.forEachIndexed { idx, seatIdx ->
+                    val seat = LudoSeat.fromIndex(seatIdx)
+                    val player = boardState.playerBySeat(seatIdx)
+                    val homeCount = boardState.game.tokensForSeat(seatIdx).count { it == LudoEngine.HOME_STEP }
+                    val rankLabel = when (idx) {
+                        0 -> "🥇 1st"
+                        1 -> "🥈 2nd"
+                        2 -> "🥉 3rd"
+                        else -> "#${idx + 1}"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (idx == 0) seat.color.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, seat.color.copy(alpha = if (idx == 0) 0.9f else 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = rankLabel,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(seat.color)
+                            )
+                            Text(
+                                text = player?.displayName?.ifBlank { player.handle } ?: seat.label,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "$homeCount/4 Home",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                GradientActionButton(
+                    text = stringResource(R.string.ludo_rematch_cta),
+                    icon = Icons.Rounded.Replay,
+                    onClick = onRematch,
+                    modifier = Modifier.testTag("ludo_rematch_button")
+                )
+
+                OutlinedButton(
+                    onClick = onExit,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("ludo_podium_exit_button")
+                ) {
+                    Text(stringResource(R.string.ludo_exit_cta))
+                }
+            }
+        }
+    }
+}

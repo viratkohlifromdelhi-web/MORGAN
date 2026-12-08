@@ -1,0 +1,460 @@
+package com.example.ludo
+
+import kotlin.random.Random
+
+/**
+ * Pure Kotlin, unit-testable Ludo rules engine and exact 15x15 coordinate geometry.
+ */
+object LudoEngine {
+
+    const val BASE_STEP = -1
+    const val START_STEP = 0
+    const val OUTER_LAST_STEP = 50
+    const val HOME_LANE_START_STEP = 51
+    const val HOME_LANE_END_STEP = 55
+    const val HOME_STEP = 56
+    const val TOKENS_PER_SEAT = 4
+    const val TURN_DURATION_MS = 18_000L
+    const val OFFLINE_GRACE_MS = 5_000L
+
+    private const val ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+    /**
+     * Exact 52-tile clockwise outer loop (row, col) on the 0-indexed 15x15 Ludo grid.
+     */
+    val OUTER_LOOP: List<GridCoord> = listOf(
+        // 0..4
+        GridCoord(6, 1), GridCoord(6, 2), GridCoord(6, 3), GridCoord(6, 4), GridCoord(6, 5),
+        // 5..10
+        GridCoord(5, 6), GridCoord(4, 6), GridCoord(3, 6), GridCoord(2, 6), GridCoord(1, 6), GridCoord(0, 6),
+        // 11..12
+        GridCoord(0, 7), GridCoord(0, 8),
+        // 13..17
+        GridCoord(1, 8), GridCoord(2, 8), GridCoord(3, 8), GridCoord(4, 8), GridCoord(5, 8),
+        // 18..23
+        GridCoord(6, 9), GridCoord(6, 10), GridCoord(6, 11), GridCoord(6, 12), GridCoord(6, 13), GridCoord(6, 14),
+        // 24..25
+        GridCoord(7, 14), GridCoord(8, 14),
+        // 26..30
+        GridCoord(8, 13), GridCoord(8, 12), GridCoord(8, 11), GridCoord(8, 10), GridCoord(8, 9),
+        // 31..36
+        GridCoord(9, 8), GridCoord(10, 8), GridCoord(11, 8), GridCoord(12, 8), GridCoord(13, 8), GridCoord(14, 8),
+        // 37..38
+        GridCoord(14, 7), GridCoord(14, 6),
+        // 39..43
+        GridCoord(13, 6), GridCoord(12, 6), GridCoord(11, 6), GridCoord(10, 6), GridCoord(9, 6),
+        // 44..49
+        GridCoord(8, 5), GridCoord(8, 4), GridCoord(8, 3), GridCoord(8, 2), GridCoord(8, 1), GridCoord(8, 0),
+        // 50..51
+        GridCoord(7, 0), GridCoord(6, 0)
+    )
+
+    val SEAT_START_OFFSETS: IntArray = intArrayOf(0, 13, 26, 39)
+
+    /**
+     * 5-tile colored home lanes (steps 51..55) per seat.
+     */
+    val HOME_LANES: Map<Int, List<GridCoord>> = mapOf(
+        0 to listOf(GridCoord(7, 1), GridCoord(7, 2), GridCoord(7, 3), GridCoord(7, 4), GridCoord(7, 5)),
+        1 to listOf(GridCoord(1, 7), GridCoord(2, 7), GridCoord(3, 7), GridCoord(4, 7), GridCoord(5, 7)),
+        2 to listOf(GridCoord(7, 13), GridCoord(7, 12), GridCoord(7, 11), GridCoord(7, 10), GridCoord(7, 9)),
+        3 to listOf(GridCoord(13, 7), GridCoord(12, 7), GridCoord(11, 7), GridCoord(10, 7), GridCoord(9, 7))
+    )
+
+    /**
+     * Exact center home arrival cells (step 56) per seat.
+     */
+    val HOME_CELLS: Map<Int, GridCoord> = mapOf(
+        0 to GridCoord(7, 6),
+        1 to GridCoord(6, 7),
+        2 to GridCoord(7, 8),
+        3 to GridCoord(8, 7)
+    )
+
+    /**
+     * Fractional center coordinates (in cell units 0..15) for the 4 base yard token slots per seat.
+     */
+    val BASE_SLOT_CENTERS: Map<Int, List<BoardPoint>> = mapOf(
+        0 to listOf(
+            BoardPoint(2.0f, 2.0f), BoardPoint(2.0f, 4.0f),
+            BoardPoint(4.0f, 2.0f), BoardPoint(4.0f, 4.0f)
+        ),
+        1 to listOf(
+            BoardPoint(2.0f, 11.0f), BoardPoint(2.0f, 13.0f),
+            BoardPoint(4.0f, 11.0f), BoardPoint(4.0f, 13.0f)
+        ),
+        2 to listOf(
+            BoardPoint(11.0f, 11.0f), BoardPoint(11.0f, 13.0f),
+            BoardPoint(13.0f, 11.0f), BoardPoint(13.0f, 13.0f)
+        ),
+        3 to listOf(
+            BoardPoint(11.0f, 2.0f), BoardPoint(11.0f, 4.0f),
+            BoardPoint(13.0f, 2.0f), BoardPoint(13.0f, 4.0f)
+        )
+    )
+
+    val STAR_GLOBAL_INDICES: Set<Int> = setOf(8, 21, 34, 47)
+    val START_GLOBAL_INDICES: Set<Int> = setOf(0, 13, 26, 39)
+    val SAFE_GLOBAL_INDICES: Set<Int> = STAR_GLOBAL_INDICES + START_GLOBAL_INDICES
+
+    fun generateRoomCode(random: Random = Random.Default): String =
+        buildString(6) {
+            repeat(6) {
+                append(ROOM_CODE_ALPHABET[random.nextInt(ROOM_CODE_ALPHABET.length)])
+            }
+        }
+
+    fun normalizeRoomCode(raw: String): String =
+        raw.trim().uppercase().filter { it in ROOM_CODE_ALPHABET }.take(6)
+
+    fun isValidRoomCode(code: String): Boolean =
+        code.length == 6 && code.all { it in ROOM_CODE_ALPHABET }
+
+    /**
+     * Standard Ludo seat layout:
+     * 2P -> diagonally opposite [0, 2] (Red vs Yellow)
+     * 3P -> [0, 1, 2] (Red, Green, Yellow)
+     * 4P -> [0, 1, 2, 3] (Red, Green, Yellow, Blue)
+     */
+    fun seatOrderForMaxPlayers(maxPlayers: Int): List<Int> = when (maxPlayers.coerceIn(2, 4)) {
+        2 -> listOf(0, 2)
+        3 -> listOf(0, 1, 2)
+        else -> listOf(0, 1, 2, 3)
+    }
+
+    fun nextAvailableSeat(maxPlayers: Int, occupiedSeats: Set<Int>): Int? =
+        seatOrderForMaxPlayers(maxPlayers).firstOrNull { it !in occupiedSeats }
+
+    fun toGlobalOuterIndex(seat: Int, relativeStep: Int): Int? {
+        if (relativeStep !in START_STEP..OUTER_LAST_STEP) return null
+        val offset = SEAT_START_OFFSETS[seat.coerceIn(0, 3)]
+        return (offset + relativeStep) % OUTER_LOOP.size
+    }
+
+    fun stepToGridCoord(seat: Int, relativeStep: Int): GridCoord? = when {
+        relativeStep in START_STEP..OUTER_LAST_STEP -> {
+            val global = toGlobalOuterIndex(seat, relativeStep) ?: return null
+            OUTER_LOOP[global]
+        }
+        relativeStep in HOME_LANE_START_STEP..HOME_LANE_END_STEP -> {
+            HOME_LANES[seat]?.getOrNull(relativeStep - HOME_LANE_START_STEP)
+        }
+        relativeStep == HOME_STEP -> HOME_CELLS[seat]
+        else -> null
+    }
+
+    /**
+     * Center point in 15x15 cell coordinates (e.g., tile (6,1) center is (6.5f, 1.5f)).
+     */
+    fun tokenBoardCenter(seat: Int, tokenIdx: Int, relativeStep: Int): BoardPoint {
+        if (relativeStep == BASE_STEP) {
+            return BASE_SLOT_CENTERS[seat]?.getOrNull(tokenIdx.coerceIn(0, 3))
+                ?: BoardPoint(7.5f, 7.5f)
+        }
+        val coord = stepToGridCoord(seat, relativeStep) ?: return BoardPoint(7.5f, 7.5f)
+        return BoardPoint(coord.row + 0.5f, coord.col + 0.5f)
+    }
+
+    /**
+     * Exact step sequence for tile-by-tile animation.
+     */
+    fun computeStepPath(fromStep: Int, toStep: Int): List<Int> {
+        if (fromStep == toStep) return listOf(toStep)
+        if (fromStep == BASE_STEP && toStep == START_STEP) return listOf(BASE_STEP, START_STEP)
+        if (toStep == BASE_STEP && fromStep >= START_STEP) {
+            // Capture return trail: sample up to 8 reverse hops back to base for snappy visual return
+            val reverse = mutableListOf<Int>()
+            val stride = ((fromStep / 7).coerceAtLeast(1))
+            var cur = fromStep
+            while (cur > 0) {
+                reverse.add(cur)
+                cur -= stride
+            }
+            reverse.add(START_STEP)
+            reverse.add(BASE_STEP)
+            return reverse
+        }
+        return if (toStep > fromStep) {
+            (fromStep..toStep).toList()
+        } else {
+            (fromStep downTo toStep).toList()
+        }
+    }
+
+    fun isSafeGlobalTile(globalIndex: Int): Boolean = globalIndex in SAFE_GLOBAL_INDICES
+
+    fun isSeatFinished(tokens: Map<Int, List<Int>>, seat: Int): Boolean {
+        val seatTokens = tokens[seat] ?: return false
+        return seatTokens.size == TOKENS_PER_SEAT && seatTokens.all { it == HOME_STEP }
+    }
+
+    fun nextActiveSeat(currentSeat: Int, activeSeats: List<Int>, finishOrder: List<Int>): Int {
+        val unfinished = activeSeats.sorted().filter { it !in finishOrder }
+        if (unfinished.isEmpty()) return currentSeat
+        return unfinished.firstOrNull { it > currentSeat } ?: unfinished.first()
+    }
+
+    fun canTokenMove(step: Int, dice: Int): Boolean {
+        if (dice !in 1..6) return false
+        if (step == BASE_STEP) return dice == 6
+        if (step >= HOME_STEP) return false
+        return step + dice <= HOME_STEP
+    }
+
+    fun getValidTokenIndices(game: LudoGameState, seat: Int, dice: Int): List<Int> {
+        if (dice !in 1..6) return emptyList()
+        val seatTokens = game.tokensForSeat(seat)
+        return seatTokens.indices.filter { idx -> canTokenMove(seatTokens[idx], dice) }
+    }
+
+    /**
+     * Returns a single token index when the player has effectively only one distinct choice:
+     * either exactly 1 valid token, or multiple valid tokens currently sitting at the exact same step.
+     */
+    fun findAutoMoveTokenIndex(game: LudoGameState, seat: Int, dice: Int): Int? {
+        val valid = getValidTokenIndices(game, seat, dice)
+        if (valid.isEmpty()) return null
+        if (valid.size == 1) return valid.first()
+        val seatTokens = game.tokensForSeat(seat)
+        val distinctSteps = valid.map { seatTokens[it] }.toSet()
+        return if (distinctSteps.size == 1) valid.first() else null
+    }
+
+    /**
+     * Checks whether moving `seat`'s token from `step` by `dice` captures an unprotected opponent token.
+     * Returns Pair(capturedSeat, capturedTokenIdx) or null.
+     */
+    fun findCapturableOpponent(
+        tokens: Map<Int, List<Int>>,
+        movingSeat: Int,
+        targetStep: Int
+    ): Pair<Int, Int>? {
+        val targetGlobal = toGlobalOuterIndex(movingSeat, targetStep) ?: return null
+        if (isSafeGlobalTile(targetGlobal)) return null
+
+        // Group opponent tokens on targetGlobal by opponent seat
+        for ((oppSeat, oppTokens) in tokens) {
+            if (oppSeat == movingSeat) continue
+            val matchingIndices = oppTokens.indices.filter { idx ->
+                toGlobalOuterIndex(oppSeat, oppTokens[idx]) == targetGlobal
+            }
+            // Protected safe block rule: 2+ tokens of same color stacked cannot be captured
+            if (matchingIndices.size == 1) {
+                return oppSeat to matchingIndices.first()
+            }
+        }
+        return null
+    }
+
+    /**
+     * Deterministic smart move selection for timeout / offline autopilot:
+     * Priority: Home (56) > Capture > Unlock (-1 -> 0) > Furthest token along the track.
+     */
+    fun chooseSmartAutoMove(game: LudoGameState, seat: Int, dice: Int): Int? {
+        val valid = getValidTokenIndices(game, seat, dice)
+        if (valid.isEmpty()) return null
+        val seatTokens = game.tokensForSeat(seat)
+
+        return valid.maxByOrNull { idx ->
+            val currentStep = seatTokens[idx]
+            val targetStep = if (currentStep == BASE_STEP) START_STEP else currentStep + dice
+            when {
+                targetStep == HOME_STEP -> 10_000
+                findCapturableOpponent(game.tokens, seat, targetStep) != null -> 5_000 + targetStep
+                currentStep == BASE_STEP -> 3_000
+                else -> 1_000 + targetStep
+            }
+        }
+    }
+
+    data class RollOutcome(
+        val nextState: LudoGameState,
+        val validTokenIndices: List<Int>,
+        val wasTripleSix: Boolean
+    )
+
+    fun applyRoll(
+        game: LudoGameState,
+        seat: Int,
+        dice: Int,
+        activeSeats: List<Int>,
+        nowMs: Long
+    ): RollOutcome? {
+        if (game.phase != LudoGamePhase.ROLL || game.turnSeat != seat || dice !in 1..6) {
+            return null
+        }
+
+        val nextSeq = game.seq + 1L
+        val nextSixes = if (dice == 6) game.consecutiveSixes + 1 else 0
+
+        // 3 consecutive sixes penalty: forfeit turn immediately
+        if (nextSixes >= 3) {
+            val nextTurn = nextActiveSeat(seat, activeSeats, game.finishOrder)
+            val updated = game.copy(
+                seq = nextSeq,
+                turnSeat = nextTurn,
+                phase = LudoGamePhase.ROLL,
+                diceValue = 0,
+                consecutiveSixes = 0,
+                turnStartedAt = nowMs,
+                lastAction = LudoLastAction(
+                    seq = nextSeq,
+                    type = LudoActionType.TRIPLE_SIX,
+                    seat = seat,
+                    dice = dice
+                )
+            )
+            return RollOutcome(updated, emptyList(), wasTripleSix = true)
+        }
+
+        val valid = getValidTokenIndices(game, seat, dice)
+        val updated = game.copy(
+            seq = nextSeq,
+            turnSeat = seat,
+            phase = LudoGamePhase.MOVE,
+            diceValue = dice,
+            consecutiveSixes = nextSixes,
+            turnStartedAt = nowMs,
+            lastAction = LudoLastAction(
+                seq = nextSeq,
+                type = LudoActionType.ROLL,
+                seat = seat,
+                dice = dice
+            )
+        )
+        return RollOutcome(updated, valid, wasTripleSix = false)
+    }
+
+    fun applySkipNoMoves(
+        game: LudoGameState,
+        activeSeats: List<Int>,
+        nowMs: Long
+    ): LudoGameState? {
+        if (game.phase != LudoGamePhase.MOVE) return null
+        val seat = game.turnSeat
+        if (getValidTokenIndices(game, seat, game.diceValue).isNotEmpty()) return null
+
+        val nextSeq = game.seq + 1L
+        val nextTurn = nextActiveSeat(seat, activeSeats, game.finishOrder)
+        return game.copy(
+            seq = nextSeq,
+            turnSeat = nextTurn,
+            phase = LudoGamePhase.ROLL,
+            diceValue = 0,
+            consecutiveSixes = 0,
+            turnStartedAt = nowMs,
+            lastAction = LudoLastAction(
+                seq = nextSeq,
+                type = LudoActionType.SKIP,
+                seat = seat,
+                dice = game.diceValue
+            )
+        )
+    }
+
+    data class MoveOutcome(
+        val nextState: LudoGameState,
+        val captured: Boolean,
+        val reachedHome: Boolean,
+        val seatFinishedNow: Boolean,
+        val matchFinished: Boolean
+    )
+
+    fun applyMove(
+        game: LudoGameState,
+        seat: Int,
+        tokenIdx: Int,
+        activeSeats: List<Int>,
+        nowMs: Long
+    ): MoveOutcome? {
+        if (game.phase != LudoGamePhase.MOVE || game.turnSeat != seat) return null
+        val dice = game.diceValue
+        val seatTokens = game.tokensForSeat(seat)
+        if (tokenIdx !in seatTokens.indices) return null
+
+        val fromStep = seatTokens[tokenIdx]
+        if (!canTokenMove(fromStep, dice)) return null
+
+        val toStep = if (fromStep == BASE_STEP) START_STEP else fromStep + dice
+        val mutableTokens = game.tokens.mapValues { it.value.toMutableList() }.toMutableMap()
+        val updatedSeatTokens = mutableTokens.getOrPut(seat) { MutableList(4) { BASE_STEP } }
+        updatedSeatTokens[tokenIdx] = toStep
+
+        // Capture check on unprotected outer tile
+        val captureTarget = findCapturableOpponent(
+            tokens = mutableTokens.mapValues { it.value.toList() },
+            movingSeat = seat,
+            targetStep = toStep
+        )
+        var capturedSeat = -1
+        var capturedTokenIdx = -1
+        if (captureTarget != null) {
+            capturedSeat = captureTarget.first
+            capturedTokenIdx = captureTarget.second
+            mutableTokens[capturedSeat]?.set(capturedTokenIdx, BASE_STEP)
+        }
+
+        val captured = captureTarget != null
+        val reachedHome = toStep == HOME_STEP
+
+        val finalTokens = mutableTokens.mapValues { it.value.toList() }
+        val updatedFinishOrder = game.finishOrder.toMutableList()
+        val seatFinishedNow = isSeatFinished(finalTokens, seat) && seat !in updatedFinishOrder
+        if (seatFinishedNow) {
+            updatedFinishOrder.add(seat)
+        }
+
+        val sortedActive = activeSeats.sorted()
+        val remainingUnfinished = sortedActive.filter { it !in updatedFinishOrder }
+        val matchFinished = sortedActive.size <= 1 || remainingUnfinished.size <= 1
+        if (matchFinished) {
+            remainingUnfinished.forEach { lastSeat ->
+                if (lastSeat !in updatedFinishOrder) updatedFinishOrder.add(lastSeat)
+            }
+        }
+
+        // Extra turn rules: rolled 6 (1st or 2nd), captured opponent, or reached Home — unless seat finished all 4 tokens
+        val grantExtraTurn = !matchFinished && !seatFinishedNow && (dice == 6 || captured || reachedHome)
+        val nextTurnSeat = if (matchFinished) {
+            seat
+        } else if (grantExtraTurn) {
+            seat
+        } else {
+            nextActiveSeat(seat, sortedActive, updatedFinishOrder)
+        }
+
+        val nextSeq = game.seq + 1L
+        val nextConsecutiveSixes = if (grantExtraTurn && dice == 6) game.consecutiveSixes else 0
+        val actionType = if (captured) LudoActionType.CAPTURE else LudoActionType.MOVE
+
+        val nextState = game.copy(
+            seq = nextSeq,
+            turnSeat = nextTurnSeat,
+            phase = if (matchFinished) LudoGamePhase.FINISHED else LudoGamePhase.ROLL,
+            diceValue = 0,
+            consecutiveSixes = nextConsecutiveSixes,
+            turnStartedAt = nowMs,
+            tokens = finalTokens,
+            lastAction = LudoLastAction(
+                seq = nextSeq,
+                type = actionType,
+                seat = seat,
+                tokenIdx = tokenIdx,
+                fromStep = fromStep,
+                toStep = toStep,
+                capturedSeat = capturedSeat,
+                capturedTokenIdx = capturedTokenIdx,
+                dice = dice
+            ),
+            finishOrder = updatedFinishOrder
+        )
+
+        return MoveOutcome(
+            nextState = nextState,
+            captured = captured,
+            reachedHome = reachedHome,
+            seatFinishedNow = seatFinishedNow,
+            matchFinished = matchFinished
+        )
+    }
+}

@@ -1,5 +1,9 @@
 package com.example.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.util.Log
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -38,13 +42,23 @@ import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,6 +102,7 @@ fun AuthScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     val db = remember(context) { ChatRepository.createConfiguredFirestore(context.applicationContext) }
     val chatColors = MorganThemeDefaults.chatColors
 
@@ -101,10 +116,66 @@ fun AuthScreen(
     var passwordVisible by remember { mutableStateOf(false) }
 
     var isSubmitting by remember { mutableStateOf(false) }
+    var isGoogleSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val normalizedSignupId = ChatSchemaConstants.normalizeUsername(signupUserId)
     val isSignupIdValid = ChatSchemaConstants.USERNAME_REGEX.matches(normalizedSignupId)
+
+    val submitGoogleSignIn: () -> Unit = {
+        if (!isSubmitting && !isGoogleSigningIn) {
+            errorMessage = null
+            val clientId = try {
+                context.getString(R.string.default_web_client_id)
+            } catch (_: Exception) {
+                errorMessage = "Google Sign-In configuration missing: default_web_client_id not found."
+                null
+            }
+            val activity = context.findActivity()
+            if (clientId != null && activity != null) {
+                isGoogleSigningIn = true
+                val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+                val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+                scope.launch {
+                    try {
+                        val cred = credentialManager.getCredential(activity, request).credential
+                        if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                            val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                            when (
+                                val outcome = UserIdAuthService.signInWithGoogleIdToken(
+                                    db = db,
+                                    idToken = googleCred.idToken,
+                                    fallbackDisplayName = googleCred.displayName,
+                                    fallbackPhotoUrl = googleCred.profilePictureUri?.toString()
+                                )
+                            ) {
+                                is AuthOutcome.Success -> {
+                                    isGoogleSigningIn = false
+                                    onAuthSuccess(outcome.uid, outcome.isNewSignup)
+                                }
+                                is AuthOutcome.Failure -> {
+                                    isGoogleSigningIn = false
+                                    errorMessage = outcome.message
+                                }
+                            }
+                        } else {
+                            isGoogleSigningIn = false
+                            errorMessage = "Unexpected Google credential type. Please try again."
+                        }
+                    } catch (e: GetCredentialCancellationException) {
+                        Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+                        isGoogleSigningIn = false
+                    } catch (e: Exception) {
+                        Log.e("Auth", "Google Sign-In failed", e)
+                        isGoogleSigningIn = false
+                        errorMessage = e.localizedMessage ?: "Google Sign-In failed. Please try again."
+                    }
+                }
+            } else if (activity == null) {
+                errorMessage = "Unable to open Google Sign-In dialog right now."
+            }
+        }
+    }
 
     val submitLogin: () -> Unit = {
         if (!isSubmitting) {
@@ -545,10 +616,64 @@ fun AuthScreen(
                             }
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        HorizontalDivider(
+                            modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                        Text(
+                            text = stringResource(R.string.auth_or_divider).uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    OutlinedButton(
+                        onClick = submitGoogleSignIn,
+                        enabled = !isSubmitting && !isGoogleSigningIn,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("google_sign_in_button")
+                    ) {
+                        if (isGoogleSigningIn) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.auth_google_continue),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable

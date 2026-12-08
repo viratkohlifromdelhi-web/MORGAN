@@ -80,6 +80,7 @@ import com.example.ui.theme.MorganThemeDefaults
 import com.example.ui.theme.NoirCard
 import com.example.ui.theme.NoirCardElevated
 import com.example.ui.theme.NoirGradientAmber
+import com.example.ludo.LudoTopBarEmblem
 import com.example.ui.theme.NoirGradientPurple
 
 enum class ChatHubFilter {
@@ -102,6 +103,8 @@ fun ChatListPane(
     onStartDemoChat: () -> Unit,
     onOpenProfile: () -> Unit,
     onCycleTheme: () -> Unit,
+    hasOngoingLudoRoom: Boolean = false,
+    onOpenLudo: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -169,7 +172,20 @@ fun ChatListPane(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    // Custom-drawn Ludo Board/Dice Top Bar Action with subtle active room glow
+                    IconButton(
+                        onClick = onOpenLudo,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("header_ludo_button")
+                    ) {
+                        LudoTopBarEmblem(
+                            hasActiveRoom = hasOngoingLudoRoom,
+                            size = 24.dp
+                        )
+                    }
 
                     IconButton(
                         onClick = onOpenNewChat,

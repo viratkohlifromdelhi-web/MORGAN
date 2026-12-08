@@ -1,0 +1,211 @@
+package com.example.ludo
+
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.Color
+
+@Immutable
+enum class LudoSeat(
+    val index: Int,
+    val label: String,
+    val color: Color,
+    val darkColor: Color,
+    val softTint: Color,
+    val startOffset: Int
+) {
+    RED(
+        index = 0,
+        label = "Red",
+        color = Color(0xFFFF3B5C),
+        darkColor = Color(0xFFB91C3C),
+        softTint = Color(0xFFFFE4E9),
+        startOffset = 0
+    ),
+    GREEN(
+        index = 1,
+        label = "Green",
+        color = Color(0xFF22C55E),
+        darkColor = Color(0xFF15803D),
+        softTint = Color(0xFFDCFCE7),
+        startOffset = 13
+    ),
+    YELLOW(
+        index = 2,
+        label = "Yellow",
+        color = Color(0xFFFACC15),
+        darkColor = Color(0xFFB45309),
+        softTint = Color(0xFFFEF9C3),
+        startOffset = 26
+    ),
+    BLUE(
+        index = 3,
+        label = "Blue",
+        color = Color(0xFF3B82F6),
+        darkColor = Color(0xFF1D4ED8),
+        softTint = Color(0xFFDBEAFE),
+        startOffset = 39
+    );
+
+    companion object {
+        fun fromIndex(index: Int): LudoSeat =
+            entries.firstOrNull { it.index == index } ?: RED
+    }
+}
+
+enum class LudoRoomStatus(val wire: String) {
+    WAITING("waiting"),
+    PLAYING("playing"),
+    FINISHED("finished");
+
+    companion object {
+        fun fromWire(raw: String?): LudoRoomStatus =
+            entries.firstOrNull { it.wire == raw } ?: WAITING
+    }
+}
+
+enum class LudoGamePhase(val wire: String) {
+    ROLL("ROLL"),
+    MOVE("MOVE"),
+    ANIMATING("ANIMATING"),
+    FINISHED("FINISHED");
+
+    companion object {
+        fun fromWire(raw: String?): LudoGamePhase =
+            entries.firstOrNull { it.wire == raw } ?: ROLL
+    }
+}
+
+enum class LudoActionType(val wire: String) {
+    NONE("NONE"),
+    ROLL("ROLL"),
+    MOVE("MOVE"),
+    CAPTURE("CAPTURE"),
+    SKIP("SKIP"),
+    TRIPLE_SIX("TRIPLE_SIX");
+
+    companion object {
+        fun fromWire(raw: String?): LudoActionType =
+            entries.firstOrNull { it.wire == raw } ?: NONE
+    }
+}
+
+@Immutable
+data class GridCoord(val row: Int, val col: Int)
+
+@Immutable
+data class BoardPoint(val rowF: Float, val colF: Float)
+
+@Immutable
+data class LudoRoomMeta(
+    val roomCode: String = "",
+    val hostUid: String = "",
+    val maxPlayers: Int = 4,
+    val status: LudoRoomStatus = LudoRoomStatus.WAITING,
+    val createdAt: Long = 0L
+)
+
+@Immutable
+data class LudoPlayer(
+    val uid: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val photoUrl: String = "",
+    val seat: Int = 0,
+    val ready: Boolean = true,
+    val online: Boolean = true,
+    val missedTurns: Int = 0
+) {
+    val seatEnum: LudoSeat get() = LudoSeat.fromIndex(seat)
+    val handle: String
+        get() = when {
+            username.isNotBlank() -> "@$username"
+            displayName.isNotBlank() -> displayName
+            else -> seatEnum.label
+        }
+}
+
+@Immutable
+data class LudoLastAction(
+    val seq: Long = 0L,
+    val type: LudoActionType = LudoActionType.NONE,
+    val seat: Int = 0,
+    val tokenIdx: Int = -1,
+    val fromStep: Int = -1,
+    val toStep: Int = -1,
+    val capturedSeat: Int = -1,
+    val capturedTokenIdx: Int = -1,
+    val dice: Int = 0
+)
+
+@Immutable
+data class LudoGameState(
+    val seq: Long = 0L,
+    val turnSeat: Int = 0,
+    val phase: LudoGamePhase = LudoGamePhase.ROLL,
+    val diceValue: Int = 0,
+    val consecutiveSixes: Int = 0,
+    val turnStartedAt: Long = 0L,
+    val tokens: Map<Int, List<Int>> = defaultTokenMap(),
+    val lastAction: LudoLastAction = LudoLastAction(),
+    val finishOrder: List<Int> = emptyList()
+) {
+    fun tokensForSeat(seat: Int): List<Int> =
+        tokens[seat] ?: List(4) { LudoEngine.BASE_STEP }
+
+    companion object {
+        fun defaultTokenMap(activeSeats: List<Int> = listOf(0, 1, 2, 3)): Map<Int, List<Int>> =
+            activeSeats.associateWith { List(4) { LudoEngine.BASE_STEP } }
+    }
+}
+
+@Immutable
+data class LudoRoomSnapshot(
+    val meta: LudoRoomMeta = LudoRoomMeta(),
+    val players: Map<String, LudoPlayer> = emptyMap(),
+    val game: LudoGameState = LudoGameState()
+) {
+    val orderedPlayers: List<LudoPlayer>
+        get() = players.values.sortedBy { it.seat }
+
+    val activeSeats: List<Int>
+        get() = orderedPlayers.map { it.seat }
+
+    fun playerBySeat(seat: Int): LudoPlayer? =
+        players.values.firstOrNull { it.seat == seat }
+
+    fun playerByUid(uid: String): LudoPlayer? = players[uid]
+
+    val onlineCount: Int
+        get() = players.values.count { it.online }
+}
+
+@Immutable
+data class LudoChatMessage(
+    val id: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val seat: Int = 0,
+    val text: String = "",
+    val isQuickEmoji: Boolean = false,
+    val ts: Long = 0L
+)
+
+@Immutable
+data class LudoReactionBubble(
+    val seat: Int,
+    val text: String,
+    val messageId: String
+)
+
+object LudoInviteCodec {
+    private const val PREFIX = "🎲 Join my Ludo Room: "
+    private val CODE_REGEX = Regex("""Join my Ludo Room:\s*\[?([A-HJ-NP-Z2-9]{6})\]?""", RegexOption.IGNORE_CASE)
+
+    fun formatInviteMessage(roomCode: String): String =
+        "$PREFIX${roomCode.trim().uppercase()}"
+
+    fun extractRoomCode(messageText: String): String? {
+        if (messageText.isBlank()) return null
+        val match = CODE_REGEX.find(messageText) ?: return null
+        return match.groupValues.getOrNull(1)?.uppercase()
+    }
+}

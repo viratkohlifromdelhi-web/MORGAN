@@ -124,6 +124,8 @@ import androidx.compose.ui.graphics.Color
 import com.example.data.ChatWallpaper
 import com.example.ui.components.GlowingVoiceOrb
 import com.example.ui.components.NoirMoodyWallpaperBackdrop
+import com.example.ludo.LudoInviteCodec
+import com.example.ludo.LudoTopBarEmblem
 import com.example.ui.components.ScallopedStickerBadge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -169,6 +171,7 @@ fun ConversationPane(
     onOpenPhotoLightbox: (String) -> Unit,
     onOpenVideoPlayer: (String) -> Unit,
     onShowSnackbar: (String) -> Unit,
+    onJoinLudoInvite: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -536,6 +539,7 @@ fun ConversationPane(
                                         actionTargetMessage = msg
                                     }
                                 },
+                                onJoinLudoInvite = onJoinLudoInvite,
                                 modifier = Modifier.padding(top = topGap)
                             )
                         }
@@ -926,6 +930,7 @@ private fun SwipeableMessageBubbleRow(
     onDoubleTapHeart: () -> Unit,
     onReactionChipClick: (String) -> Unit,
     onLongPressActions: () -> Unit,
+    onJoinLudoInvite: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -1116,12 +1121,22 @@ private fun SwipeableMessageBubbleRow(
                         } else {
                             when (message.messageType) {
                                 MessageType.TEXT -> {
-                                    MarkdownMessageContent(
-                                        text = message.text,
-                                        isOwnMessage = isOwnMessage,
-                                        textColor = textColor,
-                                        onCopyCode = onCopyCode
-                                    )
+                                    val ludoInviteCode = LudoInviteCodec.extractRoomCode(message.text)
+                                    if (ludoInviteCode != null) {
+                                        LudoInviteMessageCard(
+                                            roomCode = ludoInviteCode,
+                                            isOwnMessage = isOwnMessage,
+                                            textColor = textColor,
+                                            onTapJoin = { onJoinLudoInvite(ludoInviteCode) }
+                                        )
+                                    } else {
+                                        MarkdownMessageContent(
+                                            text = message.text,
+                                            isOwnMessage = isOwnMessage,
+                                            textColor = textColor,
+                                            onCopyCode = onCopyCode
+                                        )
+                                    }
                                 }
                                 MessageType.IMAGE -> {
                                     ImageMessageBlock(
@@ -1370,3 +1385,47 @@ fun EmptyConversationPane(modifier: Modifier = Modifier) {
         }
     }
 }
+
+@Composable
+private fun LudoInviteMessageCard(
+    roomCode: String,
+    isOwnMessage: Boolean,
+    textColor: Color,
+    onTapJoin: () -> Unit
+) {
+    Surface(
+        onClick = onTapJoin,
+        shape = RoundedCornerShape(16.dp),
+        color = if (isOwnMessage) {
+            Color.Black.copy(alpha = 0.10f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
+        },
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .widthIn(min = 210.dp)
+            .testTag("ludo_invite_bubble_$roomCode")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            LudoTopBarEmblem(hasActiveRoom = true, size = 30.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Join my Ludo Room: $roomCode",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = textColor
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.ludo_invite_tap_join),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (isOwnMessage) textColor.copy(alpha = 0.82f) else MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+

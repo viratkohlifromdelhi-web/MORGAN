@@ -10,6 +10,7 @@ import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.auth.userProfileChangeRequest
 import com.google.firebase.firestore.FieldValue
@@ -265,6 +266,161 @@ object UserIdAuthService {
         }
     }
 
+    suspend fun signInWithGoogleIdToken(
+        db: FirebaseFirestore,
+        idToken: String,
+        fallbackDisplayName: String?,
+        fallbackPhotoUrl: String?
+    ): AuthOutcome {
+        return try {
+            val authResult = Firebase.auth
+                .signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
+                .await()
+            val firebaseUser = authResult.user
+                ?: return AuthOutcome.Failure("Google sign-in failed. Please try again.")
+            val uid = firebaseUser.uid
+            val email = firebaseUser.email?.trim()?.lowercase(Locale.US).orEmpty()
+            val displayName = (firebaseUser.displayName ?: fallbackDisplayName)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
+                ?: email.substringBefore("@").ifBlank { "Morgan User" }
+            val photoUrl = (firebaseUser.photoUrl?.toString() ?: fallbackPhotoUrl)
+                .orEmpty()
+                .take(1000)
+
+            val userDocRef = db.collection("users").document(uid)
+            val existingUser = runCatching { userDocRef.get().await() }.getOrNull()
+
+            if (existingUser != null && existingUser.exists()) {
+                val existingUsername = existingUser.getString("username").orEmpty()
+                recordLoginMetadata(
+                    db = db,
+                    firebaseUser = firebaseUser,
+                    loginMethod = "gmail",
+                    resolvedUsername = existingUsername.takeIf { it.isNotBlank() },
+                    promotedUsername = null,
+                    promotedEmail = null
+                )
+                return AuthOutcome.Success(uid = uid, isNewSignup = false)
+            }
+
+            // First-time Google Sign-In: allocate a unique valid @username and initialize records
+            val claimedUsername = allocateUniqueUsername(db, email, displayName)
+            val device = DeviceMetadataCollector.collect()
+            val privateDetailsRef = userDocRef.collection("private").document("details")
+            val sessionRef = userDocRef.collection("sessions").document()
+
+            val batch = db.batch()
+            if (claimedUsername != null) {
+                val lookupEmail = email.ifBlank { ChatSchemaConstants.syntheticAuthEmail(claimedUsername) }
+                batch.set(
+                    db.collection("usernames").document(claimedUsername),
+                    mapOf(
+                        "uid" to uid,
+                        "authEmail" to lookupEmail,
+                        "pendingEmail" to null,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.set(
+                userDocRef,
+                mapOf(
+                    "uid" to uid,
+                    "username" to (claimedUsername ?: ""),
+                    "displayName" to displayName,
+                    "email" to email,
+                    "photoURL" to photoUrl,
+                    "bio" to "",
+                    "statusMessage" to "",
+                    "interests" to emptyList<String>(),
+                    "theme" to "noir",
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "totalChats" to 0,
+                    "totalMessagesSent" to 0,
+                    "totalMediaUploaded" to 0
+                )
+            )
+            batch.set(
+                privateDetailsRef,
+                mapOf(
+                    "username" to (claimedUsername ?: ""),
+                    "phoneNumber" to "",
+                    "gmail" to email,
+                    "emailVerified" to (email.isNotBlank()),
+                    "dateOfBirth" to "",
+                    "gender" to "",
+                    "city" to "",
+                    "deviceManufacturer" to device.deviceManufacturer,
+                    "deviceModel" to device.deviceModel,
+                    "deviceBrand" to device.deviceBrand,
+                    "androidVersion" to device.androidVersion,
+                    "sdkInt" to device.sdkInt,
+                    "locale" to device.locale,
+                    "timeZone" to device.timeZone,
+                    "appVersion" to device.appVersion,
+                    "loginCount" to 1,
+                    "lastLoginAt" to FieldValue.serverTimestamp(),
+                    "accountCreatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                sessionRef,
+                mapOf(
+                    "loggedInAt" to FieldValue.serverTimestamp(),
+                    "deviceModel" to device.deviceModel,
+                    "androidVersion" to device.androidVersion,
+                    "timeZone" to device.timeZone,
+                    "locale" to device.locale,
+                    "loginMethod" to "gmail"
+                )
+            )
+            batch.commit().await()
+
+            AuthOutcome.Success(uid = uid, isNewSignup = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Google sign-in failed: ${e.message}")
+            AuthOutcome.Failure(mapAuthError(e, isSignup = false))
+        }
+    }
+
+    private suspend fun allocateUniqueUsername(
+        db: FirebaseFirestore,
+        email: String,
+        displayName: String
+    ): String? {
+        val rawSeed = email.substringBefore("@").ifBlank { displayName }
+            .lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9_]"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_')
+            .let { base ->
+                when {
+                    base.length >= 3 -> base.take(15)
+                    base.isNotEmpty() -> "${base}_user".take(15)
+                    else -> "morgan_user"
+                }
+            }
+        val candidates = listOf(rawSeed) + (1..5).map { attempt ->
+            val suffix = (1000 + ((System.currentTimeMillis() + attempt * 97) % 8999)).toString()
+            "${rawSeed.take(15)}_$suffix".take(20)
+        }
+        for (candidate in candidates) {
+            if (!ChatSchemaConstants.USERNAME_REGEX.matches(candidate)) continue
+            val exists = runCatching {
+                db.collection("usernames").document(candidate).get().await().exists()
+            }.getOrDefault(true)
+            if (!exists) return candidate
+        }
+        return null
+    }
+
     private suspend fun recordLoginMetadata(
         db: FirebaseFirestore,
         firebaseUser: FirebaseUser,
@@ -453,7 +609,7 @@ object UserIdAuthService {
         if (error is FirebaseAuthException) {
             return when (error.errorCode) {
                 "ERROR_OPERATION_NOT_ALLOWED" ->
-                    "Enable Email/Password in Firebase Console → Authentication → Sign-in method (leave Email link off) to use User ID sign-in."
+                    "Email/Password isn't enabled yet in Firebase Console (Authentication → Sign-in method). Enable it there for User ID signup, or tap \"Continue with Google\" below right now."
                 "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
                     "Incorrect User ID/Gmail or password. Double-check and try again."
                 "ERROR_USER_NOT_FOUND" ->

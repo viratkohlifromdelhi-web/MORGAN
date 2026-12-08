@@ -26,12 +26,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.data.AccentPalette
 import com.example.data.ThemeMode
 import com.example.data.ThemeSettings
 import com.example.data.UiState
 import com.example.data.signOutUser
+import com.example.ludo.LudoGameScreen
+import com.example.ludo.LudoLobbyScreen
+import com.example.ludo.LudoRepository
+import com.example.ludo.LudoRoomStatus
+import com.example.ludo.LudoViewModel
 import com.example.ui.components.FloatingPillNavDock
 import com.example.ui.components.WorkspaceNavTab
 
@@ -77,6 +85,35 @@ fun MorganWorkspaceScreen(
     var chatHubFilter by remember { mutableStateOf(ChatHubFilter.ALL) }
     var lightboxPhotoUrl by remember { mutableStateOf<String?>(null) }
     var activeVideoUrl by remember { mutableStateOf<String?>(null) }
+    var isLudoOverlayOpen by remember { mutableStateOf(false) }
+
+    val ludoViewModel: LudoViewModel = viewModel(
+        key = "ludo_${viewModel.currentUserId}",
+        factory = viewModelFactory {
+            initializer {
+                LudoViewModel(
+                    repository = LudoRepository(),
+                    currentUserId = viewModel.currentUserId
+                )
+            }
+        }
+    )
+    val ludoLobbyState by ludoViewModel.lobbyState.collectAsStateWithLifecycle()
+    val ludoBoardState by ludoViewModel.boardState.collectAsStateWithLifecycle()
+    val ludoMuted by ludoViewModel.isMuted.collectAsStateWithLifecycle()
+    val ludoCodeCopiedMsg = stringResource(R.string.ludo_code_copied)
+    val hasOngoingLudoRoom = ludoBoardState.activeRoomCode != null
+
+    val handleJoinLudoInvite: (String) -> Unit = { roomCode ->
+        val profile = currentUser
+        isLudoOverlayOpen = true
+        ludoViewModel.joinRoom(
+            rawCode = roomCode,
+            username = profile?.username.orEmpty(),
+            displayName = profile?.displayName.orEmpty(),
+            photoUrl = profile?.photoURL.orEmpty()
+        )
+    }
 
     val handleSelectThemeMode: (ThemeMode) -> Unit = { mode ->
         onSelectThemeMode(mode)
@@ -97,6 +134,10 @@ fun MorganWorkspaceScreen(
     }
 
     val handleSignOut: () -> Unit = {
+        if (ludoBoardState.activeRoomCode != null) {
+            ludoViewModel.leaveRoom()
+        }
+        isLudoOverlayOpen = false
         viewModel.closeProfileModal()
         signOutUser(
             scope = scope,
@@ -106,6 +147,12 @@ fun MorganWorkspaceScreen(
 
     LaunchedEffect(viewModel) {
         viewModel.snackbarEvents.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(ludoViewModel) {
+        ludoViewModel.toastEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
     }
@@ -161,6 +208,8 @@ fun MorganWorkspaceScreen(
                                 onStartDemoChat = viewModel::openDemoAriaChat,
                                 onOpenProfile = { activeTab = WorkspaceNavTab.PROFILE },
                                 onCycleTheme = handleCycleTheme,
+                                hasOngoingLudoRoom = hasOngoingLudoRoom,
+                                onOpenLudo = { isLudoOverlayOpen = true },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -218,6 +267,7 @@ fun MorganWorkspaceScreen(
                             onOpenPhotoLightbox = { url -> lightboxPhotoUrl = url },
                             onOpenVideoPlayer = { url -> activeVideoUrl = url },
                             onShowSnackbar = viewModel::emitSnackbar,
+                            onJoinLudoInvite = handleJoinLudoInvite,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -280,6 +330,7 @@ fun MorganWorkspaceScreen(
                         onOpenPhotoLightbox = { url -> lightboxPhotoUrl = url },
                         onOpenVideoPlayer = { url -> activeVideoUrl = url },
                         onShowSnackbar = viewModel::emitSnackbar,
+                        onJoinLudoInvite = handleJoinLudoInvite,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -322,6 +373,8 @@ fun MorganWorkspaceScreen(
                                 onStartDemoChat = viewModel::openDemoAriaChat,
                                 onOpenProfile = { activeTab = WorkspaceNavTab.PROFILE },
                                 onCycleTheme = handleCycleTheme,
+                                hasOngoingLudoRoom = hasOngoingLudoRoom,
+                                onOpenLudo = { isLudoOverlayOpen = true },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -337,12 +390,85 @@ fun MorganWorkspaceScreen(
             }
         }
 
+        // Multiplayer Ludo Overlay (Lobby & Game Arena) — preserves Chats Hub state underneath
+        if (isLudoOverlayOpen) {
+            BackHandler(enabled = true) {
+                isLudoOverlayOpen = false
+            }
+            val activeStatus = ludoBoardState.meta?.status
+            val inActiveMatch = ludoBoardState.activeRoomCode != null &&
+                (activeStatus == LudoRoomStatus.PLAYING || activeStatus == LudoRoomStatus.FINISHED)
+
+            if (inActiveMatch) {
+                LudoGameScreen(
+                    currentUserId = viewModel.currentUserId,
+                    boardState = ludoBoardState,
+                    chatMessagesFlow = ludoViewModel.chatMessages,
+                    isChatExpandedFlow = ludoViewModel.isChatExpanded,
+                    unreadCountFlow = ludoViewModel.unreadChatCount,
+                    reactionBubblesFlow = ludoViewModel.reactionBubbles,
+                    isMuted = ludoMuted,
+                    onMinimizeToChats = { isLudoOverlayOpen = false },
+                    onToggleMute = ludoViewModel::toggleMute,
+                    onRollDice = ludoViewModel::onRollDiceTapped,
+                    onTokenTapped = ludoViewModel::onTokenTapped,
+                    onToggleChatExpanded = ludoViewModel::toggleChatExpanded,
+                    onSendQuickReaction = { reaction ->
+                        ludoViewModel.sendInGameChat(reaction, isQuickEmoji = true)
+                    },
+                    onSendChatMessage = { text ->
+                        ludoViewModel.sendInGameChat(text, isQuickEmoji = false)
+                    },
+                    onRematch = ludoViewModel::requestRematch,
+                    onLeaveRoom = ludoViewModel::leaveRoom,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                LudoLobbyScreen(
+                    currentUser = currentUser,
+                    currentUserId = viewModel.currentUserId,
+                    lobbyState = ludoLobbyState,
+                    boardState = ludoBoardState,
+                    availableChats = allChats,
+                    onBack = { isLudoOverlayOpen = false },
+                    onSelectMaxPlayers = ludoViewModel::selectMaxPlayers,
+                    onJoinCodeChanged = ludoViewModel::updateJoinCode,
+                    onCreateRoom = {
+                        val profile = currentUser
+                        ludoViewModel.createRoom(
+                            username = profile?.username.orEmpty(),
+                            displayName = profile?.displayName.orEmpty(),
+                            photoUrl = profile?.photoURL.orEmpty()
+                        )
+                    },
+                    onJoinRoom = {
+                        val profile = currentUser
+                        ludoViewModel.joinRoom(
+                            rawCode = ludoLobbyState.joinCodeInput,
+                            username = profile?.username.orEmpty(),
+                            displayName = profile?.displayName.orEmpty(),
+                            photoUrl = profile?.photoURL.orEmpty()
+                        )
+                    },
+                    onStartMatch = ludoViewModel::startMatch,
+                    onLeaveRoom = ludoViewModel::leaveRoom,
+                    onSendInviteToChat = { chatId, roomCode ->
+                        viewModel.sendLudoInviteToChat(chatId, roomCode)
+                    },
+                    onCopyCodeFeedback = {
+                        viewModel.emitSnackbar(ludoCodeCopiedMsg)
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = if (activeChat == null) 88.dp else 14.dp)
+                .padding(bottom = if (isLudoOverlayOpen) 118.dp else if (activeChat == null) 88.dp else 14.dp)
         )
     }
 
