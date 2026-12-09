@@ -27,7 +27,7 @@ function resolveApkInfo() {
   const apkPath = APK_CANDIDATES.find((p) => fs.existsSync(p)) || null;
   let versionName = '1.3';
   let versionCode = 4;
-  let applicationId = 'com.aistudio.morganchat.kmpzqx';
+  let applicationId = 'com.aistudio.morganchat.m2x9kz';
 
   if (fs.existsSync(METADATA_PATH)) {
     try {

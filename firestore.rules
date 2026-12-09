@@ -173,6 +173,8 @@ service cloud.firestore {
              (!('pinnedMessageId' in data) || data.pinnedMessageId == null || isValidId(data.pinnedMessageId)) &&
              (!('pinnedMessageText' in data) || data.pinnedMessageText == null || (data.pinnedMessageText is string && data.pinnedMessageText.size() <= 200)) &&
              (!('lastReadAt' in data) || data.lastReadAt == null || (data.lastReadAt is map && data.lastReadAt.size() <= 25)) &&
+             (!('deliveryCursors' in data) || data.deliveryCursors == null || (data.deliveryCursors is map && data.deliveryCursors.size() <= 25)) &&
+             (!('readCursors' in data) || data.readCursors == null || (data.readCursors is map && data.readCursors.size() <= 25)) &&
              (!('unreadCount' in data) || data.unreadCount == null || (data.unreadCount is map && data.unreadCount.size() <= 25));
     }
 
@@ -379,7 +381,9 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['participantInfo']) ||
                          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'participantInfo', 'unreadCount', 'lastReadAt']) ||
                          incoming().diff(existing()).affectedKeys().hasOnly(['pinnedMessageId', 'pinnedMessageText']) ||
-                         incoming().diff(existing()).affectedKeys().hasOnly(['lastReadAt', 'unreadCount'])
+                         incoming().diff(existing()).affectedKeys().hasOnly(['lastReadAt', 'unreadCount', 'deliveryCursors', 'readCursors']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['deliveryCursors']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['deliveryCursors', 'readCursors'])
                        );
 
       allow delete: if false;

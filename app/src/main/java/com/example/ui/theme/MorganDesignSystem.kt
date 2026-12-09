@@ -30,11 +30,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /**
  * Strict 8.dp design rhythm tokens for Morgan.
@@ -123,7 +125,7 @@ fun MorganCard(
 }
 
 /**
- * Compact circular header icon button with 1.dp hairline border and 40.dp visual / 44.dp comfortable target.
+ * Compact borderless 36.dp circular header icon button with subtle tonal fill.
  */
 @Composable
 fun MorganHeaderIconButton(
@@ -134,30 +136,26 @@ fun MorganHeaderIconButton(
     tint: Color = MaterialTheme.colorScheme.onSurface,
     highlighted: Boolean = false
 ) {
-    val bg = if (highlighted) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val borderColor = if (highlighted) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-    } else {
-        MorganDesign.hairlineColor()
+    val chatColors = MorganThemeDefaults.chatColors
+    val bg = when {
+        highlighted -> ObsidianIndigoEnd.copy(alpha = if (chatColors.isNoirDark) 0.18f else 0.12f)
+        chatColors.isNoirDark -> ObsidianGhostButtonBg
+        else -> Color(0xFFECEAE2)
     }
     Surface(
         onClick = onClick,
         shape = CircleShape,
         color = bg,
-        border = BorderStroke(1.dp, borderColor),
         shadowElevation = 0.dp,
-        modifier = modifier.size(40.dp)
+        tonalElevation = 0.dp,
+        modifier = modifier.size(36.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = tint,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
     }
@@ -173,23 +171,19 @@ fun MorganHeaderIconButton(
     highlighted: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val bg = if (highlighted) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val borderColor = if (highlighted) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-    } else {
-        MorganDesign.hairlineColor()
+    val chatColors = MorganThemeDefaults.chatColors
+    val bg = when {
+        highlighted -> ObsidianIndigoEnd.copy(alpha = if (chatColors.isNoirDark) 0.18f else 0.12f)
+        chatColors.isNoirDark -> ObsidianGhostButtonBg
+        else -> Color(0xFFECEAE2)
     }
     Surface(
         onClick = onClick,
         shape = CircleShape,
         color = bg,
-        border = BorderStroke(1.dp, borderColor),
         shadowElevation = 0.dp,
-        modifier = modifier.size(40.dp)
+        tonalElevation = 0.dp,
+        modifier = modifier.size(36.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
             content()
@@ -198,7 +192,7 @@ fun MorganHeaderIconButton(
 }
 
 /**
- * Clean pill filter chip using selective high-contrast active state and haptic tick.
+ * Sleek borderless 30.dp pill filter chip with subtle tonal contrast and haptic tick.
  */
 @Composable
 fun MorganFilterChip(
@@ -211,14 +205,16 @@ fun MorganFilterChip(
     val chatColors = MorganThemeDefaults.chatColors
     val haptics = LocalHapticFeedback.current
     val bg = when {
-        selected && chatColors.isNoirDark -> Color.White
+        selected && chatColors.isNoirDark -> ObsidianChipActiveBg
         selected && !chatColors.isNoirDark -> CandyInk
-        else -> MaterialTheme.colorScheme.surfaceContainer
+        chatColors.isNoirDark -> ObsidianChipInactiveBg
+        else -> Color(0xFFECEAE2)
     }
     val fg = when {
-        selected && chatColors.isNoirDark -> NoirSentInk
+        selected && chatColors.isNoirDark -> ObsidianChipActiveText
         selected && !chatColors.isNoirDark -> Color.White
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+        chatColors.isNoirDark -> ObsidianChipInactiveText
+        else -> Color(0xFF5A5D6A)
     }
 
     Surface(
@@ -228,19 +224,19 @@ fun MorganFilterChip(
         },
         shape = CircleShape,
         color = bg,
-        border = if (selected) null else MorganDesign.hairlineBorder(),
         shadowElevation = 0.dp,
-        modifier = modifier
+        tonalElevation = 0.dp,
+        modifier = modifier.height(30.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = MorganSpacing.lg, vertical = MorganSpacing.sm),
+            modifier = Modifier.padding(horizontal = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (leadingDotColor != null) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.dp)
                         .clip(CircleShape)
                         .background(leadingDotColor)
                 )
@@ -248,7 +244,11 @@ fun MorganFilterChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    letterSpacing = 0.sp
                 ),
                 color = fg,
                 maxLines = 1,

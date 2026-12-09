@@ -33,10 +33,12 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -48,6 +50,18 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.net.URI
+import kotlin.math.max
+
+val ChatMessageBodyStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Normal,
+    fontSize = 14.5.sp,
+    lineHeight = 19.sp,
+    letterSpacing = 0.sp
+)
+
+fun canRenderInlineTimestamp(text: String): Boolean =
+    !text.contains("```") && !text.contains('\n') && extractFirstUrl(text) == null
 
 private sealed interface MarkdownSegment {
     data class Paragraph(val raw: String) : MarkdownSegment
@@ -104,7 +118,7 @@ fun MarkdownMessageContent(
                     }
                     Text(
                         text = annotated,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = ChatMessageBodyStyle,
                         color = textColor
                     )
                 }
@@ -126,6 +140,87 @@ fun MarkdownMessageContent(
                 isOwnMessage = isOwnMessage,
                 textColor = textColor
             )
+        }
+    }
+}
+
+/**
+ * Places timestamp + ticks inline on the same baseline to the right of short single-line
+ * messages (~34–38dp total bubble height), wrapping cleanly below only when text spans
+ * multiple lines or would exceed the available bubble width.
+ */
+@Composable
+fun InlineChatTextWithMeta(
+    text: String,
+    isOwnMessage: Boolean,
+    textColor: Color,
+    metaContent: @Composable () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isLightBubble = textColor.luminance() < 0.5f
+    val linkColor = when {
+        isOwnMessage && isLightBubble -> Color(0xFF4F46E5)
+        isOwnMessage -> Color(0xFFE0DCFF)
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val inlineCodeBg = when {
+        isOwnMessage && isLightBubble -> Color.Black.copy(alpha = 0.08f)
+        isOwnMessage -> Color.Black.copy(alpha = 0.22f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val inlineCodeText = if (isOwnMessage) textColor else MaterialTheme.colorScheme.onSurface
+    val annotated = remember(text, linkColor, inlineCodeBg, inlineCodeText) {
+        parseInlineMarkdown(
+            input = text,
+            linkColor = linkColor,
+            inlineCodeBg = inlineCodeBg,
+            inlineCodeText = inlineCodeText
+        )
+    }
+
+    Layout(
+        modifier = modifier,
+        content = {
+            Text(
+                text = annotated,
+                style = ChatMessageBodyStyle,
+                color = textColor
+            )
+            metaContent()
+        }
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val textPlaceable = measurables[0].measure(loose)
+        val metaPlaceable = measurables[1].measure(loose)
+        val inlineGapPx = 8.dp.roundToPx()
+        val stackedGapPx = 2.dp.roundToPx()
+        val singleLineMaxHeightPx = 26.dp.roundToPx()
+
+        val fitsInline = textPlaceable.height <= singleLineMaxHeightPx &&
+            (textPlaceable.width + inlineGapPx + metaPlaceable.width) <= constraints.maxWidth
+
+        if (fitsInline) {
+            val totalWidth = (textPlaceable.width + inlineGapPx + metaPlaceable.width)
+                .coerceIn(constraints.minWidth, constraints.maxWidth)
+            val totalHeight = max(textPlaceable.height, metaPlaceable.height)
+            layout(totalWidth, totalHeight) {
+                textPlaceable.placeRelative(0, (totalHeight - textPlaceable.height) / 2)
+                metaPlaceable.placeRelative(
+                    x = totalWidth - metaPlaceable.width,
+                    y = totalHeight - metaPlaceable.height
+                )
+            }
+        } else {
+            val totalWidth = max(textPlaceable.width, metaPlaceable.width)
+                .coerceIn(constraints.minWidth, constraints.maxWidth)
+            val totalHeight = textPlaceable.height + stackedGapPx + metaPlaceable.height
+            layout(totalWidth, totalHeight) {
+                textPlaceable.placeRelative(0, 0)
+                metaPlaceable.placeRelative(
+                    x = totalWidth - metaPlaceable.width,
+                    y = textPlaceable.height + stackedGapPx
+                )
+            }
         }
     }
 }

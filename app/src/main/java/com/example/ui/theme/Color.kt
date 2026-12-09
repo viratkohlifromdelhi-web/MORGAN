@@ -2,21 +2,39 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// --- Refined Noir Social (Default Dark Mode — Obsidian Minimalist) ---
-val NoirCanvas = Color(0xFF09090D)
-val NoirSurface = Color(0xFF13131A)
-val NoirCard = Color(0xFF13131A)
-val NoirCardElevated = Color(0xFF1B1B24)
-val NoirCardHighest = Color(0xFF252532)
-val NoirReceivedBubble = Color(0xFF1C1C26)
-val NoirOffWhiteText = Color(0xFFF5F6FA)
-val NoirMutedText = Color(0xFF9499AD)
-val NoirOutline = Color(0xFF2F3040)
+// --- Refined Noir Social (Default Dark Mode — Obsidian Editorial) ---
+val NoirCanvas = Color(0xFF0A0A0E)
+val NoirSurface = Color(0xFF0D0E12)
+val NoirCard = Color(0xFF14151C)
+val NoirCardElevated = Color(0xFF1A1B22)
+val NoirCardHighest = Color(0xFF232430)
+val NoirReceivedBubble = Color(0xFF1A1B22)
+val NoirOffWhiteText = Color(0xFFF1F2F6)
+val NoirMutedText = Color(0xFF8C8D9E)
+val NoirOutline = Color(0xFF2B2C3B)
 val NoirOutlineVariant = Color(0x14FFFFFF) // Color.White.copy(alpha = 0.08f) hairline
 val NoirHairline = Color(0x14FFFFFF)
 val NoirSentWhite = Color(0xFFFFFFFF)
-val NoirSentInk = Color(0xFF09090D)
+val NoirSentInk = Color(0xFF0B0B0F)
 val NoirFrostedGlass = Color(0x28FFFFFF)
+
+// Obsidian Editorial Chat, Pill & Dock Tokens
+val ObsidianBarBg = Color(0xFF0D0E12)
+val ObsidianIndigoStart = Color(0xFF5B4CF6)
+val ObsidianIndigoEnd = Color(0xFF6D5DFB)
+val ObsidianDatePillBg = Color(0xFF16171E)
+val ObsidianDatePillText = Color(0xFF8C8D9E)
+val ObsidianLudoCardBg = Color(0xFF171824)
+val ObsidianDockBg = Color(0xFF14151C)
+val ObsidianDockActiveText = Color(0xFFA89CFF)
+val ObsidianDockInactiveText = Color(0xFF7E8090)
+val ObsidianGhostButtonBg = Color(0xFF15161D)
+val ObsidianChipActiveBg = Color(0xFFECEEF4)
+val ObsidianChipActiveText = Color(0xFF0B0B0F)
+val ObsidianChipInactiveBg = Color(0xFF16171F)
+val ObsidianChipInactiveText = Color(0xFF8E8F9E)
+val ObsidianSeenTickTint = Color(0xFF38BDF8)
+val ObsidianMutedTickTint = Color(0xFF8C8D9E)
 
 // Signature Accent Gradient (#8B5CF6 -> #EC4899 -> #F59E0B) — used selectively
 val NoirGradientPurple = Color(0xFF8B5CF6)

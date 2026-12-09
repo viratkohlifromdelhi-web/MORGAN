@@ -149,30 +149,30 @@ fun FloatingPillComposer(
     var dragY by remember { mutableFloatStateOf(0f) }
     var gestureCancelled by remember { mutableStateOf(false) }
 
-    val bottomScrim = Brush.verticalGradient(
-        colors = listOf(
-            Color.Transparent,
-            if (chatColors.isNoirDark) Color.Black.copy(alpha = 0.62f) else chatColors.chatFeedCanvas.copy(alpha = 0.72f),
-            if (chatColors.isNoirDark) Color.Black.copy(alpha = 0.92f) else chatColors.chatFeedCanvas.copy(alpha = 0.96f)
-        )
-    )
-
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(bottomScrim)
+            .background(chatColors.opaqueBarBg)
             .then(
                 if (applyBottomInsets) {
                     Modifier
-                        .imePadding()
                         .navigationBarsPadding()
+                        .imePadding()
                 } else {
                     Modifier
                 }
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        androidx.compose.material3.HorizontalDivider(
+            thickness = 0.5.dp,
+            color = chatColors.barHairline
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
         // Glowing Multi-Color Pastel Voice Note Orb (visible while recording!)
         AnimatedVisibility(
             visible = isRecordingVoice,
@@ -445,28 +445,23 @@ fun FloatingPillComposer(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Left Floating Frosted/Crisp Input Pill
+            // Left Matte Borderless Input Pill
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = if (chatColors.isNoirDark) {
-                    Color(0xD91A1A22)
+                    Color(0xFF171822)
                 } else {
                     Color.White
                 },
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (isRecordingVoice) {
-                        MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
-                    } else if (chatColors.isNoirDark) {
-                        Color.White.copy(alpha = 0.16f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant
-                    }
-                ),
-                shadowElevation = 4.dp,
+                border = when {
+                    isRecordingVoice -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f))
+                    !chatColors.isNoirDark -> BorderStroke(0.5.dp, chatColors.barHairline)
+                    else -> null
+                },
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 52.dp)
+                    .heightIn(min = 46.dp)
             ) {
                 if (isRecordingVoice) {
                     VoiceRecordingPillBody(
@@ -499,21 +494,21 @@ fun FloatingPillComposer(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .padding(vertical = 12.dp, horizontal = 2.dp),
+                                .heightIn(min = 44.dp)
+                                .padding(vertical = 10.dp, horizontal = 2.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             if (composerText.isEmpty()) {
                                 Text(
                                     text = stringResource(R.string.chats_message_placeholder),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                    style = ChatMessageBodyStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f)
                                 )
                             }
                             BasicTextField(
                                 value = composerText,
                                 onValueChange = onComposerTextChanged,
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                textStyle = ChatMessageBodyStyle.copy(
                                     color = MaterialTheme.colorScheme.onSurface
                                 ),
                                 cursorBrush = SolidColor(chatColors.displayAccent),
@@ -582,21 +577,21 @@ fun FloatingPillComposer(
                 }
             }
 
-            // Right Spring-Morphing Mic <-> Send Gradient FAB
+            // Right Spring-Morphing Mic <-> Send Indigo FAB
             val showSendAction = composerText.isNotBlank() || isRecordingVoice
             val fabBrush = if (showSendAction) {
-                chatColors.ctaGradientBrush
+                chatColors.outgoingBubbleBrush
             } else if (chatColors.isNoirDark) {
-                Brush.linearGradient(listOf(NoirCardElevated, NoirCardElevated))
+                Brush.linearGradient(listOf(Color(0xFF1A1B24), Color(0xFF1A1B24)))
             } else {
-                Brush.linearGradient(listOf(CandyOrange.copy(alpha = 0.16f), CandyOrange.copy(alpha = 0.24f)))
+                Brush.linearGradient(listOf(Color(0xFFEBE9E1), Color(0xFFEBE9E1)))
             }
             val fabTint = if (showSendAction) {
                 Color.White
             } else if (chatColors.isNoirDark) {
-                Color.White
+                Color(0xFFC4C6D4)
             } else {
-                CandyOrange
+                MaterialTheme.colorScheme.onSurface
             }
 
             Box(
@@ -647,7 +642,7 @@ fun FloatingPillComposer(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(52.dp)
+                        .size(46.dp)
                         .clip(CircleShape)
                         .background(fabBrush)
                         .clickable(enabled = !isUploading) {
@@ -687,7 +682,7 @@ fun FloatingPillComposer(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = "Save edit",
                                 tint = fabTint,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                             1 -> Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.Send,
@@ -697,18 +692,19 @@ fun FloatingPillComposer(
                                     stringResource(R.string.chats_send_desc)
                                 },
                                 tint = fabTint,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                             else -> Icon(
                                 imageVector = Icons.Rounded.Mic,
                                 contentDescription = stringResource(R.string.chats_voice_desc),
                                 tint = fabTint,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }
                 }
             }
+        }
         }
     }
 }

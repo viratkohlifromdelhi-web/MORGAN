@@ -35,6 +35,7 @@ data class MorganChatColors(
     val isNoirDark: Boolean,
     val hairlineBorder: Color,
     val outgoingBubble: Color,
+    val outgoingBubbleGradient: List<Color>,
     val onOutgoingBubble: Color,
     val outgoingTimestamp: Color,
     val outgoingReplyBg: Color,
@@ -47,7 +48,10 @@ data class MorganChatColors(
     val selectedChatRow: Color,
     val chatFeedCanvas: Color,
     val datePillBg: Color,
+    val datePillText: Color,
     val translucentBarBg: Color,
+    val opaqueBarBg: Color,
+    val barHairline: Color,
     val shimmerBase: Color,
     val shimmerHighlight: Color,
     val scallopedBadgeBg: Color,
@@ -56,12 +60,16 @@ data class MorganChatColors(
     val ctaGradientColors: List<Color>,
     val pastelFolders: List<Color>,
     val dockBackground: Color,
+    val dockBorder: Color,
     val dockContent: Color,
     val dockActivePill: Color,
     val dockActiveContent: Color
 ) {
     val ctaGradientBrush: Brush
         get() = Brush.linearGradient(ctaGradientColors)
+
+    val outgoingBubbleBrush: Brush
+        get() = Brush.linearGradient(outgoingBubbleGradient)
 }
 
 private fun buildCandyLightColorScheme(accent: AccentPalette): ColorScheme {
@@ -170,22 +178,23 @@ private fun buildChatColors(
     val gradientCta = listOf(NoirGradientPurple, NoirGradientMagenta, NoirGradientAmber)
 
     if (!useDark) {
-        val outgoing = when (accent) {
-            AccentPalette.NOIR_GRADIENT -> CandyOrange
-            AccentPalette.EMERALD -> EmeraldPrimaryLight
-            AccentPalette.OCEAN -> OceanPrimaryLight
-            AccentPalette.ROSE -> RosePrimaryLight
-            AccentPalette.VIOLET -> VioletPrimaryLight
-            AccentPalette.DYNAMIC -> scheme.primary
+        val outgoingGradient = when (accent) {
+            AccentPalette.EMERALD -> listOf(EmeraldPrimaryLight, Color(0xFF176B53))
+            AccentPalette.OCEAN -> listOf(OceanPrimaryLight, Color(0xFF1F74C6))
+            AccentPalette.ROSE -> listOf(RosePrimaryLight, Color(0xFFC13D6B))
+            AccentPalette.VIOLET -> listOf(VioletPrimaryLight, Color(0xFF7258C9))
+            AccentPalette.NOIR_GRADIENT, AccentPalette.DYNAMIC -> listOf(ObsidianIndigoStart, ObsidianIndigoEnd)
         }
+        val outgoing = outgoingGradient.first()
         return MorganChatColors(
             isNoirDark = false,
             hairlineBorder = CandyHairline,
             outgoingBubble = outgoing,
+            outgoingBubbleGradient = outgoingGradient,
             onOutgoingBubble = Color.White,
-            outgoingTimestamp = Color.White.copy(alpha = 0.82f),
+            outgoingTimestamp = Color.White.copy(alpha = 0.76f),
             outgoingReplyBg = Color.Black.copy(alpha = 0.14f),
-            outgoingReplyBar = CandyAcidLime,
+            outgoingReplyBar = Color.White.copy(alpha = 0.85f),
             incomingBubble = CandySurface,
             onIncomingBubble = CandyInk,
             incomingTimestamp = CandyMutedInk,
@@ -193,58 +202,68 @@ private fun buildChatColors(
             incomingReplyBar = outgoing,
             selectedChatRow = CandySurfaceLow,
             chatFeedCanvas = CandyCanvas,
-            datePillBg = CandyAcidLime,
-            translucentBarBg = CandyCanvas.copy(alpha = 0.94f),
+            datePillBg = Color(0xFFE9E7E0),
+            datePillText = CandyMutedInk,
+            translucentBarBg = CandyCanvas,
+            opaqueBarBg = CandyCanvas,
+            barHairline = Color.Black.copy(alpha = 0.08f),
             shimmerBase = Color(0xFFEAE7DF),
             shimmerHighlight = Color(0xFFF7F6F2),
             scallopedBadgeBg = CandyAcidLime,
             scallopedBadgeText = CandyAcidLimeInk,
-            displayAccent = CandyOrange,
+            displayAccent = ObsidianIndigoStart,
             ctaGradientColors = gradientCta,
             pastelFolders = CandyPastelFolders,
-            dockBackground = Color(0xFF16161D),
-            dockContent = Color(0xFFA0A4B6),
-            dockActivePill = Color.White,
-            dockActiveContent = Color(0xFF16161D)
+            dockBackground = Color(0xFFFFFFFF),
+            dockBorder = Color.Black.copy(alpha = 0.08f),
+            dockContent = Color(0xFF7B7E8C),
+            dockActivePill = ObsidianIndigoEnd.copy(alpha = 0.12f),
+            dockActiveContent = ObsidianIndigoStart
         )
     } else {
         val canvas = if (oledPureBlack) OledPureBlackBackground else NoirCanvas
-        val barSurface = if (oledPureBlack) OledSurface else NoirSurface
-        val outgoing = when (accent) {
-            AccentPalette.NOIR_GRADIENT, AccentPalette.DYNAMIC -> NoirSentWhite
-            AccentPalette.EMERALD -> EmeraldPrimaryDark
-            AccentPalette.OCEAN -> OceanPrimaryDark
-            AccentPalette.ROSE -> RosePrimaryDark
-            AccentPalette.VIOLET -> VioletPrimaryDark
+        val barSurface = if (oledPureBlack) OledSurface else ObsidianBarBg
+        val outgoingGradient = when (accent) {
+            AccentPalette.EMERALD -> listOf(Color(0xFF126E55), Color(0xFF1A8A6C))
+            AccentPalette.OCEAN -> listOf(Color(0xFF1D5FA8), Color(0xFF2876CC))
+            AccentPalette.ROSE -> listOf(Color(0xFFB52B5D), Color(0xFFD23A72))
+            AccentPalette.VIOLET, AccentPalette.NOIR_GRADIENT, AccentPalette.DYNAMIC ->
+                listOf(ObsidianIndigoStart, ObsidianIndigoEnd)
         }
+        val outgoing = outgoingGradient.first()
         return MorganChatColors(
             isNoirDark = true,
             hairlineBorder = NoirHairline,
             outgoingBubble = outgoing,
-            onOutgoingBubble = NoirSentInk,
-            outgoingTimestamp = NoirSentInk.copy(alpha = 0.58f),
-            outgoingReplyBg = Color.Black.copy(alpha = 0.08f),
-            outgoingReplyBar = NoirGradientPurple,
+            outgoingBubbleGradient = outgoingGradient,
+            onOutgoingBubble = Color.White,
+            outgoingTimestamp = Color.White.copy(alpha = 0.72f),
+            outgoingReplyBg = Color.Black.copy(alpha = 0.22f),
+            outgoingReplyBar = Color.White.copy(alpha = 0.82f),
             incomingBubble = NoirReceivedBubble,
             onIncomingBubble = NoirOffWhiteText,
             incomingTimestamp = NoirMutedText,
-            incomingReplyBg = Color.White.copy(alpha = 0.07f),
-            incomingReplyBar = NoirGradientAmber,
+            incomingReplyBg = Color.White.copy(alpha = 0.06f),
+            incomingReplyBar = ObsidianIndigoEnd,
             selectedChatRow = NoirCardElevated,
             chatFeedCanvas = canvas,
-            datePillBg = CandyAcidLime,
-            translucentBarBg = barSurface.copy(alpha = 0.92f),
-            shimmerBase = Color(0xFF16161F),
-            shimmerHighlight = Color(0xFF242432),
+            datePillBg = ObsidianDatePillBg,
+            datePillText = ObsidianDatePillText,
+            translucentBarBg = barSurface,
+            opaqueBarBg = barSurface,
+            barHairline = Color.White.copy(alpha = 0.07f),
+            shimmerBase = Color(0xFF15161E),
+            shimmerHighlight = Color(0xFF21222E),
             scallopedBadgeBg = CandyAcidLime,
             scallopedBadgeText = CandyAcidLimeInk,
-            displayAccent = NoirGradientPurple,
+            displayAccent = ObsidianIndigoEnd,
             ctaGradientColors = gradientCta,
             pastelFolders = CandyPastelFolders,
-            dockBackground = Color(0xFF16161F),
-            dockContent = Color(0xFF9499AD),
-            dockActivePill = Color.White,
-            dockActiveContent = Color(0xFF09090D)
+            dockBackground = ObsidianDockBg,
+            dockBorder = Color.White.copy(alpha = 0.10f),
+            dockContent = ObsidianDockInactiveText,
+            dockActivePill = ObsidianIndigoEnd.copy(alpha = 0.18f),
+            dockActiveContent = ObsidianDockActiveText
         )
     }
 }

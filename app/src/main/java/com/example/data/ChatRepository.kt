@@ -36,9 +36,21 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
+import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
 data class UserPresenceInfo(
     val isOnline: Boolean = false,
     val lastChangedMs: Long = 0L
+)
+
+@Immutable
+data class TypingMemberInfo(
+    val uid: String,
+    val name: String,
+    val updatedAtMs: Long = 0L
 )
 
 data class MessageWindowSnapshot(
@@ -431,24 +443,53 @@ class ChatRepository(
         }
     }
 
-    suspend fun markChatRead(chatId: String, uid: String): Result<Unit> {
+    suspend fun markChatDelivered(
+        chatId: String,
+        uid: String,
+        timestampMs: Long
+    ): Result<Unit> {
+        if (chatId.isBlank() || uid.isBlank() || timestampMs <= 0L) return Result.success(Unit)
         val path = "chats/$chatId"
         return try {
             val currentUid = requireUserId()
             check(currentUid == uid) { "Authenticated user mismatch." }
             db.collection("chats").document(chatId)
-                .update(
-                    mapOf(
-                        "lastReadAt.$uid" to FieldValue.serverTimestamp(),
-                        "unreadCount.$uid" to 0
-                    )
-                )
+                .update("deliveryCursors.$uid", timestampMs)
                 .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
+            Log.w(TAG, "markChatDelivered skipped for $chatId: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markChatRead(
+        chatId: String,
+        uid: String,
+        timestampMs: Long = 0L
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Authenticated user mismatch." }
+            val updates = mutableMapOf<String, Any>(
+                "unreadCount.$uid" to 0
+            )
+            if (timestampMs > 0L) {
+                updates["deliveryCursors.$uid"] = timestampMs
+                updates["readCursors.$uid"] = timestampMs
+                updates["lastReadAt.$uid"] = FieldValue.serverTimestamp()
+            }
+            db.collection("chats").document(chatId)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "markChatRead failed for $chatId: ${e.message}")
             Result.failure(e)
         }
     }
@@ -705,62 +746,217 @@ class ChatRepository(
     /**
      * Publishes lightweight typing presence under RTDB `typing/{chatId}/{uid}` with onDisconnect cleanup.
      */
-    fun setTypingStatus(chatId: String, uid: String, isTyping: Boolean) {
+    fun setTypingStatus(
+        chatId: String,
+        uid: String,
+        displayName: String = "",
+        isTyping: Boolean
+    ) {
         if (chatId.isBlank() || uid.isBlank()) return
         runCatching {
             val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return
             val ref = rtdb.getReference("typing").child(chatId).child(uid)
             if (isTyping) {
                 ref.onDisconnect().removeValue()
-                ref.setValue(ServerValue.TIMESTAMP)
+                ref.setValue(
+                    mapOf(
+                        "typing" to true,
+                        "name" to displayName.trim().ifBlank { "Someone" }.take(40),
+                        "updatedAt" to ServerValue.TIMESTAMP
+                    )
+                )
             } else {
                 ref.removeValue()
             }
         }
     }
 
+    private fun parseActiveTypingSnapshot(
+        snapshot: DataSnapshot,
+        currentUid: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<TypingMemberInfo> {
+        val active = mutableListOf<TypingMemberInfo>()
+        for (child in snapshot.children) {
+            val uid = child.key ?: continue
+            if (uid == currentUid) continue
+            val value = child.value ?: continue
+            val isTypingFlag: Boolean
+            val name: String
+            val updatedAt: Long
+            if (value is Map<*, *>) {
+                isTypingFlag = value["typing"] == true
+                name = (value["name"] as? String)?.trim().orEmpty()
+                updatedAt = (value["updatedAt"] as? Number)?.toLong() ?: 0L
+            } else if (value is Number) {
+                // Backward compatibility with legacy timestamp-only entries
+                isTypingFlag = true
+                name = ""
+                updatedAt = value.toLong()
+            } else {
+                continue
+            }
+            if (!isTypingFlag) continue
+            if (updatedAt > 0L && nowMs - updatedAt > TYPING_STALE_WINDOW_MS) continue
+            active.add(TypingMemberInfo(uid = uid, name = name, updatedAtMs = updatedAt))
+        }
+        return active
+    }
+
     /**
-     * Observes typing users in `typing/{chatId}` (excluding `currentUid`).
+     * Observes typing members in RTDB `typing/{chatId}` (excluding `currentUid`),
+     * automatically expiring any entry older than 10 seconds.
      */
-    fun observeTypingUserIds(chatId: String, currentUid: String): Flow<Set<String>> = callbackFlow {
+    fun observeTypingMembers(chatId: String, currentUid: String): Flow<List<TypingMemberInfo>> = callbackFlow {
         if (chatId.isBlank()) {
-            trySend(emptySet())
+            trySend(emptyList())
             close()
             return@callbackFlow
         }
         val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull()
         if (rtdb == null) {
-            trySend(emptySet())
+            trySend(emptyList())
             close()
             return@callbackFlow
         }
         val ref = rtdb.getReference("typing").child(chatId)
-        val listener = object : ValueEventListener {
-            override fun onDataChange(snapshot: DataSnapshot) {
-                val now = System.currentTimeMillis()
-                val active = HashSet<String>()
-                for (child in snapshot.children) {
-                    val key = child.key ?: continue
-                    if (key == currentUid) continue
-                    val ts = (child.value as? Number)?.toLong() ?: 0L
-                    // Consider stale entries older than 12s inactive
-                    if (ts == 0L || now - ts < 12_000L) {
-                        active.add(key)
+        var expiryJob: Job? = null
+        var latestRawEntries: List<TypingMemberInfo> = emptyList()
+
+        fun emitFreshAndScheduleExpiry() {
+            val now = System.currentTimeMillis()
+            val fresh = latestRawEntries.filter { entry ->
+                entry.updatedAtMs <= 0L || now - entry.updatedAtMs <= TYPING_STALE_WINDOW_MS
+            }
+            trySend(fresh)
+            expiryJob?.cancel()
+            val nextExpiryDelay = fresh
+                .mapNotNull { entry ->
+                    if (entry.updatedAtMs > 0L) {
+                        (entry.updatedAtMs + TYPING_STALE_WINDOW_MS - now + 200L).coerceAtLeast(250L)
+                    } else {
+                        null
                     }
                 }
-                trySend(active)
+                .minOrNull()
+            if (nextExpiryDelay != null) {
+                expiryJob = launch {
+                    delay(nextExpiryDelay)
+                    emitFreshAndScheduleExpiry()
+                }
+            }
+        }
+
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                latestRawEntries = parseActiveTypingSnapshot(snapshot, currentUid)
+                emitFreshAndScheduleExpiry()
             }
 
             override fun onCancelled(error: DatabaseError) {
-                trySend(emptySet())
+                latestRawEntries = emptyList()
+                expiryJob?.cancel()
+                trySend(emptyList())
             }
         }
         runCatching { ref.addValueEventListener(listener) }
-            .onFailure { trySend(emptySet()) }
+            .onFailure { trySend(emptyList()) }
         awaitClose {
+            expiryJob?.cancel()
             runCatching { ref.removeEventListener(listener) }
         }
     }
+
+    /**
+     * Observes RTDB `typing/{chatId}` across visible chats for the Home chats list preview.
+     */
+    fun observeTypingForChats(
+        chatIds: List<String>,
+        currentUid: String
+    ): Flow<Map<String, List<TypingMemberInfo>>> = callbackFlow {
+        val targetIds = chatIds.filter { it.isNotBlank() }.distinct().take(30)
+        if (targetIds.isEmpty()) {
+            trySend(emptyMap())
+            close()
+            return@callbackFlow
+        }
+        val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull()
+        if (rtdb == null) {
+            trySend(emptyMap())
+            close()
+            return@callbackFlow
+        }
+
+        val stateMap = LinkedHashMap<String, List<TypingMemberInfo>>()
+        val listeners = mutableListOf<Pair<com.google.firebase.database.DatabaseReference, ValueEventListener>>()
+        var expiryJob: Job? = null
+
+        fun emitSnapshotAndScheduleExpiry() {
+            val now = System.currentTimeMillis()
+            val cleaned = LinkedHashMap<String, List<TypingMemberInfo>>()
+            var earliestExpiryMs: Long? = null
+            synchronized(stateMap) {
+                stateMap.forEach { (cid, members) ->
+                    val fresh = members.filter { m ->
+                        m.updatedAtMs <= 0L || now - m.updatedAtMs <= TYPING_STALE_WINDOW_MS
+                    }
+                    if (fresh.isNotEmpty()) {
+                        cleaned[cid] = fresh
+                        fresh.forEach { m ->
+                            if (m.updatedAtMs > 0L) {
+                                val exp = m.updatedAtMs + TYPING_STALE_WINDOW_MS
+                                if (earliestExpiryMs == null || exp < earliestExpiryMs!!) {
+                                    earliestExpiryMs = exp
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            trySend(cleaned)
+            expiryJob?.cancel()
+            val nextExp = earliestExpiryMs
+            if (nextExp != null) {
+                val waitMs = (nextExp - now + 200L).coerceAtLeast(250L)
+                expiryJob = launch {
+                    delay(waitMs)
+                    emitSnapshotAndScheduleExpiry()
+                }
+            }
+        }
+
+        targetIds.forEach { chatId ->
+            val ref = rtdb.getReference("typing").child(chatId)
+            val listener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val active = parseActiveTypingSnapshot(snapshot, currentUid)
+                    synchronized(stateMap) {
+                        if (active.isEmpty()) stateMap.remove(chatId) else stateMap[chatId] = active
+                    }
+                    emitSnapshotAndScheduleExpiry()
+                }
+
+                override fun onCancelled(error: DatabaseError) {
+                    synchronized(stateMap) { stateMap.remove(chatId) }
+                    emitSnapshotAndScheduleExpiry()
+                }
+            }
+            runCatching {
+                ref.addValueEventListener(listener)
+                listeners.add(ref to listener)
+            }
+        }
+
+        awaitClose {
+            expiryJob?.cancel()
+            listeners.forEach { (ref, listener) ->
+                runCatching { ref.removeEventListener(listener) }
+            }
+        }
+    }
+
+    private val TYPING_STALE_WINDOW_MS: Long
+        get() = 10_000L
 
     fun newMessageId(chatId: String): String {
         return db.collection("chats")
@@ -1179,11 +1375,11 @@ class ChatRepository(
             }.take(ChatSchemaConstants.MAX_MESSAGE_LENGTH)
 
             val chatRef = db.collection("chats").document(chatId)
+            // NEVER mark sender as delivered/read when sending a new message!
             val chatUpdates = mutableMapOf<String, Any>(
                 "lastMessageText" to preview,
                 "lastMessageSenderId" to senderId,
                 "lastMessageAt" to FieldValue.serverTimestamp(),
-                "lastReadAt.$senderId" to FieldValue.serverTimestamp(),
                 "unreadCount.$senderId" to 0
             )
             otherParticipantIds
@@ -1544,6 +1740,29 @@ class ChatRepository(
             }
         }
 
+        val rawDeliveryCursors = get("deliveryCursors") as? Map<*, *>
+        val deliveryCursors = buildMap {
+            rawDeliveryCursors?.forEach { (k, v) ->
+                val uidKey = k as? String ?: return@forEach
+                val ts = (v as? Number)?.toLong() ?: return@forEach
+                put(uidKey, ts)
+            }
+        }
+
+        val rawReadCursors = get("readCursors") as? Map<*, *>
+        val readCursors = buildMap {
+            rawReadCursors?.forEach { (k, v) ->
+                val uidKey = k as? String ?: return@forEach
+                val ts = (v as? Number)?.toLong() ?: return@forEach
+                put(uidKey, ts)
+            }
+        }
+
+        val serverLastMessageTsMs = getTimestamp(
+            "lastMessageAt",
+            DocumentSnapshot.ServerTimestampBehavior.NONE
+        )?.toDate()?.time ?: 0L
+
         return ChatRoom(
             id = id,
             isGroup = getBoolean("isGroup") ?: false,
@@ -1557,7 +1776,10 @@ class ChatRepository(
             pinnedMessageId = getString("pinnedMessageId"),
             pinnedMessageText = getString("pinnedMessageText"),
             lastReadAt = lastReadAt,
-            unreadCount = unreadCount
+            unreadCount = unreadCount,
+            deliveryCursors = deliveryCursors,
+            readCursors = readCursors,
+            lastMessageTimestampMs = serverLastMessageTsMs
         )
     }
 
@@ -1606,6 +1828,11 @@ class ChatRepository(
             }
         }
 
+        val exactServerTsMs = getTimestamp(
+            "createdAt",
+            DocumentSnapshot.ServerTimestampBehavior.NONE
+        )?.toDate()?.time ?: 0L
+
         return ChatMessage(
             id = id,
             senderId = getString("senderId").orEmpty(),
@@ -1624,7 +1851,8 @@ class ChatRepository(
             createdAt = getTimestamp("createdAt", behavior),
             replyTo = replyPreview,
             deleted = getBoolean("deleted") ?: false,
-            isPendingLocal = false
+            isPendingLocal = false,
+            serverTimestampMs = exactServerTsMs
         )
     }
 }

@@ -3,7 +3,12 @@ package com.example.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.SystemClock
 import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -60,11 +65,15 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import kotlinx.coroutines.CancellationException
+import java.security.MessageDigest
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -134,6 +143,127 @@ fun AuthScreen(
     val normalizedSignupId = AuthIdentityHelper.normalizeUserId(signupUserId)
     val isSignupIdValid = ChatSchemaConstants.USERNAME_REGEX.matches(normalizedSignupId)
 
+    val appSigningSha1 = remember(context) { readAppSigningSha1(context) }
+    var activeGoogleWebClientId by remember { mutableStateOf("") }
+
+    fun formatGoogleSignInError(detail: String, clientIdUsed: String): String = buildString {
+        append(detail)
+        append("\nPackage: ")
+        append(context.packageName)
+        append("\nAPK SHA-1: ")
+        append(appSigningSha1)
+        if (clientIdUsed.isNotBlank()) {
+            append("\nWeb Client ID: ")
+            append(clientIdUsed)
+        }
+    }
+
+    fun completeGoogleFirebaseSignIn(
+        idToken: String,
+        displayName: String?,
+        photoUrl: String?,
+        clientIdUsed: String
+    ) {
+        scope.launch {
+            try {
+                val db = FirebaseProvider.getFirestore(context.applicationContext).getOrThrow()
+                googleSignInStage = "2/3 Signing into Firebase..."
+                when (
+                    val outcome = UserIdAuthService.signInWithGoogleIdToken(
+                        db = db,
+                        idToken = idToken,
+                        fallbackDisplayName = displayName,
+                        fallbackPhotoUrl = photoUrl,
+                        onStageChange = { stage -> googleSignInStage = stage }
+                    )
+                ) {
+                    is AuthOutcome.Success -> {
+                        onAuthSuccess(outcome.uid, outcome.isNewSignup)
+                    }
+                    is AuthOutcome.Failure -> {
+                        errorMessage = formatGoogleSignInError(outcome.message, clientIdUsed)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("Auth", "Firebase Google token sign-in failed: ${e.message}", e)
+                errorMessage = formatGoogleSignInError(
+                    "${e::class.java.simpleName}: ${e.message}",
+                    clientIdUsed
+                )
+            } finally {
+                isGoogleSigningIn = false
+                googleSignInStage = null
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    val legacyGoogleSignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+        try {
+            val account = task.getResult(ApiException::class.java)
+            val idToken = account?.idToken?.trim().orEmpty()
+            if (idToken.isBlank()) {
+                isGoogleSigningIn = false
+                googleSignInStage = null
+                errorMessage = formatGoogleSignInError(
+                    "Classic Google Sign-In returned an empty ID token (resultCode=${result.resultCode}).",
+                    activeGoogleWebClientId
+                )
+            } else {
+                completeGoogleFirebaseSignIn(
+                    idToken = idToken,
+                    displayName = account?.displayName,
+                    photoUrl = account?.photoUrl?.toString(),
+                    clientIdUsed = activeGoogleWebClientId
+                )
+            }
+        } catch (e: ApiException) {
+            Log.e("Auth", "Classic Google Sign-In failed (status=${e.statusCode}): ${e.message}", e)
+            isGoogleSigningIn = false
+            googleSignInStage = null
+            errorMessage = formatGoogleSignInError(
+                "ApiException(statusCode=${e.statusCode}): ${e.message}",
+                activeGoogleWebClientId
+            )
+        } catch (e: Exception) {
+            Log.e("Auth", "Classic Google Sign-In error: ${e.message}", e)
+            isGoogleSigningIn = false
+            googleSignInStage = null
+            errorMessage = formatGoogleSignInError(
+                "${e::class.java.simpleName}: ${e.message}",
+                activeGoogleWebClientId
+            )
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun launchLegacyGoogleSignIn(activity: Activity, webClientId: String) {
+        try {
+            googleSignInStage = "1/3 Opening classic Google Sign-In..."
+            val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestIdToken(webClientId)
+                .requestEmail()
+                .build()
+            val googleSignInClient = GoogleSignIn.getClient(activity, gso)
+            googleSignInClient.signOut().addOnCompleteListener {
+                legacyGoogleSignInLauncher.launch(googleSignInClient.signInIntent)
+            }
+        } catch (e: Exception) {
+            Log.e("Auth", "Failed to launch classic Google Sign-In: ${e.message}", e)
+            isGoogleSigningIn = false
+            googleSignInStage = null
+            errorMessage = formatGoogleSignInError(
+                "LegacyGoogleSignInError: ${e::class.java.simpleName}: ${e.message}",
+                webClientId
+            )
+        }
+    }
+
     val submitGoogleSignIn: () -> Unit = {
         if (!isSubmitting && !isGoogleSigningIn) {
             errorMessage = null
@@ -146,60 +276,82 @@ fun AuthScreen(
                     context.getString(R.string.default_web_client_id)
                         .replace(Regex("\\s+"), "")
                         .trim()
-                        .takeIf { it.isNotBlank() }
-                }.getOrNull() ?: FALLBACK_WEB_CLIENT_ID
+                }.getOrDefault("")
 
-                isGoogleSigningIn = true
-                googleSignInStage = "1/3 Opening Google account chooser..."
-                scope.launch {
-                    try {
-                        val db = FirebaseProvider.getFirestore(context.applicationContext).getOrThrow()
-                        val credentialManager = CredentialManager.create(activity)
-                        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId).build()
-                        val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
-                        val cred = credentialManager.getCredential(activity, request).credential
-                        if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                            val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
-                            googleSignInStage = "2/3 Signing into Firebase..."
-                            when (
-                                val outcome = UserIdAuthService.signInWithGoogleIdToken(
-                                    db = db,
+                if (webClientId.isBlank()) {
+                    errorMessage = formatGoogleSignInError(
+                        "Missing default_web_client_id from app/google-services.json.",
+                        ""
+                    )
+                } else {
+                    activeGoogleWebClientId = webClientId
+                    isGoogleSigningIn = true
+                    googleSignInStage = "1/3 Opening Google account chooser..."
+                    scope.launch {
+                        val startedAtMs = SystemClock.elapsedRealtime()
+                        var handedOffToLegacy = false
+                        var handedOffToFirebase = false
+                        try {
+                            val credentialManager = CredentialManager.create(activity)
+                            val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId).build()
+                            val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+                            val cred = credentialManager.getCredential(activity, request).credential
+                            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                                handedOffToFirebase = true
+                                completeGoogleFirebaseSignIn(
                                     idToken = googleCred.idToken,
-                                    fallbackDisplayName = googleCred.displayName,
-                                    fallbackPhotoUrl = googleCred.profilePictureUri?.toString(),
-                                    onStageChange = { stage -> googleSignInStage = stage }
+                                    displayName = googleCred.displayName,
+                                    photoUrl = googleCred.profilePictureUri?.toString(),
+                                    clientIdUsed = webClientId
                                 )
-                            ) {
-                                is AuthOutcome.Success -> {
-                                    onAuthSuccess(outcome.uid, outcome.isNewSignup)
-                                }
-                                is AuthOutcome.Failure -> {
-                                    errorMessage = outcome.message
-                                }
+                            } else {
+                                errorMessage = formatGoogleSignInError(
+                                    "UnexpectedCredentialType: ${cred.type}",
+                                    webClientId
+                                )
                             }
-                        } else {
-                            errorMessage = "UnexpectedCredentialType: ${cred.type}"
+                        } catch (e: GetCredentialCancellationException) {
+                            val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
+                            Log.w("Auth", "Google Sign-In cancelled after ${elapsedMs}ms: ${e.message}", e)
+                            if (elapsedMs < 2_500L) {
+                                // Immediate OEM / Credential Manager cancellation — automatically fall back to classic GoogleSignIn
+                                handedOffToLegacy = true
+                                launchLegacyGoogleSignIn(activity, webClientId)
+                            } else {
+                                errorMessage = formatGoogleSignInError(
+                                    "${e::class.java.simpleName}: ${e.message}",
+                                    webClientId
+                                )
+                            }
+                        } catch (e: NoCredentialException) {
+                            Log.w("Auth", "No Credential Manager Google credentials; falling back to classic GoogleSignIn: ${e.message}", e)
+                            handedOffToLegacy = true
+                            launchLegacyGoogleSignIn(activity, webClientId)
+                        } catch (e: GetCredentialException) {
+                            Log.e("Auth", "Credential Manager error; falling back to classic GoogleSignIn: ${e.message}", e)
+                            handedOffToLegacy = true
+                            launchLegacyGoogleSignIn(activity, webClientId)
+                        } catch (e: GoogleIdTokenParsingException) {
+                            Log.e("Auth", "Google ID token parse error: ${e.message}", e)
+                            errorMessage = formatGoogleSignInError(
+                                "${e::class.java.simpleName}: ${e.message}",
+                                webClientId
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.e("Auth", "Google Sign-In failed: ${e.message}", e)
+                            errorMessage = formatGoogleSignInError(
+                                "${e::class.java.simpleName}: ${e.message}",
+                                webClientId
+                            )
+                        } finally {
+                            if (!handedOffToLegacy && !handedOffToFirebase) {
+                                isGoogleSigningIn = false
+                                googleSignInStage = null
+                            }
                         }
-                    } catch (e: GetCredentialCancellationException) {
-                        Log.w("Auth", "Google Sign-In cancelled: ${e.message}", e)
-                        errorMessage = "${e::class.java.simpleName}: ${e.message}"
-                    } catch (e: NoCredentialException) {
-                        Log.w("Auth", "No Google credentials available: ${e.message}", e)
-                        errorMessage = "${e::class.java.simpleName}: ${e.message}"
-                    } catch (e: GetCredentialException) {
-                        Log.e("Auth", "Google Sign-In credential error: ${e.message}", e)
-                        errorMessage = "${e::class.java.simpleName}: ${e.message}"
-                    } catch (e: GoogleIdTokenParsingException) {
-                        Log.e("Auth", "Google ID token parse error: ${e.message}", e)
-                        errorMessage = "${e::class.java.simpleName}: ${e.message}"
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.e("Auth", "Google Sign-In failed: ${e.message}", e)
-                        errorMessage = "${e::class.java.simpleName}: ${e.message}"
-                    } finally {
-                        isGoogleSigningIn = false
-                        googleSignInStage = null
                     }
                 }
             }
@@ -831,8 +983,24 @@ fun AuthScreen(
     }
 }
 
-private const val FALLBACK_WEB_CLIENT_ID =
-    "92833088079-ubjirirk99kf98opeihl2lpcfs7scf5k.apps.googleusercontent.com"
+private fun readAppSigningSha1(context: Context): String = runCatching {
+    val pm = context.packageManager
+    val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        val signingInfo = info.signingInfo
+        when {
+            signingInfo == null -> emptyArray()
+            signingInfo.hasMultipleSigners() -> signingInfo.apkContentsSigners
+            else -> signingInfo.signingCertificateHistory
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures ?: emptyArray()
+    }
+    val certBytes = signatures.firstOrNull()?.toByteArray() ?: return@runCatching "unavailable"
+    val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+    digest.joinToString(":") { b -> "%02X".format(b) }
+}.getOrDefault("unavailable")
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

@@ -102,7 +102,8 @@ fun MorganWorkspaceScreen(
     val worldState by viewModel.worldState.collectAsStateWithLifecycle()
     val onlineUserIds by viewModel.onlineUserIds.collectAsStateWithLifecycle()
     val activeErrorBanner by viewModel.activeErrorBanner.collectAsStateWithLifecycle()
-    val activeChatTypingUsers by viewModel.activeChatTypingUsers.collectAsStateWithLifecycle()
+    val activeChatTypingMembers by viewModel.activeChatTypingMembers.collectAsStateWithLifecycle()
+    val homeTypingByChatId by viewModel.homeTypingByChatId.collectAsStateWithLifecycle()
     val activeDmPresence by viewModel.activeDmPresence.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf(WorkspaceNavTab.CHATS) }
@@ -368,6 +369,7 @@ fun MorganWorkspaceScreen(
                                     onOpenAdminPanel = handleOpenAdminPanel,
                                     onOpenWorld = { handleSelectTab(WorkspaceNavTab.WORLD) },
                                     onlineUserIds = onlineUserIds,
+                                    typingByChatId = homeTypingByChatId,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -420,7 +422,9 @@ fun MorganWorkspaceScreen(
                             onShowSnackbar = viewModel::emitSnackbar,
                             onJoinLudoInvite = handleJoinLudoInvite,
                             dmPresence = activeDmPresence,
-                            isOtherTyping = activeChatTypingUsers.isNotEmpty(),
+                            typingMembers = activeChatTypingMembers,
+                            onLifecycleResumedChanged = viewModel::setChatScreenResumed,
+                            onClearTypingOnLeave = { viewModel.clearTypingStatus(selectedRoom.id) },
                             onRetryFailedMessage = viewModel::retryFailedMessage,
                             onInviteToLudo = handleInviteActiveChatToLudo,
                             modifier = Modifier
@@ -488,7 +492,9 @@ fun MorganWorkspaceScreen(
                         onShowSnackbar = viewModel::emitSnackbar,
                         onJoinLudoInvite = handleJoinLudoInvite,
                         dmPresence = activeDmPresence,
-                        isOtherTyping = activeChatTypingUsers.isNotEmpty(),
+                        typingMembers = activeChatTypingMembers,
+                        onLifecycleResumedChanged = viewModel::setChatScreenResumed,
+                        onClearTypingOnLeave = { viewModel.clearTypingStatus(selectedRoom.id) },
                         onRetryFailedMessage = viewModel::retryFailedMessage,
                         onInviteToLudo = handleInviteActiveChatToLudo,
                         modifier = Modifier.fillMaxSize()
@@ -570,6 +576,7 @@ fun MorganWorkspaceScreen(
                                     onOpenAdminPanel = handleOpenAdminPanel,
                                     onOpenWorld = { handleSelectTab(WorkspaceNavTab.WORLD) },
                                     onlineUserIds = onlineUserIds,
+                                    typingByChatId = homeTypingByChatId,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }

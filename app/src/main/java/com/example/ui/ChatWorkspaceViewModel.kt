@@ -25,6 +25,7 @@ import com.example.data.OptimisticMessageMerger
 import com.example.data.PollData
 import com.example.data.PollOption
 import com.example.data.ReplyPreview
+import com.example.data.TypingMemberInfo
 import com.example.data.UiState
 import com.example.data.UserPresenceInfo
 import com.example.data.UserPrivateDetails
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -165,6 +167,9 @@ class ChatWorkspaceViewModel(
     )
     val gifPickerState: StateFlow<GifPickerState> = _gifPickerState.asStateFlow()
     private var typingClearJob: Job? = null
+    private val _isChatForegroundResumed = MutableStateFlow(false)
+    private val syncedDeliveryCursors = mutableMapOf<String, Long>()
+    private val syncedReadCursors = mutableMapOf<String, Long>()
 
     private val _isPollModalOpen = MutableStateFlow(false)
     val isPollModalOpen: StateFlow<Boolean> = _isPollModalOpen.asStateFlow()
@@ -271,15 +276,30 @@ class ChatWorkspaceViewModel(
         initialValue = null
     )
 
-    val activeChatTypingUsers: StateFlow<Set<String>> = _selectedChatId
+    val activeChatTypingMembers: StateFlow<List<TypingMemberInfo>> = _selectedChatId
         .flatMapLatest { chatId ->
-            if (chatId == null) flowOf(emptySet())
-            else repository.observeTypingUserIds(chatId, currentUserId).catch { emit(emptySet()) }
+            if (chatId == null) flowOf(emptyList())
+            else repository.observeTypingMembers(chatId, currentUserId).catch { emit(emptyList()) }
         }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = emptySet()
+            initialValue = emptyList()
+        )
+
+    val homeTypingByChatId: StateFlow<Map<String, List<TypingMemberInfo>>> = chatsState
+        .map { state ->
+            (state as? UiState.Success)?.data?.map { it.id }?.sorted().orEmpty()
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { chatIds ->
+            if (chatIds.isEmpty()) flowOf(emptyMap())
+            else repository.observeTypingForChats(chatIds, currentUserId).catch { emit(emptyMap()) }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyMap()
         )
 
     val activeDmPresence: StateFlow<UserPresenceInfo> = activeChat
@@ -400,6 +420,72 @@ class ChatWorkspaceViewModel(
             currentUserProfile.collect { profile ->
                 if (profile != null && profile.username.isNotBlank()) {
                     ActivityLogger.updateActiveUsername(profile.username)
+                }
+            }
+        }
+        // Step 2 (Delivered): Whenever this device receives an incoming chat update while online,
+        // advance deliveryCursors.{currentUserId} even if the chat is not currently open.
+        viewModelScope.launch {
+            chatsState.collect { state ->
+                val chats = (state as? UiState.Success)?.data ?: return@collect
+                chats.forEach { chat ->
+                    val incomingTs = chat.lastMessageTimestampMs
+                    val isIncoming = chat.lastMessageSenderId.isNotBlank() &&
+                        chat.lastMessageSenderId != currentUserId
+                    val remoteDeliveryCursor = chat.deliveryCursors[currentUserId] ?: 0L
+                    val localDeliveryCursor = syncedDeliveryCursors[chat.id] ?: 0L
+                    if (isIncoming && incomingTs > 0L && incomingTs > remoteDeliveryCursor && incomingTs > localDeliveryCursor) {
+                        syncedDeliveryCursors[chat.id] = incomingTs
+                        launch {
+                            repository.markChatDelivered(chat.id, currentUserId, incomingTs)
+                                .onFailure {
+                                    if (syncedDeliveryCursors[chat.id] == incomingTs) {
+                                        syncedDeliveryCursors.remove(chat.id)
+                                    }
+                                }
+                        }
+                    }
+                }
+            }
+        }
+        // Step 3 (Seen): ONLY when ConversationPane is open AND lifecycle is RESUMED,
+        // advance both deliveryCursors and readCursors to the newest incoming server timestamp.
+        viewModelScope.launch {
+            combine(activeChat, activeMessagesState, _isChatForegroundResumed) { chat, msgState, isResumed ->
+                Triple(chat, msgState.messages, isResumed)
+            }.collect { (chat, messages, isResumed) ->
+                if (!isResumed || chat == null) return@collect
+                val latestIncomingMsgTs = messages
+                    .asSequence()
+                    .filter { it.senderId.isNotBlank() && it.senderId != currentUserId && it.serverTimestampMs > 0L }
+                    .maxOfOrNull { it.serverTimestampMs } ?: 0L
+                val latestIncomingChatTs = if (
+                    chat.lastMessageSenderId.isNotBlank() && chat.lastMessageSenderId != currentUserId
+                ) {
+                    chat.lastMessageTimestampMs
+                } else {
+                    0L
+                }
+                val targetTs = maxOf(latestIncomingMsgTs, latestIncomingChatTs)
+                val remoteReadCursor = chat.readCursors[currentUserId] ?: 0L
+                val localReadCursor = syncedReadCursors[chat.id] ?: 0L
+                if (targetTs > 0L && targetTs > remoteReadCursor && targetTs > localReadCursor) {
+                    syncedReadCursors[chat.id] = targetTs
+                    if (targetTs > (syncedDeliveryCursors[chat.id] ?: 0L)) {
+                        syncedDeliveryCursors[chat.id] = targetTs
+                    }
+                    launch {
+                        repository.markChatRead(chat.id, currentUserId, targetTs)
+                            .onFailure {
+                                if (syncedReadCursors[chat.id] == targetTs) {
+                                    syncedReadCursors.remove(chat.id)
+                                }
+                            }
+                    }
+                } else if (chat.unreadCountFor(currentUserId) > 0 && targetTs == 0L) {
+                    launch {
+                        repository.markChatRead(chat.id, currentUserId, 0L)
+                    }
                 }
             }
         }
@@ -572,12 +658,29 @@ class ChatWorkspaceViewModel(
         }
     }
 
+    fun setChatScreenResumed(resumed: Boolean) {
+        _isChatForegroundResumed.value = resumed
+        if (!resumed) {
+            clearTypingStatus()
+        }
+    }
+
+    fun clearTypingStatus(chatId: String? = _selectedChatId.value) {
+        typingClearJob?.cancel()
+        typingClearJob = null
+        val targetChatId = chatId?.takeIf { it.isNotBlank() } ?: return
+        repository.setTypingStatus(
+            chatId = targetChatId,
+            uid = currentUserId,
+            isTyping = false
+        )
+    }
+
     fun selectChat(chatId: String?) {
         val previousChatId = _selectedChatId.value
         if (previousChatId == chatId) return
         if (previousChatId != null) {
-            typingClearJob?.cancel()
-            repository.setTypingStatus(previousChatId, currentUserId, false)
+            clearTypingStatus(previousChatId)
         }
         _selectedChatId.value = chatId
         _olderMessages.value = emptyList()
@@ -588,16 +691,11 @@ class ChatWorkspaceViewModel(
         _editingTarget.value = null
         _composerText.value = ""
         oldestLoadedCursor = null
-        if (chatId != null) {
-            viewModelScope.launch {
-                repository.markChatRead(chatId, currentUserId)
-            }
-        }
     }
 
     suspend fun prepareForSignOut() {
-        _selectedChatId.value?.let { repository.setTypingStatus(it, currentUserId, false) }
-        typingClearJob?.cancel()
+        _isChatForegroundResumed.value = false
+        clearTypingStatus()
         activeUploadJob?.cancel()
         _uploadState.value = MediaUploadState()
         _selectedChatId.value = null
@@ -614,12 +712,26 @@ class ChatWorkspaceViewModel(
             val chatId = _selectedChatId.value ?: return
             typingClearJob?.cancel()
             if (newText.isBlank()) {
-                repository.setTypingStatus(chatId, currentUserId, false)
+                repository.setTypingStatus(
+                    chatId = chatId,
+                    uid = currentUserId,
+                    isTyping = false
+                )
             } else {
-                repository.setTypingStatus(chatId, currentUserId, true)
+                val myDisplayName = currentUserProfile.value?.displayName.orEmpty()
+                repository.setTypingStatus(
+                    chatId = chatId,
+                    uid = currentUserId,
+                    displayName = myDisplayName,
+                    isTyping = true
+                )
                 typingClearJob = viewModelScope.launch {
-                    delay(2600L)
-                    repository.setTypingStatus(chatId, currentUserId, false)
+                    delay(3000L)
+                    repository.setTypingStatus(
+                        chatId = chatId,
+                        uid = currentUserId,
+                        isTyping = false
+                    )
                 }
             }
         }
@@ -762,8 +874,7 @@ class ChatWorkspaceViewModel(
         val text = _composerText.value.trim()
         if (text.isEmpty()) return
 
-        typingClearJob?.cancel()
-        repository.setTypingStatus(chatId, currentUserId, false)
+        clearTypingStatus(chatId)
 
         val editing = _editingTarget.value
         if (editing != null) {

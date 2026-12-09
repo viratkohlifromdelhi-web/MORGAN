@@ -28,10 +28,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -51,16 +54,20 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.admin.SuperAdminIdentity
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
+import com.example.data.MessageDeliveryStatus
 import com.example.data.ThemeMode
+import com.example.data.TypingMemberInfo
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.ludo.LudoTopBarEmblem
@@ -69,13 +76,16 @@ import com.example.ui.components.MorganAvatar
 import com.example.ui.theme.AdminGoldAccent
 import com.example.ui.theme.CandyAcidLime
 import com.example.ui.theme.CandyAcidLimeInk
-import com.example.ui.theme.MorganCard
 import com.example.ui.theme.MorganEmptyState
 import com.example.ui.theme.MorganFilterChip
 import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganSpacing
 import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.theme.ObsidianGhostButtonBg
+import com.example.ui.theme.ObsidianIndigoEnd
+import com.example.ui.theme.ObsidianMutedTickTint
+import com.example.ui.theme.ObsidianSeenTickTint
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class ChatHubFilter {
@@ -103,6 +113,7 @@ fun ChatListPane(
     onOpenAdminPanel: () -> Unit = {},
     onOpenWorld: () -> Unit = {},
     onlineUserIds: Set<String> = emptySet(),
+    typingByChatId: Map<String, List<TypingMemberInfo>> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -117,22 +128,25 @@ fun ChatListPane(
             .background(MaterialTheme.colorScheme.background)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Uncluttered Editorial Top Header on strict 8.dp rhythm
+            // Refined Editorial Top Header
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = MorganSpacing.md, vertical = MorganSpacing.sm)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(MorganSpacing.xs)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineLarge.copy(
-                            fontWeight = FontWeight.ExtraBold
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 24.sp,
+                            lineHeight = 30.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.3).sp
                         ),
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
@@ -171,12 +185,12 @@ fun ChatListPane(
                                 imageVector = Icons.Rounded.WorkspacePremium,
                                 contentDescription = stringResource(R.string.admin_panel_title),
                                 tint = AdminGoldAccent,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
 
-                    // Compact Search / New Chat Button
+                    // Borderless 36dp Search / New Chat Button
                     MorganHeaderIconButton(
                         onClick = onOpenNewChat,
                         modifier = Modifier.testTag("header_search_chat_button")
@@ -185,25 +199,23 @@ fun ChatListPane(
                             imageVector = Icons.Rounded.Search,
                             contentDescription = stringResource(R.string.chats_new_chat),
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
-                    // Compact 4-Color Ludo Button (preserves 1.5s hold admin shortcut for admins)
+                    // Borderless 36dp 4-Color Ludo Button (preserves 1.5s hold admin shortcut for admins)
                     if (isAdmin) {
                         Surface(
                             shape = CircleShape,
-                            color = if (hasOngoingLudoRoom) {
-                                chatColors.displayAccent.copy(alpha = 0.14f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            color = when {
+                                hasOngoingLudoRoom -> ObsidianIndigoEnd.copy(alpha = if (chatColors.isNoirDark) 0.18f else 0.12f)
+                                chatColors.isNoirDark -> ObsidianGhostButtonBg
+                                else -> Color(0xFFECEAE2)
                             },
-                            border = BorderStroke(
-                                1.dp,
-                                if (hasOngoingLudoRoom) chatColors.displayAccent else chatColors.hairlineBorder
-                            ),
+                            shadowElevation = 0.dp,
+                            tonalElevation = 0.dp,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(36.dp)
                                 .clip(CircleShape)
                                 .pointerInput(Unit) {
                                     awaitEachGesture {
@@ -228,7 +240,7 @@ fun ChatListPane(
                             Box(contentAlignment = Alignment.Center) {
                                 LudoTopBarEmblem(
                                     hasActiveRoom = hasOngoingLudoRoom,
-                                    size = 22.dp
+                                    size = 19.dp
                                 )
                             }
                         }
@@ -240,12 +252,12 @@ fun ChatListPane(
                         ) {
                             LudoTopBarEmblem(
                                 hasActiveRoom = hasOngoingLudoRoom,
-                                size = 22.dp
+                                size = 19.dp
                             )
                         }
                     }
 
-                    // Compact Theme Toggle Icon
+                    // Borderless 36dp Theme Toggle Icon
                     MorganHeaderIconButton(
                         onClick = onCycleTheme,
                         modifier = Modifier.testTag("theme_toggle_button")
@@ -254,17 +266,17 @@ fun ChatListPane(
                             imageVector = if (chatColors.isNoirDark) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
                             contentDescription = stringResource(R.string.chats_theme_toggle_desc),
                             tint = chatColors.displayAccent,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(MorganSpacing.sm))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                // Filter Pills Row: All | Personal | Groups
+                // Sleek 30dp Borderless Filter Pills Row: All | Personal | Groups
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(MorganSpacing.xs),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val filters = listOf(
@@ -340,12 +352,10 @@ fun ChatListPane(
                                 .fillMaxSize()
                                 .weight(1f),
                             contentPadding = PaddingValues(
-                                start = MorganSpacing.md,
-                                end = MorganSpacing.md,
                                 top = 4.dp,
-                                bottom = 112.dp
+                                bottom = 96.dp
                             ),
-                            verticalArrangement = Arrangement.spacedBy(MorganSpacing.xs)
+                            verticalArrangement = Arrangement.spacedBy(0.dp)
                         ) {
                             if (filteredChats.isEmpty()) {
                                 item(key = "empty_filter_state") {
@@ -374,9 +384,10 @@ fun ChatListPane(
                                 }
                             } else {
                                 items(
-                                    items = filteredChats,
-                                    key = { chat -> "thread_${chat.id}" }
-                                ) { chat ->
+                                    count = filteredChats.size,
+                                    key = { index -> "thread_${filteredChats[index].id}" }
+                                ) { index ->
+                                    val chat = filteredChats[index]
                                     val otherUid = if (!chat.isGroup) {
                                         chat.participantIds.firstOrNull { it != currentUserId }
                                     } else {
@@ -388,6 +399,8 @@ fun ChatListPane(
                                         currentUserId = currentUserId,
                                         isSelected = chat.id == selectedChatId,
                                         isOnline = isOnline,
+                                        typingMembers = typingByChatId[chat.id].orEmpty(),
+                                        showDivider = index < filteredChats.lastIndex,
                                         onClick = { onSelectChat(chat.id) }
                                     )
                                 }
@@ -406,6 +419,8 @@ private fun MorganChatThreadRow(
     currentUserId: String,
     isSelected: Boolean,
     isOnline: Boolean,
+    typingMembers: List<TypingMemberInfo>,
+    showDivider: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -413,29 +428,44 @@ private fun MorganChatThreadRow(
     val title = chat.displayTitle(currentUserId)
     val photoUrl = chat.displayPhotoUrl(currentUserId)
     val timestampText = ChatSchemaConstants.formatRelativeTimestamp(chat.lastMessageAt ?: chat.createdAt)
+    val typingPreview = remember(typingMembers, chat.isGroup, chat.participantInfo) {
+        formatHomeTypingPreview(typingMembers, chat)
+    }
     val preview = formatChatPreview(chat, currentUserId)
+    val isLastMessageOutgoing = chat.lastMessageSenderId == currentUserId && chat.lastMessageText.isNotBlank()
+    val lastReceiptStatus = if (isLastMessageOutgoing) {
+        chat.receiptStatusFor(
+            currentUserId = currentUserId,
+            messageTimestampMs = chat.lastMessageTimestampMs
+        )
+    } else {
+        MessageDeliveryStatus.SENT
+    }
     val unread = chat.unreadCountFor(currentUserId)
 
-    MorganCard(
-        onClick = onClick,
-        containerColor = if (isSelected) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer
-        },
-        borderColor = if (isSelected) {
-            chatColors.displayAccent.copy(alpha = 0.6f)
-        } else {
-            chatColors.hairlineBorder
-        },
+    val rowBg = when {
+        isSelected && chatColors.isNoirDark -> Color.White.copy(alpha = 0.05f)
+        isSelected -> Color.Black.copy(alpha = 0.04f)
+        else -> Color.Transparent
+    }
+    val dividerColor = if (chatColors.isNoirDark) {
+        Color.White.copy(alpha = 0.06f)
+    } else {
+        Color.Black.copy(alpha = 0.06f)
+    }
+
+    Column(
         modifier = modifier
             .fillMaxWidth()
+            .background(rowBg)
+            .clickable(onClick = onClick)
             .testTag("chat_item_${chat.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .height(72.dp)
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             MorganAvatar(
@@ -450,7 +480,10 @@ private fun MorganChatThreadRow(
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.Center
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -458,7 +491,11 @@ private fun MorganChatThreadRow(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = if (unread > 0 || isSelected) FontWeight.Bold else FontWeight.SemiBold
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 15.5.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.sp
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -473,9 +510,12 @@ private fun MorganChatThreadRow(
                         ) {
                             Text(
                                 text = stringResource(R.string.chats_demo_badge),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
                                 color = if (chatColors.isNoirDark) CandyAcidLime else CandyAcidLimeInk,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                     }
@@ -483,7 +523,13 @@ private fun MorganChatThreadRow(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = timestampText,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 11.5.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.Normal,
+                                letterSpacing = 0.sp
+                            ),
                             color = if (unread > 0) chatColors.displayAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
@@ -496,32 +542,86 @@ private fun MorganChatThreadRow(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = preview,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontStyle = if (chat.lastMessageText.isBlank()) FontStyle.Italic else FontStyle.Normal
-                        ),
-                        color = if (unread > 0) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (typingPreview != null) {
+                        Text(
+                            text = typingPreview,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 13.5.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.sp
+                            ),
+                            color = chatColors.displayAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_typing_${chat.id}")
+                        )
+                    } else {
+                        if (isLastMessageOutgoing) {
+                            val (tickIcon, tickTint, tickDesc) = when (lastReceiptStatus) {
+                                MessageDeliveryStatus.SEEN -> Triple(
+                                    Icons.Rounded.DoneAll,
+                                    ObsidianSeenTickTint,
+                                    "Seen"
+                                )
+                                MessageDeliveryStatus.DELIVERED -> Triple(
+                                    Icons.Rounded.DoneAll,
+                                    ObsidianMutedTickTint,
+                                    "Delivered"
+                                )
+                                else -> Triple(
+                                    Icons.Rounded.Done,
+                                    ObsidianMutedTickTint,
+                                    "Sent"
+                                )
+                            }
+                            Icon(
+                                imageVector = tickIcon,
+                                contentDescription = tickDesc,
+                                tint = tickTint,
+                                modifier = Modifier.size(14.5.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+
+                        Text(
+                            text = preview,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 13.5.sp,
+                                lineHeight = 18.sp,
+                                fontStyle = if (chat.lastMessageText.isBlank()) FontStyle.Italic else FontStyle.Normal,
+                                letterSpacing = 0.sp
+                            ),
+                            color = if (unread > 0) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
 
                     if (unread > 0) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(chatColors.ctaGradientBrush)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .background(chatColors.outgoingBubbleBrush)
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = if (unread > 99) "99+" else unread.toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
                                 color = Color.White,
                                 maxLines = 1
                             )
@@ -530,7 +630,31 @@ private fun MorganChatThreadRow(
                 }
             }
         }
+
+        if (showDivider) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = dividerColor,
+                modifier = Modifier.padding(start = 76.dp)
+            )
+        }
     }
+}
+
+private fun formatHomeTypingPreview(
+    members: List<TypingMemberInfo>,
+    chat: ChatRoom
+): String? {
+    if (members.isEmpty()) return null
+    if (!chat.isGroup) return "typing..."
+    if (members.size == 1) {
+        val m = members.first()
+        val firstName = m.name.ifBlank {
+            chat.participantInfo[m.uid]?.displayName.orEmpty()
+        }.substringBefore(" ").ifBlank { "Someone" }
+        return "$firstName is typing..."
+    }
+    return "${members.size} people are typing..."
 }
 
 private fun formatChatPreview(chat: ChatRoom, currentUserId: String): String = when {

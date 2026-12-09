@@ -40,6 +40,7 @@ enum class MessageType(val wireValue: String) {
 enum class MessageDeliveryStatus {
     SENDING,
     SENT,
+    DELIVERED,
     SEEN,
     FAILED
 }
@@ -176,12 +177,39 @@ data class ChatRoom(
     val pinnedMessageId: String? = null,
     val pinnedMessageText: String? = null,
     val lastReadAt: Map<String, Timestamp> = emptyMap(),
-    val unreadCount: Map<String, Int> = emptyMap()
+    val unreadCount: Map<String, Int> = emptyMap(),
+    val deliveryCursors: Map<String, Long> = emptyMap(),
+    val readCursors: Map<String, Long> = emptyMap(),
+    @get:Exclude val lastMessageTimestampMs: Long = 0L
 ) {
     val isDemoChat: Boolean
         get() = participantIds.contains(ChatSchemaConstants.DEMO_ARIA_UID)
 
     fun unreadCountFor(uid: String): Int = (unreadCount[uid] ?: 0).coerceAtLeast(0)
+
+    /**
+     * Strict 3-step receipt resolution for outgoing messages:
+     * - NEVER counts currentUserId (sender) as delivered or seen.
+     * - SEEN: all other participants have readCursors[uid] >= messageTimestampMs.
+     * - DELIVERED: all other participants have deliveryCursors[uid] >= messageTimestampMs.
+     * - SENT: otherwise (including while server timestamp is still pending).
+     */
+    fun receiptStatusFor(
+        currentUserId: String,
+        messageTimestampMs: Long,
+        isSendingLocal: Boolean = false,
+        isFailedLocal: Boolean = false
+    ): MessageDeliveryStatus {
+        if (isFailedLocal) return MessageDeliveryStatus.FAILED
+        if (isSendingLocal) return MessageDeliveryStatus.SENDING
+        if (messageTimestampMs <= 0L) return MessageDeliveryStatus.SENT
+        val otherUids = participantIds.filter { it.isNotBlank() && it != currentUserId }
+        if (otherUids.isEmpty()) return MessageDeliveryStatus.SENT
+        val allSeen = otherUids.all { uid -> (readCursors[uid] ?: 0L) >= messageTimestampMs }
+        if (allSeen) return MessageDeliveryStatus.SEEN
+        val allDelivered = otherUids.all { uid -> (deliveryCursors[uid] ?: 0L) >= messageTimestampMs }
+        return if (allDelivered) MessageDeliveryStatus.DELIVERED else MessageDeliveryStatus.SENT
+    }
 
     fun displayTitle(currentUserId: String): String {
         if (isGroup) {
@@ -258,7 +286,8 @@ data class ChatMessage(
     val replyTo: ReplyPreview? = null,
     val deleted: Boolean = false,
     @get:Exclude val isPendingLocal: Boolean = false,
-    @get:Exclude val deliveryStatus: MessageDeliveryStatus = MessageDeliveryStatus.SENT
+    @get:Exclude val deliveryStatus: MessageDeliveryStatus = MessageDeliveryStatus.SENT,
+    @get:Exclude val serverTimestampMs: Long = 0L
 ) {
     @get:Exclude
     val isSendingLocal: Boolean

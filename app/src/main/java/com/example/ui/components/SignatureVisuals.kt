@@ -63,10 +63,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ChatWallpaper
 import com.example.ui.theme.CandyAcidLime
@@ -301,7 +303,7 @@ fun FloatingPillNavDock(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -310,13 +312,17 @@ fun FloatingPillNavDock(
             shadowElevation = if (chatColors.isNoirDark) 0.dp else 4.dp,
             tonalElevation = 0.dp,
             border = BorderStroke(
-                width = 1.dp,
-                color = chatColors.hairlineBorder
+                width = 0.5.dp,
+                color = chatColors.dockBorder
             ),
-            modifier = Modifier.testTag("floating_pill_nav_dock")
+            modifier = Modifier
+                .height(56.dp)
+                .testTag("floating_pill_nav_dock")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -555,11 +561,11 @@ private fun DockTabChip(
 
     Row(
         modifier = modifier
-            .height(48.dp)
+            .height(44.dp)
             .clip(CircleShape)
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = if (selected) 16.dp else 14.dp),
+            .padding(horizontal = if (selected) 14.dp else 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -567,12 +573,17 @@ private fun DockTabChip(
             imageVector = icon,
             contentDescription = label,
             tint = fg,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(19.dp)
         )
         if (selected) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp
+                ),
                 color = fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
