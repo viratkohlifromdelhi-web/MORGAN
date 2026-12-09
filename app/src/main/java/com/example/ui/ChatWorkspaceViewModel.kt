@@ -707,24 +707,27 @@ class ChatWorkspaceViewModel(
     }
 
     fun openGifPicker() {
-        _gifPickerState.update { it.copy(isOpen = true) }
-        searchGifs(_gifPickerState.value.query)
+        _gifPickerState.update {
+            it.copy(
+                isOpen = true,
+                isLoading = false,
+                isGiphyConfigured = false,
+                items = storageService.searchGifs(it.query)
+            )
+        }
     }
 
     fun closeGifPicker() {
-        _gifPickerState.update { it.copy(isOpen = false) }
+        _gifPickerState.update { it.copy(isOpen = false, isLoading = false) }
     }
 
     fun updateGifQuery(query: String) {
-        _gifPickerState.update { it.copy(query = query) }
-        searchGifs(query)
-    }
-
-    private fun searchGifs(query: String) {
-        viewModelScope.launch {
-            _gifPickerState.update { it.copy(isLoading = true) }
-            val results = storageService.searchGifs(query)
-            _gifPickerState.update { it.copy(isLoading = false, items = results) }
+        _gifPickerState.update {
+            it.copy(
+                query = query,
+                isLoading = false,
+                items = storageService.searchGifs(query)
+            )
         }
     }
 

@@ -30,6 +30,11 @@ object FirebaseProvider {
      */
     const val RTDB_URL = "https://gen-lang-client-0754090753-default-rtdb.firebaseio.com"
 
+    /**
+     * Explicit lowercase Firestore database ID for the original gen-lang-client-0754090753 database.
+     */
+    const val FIRESTORE_DATABASE_ID = "ai-studio-android-morgan-37aecb25-386b-481c-959f-ce91c61aed81"
+
     @SuppressLint("StaticFieldLeak")
     @Volatile
     private var appContextRef: Context? = null
@@ -146,16 +151,9 @@ object FirebaseProvider {
         if (state is FirebaseStartupState.Unavailable) {
             throw IllegalStateException(state.reason)
         }
-        val databaseId = runCatching { ctx.getString(R.string.firestore_database_id) }
-            .getOrNull()
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?: "(default)"
-        val firestore = if (databaseId == "(default)") {
-            FirebaseFirestore.getInstance()
-        } else {
-            FirebaseFirestore.getInstance(databaseId)
-        }
+        val firebaseApp = FirebaseApp.getInstance()
+        val databaseId = FIRESTORE_DATABASE_ID
+        val firestore = FirebaseFirestore.getInstance(firebaseApp, databaseId)
         if (!firestoreSettingsApplied) {
             synchronized(this) {
                 if (!firestoreSettingsApplied) {

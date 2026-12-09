@@ -707,6 +707,28 @@ fun AuthScreen(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            val footerProjectId = remember {
+                runCatching { com.google.firebase.FirebaseApp.getInstance().options.projectId }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "uninitialized"
+            }
+            val footerDatabaseId = FirebaseProvider.FIRESTORE_DATABASE_ID
+            Text(
+                text = "Project: $footerProjectId | DB: $footerDatabaseId",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .testTag("auth_firebase_footer")
+            )
         }
 
         if (showDiagnostics) {

@@ -1061,11 +1061,31 @@ private fun PlayerCornerHudCard(
         ) {
             val bubbleText = reactionBubble?.text.orEmpty()
             val resolvedSticker = remember(bubbleText) { KineticStickerPack.resolveByUrl(bubbleText) }
+            val isRemoteGif = bubbleText.startsWith("http://") || bubbleText.startsWith("https://")
             if (resolvedSticker != null) {
                 KineticStickerMiniPill(
                     sticker = resolvedSticker,
                     modifier = Modifier.testTag("ludo_hud_sticker_toast_${seat.index}")
                 )
+            } else if (isRemoteGif) {
+                val gifLoader = com.example.ui.components.rememberMorganGifImageLoader()
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Black.copy(alpha = 0.78f),
+                    border = BorderStroke(1.5.dp, seat.color),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .size(width = 96.dp, height = 72.dp)
+                        .testTag("ludo_hud_gif_toast_${seat.index}")
+                ) {
+                    coil.compose.SubcomposeAsyncImage(
+                        model = bubbleText,
+                        imageLoader = gifLoader,
+                        contentDescription = "Animated GIF reaction",
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             } else {
                 Surface(
                     shape = RoundedCornerShape(

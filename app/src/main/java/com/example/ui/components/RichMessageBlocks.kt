@@ -291,12 +291,14 @@ private fun SinglePhotoTile(
     modifier: Modifier = Modifier
 ) {
     val shimmerBrush = rememberShimmerBrush()
+    val gifLoader = rememberMorganGifImageLoader()
     Surface(
         color = Color.Black.copy(alpha = 0.08f),
         modifier = modifier.clickable(enabled = url.isNotBlank(), onClick = onClick)
     ) {
         SubcomposeAsyncImage(
             model = url,
+            imageLoader = gifLoader,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
@@ -351,8 +353,10 @@ fun VideoMessageBlock(
             contentAlignment = Alignment.Center
         ) {
             if (posterUrl.isNotBlank()) {
+                val gifLoader = rememberMorganGifImageLoader()
                 SubcomposeAsyncImage(
                     model = posterUrl,
+                    imageLoader = gifLoader,
                     contentDescription = "Video thumbnail",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

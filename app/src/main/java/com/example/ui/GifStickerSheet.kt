@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -32,7 +30,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,26 +49,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
 import com.example.data.GifItem
 import com.example.ui.components.KineticStickerCard
 import com.example.ui.components.KineticStickerCategory
 import com.example.ui.components.KineticStickerPack
-import com.example.ui.components.rememberMorganGifImageLoader
-import com.example.ui.components.rememberShimmerBrush
 import com.example.ui.theme.MorganThemeDefaults
 
 /**
- * Zero-key instant GIF & Animated Kinetic Sticker bottom sheet.
- * - Works out-of-the-box with 40 curated animated stickers across 4 instant tabs:
+ * Zero-key instant GIF & Animated Reaction Cards bottom sheet.
+ * - Works out-of-the-box with 40 curated animated reaction cards across 4 instant tabs:
  *   Trending Reactions, Ludo Banter, Hype & Love, Funny / Savage.
- * - Includes zero-permission Custom `.gif` upload button (SAF OpenDocument `image/gif`).
- * - Shows a 5th live GIPHY search tab ONLY when a real `GIPHY_API_KEY` is configured.
+ * - Includes zero-permission "Pick GIF from Device" button (`ActivityResultContracts.GetContent("image/gif")`)
+ *   that uploads `.gif` bytes directly to Supabase Storage bucket `chat`.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,16 +76,12 @@ fun GifStickerSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val chatColors = MorganThemeDefaults.chatColors
-    val gifImageLoader = rememberMorganGifImageLoader()
 
-    // Tab indices: 0..3 = KineticStickerCategory, 4 = Optional GIPHY Search (only if configured)
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
-    val showGiphyTab = state.isGiphyConfigured
-    val isGiphyTabActive = showGiphyTab && selectedTabIndex == 4
 
-    // Zero-permission SAF document picker filtered to animated GIFs only
+    // Zero-permission content picker filtered to animated GIFs only
     val customGifLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
             onUploadCustomGifUri(uri)
@@ -105,7 +93,6 @@ fun GifStickerSheet(
 
     val filteredStickers = remember(state.query, activeCategory, selectedTabIndex) {
         if (state.query.isNotBlank()) {
-            // Search across all categories when user types a keyword
             KineticStickerPack.search(state.query, category = null)
         } else {
             KineticStickerPack.byCategory(activeCategory)
@@ -127,7 +114,7 @@ fun GifStickerSheet(
                 .padding(bottom = 16.dp)
                 .testTag("gif_sticker_sheet")
         ) {
-            // Header row + Custom .GIF Upload pill
+            // Header row + "Pick GIF from Device" button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -151,7 +138,7 @@ fun GifStickerSheet(
                 }
 
                 Surface(
-                    onClick = { customGifLauncher.launch(arrayOf("image/gif")) },
+                    onClick = { customGifLauncher.launch("image/gif") },
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primaryContainer,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
@@ -164,12 +151,12 @@ fun GifStickerSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.FileUpload,
-                            contentDescription = "Upload custom GIF",
+                            contentDescription = "Pick GIF from Device",
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Upload .GIF",
+                            text = "Pick GIF from Device",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -185,7 +172,7 @@ fun GifStickerSheet(
                 onValueChange = onQueryChanged,
                 placeholder = {
                     Text(
-                        text = if (isGiphyTabActive) "Search GIPHY GIFs…" else "Filter stickers (GG, Ludo, clutch, hype…)",
+                        text = "Filter reactions (GG, 6 AGAIN, clutch, LOL, savage…)",
                         style = MaterialTheme.typography.bodySmall
                     )
                 },
@@ -246,149 +233,51 @@ fun GifStickerSheet(
                         }
                     }
                 }
-
-                if (showGiphyTab) {
-                    val selected = selectedTabIndex == 4
-                    Surface(
-                        onClick = { selectedTabIndex = 4 },
-                        shape = CircleShape,
-                        color = if (selected) {
-                            chatColors.displayAccent
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        modifier = Modifier.testTag("gif_tab_giphy")
-                    ) {
-                        Text(
-                            text = "GIF Search",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
-                    }
-                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Grid Body
-            if (isGiphyTabActive) {
-                val remoteItems = state.items.filter {
-                    it.url.startsWith("http://") || it.url.startsWith("https://")
-                }
-                when {
-                    state.isLoading -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(260.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator()
-                        }
-                    }
-                    remoteItems.isEmpty() -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "No GIFs matched \"${state.query}\" — try a sticker tab or Upload .GIF!",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    else -> {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(bottom = 8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 240.dp, max = 380.dp)
-                        ) {
-                            items(remoteItems, key = { it.id }) { gif ->
-                                Surface(
-                                    onClick = { onSelectGif(gif) },
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(124.dp)
-                                        .testTag("giphy_tile_${gif.id}")
-                                ) {
-                                    SubcomposeAsyncImage(
-                                        model = gif.url,
-                                        imageLoader = gifImageLoader,
-                                        contentDescription = gif.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        loading = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(124.dp)
-                                                    .background(rememberShimmerBrush())
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                        }
+            if (filteredStickers.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "No reactions matched \"${state.query}\"",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Tap Pick GIF from Device above to send any animated GIF.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             } else {
-                if (filteredStickers.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(220.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "No stickers matched \"${state.query}\"",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Tap Upload .GIF above to send any animated GIF from your device.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
-                        verticalArrangement = Arrangement.spacedBy(9.dp),
-                        contentPadding = PaddingValues(bottom = 8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 260.dp, max = 390.dp)
-                    ) {
-                        items(filteredStickers, key = { it.id }) { sticker ->
-                            KineticStickerCard(
-                                sticker = sticker,
-                                compact = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable { onSelectGif(sticker.toGifItem()) }
-                                    .testTag("kinetic_sticker_${sticker.id}")
-                            )
-                        }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 260.dp, max = 390.dp)
+                ) {
+                    items(filteredStickers, key = { it.id }) { sticker ->
+                        KineticStickerCard(
+                            sticker = sticker,
+                            compact = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onSelectGif(sticker.toGifItem()) }
+                                .testTag("kinetic_sticker_${sticker.id}")
+                        )
                     }
                 }
             }

@@ -5,15 +5,17 @@ import android.app.Application
 import android.os.Build
 import android.os.Process
 import android.util.Log
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import com.example.data.FirebaseProvider
+import com.example.ui.components.MorganGifImageLoader
 
 /**
  * Lightweight Application entry point.
- * Does ZERO heavy work or Firebase calls on startup—only binds context and installs
- * a MIUI-proof UncaughtExceptionHandler that synchronously persists stack traces to
- * SharedPreferences ("morgan_crash") before delegating to the default system handler.
+ * Does ZERO heavy work or Firebase calls on startup—only binds context, registers the
+ * shared GIF-enabled Coil ImageLoader, and installs a MIUI-proof UncaughtExceptionHandler.
  */
-class App : Application() {
+class App : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
@@ -22,6 +24,8 @@ class App : Application() {
         FirebaseProvider.bindContext(this)
         installCrashHandler()
     }
+
+    override fun newImageLoader(): ImageLoader = MorganGifImageLoader.get(this)
 
     private fun installCrashHandler() {
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()

@@ -759,8 +759,10 @@ fun PhotoLightboxDialog(
                     }
                 }
         ) {
+            val gifLoader = com.example.ui.components.rememberMorganGifImageLoader()
             SubcomposeAsyncImage(
                 model = imageUrl,
+                imageLoader = gifLoader,
                 contentDescription = "Full-screen photo",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier

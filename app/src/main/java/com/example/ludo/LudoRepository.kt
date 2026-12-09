@@ -939,7 +939,9 @@ class LudoRepository(
         rawText: String,
         isQuickEmoji: Boolean
     ): Result<Unit> {
-        val cleanText = rawText.trim().take(180)
+        val trimmed = rawText.trim()
+        val maxLen = if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) 600 else 180
+        val cleanText = trimmed.take(maxLen)
         if (cleanText.isEmpty()) return Result.success(Unit)
         return try {
             val payload = mapOf(

@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "(default)",
+      "database": "ai-studio-android-morgan-37aecb25-386b-481c-959f-ce91c61aed81",
       "rules": "firestore.rules"
     }
   ],

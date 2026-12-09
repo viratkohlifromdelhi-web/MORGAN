@@ -64,18 +64,8 @@ class MediaStorageService {
     val isBackblazeConfigured: Boolean
         get() = b2PresignUrl.startsWith("http://") || b2PresignUrl.startsWith("https://")
 
-    val resolvedGiphyApiKey: String
-        get() {
-            val raw = BuildConfig.GIPHY_API_KEY.trim()
-            return if (
-                raw.isBlank() ||
-                raw.equals("NONE", ignoreCase = true) ||
-                raw == PLACEHOLDER_GIPHY_KEY
-            ) "" else raw
-        }
-
     val isGiphyConfigured: Boolean
-        get() = resolvedGiphyApiKey.isNotBlank()
+        get() = false
 
     val maxVideoBytes: Long
         get() = if (isBackblazeConfigured) MAX_B2_BYTES else MAX_SUPABASE_VIDEO_BYTES
@@ -288,54 +278,10 @@ class MediaStorageService {
         return Result.success(UploadResult(publicUrl = publicUrl, providerLabel = "Backblaze B2"))
     }
 
-    suspend fun searchGifs(query: String): List<GifItem> = withContext(Dispatchers.IO) {
-        val apiKey = resolvedGiphyApiKey
+    fun searchGifs(query: String): List<GifItem> {
         val trimmed = query.trim()
-
-        if (apiKey.isNotBlank()) {
-            try {
-                val url = if (trimmed.isBlank()) {
-                    "https://api.giphy.com/v1/gifs/trending?api_key=$apiKey&limit=18&rating=g"
-                } else {
-                    val encoded = URLEncoder.encode(trimmed, "UTF-8")
-                    "https://api.giphy.com/v1/gifs/search?api_key=$apiKey&q=$encoded&limit=18&rating=g"
-                }
-                val request = Request.Builder().url(url).get().build()
-                client.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val root = JSONObject(response.body?.string().orEmpty())
-                        val data = root.optJSONArray("data")
-                        if (data != null && data.length() > 0) {
-                            return@withContext buildList {
-                                for (i in 0 until data.length()) {
-                                    val item = data.optJSONObject(i) ?: continue
-                                    val images = item.optJSONObject("images")
-                                    val fixedWidth = images?.optJSONObject("fixed_width")
-                                        ?: images?.optJSONObject("downsized")
-                                    val gifUrl = fixedWidth?.optString("url").orEmpty()
-                                    if (gifUrl.isNotBlank()) {
-                                        add(
-                                            GifItem(
-                                                id = item.optString("id", "giphy_$i"),
-                                                title = item.optString("title", "GIF").ifBlank { "Reaction GIF" },
-                                                url = gifUrl
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Giphy fetch failed, using built-in reaction library", e)
-            }
-        }
-
-        // Built-in searchable curated reaction stickers/cards (always available offline/keyless)
-        if (trimmed.isBlank()) {
+        // Built-in searchable curated reaction stickers/cards (always instant, offline/keyless)
+        return if (trimmed.isBlank()) {
             BUILT_IN_REACTIONS
         } else {
             val lower = trimmed.lowercase()

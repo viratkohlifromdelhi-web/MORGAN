@@ -1,5 +1,7 @@
 package com.example.ludo
 
+import android.content.Context
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -44,6 +47,8 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GifBox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,6 +71,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -73,14 +81,23 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.SubcomposeAsyncImage
 import com.example.R
+import com.example.data.MediaStorageService
+import com.example.ui.GifPickerState
+import com.example.ui.GifStickerSheet
 import com.example.ui.components.KineticStickerCategory
 import com.example.ui.components.KineticStickerMiniPill
 import com.example.ui.components.KineticStickerPack
+import com.example.ui.components.rememberMorganGifImageLoader
+import com.example.ui.components.rememberShimmerBrush
 import com.example.ui.theme.MorganThemeDefaults
 import com.example.ui.theme.NoirGradientAmber
 import com.example.ui.theme.NoirGradientPurple
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val LUDO_QUICK_REACTIONS = listOf(
     "😂",
@@ -111,6 +128,7 @@ fun LudoInGameChatBottomBar(
     val chatColors = MorganThemeDefaults.chatColors
 
     var showStickerStrip by rememberSaveable { mutableStateOf(false) }
+    var showGifSheet by rememberSaveable { mutableStateOf(false) }
 
     val ludoBanterStickers = remember {
         KineticStickerPack.byCategory(KineticStickerCategory.LUDO_BANTER) +
@@ -190,9 +208,9 @@ fun LudoInGameChatBottomBar(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
-                        onClick = { showStickerStrip = !showStickerStrip },
+                        onClick = { showGifSheet = true },
                         shape = CircleShape,
-                        color = if (showStickerStrip) {
+                        color = if (showGifSheet) {
                             NoirGradientPurple.copy(alpha = 0.28f)
                         } else {
                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
@@ -209,13 +227,13 @@ fun LudoInGameChatBottomBar(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
+                                imageVector = Icons.Rounded.GifBox,
                                 contentDescription = stringResource(R.string.ludo_chat_stickers_desc),
                                 tint = if (chatColors.isNoirDark) NoirGradientAmber else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = stringResource(R.string.ludo_chat_stickers_button),
+                                text = "GIF",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -291,10 +309,10 @@ fun LudoInGameChatBottomBar(
                             val tickerSticker = remember(latestMsg.text) {
                                 KineticStickerPack.resolveByUrl(latestMsg.text)
                             }
-                            val tickerPreview = if (tickerSticker != null) {
-                                "${tickerSticker.emoji} ${tickerSticker.headline}"
-                            } else {
-                                latestMsg.text
+                            val tickerPreview = when {
+                                tickerSticker != null -> "${tickerSticker.emoji} ${tickerSticker.headline}"
+                                latestMsg.text.startsWith("http://") || latestMsg.text.startsWith("https://") -> "🎞️ Animated GIF"
+                                else -> latestMsg.text
                             }
                             Box(
                                 modifier = Modifier
@@ -339,6 +357,16 @@ fun LudoInGameChatBottomBar(
             }
         }
     }
+
+    if (showGifSheet) {
+        LudoGifPickerSheetHost(
+            onDismiss = { showGifSheet = false },
+            onSendGifOrSticker = { payload ->
+                onSendQuickReaction(payload)
+                showGifSheet = false
+            }
+        )
+    }
 }
 
 /**
@@ -361,6 +389,7 @@ fun LudoInGameChatModalSheet(
     val chatColors = MorganThemeDefaults.chatColors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var draft by rememberSaveable { mutableStateOf("") }
+    var showGifSheet by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     val ludoBanterStickers = remember {
@@ -488,6 +517,27 @@ fun LudoInGameChatModalSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Surface(
+                    onClick = { showGifSheet = true },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f),
+                    border = BorderStroke(
+                        1.dp,
+                        Brush.horizontalGradient(listOf(NoirGradientPurple, NoirGradientAmber))
+                    ),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("ludo_chat_gif_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.GifBox,
+                            contentDescription = "Open GIF and Stickers picker",
+                            tint = if (chatColors.isNoirDark) NoirGradientAmber else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { if (it.length <= 180) draft = it },
@@ -534,12 +584,23 @@ fun LudoInGameChatModalSheet(
             }
         }
     }
+
+    if (showGifSheet) {
+        LudoGifPickerSheetHost(
+            onDismiss = { showGifSheet = false },
+            onSendGifOrSticker = { payload ->
+                onSendQuickReaction(payload)
+                showGifSheet = false
+            }
+        )
+    }
 }
 
 @Composable
 private fun LudoChatRow(message: LudoChatMessage) {
     val seat = LudoSeat.fromIndex(message.seat)
     val sticker = remember(message.text) { KineticStickerPack.resolveByUrl(message.text) }
+    val isRemoteGif = message.text.startsWith("http://") || message.text.startsWith("https://")
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -570,15 +631,45 @@ private fun LudoChatRow(message: LudoChatMessage) {
                 )
             }
         }
-        if (sticker != null) {
-            KineticStickerMiniPill(sticker = sticker)
-        } else {
-            Text(
-                text = message.text,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
+        when {
+            sticker != null -> {
+                KineticStickerMiniPill(sticker = sticker)
+            }
+            isRemoteGif -> {
+                val gifLoader = rememberMorganGifImageLoader()
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Black.copy(alpha = 0.08f),
+                    modifier = Modifier
+                        .widthIn(min = 120.dp, max = 200.dp)
+                        .heightIn(min = 84.dp, max = 148.dp)
+                        .testTag("ludo_gif_message_${message.id}")
+                ) {
+                    SubcomposeAsyncImage(
+                        model = message.text,
+                        imageLoader = gifLoader,
+                        contentDescription = "Animated GIF",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxWidth(),
+                        loading = {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(100.dp)
+                                    .background(rememberShimmerBrush())
+                            )
+                        }
+                    )
+                }
+            }
+            else -> {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
@@ -598,6 +689,7 @@ fun LudoDockedChatPanel(
     val chatColors = MorganThemeDefaults.chatColors
     var draft by rememberSaveable { mutableStateOf("") }
     var showStickerStrip by rememberSaveable { mutableStateOf(false) }
+    var showGifSheet by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     val ludoBanterStickers = remember {
@@ -714,9 +806,9 @@ fun LudoDockedChatPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    onClick = { showStickerStrip = !showStickerStrip },
+                    onClick = { showGifSheet = true },
                     shape = CircleShape,
-                    color = if (showStickerStrip) {
+                    color = if (showGifSheet) {
                         NoirGradientPurple.copy(alpha = 0.25f)
                     } else {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
@@ -733,13 +825,13 @@ fun LudoDockedChatPanel(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            imageVector = Icons.Rounded.GifBox,
                             contentDescription = stringResource(R.string.ludo_chat_stickers_desc),
                             tint = if (chatColors.isNoirDark) NoirGradientAmber else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = stringResource(R.string.ludo_chat_stickers_button),
+                            text = "GIF",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -815,4 +907,84 @@ fun LudoDockedChatPanel(
             }
         }
     }
+
+    if (showGifSheet) {
+        LudoGifPickerSheetHost(
+            onDismiss = { showGifSheet = false },
+            onSendGifOrSticker = { payload ->
+                onSendQuickReaction(payload)
+                showGifSheet = false
+            }
+        )
+    }
+}
+
+/**
+ * Shared Ludo In-Game GIF & Animated Reaction Cards bottom sheet host.
+ * Supports all 40 built-in animated reaction cards PLUS "Pick GIF from Device"
+ * uploaded directly to Supabase Storage bucket `chat` (`image/gif`).
+ */
+@Composable
+private fun LudoGifPickerSheetHost(
+    onDismiss: () -> Unit,
+    onSendGifOrSticker: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val storageService = remember { MediaStorageService() }
+    var query by rememberSaveable { mutableStateOf("") }
+    var isUploading by remember { mutableStateOf(false) }
+
+    val state = remember(query, isUploading) {
+        GifPickerState(
+            isOpen = true,
+            query = query,
+            isLoading = isUploading,
+            isGiphyConfigured = false,
+            items = storageService.searchGifs(query)
+        )
+    }
+
+    GifStickerSheet(
+        state = state,
+        onDismiss = {
+            if (!isUploading) onDismiss()
+        },
+        onQueryChanged = { query = it },
+        onSelectGif = { gif ->
+            onSendGifOrSticker(gif.url)
+        },
+        onUploadCustomGifUri = { uri ->
+            if (isUploading) return@GifStickerSheet
+            scope.launch {
+                isUploading = true
+                val uploadedUrl = uploadLudoGifToSupabase(context, storageService, uri)
+                isUploading = false
+                if (uploadedUrl != null) {
+                    onSendGifOrSticker(uploadedUrl)
+                }
+            }
+        }
+    )
+}
+
+private suspend fun uploadLudoGifToSupabase(
+    context: Context,
+    storageService: MediaStorageService,
+    uri: Uri
+): String? = withContext(Dispatchers.IO) {
+    val bytes = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            val raw = stream.readBytes()
+            if (raw.isEmpty() || raw.size > 8 * 1024 * 1024) null else raw
+        }
+    }.getOrNull() ?: return@withContext null
+
+    storageService.uploadMedia(
+        chatId = "ludo_chat",
+        fileName = "ludo_${System.currentTimeMillis()}.gif",
+        contentType = "image/gif",
+        bytes = bytes,
+        preferHeavyStorage = false
+    ).getOrNull()?.publicUrl
 }

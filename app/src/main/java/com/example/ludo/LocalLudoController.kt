@@ -265,7 +265,9 @@ class LocalLudoController(
     }
 
     fun sendInGameChat(text: String, isQuickEmoji: Boolean) {
-        val clean = text.trim().take(180)
+        val trimmed = text.trim()
+        val maxLen = if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) 600 else 180
+        val clean = trimmed.take(maxLen)
         if (clean.isEmpty()) return
         val cfg = _config.value
         val activeSeat = if (cfg.mode == LocalLudoMode.FULL_SANDBOX) {
