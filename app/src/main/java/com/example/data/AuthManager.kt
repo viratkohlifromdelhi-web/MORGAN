@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.util.Log
+import com.example.admin.SuperAdminIdentity
 import com.google.firebase.Firebase
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
@@ -177,6 +178,10 @@ object UserIdAuthService {
                         "ludoMatchesPlayed" to 0,
                         "ludoWins" to 0
                     )
+                    if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser)) {
+                        userPayload["isAdmin"] = true
+                        userPayload["isSuperAdmin"] = true
+                    }
                     if (existingUser == null || !existingUser.exists()) {
                         userPayload["createdAt"] = FieldValue.serverTimestamp()
                     }
@@ -679,43 +684,47 @@ object UserIdAuthService {
                     username = targetUsername.orEmpty(),
                     displayName = safeName
                 )
-                userRef.set(
-                    mapOf(
-                        "uid" to uid,
-                        "username" to targetUsername.orEmpty(),
-                        "displayName" to safeName,
-                        "photoURL" to safePhoto,
-                        "bio" to "",
-                        "statusMessage" to "",
-                        "city" to "",
-                        "interests" to emptyList<String>(),
-                        "searchKeywords" to keywords,
-                        "theme" to "noir",
-                        "lastSeen" to FieldValue.serverTimestamp(),
-                        "lastActiveAt" to FieldValue.serverTimestamp(),
-                        "lastScreen" to "Auth",
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                        "totalChats" to 0,
-                        "totalChatsStarted" to 0,
-                        "totalLogins" to 1,
-                        "totalMessagesSent" to 0,
-                        "totalMediaUploaded" to 0,
-                        "ludoMatchesPlayed" to 0,
-                        "ludoWins" to 0
-                    ),
-                    SetOptions.merge()
-                ).await()
+                val newUserPayload = mutableMapOf<String, Any>(
+                    "uid" to uid,
+                    "username" to targetUsername.orEmpty(),
+                    "displayName" to safeName,
+                    "photoURL" to safePhoto,
+                    "bio" to "",
+                    "statusMessage" to "",
+                    "city" to "",
+                    "interests" to emptyList<String>(),
+                    "searchKeywords" to keywords,
+                    "theme" to "noir",
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                    "lastActiveAt" to FieldValue.serverTimestamp(),
+                    "lastScreen" to "Auth",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "totalChats" to 0,
+                    "totalChatsStarted" to 0,
+                    "totalLogins" to 1,
+                    "totalMessagesSent" to 0,
+                    "totalMediaUploaded" to 0,
+                    "ludoMatchesPlayed" to 0,
+                    "ludoWins" to 0
+                )
+                if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser)) {
+                    newUserPayload["isAdmin"] = true
+                    newUserPayload["isSuperAdmin"] = true
+                }
+                userRef.set(newUserPayload, SetOptions.merge()).await()
             } else {
-                userRef.set(
-                    mapOf(
-                        "lastSeen" to FieldValue.serverTimestamp(),
-                        "lastActiveAt" to FieldValue.serverTimestamp(),
-                        "lastScreen" to "Auth",
-                        "totalLogins" to FieldValue.increment(1L)
-                    ),
-                    SetOptions.merge()
-                ).await()
+                val loginUpdate = mutableMapOf<String, Any>(
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                    "lastActiveAt" to FieldValue.serverTimestamp(),
+                    "lastScreen" to "Auth",
+                    "totalLogins" to FieldValue.increment(1L)
+                )
+                if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser)) {
+                    loginUpdate["isAdmin"] = true
+                    loginUpdate["isSuperAdmin"] = true
+                }
+                userRef.set(loginUpdate, SetOptions.merge()).await()
             }
         }.onFailure { err ->
             Log.w(AUTH_TAG, "Non-fatal users/$uid merge skipped on login: ${err.message}")
@@ -891,6 +900,52 @@ object UserIdAuthService {
         } catch (e: Exception) {
             Log.w(AUTH_TAG, "Status check failed: ${e.message}")
             GmailVerifyOutcome.Failure(e.localizedMessage ?: "Couldn't refresh verification status.")
+        }
+    }
+
+    /**
+     * Re-authenticates the signed-in Firebase Auth user with [currentPassword] and updates
+     * their Firebase Auth password to [newPassword]. Passwords are NEVER logged or stored in Firestore.
+     */
+    suspend fun changeCurrentUserPassword(
+        db: FirebaseFirestore?,
+        currentPassword: String,
+        newPassword: String
+    ): Result<Unit> {
+        val currentUser = Firebase.auth.currentUser
+            ?: return Result.failure(IllegalStateException("You must be signed in to change your password."))
+        val activeEmail = currentUser.email?.trim()?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("Account email is unavailable for password re-authentication."))
+        if (currentPassword.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter your current password."))
+        }
+        if (newPassword.length < ChatSchemaConstants.MIN_PASSWORD_LENGTH) {
+            return Result.failure(
+                IllegalArgumentException("New password must be at least ${ChatSchemaConstants.MIN_PASSWORD_LENGTH} characters.")
+            )
+        }
+        if (newPassword == currentPassword) {
+            return Result.failure(IllegalArgumentException("Choose a new password different from your current password."))
+        }
+
+        return try {
+            val credential = EmailAuthProvider.getCredential(activeEmail, currentPassword)
+            currentUser.reauthenticate(credential).await()
+            currentUser.updatePassword(newPassword).await()
+
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.ADMIN_PASSWORD_CHANGED,
+                screen = "AdminPanel",
+                payload = mapOf("status" to "updated"),
+                uidOverride = currentUser.uid,
+                dbOverride = db
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Password update failed: ${e.message}")
+            Result.failure(Exception(mapAuthError(e, isSignup = false)))
         }
     }
 

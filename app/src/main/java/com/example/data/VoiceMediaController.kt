@@ -116,6 +116,7 @@ data class AudioPlaybackUiState(
 
 class VoicePlaybackManager(private val scope: CoroutineScope) {
     private var mediaPlayer: MediaPlayer? = null
+    private var isPrepared: Boolean = false
     private var tickerJob: Job? = null
     private var currentUrl: String? = null
 
@@ -123,23 +124,39 @@ class VoicePlaybackManager(private val scope: CoroutineScope) {
     val state: StateFlow<AudioPlaybackUiState> = _state.asStateFlow()
 
     fun togglePlay(messageId: String, url: String) {
+        if (url.isBlank()) return
         val current = _state.value
-        if (current.activeMessageId == messageId && mediaPlayer != null) {
+        val activePlayer = mediaPlayer
+        if (current.activeMessageId == messageId && activePlayer != null) {
+            if (!isPrepared || current.isBuffering) {
+                // Still preparing asynchronously: tapping cancels buffering instead of calling start() illegally.
+                release()
+                return
+            }
             if (current.isPlaying) {
-                mediaPlayer?.pause()
+                runCatching { activePlayer.pause() }
+                    .onFailure { Log.w(TAG, "Pause failed", it) }
                 tickerJob?.cancel()
                 _state.value = current.copy(isPlaying = false)
             } else {
-                applyPlaybackSpeed(current.speed)
-                mediaPlayer?.start()
-                startTicker()
-                _state.value = current.copy(isPlaying = true)
+                val started = runCatching {
+                    applyPlaybackSpeed(current.speed)
+                    activePlayer.start()
+                }.isSuccess
+                if (started) {
+                    startTicker()
+                    _state.value = current.copy(isPlaying = true)
+                } else {
+                    Log.w(TAG, "Resume failed; resetting player")
+                    release()
+                }
             }
             return
         }
 
         release()
         currentUrl = url
+        isPrepared = false
         _state.value = AudioPlaybackUiState(
             activeMessageId = messageId,
             isPlaying = false,
@@ -157,24 +174,45 @@ class VoicePlaybackManager(private val scope: CoroutineScope) {
                 )
                 setDataSource(url)
                 setOnPreparedListener { mp ->
+                    if (mp !== mediaPlayer) {
+                        runCatching { mp.release() }
+                        return@setOnPreparedListener
+                    }
+                    isPrepared = true
                     val speed = _state.value.speed
-                    runCatching { mp.playbackParams = mp.playbackParams.setSpeed(speed) }
-                    mp.start()
-                    _state.value = _state.value.copy(
-                        isPlaying = true,
-                        isBuffering = false,
-                        durationMs = mp.duration.coerceAtLeast(1),
-                        positionMs = 0
-                    )
-                    startTicker()
+                    runCatching {
+                        if (speed != 1.0f) {
+                            mp.playbackParams = mp.playbackParams.setSpeed(speed)
+                        }
+                    }
+                    val started = runCatching { mp.start() }.isSuccess
+                    if (started) {
+                        val duration = runCatching { mp.duration }.getOrDefault(1).coerceAtLeast(1)
+                        _state.value = _state.value.copy(
+                            isPlaying = true,
+                            isBuffering = false,
+                            durationMs = duration,
+                            positionMs = 0
+                        )
+                        startTicker()
+                    } else {
+                        Log.w(TAG, "Failed to start prepared MediaPlayer")
+                        release()
+                    }
                 }
-                setOnCompletionListener {
+                setOnCompletionListener { mp ->
+                    if (mp !== mediaPlayer) return@setOnCompletionListener
                     tickerJob?.cancel()
                     _state.value = _state.value.copy(isPlaying = false, positionMs = 0)
-                    runCatching { seekTo(0) }
+                    runCatching { mp.seekTo(0) }
                 }
-                setOnErrorListener { _, _, _ ->
-                    release()
+                setOnErrorListener { mp, what, extra ->
+                    Log.w(TAG, "MediaPlayer error what=$what extra=$extra")
+                    if (mp === mediaPlayer) {
+                        release()
+                    } else {
+                        runCatching { mp.release() }
+                    }
                     true
                 }
                 prepareAsync()
@@ -188,7 +226,7 @@ class VoicePlaybackManager(private val scope: CoroutineScope) {
 
     fun seekToFraction(messageId: String, fraction: Float) {
         val current = _state.value
-        if (current.activeMessageId != messageId) return
+        if (current.activeMessageId != messageId || !isPrepared) return
         val mp = mediaPlayer ?: return
         val target = (current.durationMs * fraction.coerceIn(0f, 1f)).toInt()
         runCatching { mp.seekTo(target) }
@@ -203,12 +241,13 @@ class VoicePlaybackManager(private val scope: CoroutineScope) {
             else -> 1.0f
         }
         _state.value = current.copy(speed = nextSpeed)
-        if (current.activeMessageId == messageId) {
+        if (current.activeMessageId == messageId && isPrepared) {
             applyPlaybackSpeed(nextSpeed)
         }
     }
 
     private fun applyPlaybackSpeed(speed: Float) {
+        if (!isPrepared) return
         mediaPlayer?.let { mp ->
             runCatching {
                 val wasPlaying = mp.isPlaying
@@ -223,11 +262,16 @@ class VoicePlaybackManager(private val scope: CoroutineScope) {
         tickerJob = scope.launch {
             while (isActive) {
                 val mp = mediaPlayer
-                if (mp != null && mp.isPlaying) {
-                    _state.value = _state.value.copy(
-                        positionMs = mp.currentPosition,
-                        durationMs = mp.duration.coerceAtLeast(_state.value.durationMs)
-                    )
+                if (mp != null && isPrepared) {
+                    val playing = runCatching { mp.isPlaying }.getOrDefault(false)
+                    if (playing) {
+                        val pos = runCatching { mp.currentPosition }.getOrDefault(_state.value.positionMs)
+                        val dur = runCatching { mp.duration }.getOrDefault(_state.value.durationMs)
+                        _state.value = _state.value.copy(
+                            positionMs = pos,
+                            durationMs = dur.coerceAtLeast(_state.value.durationMs)
+                        )
+                    }
                 }
                 delay(200L)
             }
@@ -237,8 +281,10 @@ class VoicePlaybackManager(private val scope: CoroutineScope) {
     fun release() {
         tickerJob?.cancel()
         tickerJob = null
+        isPrepared = false
         mediaPlayer?.let { mp ->
             runCatching { if (mp.isPlaying) mp.stop() }
+            runCatching { mp.reset() }
             runCatching { mp.release() }
         }
         mediaPlayer = null

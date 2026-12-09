@@ -1267,7 +1267,8 @@ class ChatRepository(
             totalMediaUploaded = (get("totalMediaUploaded") as? Number)?.toInt() ?: 0,
             ludoMatchesPlayed = (get("ludoMatchesPlayed") as? Number)?.toInt() ?: 0,
             ludoWins = (get("ludoWins") as? Number)?.toInt() ?: 0,
-            isAdmin = getBoolean("isAdmin") ?: false
+            isAdmin = getBoolean("isAdmin") ?: false,
+            isSuperAdmin = getBoolean("isSuperAdmin") ?: false
         )
     }
 

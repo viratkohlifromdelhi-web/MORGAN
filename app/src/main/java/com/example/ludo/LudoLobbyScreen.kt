@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -95,6 +96,7 @@ fun LudoLobbyScreen(
     onLeaveRoom: () -> Unit,
     onSendInviteToChat: (chatId: String, roomCode: String) -> Unit,
     onCopyCodeFeedback: () -> Unit,
+    onOpenSoloTestSetup: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -176,6 +178,63 @@ fun LudoLobbyScreen(
                             message = lobbyState.errorMessage,
                             title = "Ludo Connection Error"
                         )
+                    }
+
+                    // Instant Solo / Sandbox Ludo Card (Zero Network / No Friends Needed)
+                    Surface(
+                        onClick = onOpenSoloTestSetup,
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.2.dp, chatColors.displayAccent.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ludo_solo_test_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = chatColors.displayAccent.copy(alpha = 0.16f),
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SmartToy,
+                                        contentDescription = null,
+                                        tint = chatColors.displayAccent,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.ludo_solo_card_title),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(R.string.ludo_solo_card_sub),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = chatColors.displayAccent
+                            ) {
+                                Text(
+                                    text = "PLAY",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = if (chatColors.isNoirDark) Color(0xFF0B0B0E) else Color.White,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                     }
 
                     val createRoomCard: @Composable (Modifier) -> Unit = { cardMod ->

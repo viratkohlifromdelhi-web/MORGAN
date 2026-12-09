@@ -65,7 +65,10 @@ data class UserProfile(
     val ludoWins: Int = 0,
     @get:PropertyName("isAdmin")
     @PropertyName("isAdmin")
-    val isAdmin: Boolean = false
+    val isAdmin: Boolean = false,
+    @get:PropertyName("isSuperAdmin")
+    @PropertyName("isSuperAdmin")
+    val isSuperAdmin: Boolean = false
 ) {
     @get:Exclude
     val handleLabel: String

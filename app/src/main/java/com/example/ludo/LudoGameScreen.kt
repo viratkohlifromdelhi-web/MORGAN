@@ -126,6 +126,9 @@ fun LudoGameScreen(
     onPanicPlayNormal: () -> Unit,
     onRematch: () -> Unit,
     onLeaveRoom: () -> Unit,
+    isLocalTestMode: Boolean = false,
+    isFullSandbox: Boolean = false,
+    onRestartLocalMatch: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -136,13 +139,14 @@ fun LudoGameScreen(
     val game = boardState.game
     val myPlayer = boardState.playerByUid(currentUserId)
     val mySeat = myPlayer?.seat
-    val isMyTurn = mySeat != null && game.turnSeat == mySeat && game.phase != LudoGamePhase.FINISHED
+    val effectiveSeat = if (isFullSandbox) game.turnSeat else mySeat
+    val isMyTurn = effectiveSeat != null && game.turnSeat == effectiveSeat && game.phase != LudoGamePhase.FINISHED
     val isMyRollPhase = isMyTurn && game.phase == LudoGamePhase.ROLL
     val isMyMovePhase = isMyTurn && game.phase == LudoGamePhase.MOVE
 
-    val validTokenIndices = remember(game.seq, mySeat, game.phase, game.diceValue) {
-        if (isMyMovePhase && mySeat != null) {
-            LudoEngine.getValidTokenIndices(game, mySeat, game.diceValue)
+    val validTokenIndices = remember(game.seq, effectiveSeat, game.phase, game.diceValue) {
+        if (isMyMovePhase && effectiveSeat != null) {
+            LudoEngine.getValidTokenIndices(game, effectiveSeat, game.diceValue)
         } else {
             emptyList()
         }
@@ -171,7 +175,7 @@ fun LudoGameScreen(
                     boardState = boardState,
                     game = game,
                     meta = meta,
-                    mySeat = mySeat,
+                    mySeat = effectiveSeat,
                     isMyRollPhase = isMyRollPhase,
                     isMyMovePhase = isMyMovePhase,
                     validTokenIndices = validTokenIndices,
@@ -179,17 +183,21 @@ fun LudoGameScreen(
                     isAdmin = isAdmin,
                     adminSettings = adminSettings,
                     isMuted = isMuted,
+                    isLocalTestMode = isLocalTestMode,
+                    isFullSandbox = isFullSandbox,
                     reactionBubbles = reactionBubbles,
                     isNoirDark = chatColors.isNoirDark,
                     maxHudWidth = 660.dp,
                     bottomReservePadding = 8.dp,
                     onMinimizeToChats = onMinimizeToChats,
                     onToggleMute = onToggleMute,
+                    onRestartLocalMatch = onRestartLocalMatch,
                     onRequestLeave = {
-                        if (isMatchFinished) onLeaveRoom() else showLeaveConfirm = true
+                        if (isMatchFinished || isLocalTestMode) onLeaveRoom() else showLeaveConfirm = true
                     },
                     onToggleAdminDock = onToggleAdminDock,
                     onRollDice = { onRollDice(null) },
+                    onDirectRollDice = { face -> onRollDice(face) },
                     onTokenTapped = onTokenTapped,
                     modifier = Modifier
                         .weight(0.62f)
@@ -242,7 +250,7 @@ fun LudoGameScreen(
                 boardState = boardState,
                 game = game,
                 meta = meta,
-                mySeat = mySeat,
+                mySeat = effectiveSeat,
                 isMyRollPhase = isMyRollPhase,
                 isMyMovePhase = isMyMovePhase,
                 validTokenIndices = validTokenIndices,
@@ -250,17 +258,21 @@ fun LudoGameScreen(
                 isAdmin = isAdmin,
                 adminSettings = adminSettings,
                 isMuted = isMuted,
+                isLocalTestMode = isLocalTestMode,
+                isFullSandbox = isFullSandbox,
                 reactionBubbles = reactionBubbles,
                 isNoirDark = chatColors.isNoirDark,
                 maxHudWidth = 580.dp,
                 bottomReservePadding = 112.dp,
                 onMinimizeToChats = onMinimizeToChats,
                 onToggleMute = onToggleMute,
+                onRestartLocalMatch = onRestartLocalMatch,
                 onRequestLeave = {
-                    if (isMatchFinished) onLeaveRoom() else showLeaveConfirm = true
+                    if (isMatchFinished || isLocalTestMode) onLeaveRoom() else showLeaveConfirm = true
                 },
                 onToggleAdminDock = onToggleAdminDock,
                 onRollDice = { onRollDice(null) },
+                onDirectRollDice = { face -> onRollDice(face) },
                 onTokenTapped = onTokenTapped,
                 modifier = Modifier
                     .fillMaxSize()
@@ -356,15 +368,19 @@ private fun LudoBoardAndHudColumn(
     isAdmin: Boolean,
     adminSettings: AdminSettings,
     isMuted: Boolean,
+    isLocalTestMode: Boolean = false,
+    isFullSandbox: Boolean = false,
     reactionBubbles: Map<Int, LudoReactionBubble>,
     isNoirDark: Boolean,
     maxHudWidth: Dp,
     bottomReservePadding: Dp,
     onMinimizeToChats: () -> Unit,
     onToggleMute: () -> Unit,
+    onRestartLocalMatch: (() -> Unit)? = null,
     onRequestLeave: () -> Unit,
     onToggleAdminDock: () -> Unit,
     onRollDice: () -> Unit,
+    onDirectRollDice: (Int) -> Unit = {},
     onTokenTapped: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -396,8 +412,11 @@ private fun LudoBoardAndHudColumn(
 
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                color = if (isLocalTestMode) NoirGradientAmber.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(
+                    1.dp,
+                    if (isLocalTestMode) NoirGradientAmber.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
+                )
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -406,17 +425,36 @@ private fun LudoBoardAndHudColumn(
                 ) {
                     LudoTopBarEmblem(hasActiveRoom = true, size = 16.dp)
                     Text(
-                        text = meta?.roomCode.orEmpty(),
+                        text = when {
+                            isFullSandbox -> "SANDBOX"
+                            isLocalTestMode -> "SOLO TEST"
+                            else -> meta?.roomCode.orEmpty()
+                        },
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
                         ),
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = if (isLocalTestMode) NoirGradientAmber else MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
 
             Spacer(modifier = Modifier.weight(1f))
+
+            if (isLocalTestMode && onRestartLocalMatch != null) {
+                IconButton(
+                    onClick = onRestartLocalMatch,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("ludo_local_restart_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Replay,
+                        contentDescription = "Restart Test Match",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+            }
 
             IconButton(
                 onClick = onToggleMute,
@@ -442,6 +480,52 @@ private fun LudoBoardAndHudColumn(
                     contentDescription = stringResource(R.string.ludo_leave_room),
                     tint = MaterialTheme.colorScheme.error
                 )
+            }
+        }
+
+        // Sandbox Instant 1-6 Dice Picker Strip (active only in Full Sandbox mode during ROLL phase)
+        if (isFullSandbox && !isMatchFinished) {
+            val activeSeatEnum = LudoSeat.fromIndex(game.turnSeat)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = maxHudWidth)
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "${activeSeatEnum.label} roll:",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = activeSeatEnum.color
+                )
+                (1..6).forEach { value ->
+                    Surface(
+                        onClick = { if (game.phase == LudoGamePhase.ROLL) onDirectRollDice(value) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (game.phase == LudoGamePhase.ROLL) {
+                            activeSeatEnum.color.copy(alpha = 0.18f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (game.phase == LudoGamePhase.ROLL) activeSeatEnum.color else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .testTag("sandbox_dice_$value")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = value.toString(),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
             }
         }
 

@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -69,15 +70,16 @@ fun MarkdownMessageContent(
 ) {
     val segments = remember(text) { splitMarkdownSegments(text) }
     val firstUrl = remember(text) { extractFirstUrl(text) }
-    val linkColor = if (isOwnMessage) {
-        MaterialTheme.colorScheme.secondaryContainer
-    } else {
-        MaterialTheme.colorScheme.primary
+    val isLightBubble = textColor.luminance() < 0.5f
+    val linkColor = when {
+        isOwnMessage && isLightBubble -> Color(0xFF4F46E5)
+        isOwnMessage -> Color(0xFFFFF4C2)
+        else -> MaterialTheme.colorScheme.primary
     }
-    val inlineCodeBg = if (isOwnMessage) {
-        Color.Black.copy(alpha = 0.24f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHighest
+    val inlineCodeBg = when {
+        isOwnMessage && isLightBubble -> Color.Black.copy(alpha = 0.08f)
+        isOwnMessage -> Color.Black.copy(alpha = 0.24f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest
     }
     val inlineCodeText = if (isOwnMessage) {
         textColor
@@ -121,7 +123,8 @@ fun MarkdownMessageContent(
         if (firstUrl != null) {
             LinkPreviewCard(
                 url = firstUrl,
-                isOwnMessage = isOwnMessage
+                isOwnMessage = isOwnMessage,
+                textColor = textColor
             )
         }
     }
@@ -221,30 +224,32 @@ private fun CodeBlockCard(
 @Composable
 private fun LinkPreviewCard(
     url: String,
-    isOwnMessage: Boolean
+    isOwnMessage: Boolean,
+    textColor: Color
 ) {
     val uriHandler = LocalUriHandler.current
     val (host, pathSnippet) = remember(url) { parseUrlDisplayParts(url) }
+    val isLightBubble = textColor.luminance() < 0.5f
 
-    val cardBg = if (isOwnMessage) {
-        Color.Black.copy(alpha = 0.2f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+    val cardBg = when {
+        isOwnMessage && isLightBubble -> Color.Black.copy(alpha = 0.06f)
+        isOwnMessage -> Color.Black.copy(alpha = 0.20f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
-    val cardBorder = if (isOwnMessage) {
-        Color.White.copy(alpha = 0.18f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
+    val cardBorder = when {
+        isOwnMessage && isLightBubble -> Color.Black.copy(alpha = 0.14f)
+        isOwnMessage -> Color.White.copy(alpha = 0.18f)
+        else -> MaterialTheme.colorScheme.outlineVariant
     }
-    val titleColor = if (isOwnMessage) {
-        Color.White
-    } else {
-        MaterialTheme.colorScheme.onSurface
+    val titleColor = when {
+        isOwnMessage && isLightBubble -> textColor
+        isOwnMessage -> Color.White
+        else -> MaterialTheme.colorScheme.onSurface
     }
-    val subtitleColor = if (isOwnMessage) {
-        Color.White.copy(alpha = 0.78f)
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+    val subtitleColor = when {
+        isOwnMessage && isLightBubble -> textColor.copy(alpha = 0.72f)
+        isOwnMessage -> Color.White.copy(alpha = 0.78f)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Surface(

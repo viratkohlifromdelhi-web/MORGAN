@@ -13,10 +13,18 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isAdmin() {
-      return isSignedIn() &&
-             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true;
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'aditya@chatapp.local' ||
+        request.auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          (
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isSuperAdmin', false) == true
+          )
+        )
+      );
     }
 
     function incoming() {
@@ -85,7 +93,8 @@ service cloud.firestore {
              (!('totalMediaUploaded' in data) || data.totalMediaUploaded == null || (data.totalMediaUploaded is int && data.totalMediaUploaded >= 0)) &&
              (!('ludoMatchesPlayed' in data) || data.ludoMatchesPlayed == null || (data.ludoMatchesPlayed is int && data.ludoMatchesPlayed >= 0)) &&
              (!('ludoWins' in data) || data.ludoWins == null || (data.ludoWins is int && data.ludoWins >= 0)) &&
-             (!('isAdmin' in data) || data.isAdmin is bool);
+             (!('isAdmin' in data) || data.isAdmin is bool) &&
+             (!('isSuperAdmin' in data) || data.isSuperAdmin is bool);
     }
 
     function isValidPrivateDetails(data) {
@@ -212,26 +221,24 @@ service cloud.firestore {
 
     // --- Collection: usernames/{username} ---
     match /usernames/{username} {
-      // Single-document lookup for login/signup availability and exact User ID search.
-      // Listing/scraping all usernames is strictly forbidden.
       allow get: if isValidUsername(username);
-      allow list: if false;
+      allow list: if isSuperAdmin();
 
       allow create: if isSignedIn() &&
                        isValidUsername(username) &&
                        incoming().keys().hasAll(['uid', 'authEmail', 'createdAt']) &&
                        incoming().keys().hasOnly(['uid', 'authEmail', 'pendingEmail', 'createdAt']) &&
-                       incoming().uid == request.auth.uid &&
+                       (incoming().uid == request.auth.uid || isSuperAdmin()) &&
                        isValidUsernameDoc(incoming());
 
       allow update: if isSignedIn() &&
                        isValidUsername(username) &&
-                       existing().uid == request.auth.uid &&
+                       (existing().uid == request.auth.uid || isSuperAdmin()) &&
                        incoming().uid == existing().uid &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['authEmail', 'pendingEmail', 'createdAt']) &&
                        isValidUsernameDoc(incoming());
 
-      allow delete: if false;
+      allow delete: if isSuperAdmin();
     }
 
     // --- Collection: users/{uid} ---
@@ -242,7 +249,6 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(uid) &&
-                       request.auth.uid == uid &&
                        incoming().keys().hasAll(['uid', 'displayName', 'photoURL', 'bio', 'lastSeen']) &&
                        incoming().keys().hasOnly([
                          'uid', 'username', 'displayName', 'email', 'photoURL', 'bio',
@@ -251,34 +257,67 @@ service cloud.firestore {
                          'interests', 'theme',
                          'totalChats', 'totalChatsStarted', 'totalLogins',
                          'totalMessagesSent', 'totalMediaUploaded',
-                         'ludoMatchesPlayed', 'ludoWins', 'isAdmin'
+                         'ludoMatchesPlayed', 'ludoWins', 'isAdmin', 'isSuperAdmin'
                        ]) &&
-                       incoming().uid == request.auth.uid &&
-                       incoming().get('isAdmin', false) == false &&
-                       isValidUser(incoming());
+                       isValidUser(incoming()) &&
+                       (
+                         (isSuperAdmin() && request.auth.uid == uid && incoming().uid == uid) ||
+                         (
+                           request.auth.uid == uid &&
+                           incoming().uid == request.auth.uid &&
+                           incoming().get('isAdmin', false) == false &&
+                           incoming().get('isSuperAdmin', false) == false
+                         )
+                       );
 
       allow update: if isSignedIn() &&
                        isValidId(uid) &&
                        isValidUser(incoming()) &&
-                       request.auth.uid == uid &&
                        incoming().uid == existing().uid &&
-                       incoming().get('isAdmin', false) == existing().get('isAdmin', false) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'username', 'displayName', 'email', 'photoURL', 'bio',
-                         'statusMessage', 'city', 'searchKeywords',
-                         'lastSeen', 'lastActiveAt', 'lastScreen', 'createdAt', 'updatedAt',
-                         'interests', 'theme',
-                         'totalChats', 'totalChatsStarted', 'totalLogins',
-                         'totalMessagesSent', 'totalMediaUploaded',
-                         'ludoMatchesPlayed', 'ludoWins'
-                       ]);
+                       (
+                         (
+                           isSuperAdmin() &&
+                           request.auth.uid == uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'username', 'displayName', 'email', 'photoURL', 'bio',
+                             'statusMessage', 'city', 'searchKeywords',
+                             'lastSeen', 'lastActiveAt', 'lastScreen', 'createdAt', 'updatedAt',
+                             'interests', 'theme',
+                             'totalChats', 'totalChatsStarted', 'totalLogins',
+                             'totalMessagesSent', 'totalMediaUploaded',
+                             'ludoMatchesPlayed', 'ludoWins', 'isAdmin', 'isSuperAdmin'
+                           ]) &&
+                           (
+                             request.auth.token.email == 'aditya@chatapp.local' ||
+                             request.auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' ||
+                             (
+                               incoming().get('isAdmin', false) == existing().get('isAdmin', false) &&
+                               incoming().get('isSuperAdmin', false) == existing().get('isSuperAdmin', false)
+                             )
+                           )
+                         ) ||
+                         (
+                           request.auth.uid == uid &&
+                           incoming().get('isAdmin', false) == existing().get('isAdmin', false) &&
+                           incoming().get('isSuperAdmin', false) == existing().get('isSuperAdmin', false) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'username', 'displayName', 'email', 'photoURL', 'bio',
+                             'statusMessage', 'city', 'searchKeywords',
+                             'lastSeen', 'lastActiveAt', 'lastScreen', 'createdAt', 'updatedAt',
+                             'interests', 'theme',
+                             'totalChats', 'totalChatsStarted', 'totalLogins',
+                             'totalMessagesSent', 'totalMediaUploaded',
+                             'ludoMatchesPlayed', 'ludoWins'
+                           ])
+                         )
+                       );
 
       allow delete: if false;
 
-      // --- Owner & Admin Only Personal & Device Details: users/{uid}/private/details ---
+      // --- Owner & Super Admin Only Personal & Device Details: users/{uid}/private/details ---
       match /private/{docId} {
-        allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin()) && docId == 'details';
-        allow list: if false;
+        allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isSuperAdmin()) && docId == 'details';
+        allow list: if isSignedIn() && isValidId(uid) && isSuperAdmin();
         allow create, update: if isSignedIn() &&
                                  isValidId(uid) &&
                                  request.auth.uid == uid &&
@@ -287,10 +326,10 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // --- Owner & Admin Only Immutable Session Audit Log: users/{uid}/sessions/{sessionId} ---
+      // --- Owner & Super Admin Only Immutable Session Audit Log: users/{uid}/sessions/{sessionId} ---
       match /sessions/{sessionId} {
-        allow get: if isSignedIn() && isValidId(uid) && isValidId(sessionId) && (request.auth.uid == uid || isAdmin());
-        allow list: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+        allow get: if isSignedIn() && isValidId(uid) && isValidId(sessionId) && (request.auth.uid == uid || isSuperAdmin());
+        allow list: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isSuperAdmin());
         allow create: if isSignedIn() &&
                          isValidId(uid) &&
                          isValidId(sessionId) &&
@@ -300,14 +339,14 @@ service cloud.firestore {
       }
     }
 
-    // --- Collection: appLogs/{logId} (Append-Only Global Activity & Error Log) ---
+    // --- Collection: appLogs/{logId} (Append-Only Global Activity & Login Log) ---
     match /appLogs/{logId} {
       allow create: if isSignedIn() &&
                        isValidId(logId) &&
                        incoming().logId == logId &&
                        isValidActivityLog(incoming());
-      allow get: if isAdmin() && isValidId(logId);
-      allow list: if isAdmin();
+      allow get: if isSuperAdmin() && isValidId(logId);
+      allow list: if isSuperAdmin();
       allow update, delete: if false;
     }
 
@@ -316,9 +355,9 @@ service cloud.firestore {
       allow get: if isSignedIn() &&
                     isValidId(chatId) &&
                     ((resource == null && isDeterministicSelfDm(chatId)) ||
-                     (resource != null && (request.auth.uid in existing().participantIds || isAdmin())));
+                     (resource != null && (request.auth.uid in existing().participantIds || isSuperAdmin())));
 
-      allow list: if isSignedIn() && (request.auth.uid in existing().participantIds || isAdmin());
+      allow list: if isSignedIn() && (request.auth.uid in existing().participantIds || isSuperAdmin());
 
       allow create: if isSignedIn() &&
                        isValidId(chatId) &&
@@ -347,8 +386,8 @@ service cloud.firestore {
 
       // --- Subcollection: chats/{chatId}/messages/{messageId} ---
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && (isChatParticipant(chatId) || isAdmin());
-        allow list: if isSignedIn() && isValidId(chatId) && (isChatParticipant(chatId) || isAdmin());
+        allow get: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && (isChatParticipant(chatId) || isSuperAdmin());
+        allow list: if isSignedIn() && isValidId(chatId) && (isChatParticipant(chatId) || isSuperAdmin());
 
         allow create: if isSignedIn() &&
                          isValidId(chatId) &&

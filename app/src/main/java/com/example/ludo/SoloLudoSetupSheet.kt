@@ -1,0 +1,310 @@
+package com.example.ludo
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.ui.components.GradientActionButton
+import com.example.ui.theme.AdminGoldAccent
+import com.example.ui.theme.MorganRadii
+import com.example.ui.theme.MorganSpacing
+import com.example.ui.theme.MorganThemeDefaults
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SoloLudoSetupSheet(
+    initialConfig: LocalLudoConfig = LocalLudoConfig(),
+    onLaunch: (LocalLudoConfig) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val chatColors = MorganThemeDefaults.chatColors
+
+    var maxPlayers by remember { mutableIntStateOf(initialConfig.maxPlayers.coerceIn(2, 4)) }
+    var selectedSeat by remember { mutableIntStateOf(initialConfig.humanSeat) }
+    var selectedMode by remember { mutableStateOf(initialConfig.mode) }
+
+    val availableSeats = remember(maxPlayers) { LudoEngine.seatOrderForMaxPlayers(maxPlayers) }
+    val effectiveSeat = if (selectedSeat in availableSeats) selectedSeat else availableSeats.last()
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(topStart = MorganRadii.sheet, topEnd = MorganRadii.sheet)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = MorganSpacing.lg)
+                .padding(bottom = MorganSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = AdminGoldAccent.copy(alpha = 0.18f),
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Casino,
+                            contentDescription = null,
+                            tint = AdminGoldAccent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Column {
+                    Text(
+                        text = "Solo / Sandbox Ludo Setup",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Instant offline arena — no room code & zero database writes",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // 1. Player Count
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "PLAYERS",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    listOf(2, 3, 4).forEach { count ->
+                        val selected = maxPlayers == count
+                        val seats = LudoEngine.seatOrderForMaxPlayers(count)
+                        Surface(
+                            onClick = {
+                                maxPlayers = count
+                                if (selectedSeat !in seats) selectedSeat = seats.last()
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else chatColors.hairlineBorder
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("solo_ludo_players_${count}p")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = "${count}P",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    seats.forEach { s ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(LudoSeat.fromIndex(s).color)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Your Seat Color
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "YOUR SEAT COLOR",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    availableSeats.forEach { seatIdx ->
+                        val seatEnum = LudoSeat.fromIndex(seatIdx)
+                        val selected = effectiveSeat == seatIdx
+                        Surface(
+                            onClick = { selectedSeat = seatIdx },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) seatEnum.color.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                width = if (selected) 2.dp else 1.dp,
+                                color = if (selected) seatEnum.color else chatColors.hairlineBorder
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("solo_ludo_seat_${seatEnum.label.lowercase()}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(seatEnum.color)
+                                )
+                                Text(
+                                    text = seatEnum.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Test Mode
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "TEST MODE",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ModeChoiceCard(
+                        icon = Icons.Rounded.SmartToy,
+                        title = "Solo vs Bots",
+                        subtitle = "Fast ~600ms AI opponents",
+                        selected = selectedMode == LocalLudoMode.SOLO_VS_BOTS,
+                        onClick = { selectedMode = LocalLudoMode.SOLO_VS_BOTS },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("solo_ludo_mode_bots")
+                    )
+                    ModeChoiceCard(
+                        icon = Icons.Rounded.Tune,
+                        title = "Full Sandbox",
+                        subtitle = "Control all seats + 1–6 dice",
+                        selected = selectedMode == LocalLudoMode.FULL_SANDBOX,
+                        onClick = { selectedMode = LocalLudoMode.FULL_SANDBOX },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("solo_ludo_mode_sandbox")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            GradientActionButton(
+                text = if (selectedMode == LocalLudoMode.FULL_SANDBOX) "Launch Full Sandbox" else "Play Solo vs Smart Bots",
+                icon = Icons.Rounded.PlayArrow,
+                onClick = {
+                    onLaunch(
+                        LocalLudoConfig(
+                            maxPlayers = maxPlayers,
+                            humanSeat = effectiveSeat,
+                            mode = selectedMode
+                        )
+                    )
+                },
+                modifier = Modifier.testTag("solo_ludo_launch_button")
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModeChoiceCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val chatColors = MorganThemeDefaults.chatColors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else chatColors.hairlineBorder
+        ),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

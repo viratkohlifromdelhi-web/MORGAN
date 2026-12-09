@@ -13,11 +13,13 @@ import com.google.firebase.database.MutableData
 import com.google.firebase.database.ServerValue
 import com.google.firebase.database.Transaction
 import com.google.firebase.database.ValueEventListener
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.resume
 import kotlin.random.Random
 
@@ -122,56 +124,59 @@ class LudoRepository(
             )
         }
         return try {
-            var chosenCode: String? = null
-            repeat(5) {
-                val candidate = LudoEngine.generateRoomCode()
-                val snap = roomsRef.child(candidate).child("meta").get().await()
-                if (!snap.exists()) {
-                    chosenCode = candidate
-                    return@repeat
+            val roomCode = withTimeout(RTDB_OP_TIMEOUT_MS) {
+                var chosenCode: String? = null
+                repeat(5) {
+                    val candidate = LudoEngine.generateRoomCode()
+                    val snap = roomsRef.child(candidate).child("meta").get().await()
+                    if (!snap.exists()) {
+                        chosenCode = candidate
+                        return@repeat
+                    }
                 }
+                val allocated = chosenCode
+                    ?: throw IllegalStateException("Could not allocate a unique room code. Try again.")
+
+                val seats = LudoEngine.seatOrderForMaxPlayers(clampedMax)
+                val initialGame = LudoGameState(
+                    seq = 0L,
+                    turnSeat = seats.first(),
+                    phase = LudoGamePhase.ROLL,
+                    diceValue = 0,
+                    consecutiveSixes = 0,
+                    turnStartedAt = 0L,
+                    tokens = LudoGameState.defaultTokenMap(seats),
+                    lastAction = LudoLastAction(),
+                    finishOrder = emptyList()
+                )
+
+                val payload = mapOf(
+                    "meta" to mapOf(
+                        "roomCode" to allocated,
+                        "hostUid" to hostUid,
+                        "maxPlayers" to clampedMax,
+                        "status" to LudoRoomStatus.WAITING.wire,
+                        "allowCustomDiceForAll" to allowCustomDiceForAll,
+                        "createdAt" to ServerValue.TIMESTAMP
+                    ),
+                    "players" to mapOf(
+                        hostUid to mapOf(
+                            "uid" to hostUid,
+                            "username" to username,
+                            "displayName" to displayName.ifBlank { username.ifBlank { "Host" } },
+                            "photoUrl" to photoUrl,
+                            "seat" to 0,
+                            "ready" to true,
+                            "online" to true,
+                            "missedTurns" to 0
+                        )
+                    ),
+                    "game" to gameStateToWireMap(initialGame, useServerTurnTimestamp = true)
+                )
+
+                roomsRef.child(allocated).setValue(payload).await()
+                allocated
             }
-            val roomCode = chosenCode
-                ?: return Result.failure(IllegalStateException("Could not allocate a unique room code. Try again."))
-
-            val seats = LudoEngine.seatOrderForMaxPlayers(clampedMax)
-            val initialGame = LudoGameState(
-                seq = 0L,
-                turnSeat = seats.first(),
-                phase = LudoGamePhase.ROLL,
-                diceValue = 0,
-                consecutiveSixes = 0,
-                turnStartedAt = 0L,
-                tokens = LudoGameState.defaultTokenMap(seats),
-                lastAction = LudoLastAction(),
-                finishOrder = emptyList()
-            )
-
-            val payload = mapOf(
-                "meta" to mapOf(
-                    "roomCode" to roomCode,
-                    "hostUid" to hostUid,
-                    "maxPlayers" to clampedMax,
-                    "status" to LudoRoomStatus.WAITING.wire,
-                    "allowCustomDiceForAll" to allowCustomDiceForAll,
-                    "createdAt" to ServerValue.TIMESTAMP
-                ),
-                "players" to mapOf(
-                    hostUid to mapOf(
-                        "uid" to hostUid,
-                        "username" to username,
-                        "displayName" to displayName.ifBlank { username.ifBlank { "Host" } },
-                        "photoUrl" to photoUrl,
-                        "seat" to 0,
-                        "ready" to true,
-                        "online" to true,
-                        "missedTurns" to 0
-                    )
-                ),
-                "game" to gameStateToWireMap(initialGame, useServerTurnTimestamp = true)
-            )
-
-            roomsRef.child(roomCode).setValue(payload).await()
             attachPresence(roomCode, hostUid)
             Result.success(roomCode)
         } catch (t: Throwable) {
@@ -201,13 +206,16 @@ class LudoRepository(
         return try {
             val roomRef = roomsRef.child(roomCode)
             // Quick existence check before transaction so users get immediate feedback
-            val initialSnap = roomRef.child("meta").get().await()
+            val initialSnap = withTimeout(RTDB_OP_TIMEOUT_MS) {
+                roomRef.child("meta").get().await()
+            }
             if (!initialSnap.exists()) {
                 return Result.failure(IllegalStateException("Room $roomCode was not found."))
             }
 
             var rejectReason: String? = null
-            val txResult = runRtdbTransaction(roomRef) { currentData ->
+            val txResult = withTimeout(RTDB_OP_TIMEOUT_MS) {
+                runRtdbTransaction(roomRef) { currentData ->
                 val rawMap = currentData.value as? Map<*, *>
                     ?: return@runRtdbTransaction Transaction.success(currentData)
 
@@ -260,6 +268,7 @@ class LudoRepository(
                     "missedTurns" to 0
                 )
                 Transaction.success(currentData)
+                }
             }
 
             if (txResult.error != null) {
@@ -1198,6 +1207,8 @@ class LudoRepository(
         val url = runCatching { FirebaseProvider.resolveRealtimeDatabaseUrl() }.getOrDefault(FirebaseProvider.RTDB_URL)
         val raw = t.localizedMessage.orEmpty()
         return when {
+            t is TimeoutCancellationException ->
+                "Realtime Database timed out after ${RTDB_OP_TIMEOUT_MS / 1000}s. Verify your Realtime Database is active at $url and its Rules are published."
             raw.contains("Permission denied", ignoreCase = true) ->
                 "Realtime Database permission denied. Publish database.rules.json in Firebase Console → Realtime Database → Rules.\n($exact | $url)"
             raw.contains("Failed to get FirebaseDatabase", ignoreCase = true) ||
@@ -1209,5 +1220,6 @@ class LudoRepository(
 
     companion object {
         private const val TAG = "LudoRepository"
+        private const val RTDB_OP_TIMEOUT_MS = 12_000L
     }
 }

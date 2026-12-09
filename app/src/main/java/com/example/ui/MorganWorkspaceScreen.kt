@@ -16,6 +16,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,7 @@ import com.example.R
 import com.example.admin.AdminPanelScreen
 import com.example.admin.AdminPreferences
 import com.example.admin.AdminSettings
+import com.example.admin.SuperAdminIdentity
 import com.example.data.AccentPalette
 import com.example.data.ActivityLogEvent
 import com.example.data.ActivityLogger
@@ -43,11 +45,15 @@ import com.example.data.ThemeSettings
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.signOutUser
+import com.example.ludo.LocalLudoConfig
+import com.example.ludo.LocalLudoController
+import com.example.ludo.LocalLudoMode
 import com.example.ludo.LudoGameScreen
 import com.example.ludo.LudoLobbyScreen
 import com.example.ludo.LudoRepository
 import com.example.ludo.LudoRoomStatus
 import com.example.ludo.LudoViewModel
+import com.example.ludo.SoloLudoSetupSheet
 import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.FloatingPillNavDock
 import com.example.ui.components.MorganNavigationRail
@@ -101,12 +107,23 @@ fun MorganWorkspaceScreen(
     var activeVideoUrl by remember { mutableStateOf<String?>(null) }
     var isLudoOverlayOpen by remember { mutableStateOf(false) }
     var isAdminPanelOpen by remember { mutableStateOf(false) }
+    var showSoloLudoSetupSheet by remember { mutableStateOf(false) }
 
-    val isCurrentUserAdmin = currentUser?.isAdmin == true
+    val isCurrentUserAdmin = SuperAdminIdentity.isSuperAdmin(currentUser)
     val adminPreferences = remember(context, viewModel.currentUserId) {
         AdminPreferences(context, viewModel.currentUserId)
     }
     val adminSettings by adminPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = AdminSettings())
+
+    val localLudoController = remember(scope) { LocalLudoController(scope) }
+    val isLocalLudoActive by localLudoController.isActive.collectAsStateWithLifecycle()
+    val localLudoConfig by localLudoController.config.collectAsStateWithLifecycle()
+    val localLudoBoardState by localLudoController.boardState.collectAsStateWithLifecycle()
+    val localLudoMuted by localLudoController.isMuted.collectAsStateWithLifecycle()
+
+    DisposableEffect(localLudoController) {
+        onDispose { localLudoController.release() }
+    }
 
     val ludoViewModel: LudoViewModel = viewModel(
         key = "ludo_${viewModel.currentUserId}",
@@ -123,13 +140,17 @@ fun MorganWorkspaceScreen(
     val ludoBoardState by ludoViewModel.boardState.collectAsStateWithLifecycle()
     val ludoMuted by ludoViewModel.isMuted.collectAsStateWithLifecycle()
     val ludoCodeCopiedMsg = stringResource(R.string.ludo_code_copied)
-    val hasOngoingLudoRoom = ludoBoardState.activeRoomCode != null
+    val hasOngoingLudoRoom = ludoBoardState.activeRoomCode != null || isLocalLudoActive
 
     LaunchedEffect(isCurrentUserAdmin, adminSettings) {
         if (!isCurrentUserAdmin) {
             isAdminPanelOpen = false
         }
         ludoViewModel.updateAdminContext(
+            isAdmin = isCurrentUserAdmin,
+            settings = adminSettings
+        )
+        localLudoController.updateAdminConfig(
             isAdmin = isCurrentUserAdmin,
             settings = adminSettings
         )
@@ -206,8 +227,10 @@ fun MorganWorkspaceScreen(
         if (ludoBoardState.activeRoomCode != null) {
             ludoViewModel.leaveRoom()
         }
+        localLudoController.stopMatch()
         isLudoOverlayOpen = false
         isAdminPanelOpen = false
+        showSoloLudoSetupSheet = false
         viewModel.closeProfileModal()
         signOutUser(
             scope = scope,
@@ -623,17 +646,77 @@ fun MorganWorkspaceScreen(
                     onCopyCodeFeedback = {
                         viewModel.emitSnackbar(ludoCodeCopiedMsg)
                     },
+                    onOpenSoloTestSetup = { showSoloLudoSetupSheet = true },
                     modifier = Modifier.fillMaxSize()
                 )
             }
         }
 
-        // Strict Admin-Only Control Panel Overlay (never rendered unless users/{uid}.isAdmin == true)
+        // Instant Solo / Sandbox Local Ludo Arena (100% in-memory, ZERO Firebase writes)
+        if (isLocalLudoActive) {
+            BackHandler(enabled = true) {
+                localLudoController.stopMatch()
+            }
+            LudoGameScreen(
+                currentUserId = viewModel.currentUserId,
+                boardState = localLudoBoardState,
+                chatMessagesFlow = localLudoController.chatMessages,
+                isChatExpandedFlow = localLudoController.isChatExpanded,
+                unreadCountFlow = localLudoController.unreadChatCount,
+                reactionBubblesFlow = localLudoController.reactionBubbles,
+                queuedDiceFlow = localLudoController.queuedDice,
+                isAdminDockExpandedFlow = localLudoController.isAdminDockExpanded,
+                adminOverridesFlow = localLudoController.adminOverrides,
+                isAdmin = isCurrentUserAdmin,
+                adminSettings = adminSettings,
+                isMuted = localLudoMuted,
+                isLocalTestMode = true,
+                isFullSandbox = localLudoConfig.mode == LocalLudoMode.FULL_SANDBOX,
+                onRestartLocalMatch = { localLudoController.restartMatch() },
+                onMinimizeToChats = { localLudoController.stopMatch() },
+                onToggleMute = localLudoController::toggleMute,
+                onRollDice = localLudoController::onRollDiceTapped,
+                onTokenTapped = localLudoController::onTokenTapped,
+                onToggleChatExpanded = localLudoController::toggleChatExpanded,
+                onSendQuickReaction = { reaction ->
+                    localLudoController.sendInGameChat(reaction, isQuickEmoji = true)
+                },
+                onSendChatMessage = { text ->
+                    localLudoController.sendInGameChat(text, isQuickEmoji = false)
+                },
+                onToggleAdminDock = localLudoController::toggleAdminDock,
+                onCloseAdminDock = localLudoController::closeAdminDock,
+                onQueueDice = localLudoController::queueDice,
+                onToggleAdminAutoLucky = { enabled ->
+                    scope.launch { adminPreferences.setAutoLuckyEnabled(enabled) }
+                },
+                onToggleAdminTokenShield = { enabled ->
+                    scope.launch { adminPreferences.setTokenShieldEnabled(enabled) }
+                },
+                onToggleAdminNoTripleSix = { enabled ->
+                    scope.launch { adminPreferences.setNoTripleSixPenalty(enabled) }
+                },
+                onSetOpponentNextDice = localLudoController::setOpponentNextDice,
+                onForceUnlockAdminToken = localLudoController::forceUnlockAdminToken,
+                onGrantAdminExtraTurn = localLudoController::grantAdminExtraTurn,
+                onJumpAdminTokenHome = localLudoController::jumpAdminTokenHome,
+                onPanicPlayNormal = {
+                    localLudoController.triggerPanicPlayNormal()
+                    scope.launch { adminPreferences.resetToNormalMode() }
+                },
+                onRematch = localLudoController::restartMatch,
+                onLeaveRoom = localLudoController::stopMatch,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Strict Super Admin Command Center Overlay
         if (isAdminPanelOpen && isCurrentUserAdmin) {
             AdminPanelScreen(
                 uid = viewModel.currentUserId,
-                adminHandle = currentUser?.handleLabel ?: "@admin",
+                adminHandle = currentUser?.handleLabel ?: "@aditya",
                 settings = adminSettings,
+                onlineUserIds = onlineUserIds,
                 onClose = { isAdminPanelOpen = false },
                 onToggleMaster = { enabled ->
                     ActivityLogger.log(
@@ -696,6 +779,17 @@ fun MorganWorkspaceScreen(
                     scope.launch { adminPreferences.clearPin() }
                 },
                 onPlayNormalReset = handlePanicPlayNormal,
+                onMessageUser = { targetUser ->
+                    isAdminPanelOpen = false
+                    viewModel.startDirectMessageWithUser(targetUser) {
+                        activeTab = WorkspaceNavTab.CHATS
+                        chatHubFilter = ChatHubFilter.ALL
+                    }
+                },
+                onLaunchLocalLudoTester = {
+                    isAdminPanelOpen = false
+                    showSoloLudoSetupSheet = true
+                },
                 onShowSnackbar = viewModel::emitSnackbar,
                 modifier = Modifier.fillMaxSize()
             )
@@ -805,6 +899,35 @@ fun MorganWorkspaceScreen(
         VideoPlayerDialog(
             videoUrl = url,
             onDismiss = { activeVideoUrl = null }
+        )
+    }
+
+    if (showSoloLudoSetupSheet) {
+        SoloLudoSetupSheet(
+            initialConfig = localLudoConfig,
+            onLaunch = { chosenConfig ->
+                showSoloLudoSetupSheet = false
+                isLudoOverlayOpen = false
+                val profile = currentUser
+                localLudoController.startMatch(
+                    config = chosenConfig,
+                    humanUid = viewModel.currentUserId,
+                    username = profile?.username.orEmpty(),
+                    displayName = profile?.displayName.orEmpty(),
+                    photoUrl = profile?.photoURL.orEmpty()
+                )
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.LUDO_LOCAL_TEST_STARTED,
+                    screen = "LocalLudo",
+                    payload = mapOf(
+                        "maxPlayers" to chosenConfig.maxPlayers,
+                        "humanSeat" to chosenConfig.humanSeat,
+                        "mode" to chosenConfig.mode.name
+                    ),
+                    uidOverride = viewModel.currentUserId
+                )
+            },
+            onDismiss = { showSoloLudoSetupSheet = false }
         )
     }
 }

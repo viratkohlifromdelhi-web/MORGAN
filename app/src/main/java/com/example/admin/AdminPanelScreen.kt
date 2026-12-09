@@ -12,7 +12,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,8 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,26 +32,25 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Casino
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Password
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -62,7 +58,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,17 +75,19 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.ActivityLogEntry
 import com.example.data.ActivityLogger
-import com.example.data.ChatSchemaConstants
+import com.example.data.ChatRoom
+import com.example.data.FirebaseProvider
+import com.example.data.UserIdAuthService
 import com.example.data.UserProfile
-import com.example.ui.components.MorganAvatar
 import com.example.ui.theme.AdminGoldAccent
 import com.example.ui.theme.MorganCard
 import com.example.ui.theme.MorganFilterChip
@@ -102,9 +99,6 @@ import com.example.ui.theme.NoirGradientPurple
 import com.google.firebase.firestore.DocumentSnapshot
 import kotlinx.coroutines.launch
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 private enum class PinGateMode {
     NONE,
@@ -114,9 +108,11 @@ private enum class PinGateMode {
 }
 
 private enum class AdminSectionTab {
-    LUDO,
+    USERS,
+    CHATS,
+    GAMES,
     LOGS,
-    USERS
+    CONTROLS
 }
 
 @Composable
@@ -124,6 +120,7 @@ fun AdminPanelScreen(
     uid: String,
     adminHandle: String,
     settings: AdminSettings,
+    onlineUserIds: Set<String> = emptySet(),
     onClose: () -> Unit,
     onToggleMaster: (Boolean) -> Unit,
     onToggleManualDice: (Boolean) -> Unit,
@@ -134,6 +131,8 @@ fun AdminPanelScreen(
     onSavePin: (String) -> Unit,
     onClearPin: () -> Unit,
     onPlayNormalReset: () -> Unit,
+    onMessageUser: (UserProfile) -> Unit = {},
+    onLaunchLocalLudoTester: () -> Unit = {},
     onShowSnackbar: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -143,24 +142,19 @@ fun AdminPanelScreen(
         runCatching { AdminInspectorRepository(context) }.getOrNull()
     }
 
+    // Optional PIN lock: only prompt if the Super Admin explicitly configured a 4-digit PIN
     var gateMode by remember(uid) {
         mutableStateOf(
-            if (settings.hasPinConfigured) PinGateMode.UNLOCK else PinGateMode.FIRST_SETUP
+            if (settings.hasPinConfigured) PinGateMode.UNLOCK else PinGateMode.NONE
         )
     }
-    var selectedTab by remember { mutableStateOf(AdminSectionTab.LUDO) }
+    var selectedTab by remember { mutableStateOf(AdminSectionTab.USERS) }
 
-    // Live Logs state
-    var logs by remember { mutableStateOf<List<ActivityLogEntry>>(emptyList()) }
-    var logsCursor by remember { mutableStateOf<DocumentSnapshot?>(null) }
-    var logsHasMore by remember { mutableStateOf(true) }
-    var isLoadingLogs by remember { mutableStateOf(false) }
-    var logsError by remember { mutableStateOf<String?>(null) }
-    var logCategoryFilter by remember { mutableStateOf("ALL") }
-    var logSearchQuery by remember { mutableStateOf("") }
-    var expandedLogId by remember { mutableStateOf<String?>(null) }
+    // Sub-screen full inspectors
+    var inspectingChatRoom by remember { mutableStateOf<ChatRoom?>(null) }
+    var inspectingLudoRoomCode by remember { mutableStateOf<String?>(null) }
 
-    // Users Data state
+    // Tab 1: Users Data state
     var adminUsers by remember { mutableStateOf<List<UserProfile>>(emptyList()) }
     var usersCursor by remember { mutableStateOf<DocumentSnapshot?>(null) }
     var usersHasMore by remember { mutableStateOf(true) }
@@ -171,28 +165,31 @@ fun AdminPanelScreen(
     var inspectionBundle by remember { mutableStateOf<AdminUserInspection?>(null) }
     var isLoadingInspection by remember { mutableStateOf(false) }
 
-    fun loadLogs(reset: Boolean) {
-        val repo = inspectorRepo ?: return
-        if (isLoadingLogs) return
-        scope.launch {
-            isLoadingLogs = true
-            logsError = null
-            val cursor = if (reset) null else logsCursor
-            repo.fetchAppLogsPage(pageSize = 50L, startAfter = cursor)
-                .onSuccess { page ->
-                    logsCursor = page.lastVisible
-                    logsHasMore = page.hasMore
-                    logs = if (reset) page.logs else {
-                        val existing = logs.map { it.logId }.toSet()
-                        logs + page.logs.filter { it.logId !in existing }
-                    }
-                }
-                .onFailure { err ->
-                    logsError = err.localizedMessage ?: "Couldn't load activity logs."
-                }
-            isLoadingLogs = false
-        }
-    }
+    // Tab 2: All Chats Inspector state
+    var allChats by remember { mutableStateOf<List<ChatRoom>>(emptyList()) }
+    var chatsCursor by remember { mutableStateOf<DocumentSnapshot?>(null) }
+    var chatsHasMore by remember { mutableStateOf(true) }
+    var isLoadingChats by remember { mutableStateOf(false) }
+    var chatsError by remember { mutableStateOf<String?>(null) }
+    var chatSearchQuery by remember { mutableStateOf("") }
+    var chatTypeFilter by remember { mutableStateOf("ALL") }
+    var chatUserFilterUid by remember { mutableStateOf<String?>(null) }
+    var chatUserFilterLabel by remember { mutableStateOf<String?>(null) }
+
+    // Tab 3: All Ludo Games Inspector state (live RTDB stream)
+    var ludoRooms by remember { mutableStateOf<List<AdminLudoRoomSummary>>(emptyList()) }
+    var isLoadingRooms by remember { mutableStateOf(false) }
+    var roomsError by remember { mutableStateOf<String?>(null) }
+
+    // Tab 4: Live Logs state
+    var logs by remember { mutableStateOf<List<ActivityLogEntry>>(emptyList()) }
+    var logsCursor by remember { mutableStateOf<DocumentSnapshot?>(null) }
+    var logsHasMore by remember { mutableStateOf(true) }
+    var isLoadingLogs by remember { mutableStateOf(false) }
+    var logsError by remember { mutableStateOf<String?>(null) }
+    var logCategoryFilter by remember { mutableStateOf("ALL") }
+    var logSearchQuery by remember { mutableStateOf("") }
+    var expandedLogId by remember { mutableStateOf<String?>(null) }
 
     fun loadUsers(reset: Boolean) {
         val repo = inspectorRepo ?: return
@@ -217,6 +214,65 @@ fun AdminPanelScreen(
         }
     }
 
+    fun loadAllChats(reset: Boolean) {
+        val repo = inspectorRepo ?: return
+        if (isLoadingChats) return
+        scope.launch {
+            isLoadingChats = true
+            chatsError = null
+            val filterUid = chatUserFilterUid
+            if (!filterUid.isNullOrBlank()) {
+                repo.fetchUserChats(filterUid)
+                    .onSuccess { list ->
+                        allChats = list
+                        chatsCursor = null
+                        chatsHasMore = false
+                    }
+                    .onFailure { err ->
+                        chatsError = err.localizedMessage ?: "Couldn't load user's chats."
+                    }
+            } else {
+                val cursor = if (reset) null else chatsCursor
+                repo.fetchAllChatsPage(pageSize = 30L, startAfter = cursor)
+                    .onSuccess { page ->
+                        chatsCursor = page.lastVisible
+                        chatsHasMore = page.hasMore
+                        allChats = if (reset) page.chats else {
+                            val existing = allChats.map { it.id }.toSet()
+                            allChats + page.chats.filter { it.id !in existing }
+                        }
+                    }
+                    .onFailure { err ->
+                        chatsError = err.localizedMessage ?: "Couldn't load global chats."
+                    }
+            }
+            isLoadingChats = false
+        }
+    }
+
+    fun loadLogs(reset: Boolean) {
+        val repo = inspectorRepo ?: return
+        if (isLoadingLogs) return
+        scope.launch {
+            isLoadingLogs = true
+            logsError = null
+            val cursor = if (reset) null else logsCursor
+            repo.fetchAppLogsPage(pageSize = 60L, startAfter = cursor)
+                .onSuccess { page ->
+                    logsCursor = page.lastVisible
+                    logsHasMore = page.hasMore
+                    logs = if (reset) page.logs else {
+                        val existing = logs.map { it.logId }.toSet()
+                        logs + page.logs.filter { it.logId !in existing }
+                    }
+                }
+                .onFailure { err ->
+                    logsError = err.localizedMessage ?: "Couldn't load activity logs."
+                }
+            isLoadingLogs = false
+        }
+    }
+
     fun openUserInspection(user: UserProfile) {
         val repo = inspectorRepo ?: return
         inspectingUser = user
@@ -230,13 +286,59 @@ fun AdminPanelScreen(
         }
     }
 
-    LaunchedEffect(gateMode, selectedTab) {
+    LaunchedEffect(gateMode, selectedTab, chatUserFilterUid) {
         if (gateMode == PinGateMode.NONE) {
-            if (selectedTab == AdminSectionTab.LOGS && logs.isEmpty()) {
-                loadLogs(reset = true)
-            } else if (selectedTab == AdminSectionTab.USERS && adminUsers.isEmpty()) {
-                loadUsers(reset = true)
+            when (selectedTab) {
+                AdminSectionTab.USERS -> if (adminUsers.isEmpty()) loadUsers(reset = true)
+                AdminSectionTab.CHATS -> loadAllChats(reset = true)
+                AdminSectionTab.LOGS -> if (logs.isEmpty()) loadLogs(reset = true)
+                else -> Unit
             }
+        }
+    }
+
+    // Stream RTDB Ludo rooms whenever on the Games tab
+    LaunchedEffect(gateMode, selectedTab) {
+        if (gateMode == PinGateMode.NONE && selectedTab == AdminSectionTab.GAMES && inspectorRepo != null) {
+            isLoadingRooms = true
+            roomsError = null
+            inspectorRepo.observeAllLudoRooms().collect { res ->
+                isLoadingRooms = false
+                res.onSuccess { list ->
+                    ludoRooms = list
+                    roomsError = null
+                }.onFailure { err ->
+                    roomsError = err.localizedMessage ?: "Couldn't stream Ludo rooms. Publish database.rules.json."
+                }
+            }
+        }
+    }
+
+    // Sub-screen overlays
+    inspectingChatRoom?.let { targetChat ->
+        if (inspectorRepo != null) {
+            AdminChatInspectorScreen(
+                chat = targetChat,
+                inspectorRepo = inspectorRepo,
+                adminUid = uid,
+                onClose = { inspectingChatRoom = null },
+                onShowSnackbar = onShowSnackbar,
+                modifier = modifier
+            )
+            return
+        }
+    }
+
+    inspectingLudoRoomCode?.let { code ->
+        if (inspectorRepo != null) {
+            AdminLudoInspectorScreen(
+                roomCode = code,
+                inspectorRepo = inspectorRepo,
+                onClose = { inspectingLudoRoomCode = null },
+                onShowSnackbar = onShowSnackbar,
+                modifier = modifier
+            )
+            return
         }
     }
 
@@ -310,7 +412,7 @@ fun AdminPanelScreen(
                         )
                     }
                     Text(
-                        text = adminHandle,
+                        text = "$adminHandle • Super Admin",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -331,7 +433,7 @@ fun AdminPanelScreen(
                     )
                 ) {
                     Text(
-                        text = if (settings.masterEnabled) "ACTIVE" else "NORMAL",
+                        text = if (settings.masterEnabled) "LUDO ON" else "NORMAL",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                         color = if (settings.masterEnabled) NoirGradientAmber else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -355,52 +457,95 @@ fun AdminPanelScreen(
                         .fillMaxWidth()
                 )
             } else {
-                // 3-Tab Segmented Switcher: Ludo Controls | Live Logs | Users Data
+                // 5-Tab Horizontal Scrollable Switcher: Users | All Chats | All Games | Logs | Controls
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = MorganSpacing.md, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(MorganSpacing.xs)
                 ) {
                     MorganFilterChip(
-                        label = stringResource(R.string.admin_tab_ludo),
-                        selected = selectedTab == AdminSectionTab.LUDO,
-                        onClick = { selectedTab = AdminSectionTab.LUDO },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("admin_tab_ludo")
+                        label = stringResource(R.string.admin_tab_users),
+                        selected = selectedTab == AdminSectionTab.USERS,
+                        onClick = { selectedTab = AdminSectionTab.USERS },
+                        modifier = Modifier.testTag("admin_tab_users")
+                    )
+                    MorganFilterChip(
+                        label = stringResource(R.string.admin_tab_chats),
+                        selected = selectedTab == AdminSectionTab.CHATS,
+                        onClick = { selectedTab = AdminSectionTab.CHATS },
+                        modifier = Modifier.testTag("admin_tab_chats")
+                    )
+                    MorganFilterChip(
+                        label = stringResource(R.string.admin_tab_games),
+                        selected = selectedTab == AdminSectionTab.GAMES,
+                        onClick = { selectedTab = AdminSectionTab.GAMES },
+                        modifier = Modifier.testTag("admin_tab_games")
                     )
                     MorganFilterChip(
                         label = stringResource(R.string.admin_tab_logs),
                         selected = selectedTab == AdminSectionTab.LOGS,
                         onClick = { selectedTab = AdminSectionTab.LOGS },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("admin_tab_logs")
+                        modifier = Modifier.testTag("admin_tab_logs")
                     )
                     MorganFilterChip(
-                        label = stringResource(R.string.admin_tab_users),
-                        selected = selectedTab == AdminSectionTab.USERS,
-                        onClick = { selectedTab = AdminSectionTab.USERS },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("admin_tab_users")
+                        label = stringResource(R.string.admin_tab_controls),
+                        selected = selectedTab == AdminSectionTab.CONTROLS,
+                        onClick = { selectedTab = AdminSectionTab.CONTROLS },
+                        modifier = Modifier.testTag("admin_tab_controls")
                     )
                 }
 
                 when (selectedTab) {
-                    AdminSectionTab.LUDO -> {
-                        AdminLudoControlsTab(
-                            settings = settings,
-                            onToggleMaster = onToggleMaster,
-                            onToggleManualDice = onToggleManualDice,
-                            onToggleAutoLucky = onToggleAutoLucky,
-                            onToggleNoTripleSix = onToggleNoTripleSix,
-                            onToggleTokenShield = onToggleTokenShield,
-                            onToggleOpponentControl = onToggleOpponentControl,
-                            onOpenPinSetup = { gateMode = PinGateMode.CHANGE_PIN },
-                            onClearPin = onClearPin,
-                            onPlayNormalReset = onPlayNormalReset,
+                    AdminSectionTab.USERS -> {
+                        AdminUsersDataTab(
+                            users = adminUsers,
+                            onlineUserIds = onlineUserIds,
+                            isLoading = isLoadingUsers,
+                            hasMore = usersHasMore,
+                            errorMessage = usersError,
+                            searchQuery = userSearchQuery,
+                            onSearchChange = { userSearchQuery = it },
+                            onRefresh = { loadUsers(reset = true) },
+                            onLoadMore = { loadUsers(reset = false) },
+                            onInspectUser = { openUserInspection(it) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
+
+                    AdminSectionTab.CHATS -> {
+                        AdminAllChatsTab(
+                            chats = allChats,
+                            isLoading = isLoadingChats,
+                            hasMore = chatsHasMore,
+                            errorMessage = chatsError,
+                            searchQuery = chatSearchQuery,
+                            typeFilter = chatTypeFilter,
+                            userFilterLabel = chatUserFilterLabel,
+                            onSearchChange = { chatSearchQuery = it },
+                            onSelectTypeFilter = { chatTypeFilter = it },
+                            onClearUserFilter = {
+                                chatUserFilterUid = null
+                                chatUserFilterLabel = null
+                            },
+                            onRefresh = { loadAllChats(reset = true) },
+                            onLoadMore = { loadAllChats(reset = false) },
+                            onOpenChatInspector = { room -> inspectingChatRoom = room },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
+
+                    AdminSectionTab.GAMES -> {
+                        AdminAllGamesTab(
+                            rooms = ludoRooms,
+                            isLoading = isLoadingRooms,
+                            errorMessage = roomsError,
+                            onOpenRoomInspector = { code -> inspectingLudoRoomCode = code },
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -431,17 +576,20 @@ fun AdminPanelScreen(
                         )
                     }
 
-                    AdminSectionTab.USERS -> {
-                        AdminUsersDataTab(
-                            users = adminUsers,
-                            isLoading = isLoadingUsers,
-                            hasMore = usersHasMore,
-                            errorMessage = usersError,
-                            searchQuery = userSearchQuery,
-                            onSearchChange = { userSearchQuery = it },
-                            onRefresh = { loadUsers(reset = true) },
-                            onLoadMore = { loadUsers(reset = false) },
-                            onInspectUser = { openUserInspection(it) },
+                    AdminSectionTab.CONTROLS -> {
+                        AdminControlsAndSecurityTab(
+                            settings = settings,
+                            onToggleMaster = onToggleMaster,
+                            onToggleManualDice = onToggleManualDice,
+                            onToggleAutoLucky = onToggleAutoLucky,
+                            onToggleNoTripleSix = onToggleNoTripleSix,
+                            onToggleTokenShield = onToggleTokenShield,
+                            onToggleOpponentControl = onToggleOpponentControl,
+                            onOpenPinSetup = { gateMode = PinGateMode.CHANGE_PIN },
+                            onClearPin = onClearPin,
+                            onPlayNormalReset = onPlayNormalReset,
+                            onLaunchLocalLudoTester = onLaunchLocalLudoTester,
+                            onShowSnackbar = onShowSnackbar,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -455,8 +603,28 @@ fun AdminPanelScreen(
     inspectingUser?.let { target ->
         AdminUserInspectionSheet(
             user = target,
+            isOnline = target.uid in onlineUserIds,
             bundle = inspectionBundle,
             isLoading = isLoadingInspection,
+            onMessageUser = { selected ->
+                inspectingUser = null
+                inspectionBundle = null
+                onMessageUser(selected)
+            },
+            onViewUserChats = { selected ->
+                inspectingUser = null
+                inspectionBundle = null
+                chatUserFilterUid = selected.uid
+                chatUserFilterLabel = selected.handleLabel
+                selectedTab = AdminSectionTab.CHATS
+            },
+            onViewUserLogs = { selected ->
+                inspectingUser = null
+                inspectionBundle = null
+                logSearchQuery = selected.username.ifBlank { selected.uid }
+                logCategoryFilter = "ALL"
+                selectedTab = AdminSectionTab.LOGS
+            },
             onDismiss = {
                 inspectingUser = null
                 inspectionBundle = null
@@ -490,7 +658,7 @@ private fun exportAdminJson(
 }
 
 @Composable
-private fun AdminLudoControlsTab(
+private fun AdminControlsAndSecurityTab(
     settings: AdminSettings,
     onToggleMaster: (Boolean) -> Unit,
     onToggleManualDice: (Boolean) -> Unit,
@@ -501,9 +669,21 @@ private fun AdminLudoControlsTab(
     onOpenPinSetup: () -> Unit,
     onClearPin: () -> Unit,
     onPlayNormalReset: () -> Unit,
+    onLaunchLocalLudoTester: () -> Unit,
+    onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val chatColors = MorganThemeDefaults.chatColors
+
+    var currentPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPasswords by remember { mutableStateOf(false) }
+    var isUpdatingPassword by remember { mutableStateOf(false) }
+    var passwordBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
@@ -511,6 +691,66 @@ private fun AdminLudoControlsTab(
             .widthIn(max = 640.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 0. Instant Solo / Sandbox Ludo Tester CTA
+        Surface(
+            shape = RoundedCornerShape(MorganRadii.card),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.2.dp, AdminGoldAccent.copy(alpha = 0.65f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                NoirGradientPurple.copy(alpha = 0.16f),
+                                AdminGoldAccent.copy(alpha = 0.12f)
+                            )
+                        )
+                    )
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = AdminGoldAccent.copy(alpha = 0.2f),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Casino,
+                            contentDescription = null,
+                            tint = AdminGoldAccent,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Instant Solo / Sandbox Ludo",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Play vs Smart Bots or control all seats locally — zero database writes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(
+                    onClick = onLaunchLocalLudoTester,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("admin_launch_solo_ludo_button")
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Launch", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
         // 1. Hero Master Toggle Card
         Surface(
             shape = RoundedCornerShape(MorganRadii.card),
@@ -602,7 +842,7 @@ private fun AdminLudoControlsTab(
             }
         }
 
-        // 2. Presets Card
+        // 2. Ludo Presets Card
         Text(
             text = stringResource(R.string.admin_presets_section_title).uppercase(),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
@@ -668,7 +908,144 @@ private fun AdminLudoControlsTab(
             }
         }
 
-        // 3. Optional 4-Digit Admin PIN Security Card
+        // 3. Change Super Admin Password Card (Firebase Auth reauthenticate + updatePassword)
+        Text(
+            text = "SUPER ADMIN PASSWORD",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+
+        MorganCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Password,
+                        contentDescription = null,
+                        tint = AdminGoldAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Change Super Admin Password",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Updates your Firebase Auth password securely via re-authentication. Never stored in Firestore or logs.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = { showPasswords = !showPasswords }) {
+                        Icon(
+                            imageVector = if (showPasswords) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = "Toggle password visibility"
+                        )
+                    }
+                }
+
+                val transformation = if (showPasswords) VisualTransformation.None else PasswordVisualTransformation()
+
+                OutlinedTextField(
+                    value = currentPassword,
+                    onValueChange = { currentPassword = it; passwordBanner = null },
+                    label = { Text("Current Password") },
+                    singleLine = true,
+                    visualTransformation = transformation,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_current_password_input")
+                )
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = { newPassword = it; passwordBanner = null },
+                    label = { Text("New Password (min 6 chars)") },
+                    singleLine = true,
+                    visualTransformation = transformation,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_new_password_input")
+                )
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it; passwordBanner = null },
+                    label = { Text("Confirm New Password") },
+                    singleLine = true,
+                    visualTransformation = transformation,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_confirm_password_input")
+                )
+
+                passwordBanner?.let { (isSuccess, msg) ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSuccess) Color(0xFF22C55E).copy(alpha = 0.16f) else MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isSuccess) Color(0xFF15803D) else MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        when {
+                            currentPassword.isBlank() -> passwordBanner = false to "Enter your current password."
+                            newPassword.length < 6 -> passwordBanner = false to "New password must be at least 6 characters."
+                            newPassword != confirmPassword -> passwordBanner = false to "New password and confirmation do not match."
+                            else -> {
+                                isUpdatingPassword = true
+                                passwordBanner = null
+                                scope.launch {
+                                    val db = FirebaseProvider.getFirestore(context.applicationContext).getOrNull()
+                                    val result = UserIdAuthService.changeCurrentUserPassword(
+                                        db = db,
+                                        currentPassword = currentPassword,
+                                        newPassword = newPassword
+                                    )
+                                    isUpdatingPassword = false
+                                    result.onSuccess {
+                                        currentPassword = ""
+                                        newPassword = ""
+                                        confirmPassword = ""
+                                        passwordBanner = true to "Super Admin password updated successfully."
+                                        onShowSnackbar("Password updated")
+                                    }.onFailure { err ->
+                                        passwordBanner = false to (err.localizedMessage ?: "Couldn't update password.")
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isUpdatingPassword,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .testTag("admin_update_password_button")
+                ) {
+                    if (isUpdatingPassword) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text("Update Password", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // 4. Optional 4-Digit Admin PIN Security Card
         Text(
             text = stringResource(R.string.admin_security_section_title).uppercase(),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
@@ -760,7 +1137,7 @@ private fun AdminLudoControlsTab(
             }
         }
 
-        // 4. Discreet Usage Hint
+        // 5. Stealth Hint
         MorganCard(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier.fillMaxWidth()
@@ -785,553 +1162,6 @@ private fun AdminLudoControlsTab(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-    }
-}
-
-@Composable
-private fun AdminLiveLogsTab(
-    logs: List<ActivityLogEntry>,
-    isLoading: Boolean,
-    hasMore: Boolean,
-    errorMessage: String?,
-    categoryFilter: String,
-    searchQuery: String,
-    expandedLogId: String?,
-    onSelectCategory: (String) -> Unit,
-    onSearchChange: (String) -> Unit,
-    onToggleExpand: (String) -> Unit,
-    onRefresh: () -> Unit,
-    onLoadMore: () -> Unit,
-    onExportJson: (List<ActivityLogEntry>) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val chatColors = MorganThemeDefaults.chatColors
-    val timeFormatter = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()) }
-
-    val filtered = remember(logs, categoryFilter, searchQuery) {
-        val q = searchQuery.trim().lowercase().removePrefix("@")
-        logs.filter { entry ->
-            val matchesCat = when (categoryFilter) {
-                "AUTH" -> entry.eventType in setOf("APP_OPEN", "SIGN_UP", "LOGIN_SUCCESS", "LOGIN_FAILED", "LOGOUT", "GMAIL_VERIFY_SENT", "GMAIL_VERIFIED")
-                "CHAT" -> entry.eventType.startsWith("MESSAGE_") || entry.eventType in setOf("MEDIA_UPLOADED", "POLL_CREATED", "POLL_VOTED", "DM_CREATED", "GROUP_CREATED", "GROUP_JOINED", "CHAT_EXPORTED")
-                "WORLD" -> entry.eventType.startsWith("WORLD_") || entry.eventType == "PROFILE_VIEWED"
-                "LUDO" -> entry.eventType.startsWith("LUDO_")
-                "ADMIN" -> entry.eventType.startsWith("ADMIN_")
-                "ERRORS" -> entry.eventType.endsWith("_ERROR") || entry.eventType == "CRASH_RECOVERED" || entry.eventType == "LOGIN_FAILED"
-                else -> true
-            }
-            val matchesQuery = q.isEmpty() ||
-                entry.username.lowercase().contains(q) ||
-                entry.eventType.lowercase().contains(q) ||
-                entry.screen.lowercase().contains(q) ||
-                entry.uid.lowercase().contains(q)
-            matchesCat && matchesQuery
-        }
-    }
-
-    Column(modifier = modifier.padding(horizontal = MorganSpacing.md)) {
-        // Search + Actions Row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Filter @userId or event…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = CircleShape,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("admin_logs_search")
-            )
-
-            IconButton(onClick = onRefresh) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh logs")
-            }
-
-            OutlinedButton(
-                onClick = { onExportJson(filtered) },
-                enabled = filtered.isNotEmpty(),
-                shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                modifier = Modifier
-                    .height(44.dp)
-                    .testTag("admin_export_logs_button")
-            ) {
-                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(".json", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
-            }
-        }
-
-        // Category Filter Row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf("ALL" to "All", "AUTH" to "Auth", "CHAT" to "Chat", "WORLD" to "World", "LUDO" to "Ludo", "ADMIN" to "Admin", "ERRORS" to "Errors")
-                .forEach { (key, label) ->
-                    MorganFilterChip(
-                        label = label,
-                        selected = categoryFilter == key,
-                        onClick = { onSelectCategory(key) }
-                    )
-                }
-        }
-
-        if (!errorMessage.isNullOrBlank()) {
-            Surface(
-                shape = RoundedCornerShape(MorganRadii.card),
-                color = MaterialTheme.colorScheme.errorContainer,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp)
-            ) {
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
-        }
-
-        if (isLoading && logs.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator()
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(filtered, key = { it.logId }) { entry ->
-                    val expanded = expandedLogId == entry.logId
-                    val tsDate = entry.timestamp?.toDate() ?: if (entry.clientTimeMs > 0L) Date(entry.clientTimeMs) else null
-                    val tsText = tsDate?.let { timeFormatter.format(it) } ?: "Now"
-                    val isErrorEvent = entry.eventType.endsWith("_ERROR") || entry.eventType == "LOGIN_FAILED" || entry.eventType == "CRASH_RECOVERED"
-
-                    MorganCard(
-                        onClick = { onToggleExpand(entry.logId) },
-                        borderColor = if (isErrorEvent) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else chatColors.hairlineBorder
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (isErrorEvent) {
-                                        MaterialTheme.colorScheme.errorContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    }
-                                ) {
-                                    Text(
-                                        text = entry.eventType,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace
-                                        ),
-                                        color = if (isErrorEvent) {
-                                            MaterialTheme.colorScheme.onErrorContainer
-                                        } else {
-                                            chatColors.displayAccent
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                                Text(
-                                    text = tsText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = if (entry.username.isNotBlank()) "@${entry.username}" else entry.uid.take(14),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = entry.screen,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            if (expanded) {
-                                HorizontalDivider(
-                                    color = chatColors.hairlineBorder,
-                                    modifier = Modifier.padding(vertical = 4.dp)
-                                )
-                                Text(
-                                    text = "UID: ${entry.uid}\nSession: ${entry.sessionId.take(18)}\n" +
-                                        "Device: ${entry.deviceInfo["manufacturer"] ?: ""} ${entry.deviceInfo["model"] ?: ""} (Android ${entry.deviceInfo["androidVersion"] ?: "?"})\n" +
-                                        "Payload: ${entry.payload}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (hasMore) {
-                    item(key = "admin_logs_load_more") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            OutlinedButton(
-                                onClick = onLoadMore,
-                                enabled = !isLoading,
-                                shape = CircleShape
-                            ) {
-                                if (isLoading) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Text("Load More Logs")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdminUsersDataTab(
-    users: List<UserProfile>,
-    isLoading: Boolean,
-    hasMore: Boolean,
-    errorMessage: String?,
-    searchQuery: String,
-    onSearchChange: (String) -> Unit,
-    onRefresh: () -> Unit,
-    onLoadMore: () -> Unit,
-    onInspectUser: (UserProfile) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val filtered = remember(users, searchQuery) {
-        val q = searchQuery.trim().lowercase().removePrefix("@")
-        if (q.isEmpty()) users else users.filter {
-            it.username.lowercase().contains(q) ||
-                it.displayName.lowercase().contains(q) ||
-                it.uid.lowercase().contains(q)
-        }
-    }
-
-    Column(modifier = modifier.padding(horizontal = MorganSpacing.md)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Search users by @userId or name…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                singleLine = true,
-                shape = CircleShape,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("admin_users_search")
-            )
-            IconButton(onClick = onRefresh) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh users")
-            }
-        }
-
-        if (!errorMessage.isNullOrBlank()) {
-            Surface(
-                shape = RoundedCornerShape(MorganRadii.card),
-                color = MaterialTheme.colorScheme.errorContainer,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp)
-            ) {
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
-        }
-
-        if (isLoading && users.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator()
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(filtered, key = { it.uid }) { user ->
-                    val name = user.displayName.ifBlank { user.username.ifBlank { "Morgan User" } }
-                    MorganCard(
-                        onClick = { onInspectUser(user) },
-                        modifier = Modifier.testTag("admin_user_row_${user.uid}")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            MorganAvatar(
-                                name = name,
-                                photoUrl = user.photoURL,
-                                seed = user.uid,
-                                size = 44.dp
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = name,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${user.handleLabel} • ${ChatSchemaConstants.formatJoinedRelative(user.createdAt)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Msgs ${user.totalMessagesSent} • Chats ${user.totalChats} • Logins ${user.totalLogins} • Ludo ${user.ludoWins}/${user.ludoMatchesPlayed}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (hasMore) {
-                    item(key = "admin_users_load_more") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            OutlinedButton(
-                                onClick = onLoadMore,
-                                enabled = !isLoading,
-                                shape = CircleShape
-                            ) {
-                                Text("Load More Users")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AdminUserInspectionSheet(
-    user: UserProfile,
-    bundle: AdminUserInspection?,
-    isLoading: Boolean,
-    onDismiss: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val timeFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(topStart = MorganRadii.sheet, topEnd = MorganRadii.sheet)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = MorganSpacing.lg)
-                .padding(bottom = MorganSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            val profile = bundle?.profile ?: user
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                MorganAvatar(
-                    name = profile.displayName.ifBlank { profile.username },
-                    photoUrl = profile.photoURL,
-                    seed = profile.uid,
-                    size = 56.dp
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = profile.displayName.ifBlank { profile.username },
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${profile.handleLabel} • UID ${profile.uid.take(12)}…",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            if (isLoading) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator()
-                }
-            } else {
-                val priv = bundle?.privateDetails
-                MorganCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "PRIVATE DETAILS & DEVICE",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = AdminGoldAccent
-                        )
-                        Text(
-                            text = "Phone: ${priv?.phoneNumber?.ifBlank { "—" } ?: "—"}\n" +
-                                "Gmail: ${priv?.gmail?.ifBlank { "—" } ?: "—"} (Verified: ${priv?.emailVerified == true})\n" +
-                                "DOB: ${priv?.dateOfBirth?.ifBlank { "—" } ?: "—"} • Gender: ${priv?.gender?.ifBlank { "—" } ?: "—"}\n" +
-                                "City: ${priv?.city?.ifBlank { profile.city.ifBlank { "—" } } ?: "—"}\n" +
-                                "Device: ${priv?.deviceManufacturer.orEmpty()} ${priv?.deviceModel.orEmpty()} • Android ${priv?.androidVersion.orEmpty()} (SDK ${priv?.sdkInt ?: 0})\n" +
-                                "Locale/TZ: ${priv?.locale.orEmpty()} • ${priv?.timeZone.orEmpty()} • App v${priv?.appVersion.orEmpty()}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-
-                MorganCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "ACTIVITY FOOTPRINTS",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = AdminGoldAccent
-                        )
-                        Text(
-                            text = "Logins: ${profile.totalLogins} • Messages: ${profile.totalMessagesSent} • Media: ${profile.totalMediaUploaded}\n" +
-                                "Chats Started: ${profile.totalChatsStarted} • Ludo: ${profile.ludoWins}W / ${profile.ludoMatchesPlayed}P • Last Screen: ${profile.lastScreen.ifBlank { "—" }}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-
-                val sessions = bundle?.sessions.orEmpty()
-                if (sessions.isNotEmpty()) {
-                    Text(
-                        text = "RECENT SESSIONS (${sessions.size})",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    sessions.take(5).forEach { s ->
-                        val whenStr = s.loggedInAt?.toDate()?.let { timeFormatter.format(it) } ?: "—"
-                        Text(
-                            text = "• $whenStr — ${s.loginMethod} on ${s.deviceModel} (Android ${s.androidVersion})",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                val recentLogs = bundle?.recentLogs.orEmpty()
-                if (recentLogs.isNotEmpty()) {
-                    Text(
-                        text = "RECENT ACTIVITY LOGS (${recentLogs.size})",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    recentLogs.take(10).forEach { log ->
-                        val whenStr = (log.timestamp?.toDate() ?: Date(log.clientTimeMs)).let { timeFormatter.format(it) }
-                        Text(
-                            text = "• [$whenStr] ${log.eventType} (${log.screen}) ${if (log.payload.isNotEmpty()) log.payload.toString() else ""}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 

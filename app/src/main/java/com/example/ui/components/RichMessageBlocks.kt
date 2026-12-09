@@ -53,11 +53,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -316,7 +318,7 @@ private fun SinglePhotoTile(
                     Icon(
                         imageVector = Icons.Rounded.BrokenImage,
                         contentDescription = "Unable to load image",
-                        tint = if (isOwnMessage) Color.White.copy(alpha = 0.7f) else textColor.copy(alpha = 0.6f),
+                        tint = textColor.copy(alpha = 0.65f),
                         modifier = Modifier.size(26.dp)
                     )
                 }
@@ -436,17 +438,39 @@ fun AudioMessageBlock(
         else -> "1x"
     }
 
-    val accentContainer = if (isOwnMessage) {
-        Color.White.copy(alpha = 0.18f)
-    } else {
-        MaterialTheme.colorScheme.primaryContainer
+    // Detect light outgoing bubbles (e.g. Noir Dark white sent bubble with dark ink text)
+    // vs dark/saturated outgoing bubbles (e.g. Candy Light orange sent bubble with white text)
+    val isLightBubble = textColor.luminance() < 0.5f
+    val accentContainer = when {
+        isOwnMessage && isLightBubble -> textColor
+        isOwnMessage -> Color.White.copy(alpha = 0.24f)
+        else -> MaterialTheme.colorScheme.primaryContainer
     }
-    val accentContent = if (isOwnMessage) {
-        Color.White
-    } else {
-        MaterialTheme.colorScheme.onPrimaryContainer
+    val accentContent = when {
+        isOwnMessage && isLightBubble -> Color.White
+        isOwnMessage -> Color.White
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
     }
-    val activeBarColor = if (isOwnMessage) Color.White else MaterialTheme.colorScheme.primary
+    val speedPillContainer = when {
+        isOwnMessage && isLightBubble -> textColor.copy(alpha = 0.10f)
+        isOwnMessage -> Color.White.copy(alpha = 0.20f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val speedPillBorder = when {
+        isOwnMessage && isLightBubble -> textColor.copy(alpha = 0.18f)
+        isOwnMessage -> Color.White.copy(alpha = 0.26f)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val speedPillContent = when {
+        isOwnMessage && isLightBubble -> textColor
+        isOwnMessage -> Color.White
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val activeBarColor = when {
+        isOwnMessage && isLightBubble -> textColor
+        isOwnMessage -> Color.White
+        else -> MaterialTheme.colorScheme.primary
+    }
     val inactiveBarColor = textColor.copy(alpha = 0.28f)
 
     // Deterministic natural-looking equalizer bars seeded by message.id
@@ -571,7 +595,8 @@ fun AudioMessageBlock(
                 )
                 Surface(
                     shape = CircleShape,
-                    color = accentContainer,
+                    color = speedPillContainer,
+                    border = BorderStroke(1.dp, speedPillBorder),
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable { onCycleSpeed(message.id) }
@@ -580,7 +605,7 @@ fun AudioMessageBlock(
                     Text(
                         text = speedLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = accentContent,
+                        color = speedPillContent,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
@@ -600,25 +625,31 @@ fun FileMessageBlock(
     val name = message.fileName?.ifBlank { message.text } ?: message.text.ifBlank { "Document" }
     val sizeText = ChatSchemaConstants.formatFileSize(message.fileSize)
 
-    val cardBg = if (isOwnMessage) {
-        Color.Black.copy(alpha = 0.2f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+    val isLightBubble = textColor.luminance() < 0.5f
+    val cardBg = when {
+        isOwnMessage && isLightBubble -> Color.Black.copy(alpha = 0.06f)
+        isOwnMessage -> Color.Black.copy(alpha = 0.20f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val iconBg = if (isOwnMessage) {
-        Color.White.copy(alpha = 0.16f)
-    } else {
-        MaterialTheme.colorScheme.primaryContainer
+    val iconBg = when {
+        isOwnMessage && isLightBubble -> textColor
+        isOwnMessage -> Color.White.copy(alpha = 0.20f)
+        else -> MaterialTheme.colorScheme.primaryContainer
     }
-    val iconTint = if (isOwnMessage) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
+    val iconTint = when {
+        isOwnMessage -> Color.White
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val cardBorder = when {
+        isOwnMessage && isLightBubble -> Color.Black.copy(alpha = 0.14f)
+        isOwnMessage -> Color.White.copy(alpha = 0.18f)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = cardBg,
-        border = BorderStroke(
-            1.dp,
-            if (isOwnMessage) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.outlineVariant
-        ),
+        border = BorderStroke(1.dp, cardBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
@@ -686,22 +717,23 @@ fun PollMessageBlock(
     textColor: Color,
     onToggleVote: (String, String) -> Unit
 ) {
+    val isLightBubble = textColor.luminance() < 0.5f
     val totalVotes = poll.totalVotes
     val subtitleColor = textColor.copy(alpha = 0.78f)
-    val barFillColor = if (isOwnMessage) {
-        Color.White.copy(alpha = 0.24f)
-    } else {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+    val barFillColor = when {
+        isOwnMessage && isLightBubble -> textColor.copy(alpha = 0.14f)
+        isOwnMessage -> Color.White.copy(alpha = 0.24f)
+        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
     }
-    val optionBgColor = if (isOwnMessage) {
-        Color.Black.copy(alpha = 0.18f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+    val optionBgColor = when {
+        isOwnMessage && isLightBubble -> Color.Black.copy(alpha = 0.05f)
+        isOwnMessage -> Color.Black.copy(alpha = 0.18f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val optionBorderColor = if (isOwnMessage) {
-        Color.White.copy(alpha = 0.22f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
+    val optionBorderColor = when {
+        isOwnMessage && isLightBubble -> Color.Black.copy(alpha = 0.16f)
+        isOwnMessage -> Color.White.copy(alpha = 0.24f)
+        else -> MaterialTheme.colorScheme.outlineVariant
     }
 
     Column(
@@ -756,15 +788,18 @@ fun PollMessageBlock(
                     .clickable { onToggleVote(message.id, option.id) }
                     .testTag("poll_option_${message.id}_${option.id}")
             ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    if (animatedFraction > 0.005f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(animatedFraction)
-                                .matchParentSize()
-                                .background(barFillColor)
-                        )
-                    }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            if (animatedFraction > 0.005f) {
+                                drawRect(
+                                    color = barFillColor,
+                                    size = Size(size.width * animatedFraction, size.height)
+                                )
+                            }
+                        }
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

@@ -24,10 +24,10 @@ object FirebaseProvider {
     private const val PLACEHOLDER_PROJECT_ID = "remixed-project-id"
 
     /**
-     * Explicit Singapore (asia-southeast1) Realtime Database URL for this Firebase project.
+     * Explicit United States (us-central1) Realtime Database URL for this Firebase project.
      * Can also be overridden via FIREBASE_RTDB_URL in .env / Secrets or google-services.json firebase_url.
      */
-    const val RTDB_URL = "https://gen-lang-client-0754090753-default-rtdb.asia-southeast1.firebasedatabase.app"
+    const val RTDB_URL = "https://gen-lang-client-0754090753-default-rtdb.firebaseio.com"
 
     @Volatile
     private var appContextRef: Context? = null
@@ -185,7 +185,7 @@ object FirebaseProvider {
         }
         val projectId = runCatching { FirebaseApp.getInstance().options.projectId }.getOrNull().orEmpty()
         if (projectId.isNotBlank() && projectId != PLACEHOLDER_PROJECT_ID) {
-            return "https://${projectId}-default-rtdb.asia-southeast1.firebasedatabase.app"
+            return "https://${projectId}-default-rtdb.firebaseio.com"
         }
         return RTDB_URL
     }

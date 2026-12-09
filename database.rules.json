@@ -10,10 +10,11 @@
       }
     },
     "ludoRooms": {
+      ".read": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
       "$roomCode": {
         ".read": "auth != null",
-        ".write": "auth != null && (!data.exists() || data.child('meta/status').val() == 'waiting' || data.child('players').hasChild(auth.uid))",
-        ".validate": "newData.hasChild('meta')",
+        ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || !data.exists() || data.child('meta/status').val() == 'waiting' || data.child('players').hasChild(auth.uid))",
+        ".validate": "!newData.exists() || newData.hasChild('meta')",
         "meta": {
           ".validate": "newData.hasChildren(['roomCode', 'hostUid', 'maxPlayers', 'status']) && newData.child('roomCode').isString() && newData.child('hostUid').isString() && newData.child('maxPlayers').isNumber() && newData.child('maxPlayers').val() >= 2 && newData.child('maxPlayers').val() <= 4 && (newData.child('status').val() == 'waiting' || newData.child('status').val() == 'playing' || newData.child('status').val() == 'finished')"
         },
@@ -25,6 +26,7 @@
           }
         },
         "adminOverrides": {
+          ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
           "nextDice": {
             "$seat": {
               ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 6"

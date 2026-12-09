@@ -201,38 +201,41 @@ class LudoViewModel(
         val allowCustomDice = _lobbyState.value.allowCustomDiceForAll
         viewModelScope.launch {
             _lobbyState.update { it.copy(isBusy = true, errorMessage = null) }
-            val result = repository.createRoom(
-                hostUid = activeUid,
-                username = username,
-                displayName = displayName,
-                photoUrl = photoUrl,
-                maxPlayers = maxPlayers,
-                allowCustomDiceForAll = allowCustomDice
-            )
-            _lobbyState.update { it.copy(isBusy = false) }
-            result.onSuccess { code ->
-                ActivityLogger.log(
-                    eventType = ActivityLogEvent.LUDO_ROOM_CREATED,
-                    screen = "LudoLobby",
-                    payload = mapOf(
-                        "roomCode" to code,
-                        "maxPlayers" to maxPlayers,
-                        "allowCustomDice" to allowCustomDice
-                    ),
-                    uidOverride = activeUid
+            try {
+                val result = repository.createRoom(
+                    hostUid = activeUid,
+                    username = username,
+                    displayName = displayName,
+                    photoUrl = photoUrl,
+                    maxPlayers = maxPlayers,
+                    allowCustomDiceForAll = allowCustomDice
                 )
-                attachToRoom(code)
-            }.onFailure { err ->
-                val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: DiagnosticErrorFormatter.format(err, "Failed to create Ludo room")
-                ActivityLogger.log(
-                    eventType = ActivityLogEvent.DB_ERROR,
-                    screen = "LudoLobby",
-                    payload = mapOf("action" to "createLudoRoom", "error" to msg),
-                    uidOverride = activeUid
-                )
-                _lobbyState.update { it.copy(errorMessage = msg) }
-                _toastEvents.tryEmit(msg)
+                result.onSuccess { code ->
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.LUDO_ROOM_CREATED,
+                        screen = "LudoLobby",
+                        payload = mapOf(
+                            "roomCode" to code,
+                            "maxPlayers" to maxPlayers,
+                            "allowCustomDice" to allowCustomDice
+                        ),
+                        uidOverride = activeUid
+                    )
+                    attachToRoom(code)
+                }.onFailure { err ->
+                    val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: DiagnosticErrorFormatter.format(err, "Failed to create Ludo room")
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.DB_ERROR,
+                        screen = "LudoLobby",
+                        payload = mapOf("action" to "createLudoRoom", "error" to msg),
+                        uidOverride = activeUid
+                    )
+                    _lobbyState.update { it.copy(errorMessage = msg) }
+                    _toastEvents.tryEmit(msg)
+                }
+            } finally {
+                _lobbyState.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -258,39 +261,42 @@ class LudoViewModel(
 
         viewModelScope.launch {
             _lobbyState.update { it.copy(isBusy = true, errorMessage = null) }
-            // Leave any prior room cleanly before joining the new one
-            val previousCode = _boardState.value.activeRoomCode
-            if (previousCode != null && previousCode != code) {
-                detachRoomListeners()
-                repository.leaveRoom(previousCode, activeUid)
-            }
-            val result = repository.joinRoom(
-                rawCode = code,
-                uid = activeUid,
-                username = username,
-                displayName = displayName,
-                photoUrl = photoUrl
-            )
-            _lobbyState.update { it.copy(isBusy = false) }
-            result.onSuccess { joinedCode ->
-                ActivityLogger.log(
-                    eventType = ActivityLogEvent.LUDO_ROOM_JOINED,
-                    screen = "LudoLobby",
-                    payload = mapOf("roomCode" to joinedCode),
-                    uidOverride = activeUid
+            try {
+                // Leave any prior room cleanly before joining the new one
+                val previousCode = _boardState.value.activeRoomCode
+                if (previousCode != null && previousCode != code) {
+                    detachRoomListeners()
+                    repository.leaveRoom(previousCode, activeUid)
+                }
+                val result = repository.joinRoom(
+                    rawCode = code,
+                    uid = activeUid,
+                    username = username,
+                    displayName = displayName,
+                    photoUrl = photoUrl
                 )
-                attachToRoom(joinedCode)
-            }.onFailure { err ->
-                val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: DiagnosticErrorFormatter.format(err, "Could not join room $code")
-                ActivityLogger.log(
-                    eventType = ActivityLogEvent.DB_ERROR,
-                    screen = "LudoLobby",
-                    payload = mapOf("action" to "joinLudoRoom", "roomCode" to code, "error" to msg),
-                    uidOverride = activeUid
-                )
-                _lobbyState.update { it.copy(errorMessage = msg) }
-                _toastEvents.tryEmit(msg)
+                result.onSuccess { joinedCode ->
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.LUDO_ROOM_JOINED,
+                        screen = "LudoLobby",
+                        payload = mapOf("roomCode" to joinedCode),
+                        uidOverride = activeUid
+                    )
+                    attachToRoom(joinedCode)
+                }.onFailure { err ->
+                    val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: DiagnosticErrorFormatter.format(err, "Could not join room $code")
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.DB_ERROR,
+                        screen = "LudoLobby",
+                        payload = mapOf("action" to "joinLudoRoom", "roomCode" to code, "error" to msg),
+                        uidOverride = activeUid
+                    )
+                    _lobbyState.update { it.copy(errorMessage = msg) }
+                    _toastEvents.tryEmit(msg)
+                }
+            } finally {
+                _lobbyState.update { it.copy(isBusy = false) }
             }
         }
     }

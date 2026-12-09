@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.admin.SuperAdminIdentity
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.ThemeMode
@@ -629,8 +630,8 @@ fun MagazineProfileScreen(
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            // 5b. Admin Panel Entry Card — strictly rendered ONLY when Firestore users/{uid}.isAdmin == true
-            if (userProfile?.isAdmin == true) {
+            // 5b. Admin Panel Entry Card — strictly rendered ONLY for Super Admin / admins
+            if (SuperAdminIdentity.isSuperAdmin(userProfile)) {
                 Surface(
                     onClick = onOpenAdminPanel,
                     shape = RoundedCornerShape(22.dp),

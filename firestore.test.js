@@ -819,5 +819,80 @@ test("Unused collections are denied by default and database.rules.json is valid 
   }
 });
 
+// --- 15. Super Admin (aditya@chatapp.local) Global Inspection & Strict Non-Admin Isolation ---
+test("Super Admin aditya can inspect global chats, messages, private details, sessions, logs, and sync own admin flags", async () => {
+  const ADITYA_UID = "jbycNE0K3rT07ZJvW8fksmkRyUz2";
+  const created = pastDate(10000);
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc(ADITYA_UID).set({
+      uid: ADITYA_UID,
+      username: "aditya",
+      displayName: "Aditya Prakash",
+      photoURL: "",
+      bio: "",
+      lastSeen: pastDate(5000),
+      isAdmin: false,
+    });
+    await db.collection("chats").doc(DM_CHAT_ID).set({
+      isGroup: false,
+      participantIds: [ALICE_UID, BOB_UID],
+      participantInfo: {
+        [ALICE_UID]: { displayName: "Alice", photoURL: "" },
+        [BOB_UID]: { displayName: "Bob", photoURL: "" },
+      },
+      lastMessageText: "Private hello",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: created,
+      createdAt: created,
+    });
+    await db.collection("chats").doc(DM_CHAT_ID).collection("messages").doc("m1").set({
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      type: "text",
+      text: "Private hello",
+      createdAt: pastDate(4000),
+      deleted: false,
+    });
+  });
+
+  const adityaDb = testEnv.authenticatedContext(ADITYA_UID, { email: "aditya@chatapp.local" }).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID, { email: "charlie@chatapp.local" }).firestore();
+
+  // Super Admin aditya can promote own doc to isAdmin=true, isSuperAdmin=true
+  await assertSucceeds(
+    adityaDb.collection("users").doc(ADITYA_UID).update({
+      isAdmin: true,
+      isSuperAdmin: true,
+      lastSeen: pastDate(1000),
+    })
+  );
+
+  // Super Admin aditya can globally list chats and read messages read-only
+  await assertSucceeds(adityaDb.collection("chats").orderBy("lastMessageAt", "desc").limit(30).get());
+  await assertSucceeds(adityaDb.collection("chats").doc(DM_CHAT_ID).collection("messages").get());
+
+  // Super Admin aditya cannot mutate another chat they aren't a participant of
+  await assertFails(
+    adityaDb.collection("chats").doc(DM_CHAT_ID).update({ lastMessageText: "Tampered" })
+  );
+
+  // Regular user Charlie cannot list global chats or read Alice-Bob DM
+  await assertFails(charlieDb.collection("chats").orderBy("lastMessageAt", "desc").limit(30).get());
+  await assertFails(charlieDb.collection("chats").doc(DM_CHAT_ID).collection("messages").get());
+  await assertFails(
+    charlieDb.collection("users").doc(CHARLIE_UID).set({
+      uid: CHARLIE_UID,
+      displayName: "Charlie",
+      photoURL: "",
+      bio: "",
+      lastSeen: pastDate(1000),
+      isSuperAdmin: true,
+    })
+  );
+});
+
+
 
 
