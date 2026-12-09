@@ -1,0 +1,42 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "status": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['online', 'lastChanged']) && newData.child('online').isBoolean() && newData.child('lastChanged').isNumber()"
+      }
+    },
+    "ludoRooms": {
+      "$roomCode": {
+        ".read": "auth != null",
+        ".write": "auth != null && (!data.exists() || data.child('meta/status').val() === 'waiting' || data.child('players').hasChild(auth.uid))",
+        ".validate": "newData.hasChild('meta')",
+        "meta": {
+          ".validate": "newData.hasChildren(['roomCode', 'hostUid', 'maxPlayers', 'status']) && newData.child('roomCode').isString() && newData.child('hostUid').isString() && newData.child('maxPlayers').isNumber() && newData.child('maxPlayers').val() >= 2 && newData.child('maxPlayers').val() <= 4 && (newData.child('status').val() === 'waiting' || newData.child('status').val() === 'playing' || newData.child('status').val() === 'finished')"
+        },
+        "chat": {
+          ".indexOn": ["ts"],
+          "$msgId": {
+            ".write": "auth != null && root.child('ludoRooms').child($roomCode).child('players').hasChild(auth.uid)",
+            ".validate": "newData.hasChildren(['senderUid', 'text', 'ts']) && newData.child('text').isString() && newData.child('text').val().length > 0 && newData.child('text').val().length <= 180 && newData.child('ts').isNumber() && (!data.exists() ? newData.child('senderUid').val() === auth.uid : (newData.child('senderUid').val() === data.child('senderUid').val() && newData.child('text').val() === data.child('text').val()))"
+          }
+        },
+        "adminOverrides": {
+          "nextDice": {
+            "$seat": {
+              ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 6"
+            }
+          },
+          "shieldedSeats": {
+            "$seat": {
+              ".validate": "newData.isBoolean()"
+            }
+          }
+        }
+      }
+    }
+  }
+}

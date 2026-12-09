@@ -70,13 +70,13 @@ service cloud.firestore {
              data.bio is string && data.bio.size() <= 200 &&
              (!('statusMessage' in data) || data.statusMessage == null || (data.statusMessage is string && data.statusMessage.size() <= 140)) &&
              (!('city' in data) || data.city == null || (data.city is string && data.city.size() <= 80)) &&
-             (!('searchKeywords' in data) || data.searchKeywords == null || (data.searchKeywords is list && data.searchKeywords.size() <= 24)) &&
+             (!('searchKeywords' in data) || data.searchKeywords == null || (data.searchKeywords is list && data.searchKeywords.size() <= 24 && (data.searchKeywords.size() == 0 || data.searchKeywords[0] is string))) &&
              data.lastSeen is timestamp && data.lastSeen <= request.time &&
              (!('lastActiveAt' in data) || data.lastActiveAt == null || (data.lastActiveAt is timestamp && data.lastActiveAt <= request.time)) &&
              (!('lastScreen' in data) || data.lastScreen == null || (data.lastScreen is string && data.lastScreen.size() <= 64)) &&
              (!('createdAt' in data) || data.createdAt == null || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
              (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time)) &&
-             (!('interests' in data) || data.interests == null || (data.interests is list && data.interests.size() <= 12)) &&
+             (!('interests' in data) || data.interests == null || (data.interests is list && data.interests.size() <= 12 && (data.interests.size() == 0 || data.interests[0] is string))) &&
              (!('theme' in data) || data.theme == null || data.theme in ['noir', 'candy']) &&
              (!('totalChats' in data) || data.totalChats == null || (data.totalChats is int && data.totalChats >= 0)) &&
              (!('totalChatsStarted' in data) || data.totalChatsStarted == null || (data.totalChatsStarted is int && data.totalChatsStarted >= 0)) &&
@@ -141,9 +141,9 @@ service cloud.firestore {
              data.screen is string && data.screen.size() <= 64 &&
              data.sessionId is string && data.sessionId.size() <= 64 &&
              data.timestamp is timestamp && data.timestamp <= request.time &&
-             data.clientTimeMs is int &&
-             (!('deviceInfo' in data) || data.deviceInfo == null || data.deviceInfo is map) &&
-             (!('payload' in data) || data.payload == null || data.payload is map);
+             data.clientTimeMs is int && data.clientTimeMs >= 0 &&
+             (!('deviceInfo' in data) || data.deviceInfo == null || (data.deviceInfo is map && data.deviceInfo.size() <= 20)) &&
+             (!('payload' in data) || data.payload == null || (data.payload is map && data.payload.size() <= 30));
     }
 
     function isValidChat(data) {
@@ -278,9 +278,10 @@ service cloud.firestore {
 
       // --- Owner & Admin Only Personal & Device Details: users/{uid}/private/details ---
       match /private/{docId} {
-        allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin()) && docId == 'details';
+        allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin()) && docId == 'details';
         allow list: if false;
         allow create, update: if isSignedIn() &&
+                                 isValidId(uid) &&
                                  request.auth.uid == uid &&
                                  docId == 'details' &&
                                  isValidPrivateDetails(incoming());
@@ -289,10 +290,12 @@ service cloud.firestore {
 
       // --- Owner & Admin Only Immutable Session Audit Log: users/{uid}/sessions/{sessionId} ---
       match /sessions/{sessionId} {
-        allow get, list: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+        allow get: if isSignedIn() && isValidId(uid) && isValidId(sessionId) && (request.auth.uid == uid || isAdmin());
+        allow list: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
         allow create: if isSignedIn() &&
-                         request.auth.uid == uid &&
+                         isValidId(uid) &&
                          isValidId(sessionId) &&
+                         request.auth.uid == uid &&
                          isValidSession(incoming());
         allow update, delete: if false;
       }
@@ -300,16 +303,13 @@ service cloud.firestore {
 
     // --- Collection: appLogs/{logId} (Append-Only Global Activity & Error Log) ---
     match /appLogs/{logId} {
-      allow create: if isSignedIn() && isValidActivityLog(incoming());
-      allow read: if isAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(logId) &&
+                       incoming().logId == logId &&
+                       isValidActivityLog(incoming());
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
       allow update, delete: if false;
-    }
-
-    // --- Collection: groupInvites/{code} ---
-    match /groupInvites/{code} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn();
-      allow delete: if false;
     }
 
     // --- Collection: chats/{chatId} ---

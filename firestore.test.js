@@ -65,18 +65,21 @@ test("Unauthenticated users cannot read or write users, chats, or messages", asy
   );
 });
 
-// --- 2. User Profiles & Exact Email Lookup ---
-test("Users can create/update own profile, read others by exact email, and cannot edit others or scrape all users", async () => {
+// --- 2. User Profiles, World Directory & Cross-User Write Protection ---
+test("Users can create/update own profile, browse World directory, and cannot edit others or escalate role", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
 
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).set({
       uid: ALICE_UID,
+      username: "alice_07",
       displayName: "Alice Morgan",
       email: "alice@example.com",
       photoURL: "https://example.com/alice.jpg",
       bio: "Hello from Morgan",
+      searchKeywords: ["ali", "alice", "alice_07"],
+      createdAt: pastDate(10000),
       lastSeen: pastDate(),
     })
   );
@@ -89,21 +92,27 @@ test("Users can create/update own profile, read others by exact email, and canno
     })
   );
 
-  // Reject ghost field
+  // Reject ghost/privileged field
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
       isAdmin: true,
     })
   );
 
-  // Exact email lookup allowed with limit(1)
+  // Signed-in users can query public profiles for Connect with the World (PII is isolated in private/details)
   await assertSucceeds(
     bobDb.collection("users").where("email", "==", "alice@example.com").limit(1).get()
   );
+  await assertSucceeds(
+    bobDb.collection("users").orderBy("createdAt", "desc").limit(30).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("users").orderBy("username").startAt("ali").endAt("ali\uf8ff").limit(30).get()
+  );
 
-  // Unbounded scrape rejected
-  await assertFails(bobDb.collection("users").get());
+  // Cross-user profile modification and deletion remain strictly forbidden
   await assertFails(bobDb.collection("users").doc(ALICE_UID).update({ bio: "Hacked" }));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).delete());
 });
 
 // --- 3. Deterministic DMs & Group Chats ---
@@ -697,6 +706,117 @@ test("Clients cannot self-promote isAdmin on create/update, while Console-set ad
       isAdmin: false,
     })
   );
+});
+
+// --- 12. Append-Only Activity Logs (appLogs/{logId}) ---
+test("appLogs allows signed-in self-attributed append, blocks spoofing/mutation, and restricts reads strictly to Admins", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Seed Bob as Admin
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("users").doc(BOB_UID).set({
+      uid: BOB_UID,
+      displayName: "Admin Bob",
+      photoURL: "",
+      bio: "",
+      lastSeen: pastDate(5000),
+      isAdmin: true,
+    });
+  });
+
+  const validLog = {
+    logId: "log_001",
+    eventType: "WORLD_OPENED",
+    uid: ALICE_UID,
+    username: "alice_07",
+    screen: "World",
+    sessionId: "sess-uuid-1",
+    timestamp: pastDate(1000),
+    clientTimeMs: Date.now() - 1000,
+    deviceInfo: { model: "Pixel 9", androidVersion: "15" },
+    payload: { source: "tab" },
+  };
+
+  // Signed-in Alice can append her own log
+  await assertSucceeds(aliceDb.collection("appLogs").doc("log_001").set(validLog));
+
+  // Unauthenticated or spoofed UID or mismatched logId fails
+  await assertFails(unauthDb.collection("appLogs").doc("log_unauth").set({ ...validLog, logId: "log_unauth" }));
+  await assertFails(aliceDb.collection("appLogs").doc("log_spoof").set({ ...validLog, logId: "log_spoof", uid: BOB_UID }));
+  await assertFails(aliceDb.collection("appLogs").doc("log_mismatch").set(validLog));
+
+  // Non-admin Alice CANNOT read or list appLogs
+  await assertFails(aliceDb.collection("appLogs").doc("log_001").get());
+  await assertFails(aliceDb.collection("appLogs").orderBy("clientTimeMs", "desc").limit(50).get());
+
+  // Admin Bob CAN read and list appLogs
+  await assertSucceeds(adminDb.collection("appLogs").doc("log_001").get());
+  await assertSucceeds(adminDb.collection("appLogs").orderBy("clientTimeMs", "desc").limit(50).get());
+  await assertSucceeds(adminDb.collection("appLogs").where("uid", "==", ALICE_UID).limit(40).get());
+
+  // Append-only: nobody (not even Admin) can update or delete logs
+  await assertFails(adminDb.collection("appLogs").doc("log_001").update({ screen: "Tampered" }));
+  await assertFails(adminDb.collection("appLogs").doc("log_001").delete());
+});
+
+// --- 13. Admin Read-Only Inspection of Private Details & Sessions ---
+test("Admins can read-only inspect another user's private/details and sessions, while non-admins remain blocked", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc(BOB_UID).set({
+      uid: BOB_UID,
+      displayName: "Admin Bob",
+      photoURL: "",
+      bio: "",
+      lastSeen: pastDate(5000),
+      isAdmin: true,
+    });
+    await db.collection("users").doc(ALICE_UID).collection("private").doc("details").set({
+      username: "alice_07",
+      phoneNumber: "+1 555-0102",
+      gmail: "alice@gmail.com",
+      emailVerified: true,
+      updatedAt: pastDate(1000),
+    });
+    await db.collection("users").doc(ALICE_UID).collection("sessions").doc("sess_1").set({
+      loggedInAt: pastDate(1000),
+      deviceModel: "Pixel 9",
+      androidVersion: "15",
+      timeZone: "UTC",
+      locale: "en-US",
+      loginMethod: "userid",
+    });
+  });
+
+  const adminDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+
+  // Admin Bob can read Alice's private details & sessions
+  await assertSucceeds(adminDb.collection("users").doc(ALICE_UID).collection("private").doc("details").get());
+  await assertSucceeds(adminDb.collection("users").doc(ALICE_UID).collection("sessions").orderBy("loggedInAt", "desc").limit(20).get());
+
+  // Admin Bob CANNOT write or mutate Alice's private details or sessions
+  await assertFails(adminDb.collection("users").doc(ALICE_UID).collection("private").doc("details").update({ city: "Tampered" }));
+  await assertFails(adminDb.collection("users").doc(ALICE_UID).collection("sessions").doc("sess_1").delete());
+
+  // Regular user Charlie CANNOT read Alice's private details or sessions
+  await assertFails(charlieDb.collection("users").doc(ALICE_UID).collection("private").doc("details").get());
+  await assertFails(charlieDb.collection("users").doc(ALICE_UID).collection("sessions").get());
+});
+
+// --- 14. Default-Deny Catch-All & Realtime Database Rules JSON Integrity ---
+test("Unused collections are denied by default and database.rules.json is valid RTDB JSON", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertFails(aliceDb.collection("groupInvites").doc("code1").get());
+  await assertFails(aliceDb.collection("groupInvites").doc("code1").set({ chatId: "x" }));
+
+  const rtdbRaw = fs.readFileSync("./database.rules.json", "utf8");
+  const parsed = JSON.parse(rtdbRaw);
+  if (!parsed || typeof parsed !== "object" || !parsed.rules || !parsed.rules.status || !parsed.rules.ludoRooms) {
+    throw new Error("database.rules.json is missing required rules/status/ludoRooms structure");
+  }
 });
 
 
