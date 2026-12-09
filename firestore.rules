@@ -13,6 +13,12 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAdmin() {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -63,14 +69,22 @@ service cloud.firestore {
              data.photoURL is string && data.photoURL.size() <= 1000 &&
              data.bio is string && data.bio.size() <= 200 &&
              (!('statusMessage' in data) || data.statusMessage == null || (data.statusMessage is string && data.statusMessage.size() <= 140)) &&
+             (!('city' in data) || data.city == null || (data.city is string && data.city.size() <= 80)) &&
+             (!('searchKeywords' in data) || data.searchKeywords == null || (data.searchKeywords is list && data.searchKeywords.size() <= 24)) &&
              data.lastSeen is timestamp && data.lastSeen <= request.time &&
+             (!('lastActiveAt' in data) || data.lastActiveAt == null || (data.lastActiveAt is timestamp && data.lastActiveAt <= request.time)) &&
+             (!('lastScreen' in data) || data.lastScreen == null || (data.lastScreen is string && data.lastScreen.size() <= 64)) &&
              (!('createdAt' in data) || data.createdAt == null || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
              (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time)) &&
              (!('interests' in data) || data.interests == null || (data.interests is list && data.interests.size() <= 12)) &&
              (!('theme' in data) || data.theme == null || data.theme in ['noir', 'candy']) &&
              (!('totalChats' in data) || data.totalChats == null || (data.totalChats is int && data.totalChats >= 0)) &&
+             (!('totalChatsStarted' in data) || data.totalChatsStarted == null || (data.totalChatsStarted is int && data.totalChatsStarted >= 0)) &&
+             (!('totalLogins' in data) || data.totalLogins == null || (data.totalLogins is int && data.totalLogins >= 0)) &&
              (!('totalMessagesSent' in data) || data.totalMessagesSent == null || (data.totalMessagesSent is int && data.totalMessagesSent >= 0)) &&
              (!('totalMediaUploaded' in data) || data.totalMediaUploaded == null || (data.totalMediaUploaded is int && data.totalMediaUploaded >= 0)) &&
+             (!('ludoMatchesPlayed' in data) || data.ludoMatchesPlayed == null || (data.ludoMatchesPlayed is int && data.ludoMatchesPlayed >= 0)) &&
+             (!('ludoWins' in data) || data.ludoWins == null || (data.ludoWins is int && data.ludoWins >= 0)) &&
              (!('isAdmin' in data) || data.isAdmin is bool);
     }
 
@@ -112,6 +126,24 @@ service cloud.firestore {
              data.timeZone is string && data.timeZone.size() <= 80 &&
              data.locale is string && data.locale.size() <= 40 &&
              data.loginMethod in ['userid', 'gmail', 'signup'];
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['logId', 'eventType', 'uid', 'screen', 'sessionId', 'timestamp', 'clientTimeMs']) &&
+             data.keys().hasOnly([
+               'logId', 'eventType', 'uid', 'username', 'screen', 'sessionId',
+               'timestamp', 'clientTimeMs', 'deviceInfo', 'payload'
+             ]) &&
+             data.logId is string && isValidId(data.logId) &&
+             data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 64 &&
+             data.uid is string && data.uid == request.auth.uid &&
+             (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 40)) &&
+             data.screen is string && data.screen.size() <= 64 &&
+             data.sessionId is string && data.sessionId.size() <= 64 &&
+             data.timestamp is timestamp && data.timestamp <= request.time &&
+             data.clientTimeMs is int &&
+             (!('deviceInfo' in data) || data.deviceInfo == null || data.deviceInfo is map) &&
+             (!('payload' in data) || data.payload == null || data.payload is map);
     }
 
     function isValidChat(data) {
@@ -205,9 +237,9 @@ service cloud.firestore {
 
     // --- Collection: users/{uid} ---
     match /users/{uid} {
-      // Public chat profile readable by signed-in users (no private Gmail/phone/device info stored here)
-      allow get: if isSignedIn() && isValidId(uid);
-      allow list: if isSignedIn() && request.query.limit != null && request.query.limit <= 5;
+      // Public chat profile readable & paginated-listable by signed-in users for Connect with the World.
+      // Private contact info (phone, Gmail, DOB, device metadata) is stored strictly in users/{uid}/private/details.
+      allow get, list: if isSignedIn();
 
       allow create: if isSignedIn() &&
                        isValidId(uid) &&
@@ -215,8 +247,12 @@ service cloud.firestore {
                        incoming().keys().hasAll(['uid', 'displayName', 'photoURL', 'bio', 'lastSeen']) &&
                        incoming().keys().hasOnly([
                          'uid', 'username', 'displayName', 'email', 'photoURL', 'bio',
-                         'statusMessage', 'lastSeen', 'createdAt', 'updatedAt',
-                         'interests', 'theme', 'totalChats', 'totalMessagesSent', 'totalMediaUploaded'
+                         'statusMessage', 'city', 'searchKeywords',
+                         'lastSeen', 'lastActiveAt', 'lastScreen', 'createdAt', 'updatedAt',
+                         'interests', 'theme',
+                         'totalChats', 'totalChatsStarted', 'totalLogins',
+                         'totalMessagesSent', 'totalMediaUploaded',
+                         'ludoMatchesPlayed', 'ludoWins'
                        ]) &&
                        incoming().uid == request.auth.uid &&
                        isValidUser(incoming());
@@ -230,15 +266,19 @@ service cloud.firestore {
                        (!('isAdmin' in existing()) ? !('isAdmin' in incoming()) : incoming().isAdmin == existing().isAdmin) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'username', 'displayName', 'email', 'photoURL', 'bio',
-                         'statusMessage', 'lastSeen', 'updatedAt', 'interests', 'theme',
-                         'totalChats', 'totalMessagesSent', 'totalMediaUploaded'
+                         'statusMessage', 'city', 'searchKeywords',
+                         'lastSeen', 'lastActiveAt', 'lastScreen', 'createdAt', 'updatedAt',
+                         'interests', 'theme',
+                         'totalChats', 'totalChatsStarted', 'totalLogins',
+                         'totalMessagesSent', 'totalMediaUploaded',
+                         'ludoMatchesPlayed', 'ludoWins'
                        ]);
 
       allow delete: if false;
 
-      // --- Strictly Owner-Only Personal & Device Details: users/{uid}/private/details ---
+      // --- Owner & Admin Only Personal & Device Details: users/{uid}/private/details ---
       match /private/{docId} {
-        allow get: if isSignedIn() && request.auth.uid == uid && docId == 'details';
+        allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin()) && docId == 'details';
         allow list: if false;
         allow create, update: if isSignedIn() &&
                                  request.auth.uid == uid &&
@@ -247,15 +287,29 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // --- Strictly Owner-Only Immutable Session Audit Log: users/{uid}/sessions/{sessionId} ---
+      // --- Owner & Admin Only Immutable Session Audit Log: users/{uid}/sessions/{sessionId} ---
       match /sessions/{sessionId} {
-        allow get, list: if isSignedIn() && request.auth.uid == uid;
+        allow get, list: if isSignedIn() && (request.auth.uid == uid || isAdmin());
         allow create: if isSignedIn() &&
                          request.auth.uid == uid &&
                          isValidId(sessionId) &&
                          isValidSession(incoming());
         allow update, delete: if false;
       }
+    }
+
+    // --- Collection: appLogs/{logId} (Append-Only Global Activity & Error Log) ---
+    match /appLogs/{logId} {
+      allow create: if isSignedIn() && isValidActivityLog(incoming());
+      allow read: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // --- Collection: groupInvites/{code} ---
+    match /groupInvites/{code} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn();
+      allow delete: if false;
     }
 
     // --- Collection: chats/{chatId} ---

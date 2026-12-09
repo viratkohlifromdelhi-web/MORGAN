@@ -44,7 +44,7 @@ class MediaStorageService {
         get() = BuildConfig.SUPABASE_URL
             .trim()
             .trimEnd('/')
-            .ifBlank { DEFAULT_SUPABASE_URL }
+            .let { if (it.isBlank() || it == "YOUR_SUPABASE_URL") DEFAULT_SUPABASE_URL else it }
 
     private val supabasePublishableKey: String
         get() {

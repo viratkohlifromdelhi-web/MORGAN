@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.example.admin.AdminSettings
+import com.example.data.ActivityLogEvent
+import com.example.data.ActivityLogger
 import kotlin.random.Random
 
 data class LudoLobbyUiState(
@@ -110,6 +112,7 @@ class LudoViewModel(
     private var offlineTrackedSeat: Int = -1
     private var lastTimeoutAttemptSeq: Long = -1L
     private var lastSyncedShieldKey: String? = null
+    private var lastLoggedFinishedKey: String? = null
 
     /**
      * Attaches the lightweight RTDB server time offset listener ONLY when the user opens Ludo
@@ -199,9 +202,25 @@ class LudoViewModel(
             )
             _lobbyState.update { it.copy(isBusy = false) }
             result.onSuccess { code ->
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.LUDO_ROOM_CREATED,
+                    screen = "LudoLobby",
+                    payload = mapOf(
+                        "roomCode" to code,
+                        "maxPlayers" to maxPlayers,
+                        "allowCustomDice" to allowCustomDice
+                    ),
+                    uidOverride = currentUserId
+                )
                 attachToRoom(code)
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "Failed to create Ludo room"
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.DB_ERROR,
+                    screen = "LudoLobby",
+                    payload = mapOf("action" to "createLudoRoom", "error" to msg),
+                    uidOverride = currentUserId
+                )
                 _lobbyState.update { it.copy(errorMessage = msg) }
                 _toastEvents.tryEmit(msg)
             }
@@ -237,9 +256,21 @@ class LudoViewModel(
             )
             _lobbyState.update { it.copy(isBusy = false) }
             result.onSuccess { joinedCode ->
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.LUDO_ROOM_JOINED,
+                    screen = "LudoLobby",
+                    payload = mapOf("roomCode" to joinedCode),
+                    uidOverride = currentUserId
+                )
                 attachToRoom(joinedCode)
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "Could not join room $code"
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.DB_ERROR,
+                    screen = "LudoLobby",
+                    payload = mapOf("action" to "joinLudoRoom", "roomCode" to code, "error" to msg),
+                    uidOverride = currentUserId
+                )
                 _lobbyState.update { it.copy(errorMessage = msg) }
                 _toastEvents.tryEmit(msg)
             }
@@ -249,7 +280,17 @@ class LudoViewModel(
     fun startMatch() {
         val code = _boardState.value.activeRoomCode ?: return
         viewModelScope.launch {
-            repository.startMatch(code, currentUserId).onFailure { err ->
+            repository.startMatch(code, currentUserId).onSuccess {
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.LUDO_MATCH_STARTED,
+                    screen = "LudoGame",
+                    payload = mapOf(
+                        "roomCode" to code,
+                        "playerCount" to _boardState.value.players.size
+                    ),
+                    uidOverride = currentUserId
+                )
+            }.onFailure { err ->
                 _toastEvents.tryEmit(err.localizedMessage ?: "Unable to start match")
             }
         }
@@ -301,12 +342,27 @@ class LudoViewModel(
             _queuedDice.value = null
             return
         }
-        _queuedDice.value = value?.takeIf { it in 1..6 }
+        val valid = value?.takeIf { it in 1..6 }
+        _queuedDice.value = valid
+        if (isAdminUser && currentAdminSettings.masterEnabled && valid != null) {
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.ADMIN_DICE_OVERRIDE,
+                screen = "LudoGame",
+                payload = mapOf("roomCode" to (_boardState.value.activeRoomCode ?: ""), "queuedDice" to valid),
+                uidOverride = currentUserId
+            )
+        }
     }
 
     fun setOpponentNextDice(targetSeat: Int, diceOrNull: Int?) {
         if (!isAdminUser || !currentAdminSettings.masterEnabled) return
         val code = _boardState.value.activeRoomCode ?: return
+        ActivityLogger.log(
+            eventType = ActivityLogEvent.ADMIN_DICE_OVERRIDE,
+            screen = "LudoGame",
+            payload = mapOf("roomCode" to code, "targetSeat" to targetSeat, "dice" to (diceOrNull ?: 0)),
+            uidOverride = currentUserId
+        )
         viewModelScope.launch {
             repository.setOpponentNextDice(code, targetSeat, diceOrNull)
         }
@@ -609,6 +665,29 @@ class LudoViewModel(
         if (game.phase == LudoGamePhase.FINISHED) {
             soundEffects.playWinFanfare()
             autoActionJob?.cancel()
+            val finishKey = "$roomCode:${game.seq}"
+            if (lastLoggedFinishedKey != finishKey) {
+                lastLoggedFinishedKey = finishKey
+                val mySeat = state.playerByUid(currentUserId)?.seat
+                val winnerSeat = game.finishOrder.firstOrNull()
+                val didWin = mySeat != null && winnerSeat == mySeat
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.LUDO_MATCH_FINISHED,
+                    screen = "LudoGame",
+                    payload = mapOf(
+                        "roomCode" to roomCode,
+                        "didWin" to didWin,
+                        "finishOrder" to game.finishOrder
+                    ),
+                    uidOverride = currentUserId
+                )
+                ActivityLogger.recordUserFootprint(
+                    uid = currentUserId,
+                    lastScreen = "LudoGame",
+                    incrementLudoMatchesPlayed = true,
+                    incrementLudoWins = didWin
+                )
+            }
             return
         }
 

@@ -52,6 +52,8 @@ import androidx.compose.material.icons.outlined.DoNotDisturb
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
@@ -509,12 +511,20 @@ fun ConversationPane(
 
                             val topGap = if (groupedWithPrev) 2.dp else 10.dp
                             val senderPhoto = chat.participantInfo[msg.senderId]?.photoURL.orEmpty()
+                            val msgTimeMs = msg.createdAt?.toDate()?.time ?: 0L
+                            val isSeenByOther = msg.senderId == currentUserId &&
+                                !msg.isPendingLocal &&
+                                msgTimeMs > 0L &&
+                                chat.lastReadAt.any { (uid, readTs) ->
+                                    uid != currentUserId && readTs.toDate().time >= msgTimeMs
+                                }
 
                             SwipeableMessageBubbleRow(
                                 message = msg,
                                 currentUserId = currentUserId,
                                 senderPhotoUrl = senderPhoto,
                                 isOwnMessage = msg.senderId == currentUserId,
+                                isSeenByOther = isSeenByOther,
                                 showSenderName = chat.isGroup && msg.senderId != currentUserId && !groupedWithPrev,
                                 isFirstInGroup = !groupedWithPrev,
                                 isLastInGroup = !groupedWithNext,
@@ -922,6 +932,7 @@ private fun SwipeableMessageBubbleRow(
     currentUserId: String,
     senderPhotoUrl: String,
     isOwnMessage: Boolean,
+    isSeenByOther: Boolean,
     showSenderName: Boolean,
     isFirstInGroup: Boolean,
     isLastInGroup: Boolean,
@@ -971,10 +982,8 @@ private fun SwipeableMessageBubbleRow(
     val timeColor = if (isOwnMessage) chatColors.outgoingTimestamp else chatColors.incomingTimestamp
     val border = if (isOwnMessage) {
         null
-    } else if (chatColors.isNoirDark) {
-        BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
     } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+        BorderStroke(1.dp, chatColors.hairlineBorder)
     }
 
     val minWidth = when (message.messageType) {
@@ -1098,7 +1107,7 @@ private fun SwipeableMessageBubbleRow(
                         .testTag("message_bubble_${message.id}")
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         if (message.replyTo != null && !message.deleted) {
                             QuotedReplyBox(
@@ -1236,6 +1245,13 @@ private fun SwipeableMessageBubbleRow(
                                     contentDescription = "Sending",
                                     tint = timeColor,
                                     modifier = Modifier.size(12.dp)
+                                )
+                            } else if (isOwnMessage && !message.deleted) {
+                                Icon(
+                                    imageVector = if (isSeenByOther) Icons.Rounded.DoneAll else Icons.Rounded.Done,
+                                    contentDescription = if (isSeenByOther) "Seen" else "Sent",
+                                    tint = if (isSeenByOther) chatColors.displayAccent else timeColor.copy(alpha = 0.75f),
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }

@@ -23,16 +23,17 @@ import com.example.data.ThemeMode
 import com.example.data.ThemeSettings
 
 val MorganShapes = Shapes(
-    extraSmall = RoundedCornerShape(10.dp),
+    extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(16.dp),
     medium = RoundedCornerShape(22.dp),
-    large = RoundedCornerShape(28.dp),
-    extraLarge = RoundedCornerShape(34.dp)
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(32.dp)
 )
 
 @Immutable
 data class MorganChatColors(
     val isNoirDark: Boolean,
+    val hairlineBorder: Color,
     val outgoingBubble: Color,
     val onOutgoingBubble: Color,
     val outgoingTimestamp: Color,
@@ -95,10 +96,10 @@ private fun buildCandyLightColorScheme(accent: AccentPalette): ColorScheme {
         surfaceVariant = CandySurfaceLow,
         onSurfaceVariant = CandyMutedInk,
         surfaceContainerLowest = CandySurface,
-        surfaceContainerLow = CandySurfaceLow,
-        surfaceContainer = CandySurfaceLow,
-        surfaceContainerHigh = CandySurfaceHigh,
-        surfaceContainerHighest = CandySurfaceHighest,
+        surfaceContainerLow = CandySurface,
+        surfaceContainer = CandySurface,
+        surfaceContainerHigh = CandySurfaceLow,
+        surfaceContainerHighest = CandySurfaceHigh,
         outline = CandyOutline,
         outlineVariant = CandyOutlineVariant,
         error = ErrorLight,
@@ -115,10 +116,10 @@ private fun buildNoirDarkColorScheme(accent: AccentPalette, oledPureBlack: Boole
         AccentPalette.ROSE -> listOf(RosePrimaryDark, RoseOnPrimaryDark, RoseContainerDark, RoseOnContainerDark)
         AccentPalette.VIOLET -> listOf(VioletPrimaryDark, VioletOnPrimaryDark, VioletContainerDark, VioletOnContainerDark)
         AccentPalette.NOIR_GRADIENT, AccentPalette.DYNAMIC -> listOf(
-            NoirGradientAmber,
-            NoirSentInk,
-            Color(0xFF2B2138),
-            Color(0xFFF6EBFF)
+            NoirGradientPurple,
+            Color.White,
+            Color(0xFF251E38),
+            Color(0xFFF3ECFF)
         )
     }
 
@@ -132,14 +133,14 @@ private fun buildNoirDarkColorScheme(accent: AccentPalette, oledPureBlack: Boole
         onPrimary = onPrimary,
         primaryContainer = container,
         onPrimaryContainer = onContainer,
-        secondary = NoirGradientPurple,
+        secondary = NoirGradientMagenta,
         onSecondary = Color.White,
-        secondaryContainer = Color(0xFF281F3A),
-        onSecondaryContainer = Color(0xFFEDE4FF),
-        tertiary = CandyAcidLime,
-        onTertiary = CandyAcidLimeInk,
-        tertiaryContainer = Color(0xFF232C0D),
-        onTertiaryContainer = CandyAcidLime,
+        secondaryContainer = Color(0xFF2A1B2E),
+        onSecondaryContainer = Color(0xFFFFE5F3),
+        tertiary = NoirGradientAmber,
+        onTertiary = NoirSentInk,
+        tertiaryContainer = Color(0xFF2A2210),
+        onTertiaryContainer = Color(0xFFFFF0C8),
         background = bg,
         onBackground = NoirOffWhiteText,
         surface = surface,
@@ -169,7 +170,6 @@ private fun buildChatColors(
     val gradientCta = listOf(NoirGradientPurple, NoirGradientMagenta, NoirGradientAmber)
 
     if (!useDark) {
-        // Candy Pop Light Mode: fiery orange sent bubbles, crisp white incoming, acid-lime scalloped stickers
         val outgoing = when (accent) {
             AccentPalette.NOIR_GRADIENT -> CandyOrange
             AccentPalette.EMERALD -> EmeraldPrimaryLight
@@ -180,6 +180,7 @@ private fun buildChatColors(
         }
         return MorganChatColors(
             isNoirDark = false,
+            hairlineBorder = CandyHairline,
             outgoingBubble = outgoing,
             onOutgoingBubble = Color.White,
             outgoingTimestamp = Color.White.copy(alpha = 0.82f),
@@ -190,29 +191,27 @@ private fun buildChatColors(
             incomingTimestamp = CandyMutedInk,
             incomingReplyBg = CandySurfaceLow,
             incomingReplyBar = outgoing,
-            selectedChatRow = PastelMint.copy(alpha = 0.72f),
+            selectedChatRow = CandySurfaceLow,
             chatFeedCanvas = CandyCanvas,
             datePillBg = CandyAcidLime,
-            translucentBarBg = CandyCanvas.copy(alpha = 0.90f),
-            shimmerBase = Color(0xFFE7E4DC),
-            shimmerHighlight = Color(0xFFF6F5F2),
+            translucentBarBg = CandyCanvas.copy(alpha = 0.94f),
+            shimmerBase = Color(0xFFEAE7DF),
+            shimmerHighlight = Color(0xFFF7F6F2),
             scallopedBadgeBg = CandyAcidLime,
             scallopedBadgeText = CandyAcidLimeInk,
             displayAccent = CandyOrange,
             ctaGradientColors = gradientCta,
             pastelFolders = CandyPastelFolders,
-            dockBackground = Color(0xFF141419),
-            dockContent = Color(0xFFAAAAB8),
+            dockBackground = Color(0xFF16161D),
+            dockContent = Color(0xFFA0A4B6),
             dockActivePill = Color.White,
-            dockActiveContent = Color(0xFF0B0B0E)
+            dockActiveContent = Color(0xFF16161D)
         )
     } else {
-        // Noir Social Dark Mode: crisp solid #FFFFFF sent bubbles (dark ink), frosted dark-glass received bubbles
         val canvas = if (oledPureBlack) OledPureBlackBackground else NoirCanvas
         val barSurface = if (oledPureBlack) OledSurface else NoirSurface
         val outgoing = when (accent) {
-            AccentPalette.NOIR_GRADIENT -> NoirSentWhite
-            AccentPalette.DYNAMIC -> NoirSentWhite
+            AccentPalette.NOIR_GRADIENT, AccentPalette.DYNAMIC -> NoirSentWhite
             AccentPalette.EMERALD -> EmeraldPrimaryDark
             AccentPalette.OCEAN -> OceanPrimaryDark
             AccentPalette.ROSE -> RosePrimaryDark
@@ -220,31 +219,32 @@ private fun buildChatColors(
         }
         return MorganChatColors(
             isNoirDark = true,
+            hairlineBorder = NoirHairline,
             outgoingBubble = outgoing,
             onOutgoingBubble = NoirSentInk,
             outgoingTimestamp = NoirSentInk.copy(alpha = 0.58f),
             outgoingReplyBg = Color.Black.copy(alpha = 0.08f),
             outgoingReplyBar = NoirGradientPurple,
-            incomingBubble = Color(0xCC1B1B23), // Translucent dark-glass over moody wallpaper
+            incomingBubble = NoirReceivedBubble,
             onIncomingBubble = NoirOffWhiteText,
-            incomingTimestamp = NoirOffWhiteText.copy(alpha = 0.65f),
-            incomingReplyBg = Color.White.copy(alpha = 0.09f),
+            incomingTimestamp = NoirMutedText,
+            incomingReplyBg = Color.White.copy(alpha = 0.07f),
             incomingReplyBar = NoirGradientAmber,
             selectedChatRow = NoirCardElevated,
             chatFeedCanvas = canvas,
             datePillBg = CandyAcidLime,
-            translucentBarBg = barSurface.copy(alpha = 0.80f),
-            shimmerBase = Color(0xFF17171E),
-            shimmerHighlight = Color(0xFF282834),
+            translucentBarBg = barSurface.copy(alpha = 0.92f),
+            shimmerBase = Color(0xFF16161F),
+            shimmerHighlight = Color(0xFF242432),
             scallopedBadgeBg = CandyAcidLime,
             scallopedBadgeText = CandyAcidLimeInk,
-            displayAccent = NoirGradientAmber,
+            displayAccent = NoirGradientPurple,
             ctaGradientColors = gradientCta,
             pastelFolders = CandyPastelFolders,
-            dockBackground = Color.White,
-            dockContent = Color(0xFF545460),
-            dockActivePill = Color(0xFF0B0B0E),
-            dockActiveContent = Color.White
+            dockBackground = Color(0xFF16161F),
+            dockContent = Color(0xFF9499AD),
+            dockActivePill = Color.White,
+            dockActiveContent = Color(0xFF09090D)
         )
     }
 }
@@ -302,7 +302,8 @@ fun MorganTheme(
                 surfaceContainerLowest = OledPureBlackBackground,
                 surfaceContainerLow = OledSurface,
                 surfaceContainer = OledSurfaceContainer,
-                surfaceContainerHigh = OledSurfaceHigh
+                surfaceContainerHigh = OledSurfaceHigh,
+                outlineVariant = NoirOutlineVariant
             )
         } else if (useDark) {
             dynamic.copy(
@@ -311,10 +312,17 @@ fun MorganTheme(
                 surfaceContainer = NoirCard,
                 surfaceContainerHigh = NoirCardElevated,
                 onBackground = NoirOffWhiteText,
-                onSurface = NoirOffWhiteText
+                onSurface = NoirOffWhiteText,
+                onSurfaceVariant = NoirMutedText,
+                outlineVariant = NoirOutlineVariant
             )
         } else {
-            dynamic.copy(background = CandyCanvas)
+            dynamic.copy(
+                background = CandyCanvas,
+                surface = CandySurface,
+                surfaceContainer = CandySurface,
+                outlineVariant = CandyOutlineVariant
+            )
         }
     } else if (useDark) {
         buildNoirDarkColorScheme(themeSettings.accentPalette, themeSettings.oledPureBlack)

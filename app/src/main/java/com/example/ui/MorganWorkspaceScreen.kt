@@ -34,9 +34,12 @@ import com.example.admin.AdminPanelScreen
 import com.example.admin.AdminPreferences
 import com.example.admin.AdminSettings
 import com.example.data.AccentPalette
+import com.example.data.ActivityLogEvent
+import com.example.data.ActivityLogger
 import com.example.data.ThemeMode
 import com.example.data.ThemeSettings
 import com.example.data.UiState
+import com.example.data.UserProfile
 import com.example.data.signOutUser
 import com.example.ludo.LudoGameScreen
 import com.example.ludo.LudoLobbyScreen
@@ -85,6 +88,8 @@ fun MorganWorkspaceScreen(
     val isVerifyingGmail by viewModel.isVerifyingGmail.collectAsStateWithLifecycle()
     val showGmailReauthDialog by viewModel.showGmailReauthDialog.collectAsStateWithLifecycle()
     val gmailReauthError by viewModel.gmailReauthError.collectAsStateWithLifecycle()
+    val worldState by viewModel.worldState.collectAsStateWithLifecycle()
+    val onlineUserIds by viewModel.onlineUserIds.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf(WorkspaceNavTab.CHATS) }
     var chatHubFilter by remember { mutableStateOf(ChatHubFilter.ALL) }
@@ -136,7 +141,25 @@ fun MorganWorkspaceScreen(
     val handleOpenAdminPanel: () -> Unit = {
         if (isCurrentUserAdmin) {
             isAdminPanelOpen = true
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.ADMIN_PANEL_OPENED,
+                screen = "AdminPanel",
+                uidOverride = viewModel.currentUserId
+            )
         }
+    }
+
+    val handleInviteWorldUserToLudo: (UserProfile) -> Unit = { target ->
+        val profile = currentUser
+        isLudoOverlayOpen = true
+        if (ludoBoardState.activeRoomCode == null) {
+            ludoViewModel.createRoom(
+                username = profile?.username.orEmpty(),
+                displayName = profile?.displayName.orEmpty(),
+                photoUrl = profile?.photoURL.orEmpty()
+            )
+        }
+        viewModel.emitSnackbar("Ludo lobby opened — share your room code with @${target.username.ifBlank { target.displayName }}!")
     }
 
     val handlePanicPlayNormal: () -> Unit = {
@@ -169,6 +192,7 @@ fun MorganWorkspaceScreen(
         activeTab = tab
         when (tab) {
             WorkspaceNavTab.CHATS -> chatHubFilter = ChatHubFilter.ALL
+            WorkspaceNavTab.WORLD -> Unit
             WorkspaceNavTab.GROUPS -> chatHubFilter = ChatHubFilter.GROUPS
             WorkspaceNavTab.PROFILE -> Unit
         }
@@ -224,67 +248,93 @@ fun MorganWorkspaceScreen(
                         modifier = Modifier.fillMaxHeight()
                     )
 
-                    Box(
-                        modifier = Modifier
-                            .width(listPaneWidth)
-                            .fillMaxHeight()
-                    ) {
-                        if (activeTab == WorkspaceNavTab.PROFILE) {
-                            MagazineProfileScreen(
-                                userProfile = currentUser,
-                                privateDetails = privateDetails,
-                                recentSessions = recentSessions,
-                                chats = allChats,
-                                themeSettings = themeSettings,
-                                isUploadingAvatar = isUploadingAvatar,
-                                isVerifyingGmail = isVerifyingGmail,
-                                onUploadAvatar = { uri -> viewModel.uploadAvatarUri(context, uri) },
-                                onVerifyGmail = { viewModel.requestGmailVerification() },
-                                onCheckGmailStatus = viewModel::checkGmailVerificationStatus,
-                                onEditProfile = viewModel::openProfileModal,
-                                onSelectThemeMode = handleSelectThemeMode,
-                                onSignOut = handleSignOut,
-                                isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
-                                onOpenAdminPanel = handleOpenAdminPanel,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            ChatListPane(
-                                currentUserId = viewModel.currentUserId,
-                                currentUser = currentUser,
-                                chatsState = chatsState,
-                                selectedChatId = selectedChatId,
-                                themeMode = themeSettings.themeMode,
-                                activeFilter = chatHubFilter,
-                                onSelectFilter = { filter ->
-                                    chatHubFilter = filter
-                                    activeTab = if (filter == ChatHubFilter.GROUPS) {
-                                        WorkspaceNavTab.GROUPS
-                                    } else {
-                                        WorkspaceNavTab.CHATS
-                                    }
-                                },
-                                onSelectChat = viewModel::selectChat,
-                                onOpenNewChat = viewModel::openNewChatModal,
-                                onStartDemoChat = viewModel::openDemoAriaChat,
-                                onOpenProfile = { activeTab = WorkspaceNavTab.PROFILE },
-                                onCycleTheme = handleCycleTheme,
-                                hasOngoingLudoRoom = hasOngoingLudoRoom,
-                                onOpenLudo = { isLudoOverlayOpen = true },
-                                onOpenAdminPanel = handleOpenAdminPanel,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                    if (activeTab == WorkspaceNavTab.WORLD) {
+                        WorldScreen(
+                            currentUserId = viewModel.currentUserId,
+                            state = worldState,
+                            onlineUserIds = onlineUserIds,
+                            onScreenVisible = viewModel::onWorldTabOpened,
+                            onRefresh = viewModel::refreshWorldUsers,
+                            onLoadMore = viewModel::loadMoreWorldUsers,
+                            onSearchQueryChange = viewModel::updateWorldSearchQuery,
+                            onSelectFilter = viewModel::selectWorldFilter,
+                            onStartChatWithUser = { target ->
+                                viewModel.startDirectMessageWithUser(target) {
+                                    activeTab = WorkspaceNavTab.CHATS
+                                    chatHubFilter = ChatHubFilter.ALL
+                                }
+                            },
+                            onOpenUserProfile = viewModel::openWorldUserProfile,
+                            onDismissUserProfile = viewModel::dismissWorldUserProfile,
+                            onInviteUserToLudo = handleInviteWorldUserToLudo,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .width(listPaneWidth)
+                                .fillMaxHeight()
+                        ) {
+                            if (activeTab == WorkspaceNavTab.PROFILE) {
+                                MagazineProfileScreen(
+                                    userProfile = currentUser,
+                                    privateDetails = privateDetails,
+                                    recentSessions = recentSessions,
+                                    chats = allChats,
+                                    themeSettings = themeSettings,
+                                    isUploadingAvatar = isUploadingAvatar,
+                                    isVerifyingGmail = isVerifyingGmail,
+                                    onUploadAvatar = { uri -> viewModel.uploadAvatarUri(context, uri) },
+                                    onVerifyGmail = { viewModel.requestGmailVerification() },
+                                    onCheckGmailStatus = viewModel::checkGmailVerificationStatus,
+                                    onEditProfile = viewModel::openProfileModal,
+                                    onSelectThemeMode = handleSelectThemeMode,
+                                    onSignOut = handleSignOut,
+                                    isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
+                                    onOpenAdminPanel = handleOpenAdminPanel,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                ChatListPane(
+                                    currentUserId = viewModel.currentUserId,
+                                    currentUser = currentUser,
+                                    chatsState = chatsState,
+                                    selectedChatId = selectedChatId,
+                                    themeMode = themeSettings.themeMode,
+                                    activeFilter = chatHubFilter,
+                                    onSelectFilter = { filter ->
+                                        chatHubFilter = filter
+                                        activeTab = if (filter == ChatHubFilter.GROUPS) {
+                                            WorkspaceNavTab.GROUPS
+                                        } else {
+                                            WorkspaceNavTab.CHATS
+                                        }
+                                    },
+                                    onSelectChat = viewModel::selectChat,
+                                    onOpenNewChat = viewModel::openNewChatModal,
+                                    onStartDemoChat = viewModel::openDemoAriaChat,
+                                    onOpenProfile = { activeTab = WorkspaceNavTab.PROFILE },
+                                    onCycleTheme = handleCycleTheme,
+                                    hasOngoingLudoRoom = hasOngoingLudoRoom,
+                                    onOpenLudo = { isLudoOverlayOpen = true },
+                                    onOpenAdminPanel = handleOpenAdminPanel,
+                                    onOpenWorld = { handleSelectTab(WorkspaceNavTab.WORLD) },
+                                    onlineUserIds = onlineUserIds,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
-                    }
 
-                    VerticalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                        thickness = 1.dp,
-                        modifier = Modifier.fillMaxHeight()
-                    )
+                        VerticalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 1.dp,
+                            modifier = Modifier.fillMaxHeight()
+                        )
 
-                    val selectedRoom = activeChat
-                    if (selectedRoom != null) {
+                        val selectedRoom = activeChat
+                        if (selectedRoom != null) {
                         ConversationPane(
                             chat = selectedRoom,
                             currentUserId = viewModel.currentUserId,
@@ -327,12 +377,13 @@ fun MorganWorkspaceScreen(
                                 .weight(1f)
                                 .fillMaxHeight()
                         )
-                    } else {
-                        EmptyConversationPane(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
+                        } else {
+                            EmptyConversationPane(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
                     }
                 }
             } else {
@@ -390,51 +441,80 @@ fun MorganWorkspaceScreen(
                     )
                 } else {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        if (activeTab == WorkspaceNavTab.PROFILE) {
-                            MagazineProfileScreen(
-                                userProfile = currentUser,
-                                privateDetails = privateDetails,
-                                recentSessions = recentSessions,
-                                chats = allChats,
-                                themeSettings = themeSettings,
-                                isUploadingAvatar = isUploadingAvatar,
-                                isVerifyingGmail = isVerifyingGmail,
-                                onUploadAvatar = { uri -> viewModel.uploadAvatarUri(context, uri) },
-                                onVerifyGmail = { viewModel.requestGmailVerification() },
-                                onCheckGmailStatus = viewModel::checkGmailVerificationStatus,
-                                onEditProfile = viewModel::openProfileModal,
-                                onSelectThemeMode = handleSelectThemeMode,
-                                onSignOut = handleSignOut,
-                                isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
-                                onOpenAdminPanel = handleOpenAdminPanel,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            ChatListPane(
-                                currentUserId = viewModel.currentUserId,
-                                currentUser = currentUser,
-                                chatsState = chatsState,
-                                selectedChatId = selectedChatId,
-                                themeMode = themeSettings.themeMode,
-                                activeFilter = chatHubFilter,
-                                onSelectFilter = { filter ->
-                                    chatHubFilter = filter
-                                    activeTab = if (filter == ChatHubFilter.GROUPS) {
-                                        WorkspaceNavTab.GROUPS
-                                    } else {
-                                        WorkspaceNavTab.CHATS
-                                    }
-                                },
-                                onSelectChat = viewModel::selectChat,
-                                onOpenNewChat = viewModel::openNewChatModal,
-                                onStartDemoChat = viewModel::openDemoAriaChat,
-                                onOpenProfile = { activeTab = WorkspaceNavTab.PROFILE },
-                                onCycleTheme = handleCycleTheme,
-                                hasOngoingLudoRoom = hasOngoingLudoRoom,
-                                onOpenLudo = { isLudoOverlayOpen = true },
-                                onOpenAdminPanel = handleOpenAdminPanel,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                        when (activeTab) {
+                            WorkspaceNavTab.WORLD -> {
+                                WorldScreen(
+                                    currentUserId = viewModel.currentUserId,
+                                    state = worldState,
+                                    onlineUserIds = onlineUserIds,
+                                    onScreenVisible = viewModel::onWorldTabOpened,
+                                    onRefresh = viewModel::refreshWorldUsers,
+                                    onLoadMore = viewModel::loadMoreWorldUsers,
+                                    onSearchQueryChange = viewModel::updateWorldSearchQuery,
+                                    onSelectFilter = viewModel::selectWorldFilter,
+                                    onStartChatWithUser = { target ->
+                                        viewModel.startDirectMessageWithUser(target) {
+                                            activeTab = WorkspaceNavTab.CHATS
+                                            chatHubFilter = ChatHubFilter.ALL
+                                        }
+                                    },
+                                    onOpenUserProfile = viewModel::openWorldUserProfile,
+                                    onDismissUserProfile = viewModel::dismissWorldUserProfile,
+                                    onInviteUserToLudo = handleInviteWorldUserToLudo,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+
+                            WorkspaceNavTab.PROFILE -> {
+                                MagazineProfileScreen(
+                                    userProfile = currentUser,
+                                    privateDetails = privateDetails,
+                                    recentSessions = recentSessions,
+                                    chats = allChats,
+                                    themeSettings = themeSettings,
+                                    isUploadingAvatar = isUploadingAvatar,
+                                    isVerifyingGmail = isVerifyingGmail,
+                                    onUploadAvatar = { uri -> viewModel.uploadAvatarUri(context, uri) },
+                                    onVerifyGmail = { viewModel.requestGmailVerification() },
+                                    onCheckGmailStatus = viewModel::checkGmailVerificationStatus,
+                                    onEditProfile = viewModel::openProfileModal,
+                                    onSelectThemeMode = handleSelectThemeMode,
+                                    onSignOut = handleSignOut,
+                                    isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
+                                    onOpenAdminPanel = handleOpenAdminPanel,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+
+                            WorkspaceNavTab.CHATS, WorkspaceNavTab.GROUPS -> {
+                                ChatListPane(
+                                    currentUserId = viewModel.currentUserId,
+                                    currentUser = currentUser,
+                                    chatsState = chatsState,
+                                    selectedChatId = selectedChatId,
+                                    themeMode = themeSettings.themeMode,
+                                    activeFilter = chatHubFilter,
+                                    onSelectFilter = { filter ->
+                                        chatHubFilter = filter
+                                        activeTab = if (filter == ChatHubFilter.GROUPS) {
+                                            WorkspaceNavTab.GROUPS
+                                        } else {
+                                            WorkspaceNavTab.CHATS
+                                        }
+                                    },
+                                    onSelectChat = viewModel::selectChat,
+                                    onOpenNewChat = viewModel::openNewChatModal,
+                                    onStartDemoChat = viewModel::openDemoAriaChat,
+                                    onOpenProfile = { activeTab = WorkspaceNavTab.PROFILE },
+                                    onCycleTheme = handleCycleTheme,
+                                    hasOngoingLudoRoom = hasOngoingLudoRoom,
+                                    onOpenLudo = { isLudoOverlayOpen = true },
+                                    onOpenAdminPanel = handleOpenAdminPanel,
+                                    onOpenWorld = { handleSelectTab(WorkspaceNavTab.WORLD) },
+                                    onlineUserIds = onlineUserIds,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
 
                         FloatingPillNavDock(
@@ -552,21 +632,57 @@ fun MorganWorkspaceScreen(
                 settings = adminSettings,
                 onClose = { isAdminPanelOpen = false },
                 onToggleMaster = { enabled ->
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.ADMIN_SETTING_CHANGED,
+                        screen = "AdminPanel",
+                        payload = mapOf("setting" to "masterEnabled", "value" to enabled),
+                        uidOverride = viewModel.currentUserId
+                    )
                     scope.launch { adminPreferences.setMasterEnabled(enabled) }
                 },
                 onToggleManualDice = { enabled ->
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.ADMIN_SETTING_CHANGED,
+                        screen = "AdminPanel",
+                        payload = mapOf("setting" to "manualDicePicker", "value" to enabled),
+                        uidOverride = viewModel.currentUserId
+                    )
                     scope.launch { adminPreferences.setManualDicePicker(enabled) }
                 },
                 onToggleAutoLucky = { enabled ->
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.ADMIN_SETTING_CHANGED,
+                        screen = "AdminPanel",
+                        payload = mapOf("setting" to "autoLuckyEnabled", "value" to enabled),
+                        uidOverride = viewModel.currentUserId
+                    )
                     scope.launch { adminPreferences.setAutoLuckyEnabled(enabled) }
                 },
                 onToggleNoTripleSix = { enabled ->
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.ADMIN_SETTING_CHANGED,
+                        screen = "AdminPanel",
+                        payload = mapOf("setting" to "noTripleSixPenalty", "value" to enabled),
+                        uidOverride = viewModel.currentUserId
+                    )
                     scope.launch { adminPreferences.setNoTripleSixPenalty(enabled) }
                 },
                 onToggleTokenShield = { enabled ->
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.ADMIN_SETTING_CHANGED,
+                        screen = "AdminPanel",
+                        payload = mapOf("setting" to "tokenShieldEnabled", "value" to enabled),
+                        uidOverride = viewModel.currentUserId
+                    )
                     scope.launch { adminPreferences.setTokenShieldEnabled(enabled) }
                 },
                 onToggleOpponentControl = { enabled ->
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.ADMIN_SETTING_CHANGED,
+                        screen = "AdminPanel",
+                        payload = mapOf("setting" to "opponentControlEnabled", "value" to enabled),
+                        uidOverride = viewModel.currentUserId
+                    )
                     scope.launch { adminPreferences.setOpponentControlEnabled(enabled) }
                 },
                 onSavePin = { rawPin ->
@@ -576,6 +692,7 @@ fun MorganWorkspaceScreen(
                     scope.launch { adminPreferences.clearPin() }
                 },
                 onPlayNormalReset = handlePanicPlayNormal,
+                onShowSnackbar = viewModel::emitSnackbar,
                 modifier = Modifier.fillMaxSize()
             )
         }

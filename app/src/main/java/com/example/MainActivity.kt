@@ -61,7 +61,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.compose.runtime.LaunchedEffect
 import com.example.data.AccentPalette
+import com.example.data.ActivityLogEvent
+import com.example.data.ActivityLogger
 import com.example.data.ChatRepository
 import com.example.data.FirebaseProvider
 import com.example.data.FirebaseStartupState
@@ -80,6 +83,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ActivityLogger.bind(this)
 
         // 1. MIUI-proof Safe-Boot check BEFORE Compose or Firebase touches anything.
         val savedCrash = CrashStore.readCrash(this)
@@ -209,6 +213,11 @@ class MainActivity : ComponentActivity() {
             }
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
             setOnClickListener {
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.CRASH_RECOVERED,
+                    screen = "CrashFallback",
+                    payload = mapOf("crashTitle" to report.title, "summary" to report.summary.take(180))
+                )
                 CrashStore.clearCrash(this@MainActivity)
                 val relaunch = Intent(this@MainActivity, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -328,6 +337,19 @@ fun MorganAppRoot() {
                                             ?: "Cloud Firestore could not be initialized."
                                     )
                                 } else {
+                                    LaunchedEffect(uid) {
+                                        ActivityLogger.log(
+                                            eventType = ActivityLogEvent.APP_OPEN,
+                                            screen = "Workspace",
+                                            uidOverride = uid,
+                                            dbOverride = firestore
+                                        )
+                                        ActivityLogger.recordUserFootprint(
+                                            uid = uid,
+                                            lastScreen = "Workspace",
+                                            dbOverride = firestore
+                                        )
+                                    }
                                     val workspaceViewModel: ChatWorkspaceViewModel = viewModel(
                                         key = uid,
                                         factory = viewModelFactory {

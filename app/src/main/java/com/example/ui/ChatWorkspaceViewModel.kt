@@ -6,6 +6,8 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ActivityLogEvent
+import com.example.data.ActivityLogger
 import com.example.data.ChatMessage
 import com.example.data.ChatRepository
 import com.example.data.ChatRoom
@@ -159,6 +161,20 @@ class ChatWorkspaceViewModel(
 
     private val _gmailReauthError = MutableStateFlow<String?>(null)
     val gmailReauthError: StateFlow<String?> = _gmailReauthError.asStateFlow()
+
+    private val _worldState = MutableStateFlow(WorldDirectoryState())
+    val worldState: StateFlow<WorldDirectoryState> = _worldState.asStateFlow()
+    private var worldLastVisible: DocumentSnapshot? = null
+    private var worldLoadedOnce: Boolean = false
+    private var worldSearchJob: Job? = null
+
+    val onlineUserIds: StateFlow<Set<String>> = repository.observeOnlineUserIds()
+        .catch { emit(emptySet()) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptySet()
+        )
 
     val currentUserProfile: StateFlow<UserProfile?> = repository.observeUserProfile(currentUserId)
         .catch { error ->
@@ -322,6 +338,14 @@ class ChatWorkspaceViewModel(
 
     init {
         syncUserProfileOnce()
+        repository.startUserPresence(currentUserId)
+        viewModelScope.launch {
+            currentUserProfile.collect { profile ->
+                if (profile != null && profile.username.isNotBlank()) {
+                    ActivityLogger.updateActiveUsername(profile.username)
+                }
+            }
+        }
     }
 
     private fun syncUserProfileOnce() {
@@ -330,6 +354,163 @@ class ChatWorkspaceViewModel(
         viewModelScope.launch {
             repository.upsertUserOnLogin(firebaseUser).onFailure { err ->
                 _snackbarEvents.tryEmit(err.localizedMessage ?: "Profile sync delayed")
+            }
+        }
+    }
+
+    // --- Connect with the World Directory ---
+
+    fun onWorldTabOpened() {
+        ActivityLogger.log(
+            eventType = ActivityLogEvent.WORLD_OPENED,
+            screen = "World",
+            uidOverride = currentUserId
+        )
+        ActivityLogger.recordUserFootprint(uid = currentUserId, lastScreen = "World")
+        if (!worldLoadedOnce) {
+            refreshWorldUsers()
+        }
+    }
+
+    fun refreshWorldUsers() {
+        if (_worldState.value.isLoadingInitial) return
+        worldLastVisible = null
+        viewModelScope.launch {
+            _worldState.update { it.copy(isLoadingInitial = true, errorMessage = null) }
+            launch {
+                repository.fetchTotalUsersCount().onSuccess { count ->
+                    _worldState.update { it.copy(totalRegisteredCount = count) }
+                }
+            }
+            val result = repository.fetchWorldUsersPage(pageSize = 30L, startAfter = null)
+            result.onSuccess { page ->
+                worldLoadedOnce = true
+                worldLastVisible = page.lastVisible
+                _worldState.update {
+                    it.copy(
+                        users = page.users,
+                        hasMore = page.hasMore,
+                        isLoadingInitial = false,
+                        errorMessage = null
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Couldn't load the World directory"
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.DB_ERROR,
+                    screen = "World",
+                    payload = mapOf("action" to "fetchWorldUsers", "error" to msg),
+                    uidOverride = currentUserId
+                )
+                _worldState.update { it.copy(isLoadingInitial = false, errorMessage = msg) }
+            }
+        }
+    }
+
+    fun loadMoreWorldUsers() {
+        val cur = _worldState.value
+        val cursor = worldLastVisible ?: return
+        if (cur.isLoadingInitial || cur.isLoadingMore || !cur.hasMore) return
+        viewModelScope.launch {
+            _worldState.update { it.copy(isLoadingMore = true) }
+            val result = repository.fetchWorldUsersPage(pageSize = 30L, startAfter = cursor)
+            result.onSuccess { page ->
+                worldLastVisible = page.lastVisible
+                _worldState.update { state ->
+                    val existingUids = state.users.map { it.uid }.toSet()
+                    val fresh = page.users.filter { it.uid !in existingUids }
+                    state.copy(
+                        users = state.users + fresh,
+                        hasMore = page.hasMore,
+                        isLoadingMore = false
+                    )
+                }
+            }.onFailure { err ->
+                _worldState.update { it.copy(isLoadingMore = false) }
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't load more users")
+            }
+        }
+    }
+
+    fun updateWorldSearchQuery(query: String) {
+        val capped = query.take(40)
+        _worldState.update { it.copy(searchQuery = capped) }
+        worldSearchJob?.cancel()
+        val cleaned = ChatSchemaConstants.normalizeUsername(capped)
+        if (cleaned.length < 2) {
+            _worldState.update { it.copy(remoteSearchUsers = emptyList(), isSearchingRemote = false) }
+            return
+        }
+        worldSearchJob = viewModelScope.launch {
+            delay(360L)
+            _worldState.update { it.copy(isSearchingRemote = true) }
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.WORLD_SEARCH,
+                screen = "World",
+                payload = mapOf("query" to cleaned),
+                uidOverride = currentUserId
+            )
+            repository.searchUsersByPrefix(cleaned, limit = 30L)
+                .onSuccess { found ->
+                    _worldState.update { it.copy(remoteSearchUsers = found, isSearchingRemote = false) }
+                }
+                .onFailure {
+                    _worldState.update { it.copy(isSearchingRemote = false) }
+                }
+        }
+    }
+
+    fun selectWorldFilter(filter: WorldFilter) {
+        _worldState.update { it.copy(activeFilter = filter) }
+    }
+
+    fun openWorldUserProfile(user: UserProfile) {
+        _worldState.update { it.copy(selectedPreviewUser = user) }
+        ActivityLogger.log(
+            eventType = ActivityLogEvent.PROFILE_VIEWED,
+            screen = "World",
+            payload = mapOf(
+                "targetUid" to user.uid,
+                "targetUsername" to user.username
+            ),
+            uidOverride = currentUserId
+        )
+    }
+
+    fun dismissWorldUserProfile() {
+        _worldState.update { it.copy(selectedPreviewUser = null) }
+    }
+
+    fun startDirectMessageWithUser(target: UserProfile, onOpened: () -> Unit = {}) {
+        if (target.uid == currentUserId) return
+        if (_worldState.value.startingDmUid != null) return
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        viewModelScope.launch {
+            _worldState.update { it.copy(startingDmUid = target.uid) }
+            val result = repository.getOrCreateDirectChat(me, target)
+            _worldState.update { it.copy(startingDmUid = null) }
+            result.onSuccess { chatId ->
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.DM_CREATED,
+                    screen = "World",
+                    payload = mapOf(
+                        "chatId" to chatId,
+                        "targetUid" to target.uid,
+                        "targetUsername" to target.username
+                    ),
+                    uidOverride = currentUserId
+                )
+                selectChat(chatId)
+                onOpened()
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Couldn't open direct message"
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.DB_ERROR,
+                    screen = "World",
+                    payload = mapOf("action" to "startDM", "error" to msg),
+                    uidOverride = currentUserId
+                )
+                _snackbarEvents.tryEmit(msg)
             }
         }
     }
@@ -514,7 +695,14 @@ class ChatWorkspaceViewModel(
                     messageId = editing.id,
                     newText = text,
                     isLatestMessage = isLatest
-                ).onFailure { err ->
+                ).onSuccess {
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.MESSAGE_EDITED,
+                        screen = "Conversation",
+                        payload = mapOf("chatId" to chatId, "messageId" to editing.id),
+                        uidOverride = currentUserId
+                    )
+                }.onFailure { err ->
                     _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't edit message")
                 }
                 _isSending.value = false
@@ -555,10 +743,28 @@ class ChatWorkspaceViewModel(
             )
             _pendingMessages.update { list -> list.filterNot { it.id == optimisticId } }
             result.onSuccess { sentId ->
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.MESSAGE_SENT,
+                    screen = "Conversation",
+                    payload = mapOf(
+                        "chatId" to chatId,
+                        "messageId" to sentId,
+                        "type" to MessageType.TEXT.wireValue,
+                        "length" to text.length
+                    ),
+                    uidOverride = currentUserId
+                )
                 maybeTriggerAriaReply(chatId, MessageType.TEXT, text, sentId, null)
             }.onFailure { err ->
                 if (_composerText.value.isBlank()) _composerText.value = text
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Message failed to send")
+                val msg = err.localizedMessage ?: "Message failed to send"
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.DB_ERROR,
+                    screen = "Conversation",
+                    payload = mapOf("action" to "sendMessage", "chatId" to chatId, "error" to msg),
+                    uidOverride = currentUserId
+                )
+                _snackbarEvents.tryEmit(msg)
             }
             _isSending.value = false
         }
@@ -635,7 +841,14 @@ class ChatWorkspaceViewModel(
                     }
                 ).getOrElse { err ->
                     _uploadState.value = MediaUploadState()
-                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Photo upload failed")
+                    val msg = err.localizedMessage ?: "Photo upload failed"
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.UPLOAD_ERROR,
+                        screen = "Conversation",
+                        payload = mapOf("kind" to "image", "chatId" to chatId, "error" to msg),
+                        uidOverride = currentUserId
+                    )
+                    _snackbarEvents.tryEmit(msg)
                     return@launch
                 }
                 uploadedUrls.add(uploaded.publicUrl)
@@ -658,6 +871,18 @@ class ChatWorkspaceViewModel(
             _uploadState.value = MediaUploadState()
             activeUploadJob = null
             sendRes.onSuccess { id ->
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.MEDIA_UPLOADED,
+                    screen = "Conversation",
+                    payload = mapOf(
+                        "chatId" to chatId,
+                        "messageId" to id,
+                        "type" to "image",
+                        "count" to uploadedUrls.size,
+                        "bytes" to totalBytes
+                    ),
+                    uidOverride = currentUserId
+                )
                 maybeTriggerAriaReply(
                     chatId,
                     MessageType.IMAGE,
@@ -931,6 +1156,12 @@ class ChatWorkspaceViewModel(
                 replyTo = reply
             )
             sendRes.onSuccess { id ->
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.POLL_CREATED,
+                    screen = "Conversation",
+                    payload = mapOf("chatId" to chatId, "messageId" to id, "options" to cleanOptions.size),
+                    uidOverride = currentUserId
+                )
                 maybeTriggerAriaReply(chatId, MessageType.POLL, trimmedQuestion, id, poll)
             }.onFailure { err ->
                 _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't create poll")
@@ -946,7 +1177,14 @@ class ChatWorkspaceViewModel(
                 messageId = messageId,
                 optionId = optionId,
                 voterUid = currentUserId
-            ).onFailure { err ->
+            ).onSuccess {
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.POLL_VOTED,
+                    screen = "Conversation",
+                    payload = mapOf("chatId" to chatId, "messageId" to messageId, "optionId" to optionId),
+                    uidOverride = currentUserId
+                )
+            }.onFailure { err ->
                 _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't record vote")
             }
         }
@@ -992,6 +1230,12 @@ class ChatWorkspaceViewModel(
                 isLatestMessage = isLatest
             )
             result.onSuccess {
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.MESSAGE_DELETED,
+                    screen = "Conversation",
+                    payload = mapOf("chatId" to chatId, "messageId" to message.id),
+                    uidOverride = currentUserId
+                )
                 _olderMessages.update { list ->
                     list.map { item ->
                         if (item.id == message.id) {
@@ -1187,6 +1431,12 @@ class ChatWorkspaceViewModel(
             _newChatModalState.update { it.copy(isSubmitting = true, searchError = null) }
             val result = repository.getOrCreateDirectChat(me, target)
             result.onSuccess { chatId ->
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.DM_CREATED,
+                    screen = "NewChat",
+                    payload = mapOf("chatId" to chatId, "targetUid" to target.uid, "targetUsername" to target.username),
+                    uidOverride = currentUserId
+                )
                 closeNewChatModal()
                 selectChat(chatId)
             }.onFailure { err ->
@@ -1215,6 +1465,16 @@ class ChatWorkspaceViewModel(
             _newChatModalState.update { it.copy(isSubmitting = true, searchError = null) }
             val result = repository.createGroupChat(me, name, state.selectedGroupMembers)
             result.onSuccess { chatId ->
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.GROUP_CREATED,
+                    screen = "NewChat",
+                    payload = mapOf(
+                        "chatId" to chatId,
+                        "groupName" to name,
+                        "memberCount" to (state.selectedGroupMembers.size + 1)
+                    ),
+                    uidOverride = currentUserId
+                )
                 closeNewChatModal()
                 selectChat(chatId)
             }.onFailure { err ->
@@ -1369,6 +1629,30 @@ class ChatWorkspaceViewModel(
                 activeChatIds = chatIds
             )
             result.onSuccess {
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.PROFILE_UPDATED,
+                    screen = "Profile",
+                    payload = mapOf(
+                        "displayName" to name,
+                        "hasBio" to state.bioInput.isNotBlank(),
+                        "city" to state.cityInput.trim(),
+                        "interestsCount" to state.interestsInput.size
+                    ),
+                    uidOverride = currentUserId
+                )
+                val contactChanged = state.phoneNumberInput.trim() != priv?.phoneNumber.orEmpty() ||
+                    state.gmailInput.trim().lowercase() != priv?.gmail.orEmpty().lowercase()
+                if (contactChanged) {
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.CONTACT_SAVED,
+                        screen = "Profile",
+                        payload = mapOf(
+                            "hasPhone" to state.phoneNumberInput.isNotBlank(),
+                            "hasGmail" to state.gmailInput.isNotBlank()
+                        ),
+                        uidOverride = currentUserId
+                    )
+                }
                 _profileModalState.update { it.copy(isOpen = false, isSaving = false) }
                 _snackbarEvents.tryEmit("Profile updated")
             }.onFailure { err ->
@@ -1399,7 +1683,14 @@ class ChatWorkspaceViewModel(
                 preferHeavyStorage = false
             ).getOrElse { err ->
                 _isUploadingAvatar.value = false
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Avatar upload failed")
+                val msg = err.localizedMessage ?: "Avatar upload failed"
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.UPLOAD_ERROR,
+                    screen = "Profile",
+                    payload = mapOf("kind" to "avatar", "error" to msg),
+                    uidOverride = currentUserId
+                )
+                _snackbarEvents.tryEmit(msg)
                 return@launch
             }
             repository.updateUserAvatar(
@@ -1409,6 +1700,12 @@ class ChatWorkspaceViewModel(
                 photoUrl = uploaded.publicUrl,
                 activeChatIds = chatIds
             ).onSuccess {
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.AVATAR_UPDATED,
+                    screen = "Profile",
+                    payload = mapOf("bytes" to compressed.bytes.size),
+                    uidOverride = currentUserId
+                )
                 _snackbarEvents.tryEmit("Profile photo updated")
             }.onFailure { err ->
                 _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't save avatar")
@@ -1485,6 +1782,12 @@ class ChatWorkspaceViewModel(
     }
 
     fun syncThemePreference(themeName: String) {
+        ActivityLogger.log(
+            eventType = ActivityLogEvent.THEME_CHANGED,
+            screen = "Workspace",
+            payload = mapOf("theme" to themeName),
+            uidOverride = currentUserId
+        )
         viewModelScope.launch {
             repository.updateUserTheme(currentUserId, themeName)
         }

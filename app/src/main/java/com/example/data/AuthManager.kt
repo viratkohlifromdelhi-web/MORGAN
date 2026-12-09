@@ -108,6 +108,10 @@ object UserIdAuthService {
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
+            val searchKeywords = ChatSchemaConstants.buildSearchKeywords(
+                username = userId,
+                displayName = displayName
+            )
             batch.set(
                 userDocRef,
                 mapOf(
@@ -117,14 +121,22 @@ object UserIdAuthService {
                     "photoURL" to "",
                     "bio" to "",
                     "statusMessage" to "",
+                    "city" to "",
                     "interests" to emptyList<String>(),
+                    "searchKeywords" to searchKeywords,
                     "theme" to "noir",
                     "lastSeen" to FieldValue.serverTimestamp(),
+                    "lastActiveAt" to FieldValue.serverTimestamp(),
+                    "lastScreen" to "Auth",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "totalChats" to 0,
+                    "totalChatsStarted" to 0,
+                    "totalLogins" to 1,
                     "totalMessagesSent" to 0,
-                    "totalMediaUploaded" to 0
+                    "totalMediaUploaded" to 0,
+                    "ludoMatchesPlayed" to 0,
+                    "ludoWins" to 0
                 )
             )
             batch.set(
@@ -173,11 +185,35 @@ object UserIdAuthService {
                 )
             }
 
+            ActivityLogger.updateActiveUsername(userId)
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.SIGN_UP,
+                screen = "Auth",
+                payload = mapOf(
+                    "method" to "userid",
+                    "username" to userId,
+                    "displayName" to displayName
+                ),
+                uidOverride = uid,
+                usernameOverride = userId,
+                dbOverride = db
+            )
+
             AuthOutcome.Success(uid = uid, isNewSignup = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(AUTH_TAG, "Sign-up failed: ${e.message}")
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.DB_ERROR,
+                screen = "Auth",
+                payload = mapOf(
+                    "action" to "signup",
+                    "errorClass" to e.javaClass.simpleName,
+                    "error" to (e.localizedMessage ?: "Sign-up failed")
+                ),
+                dbOverride = db
+            )
             AuthOutcome.Failure(mapAuthError(e, isSignup = true))
         }
     }
@@ -257,11 +293,36 @@ object UserIdAuthService {
                 promotedEmail = promotedEmail
             )
 
+            if (!resolvedUsernameForRecord.isNullOrBlank()) {
+                ActivityLogger.updateActiveUsername(resolvedUsernameForRecord)
+            }
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.LOGIN_SUCCESS,
+                screen = "Auth",
+                payload = mapOf(
+                    "method" to loginMethod,
+                    "identifier" to cleaned.take(64)
+                ),
+                uidOverride = firebaseUser.uid,
+                usernameOverride = resolvedUsernameForRecord,
+                dbOverride = db
+            )
+
             AuthOutcome.Success(uid = firebaseUser.uid, isNewSignup = false)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(AUTH_TAG, "Sign-in failed: ${e.message}")
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.LOGIN_FAILED,
+                screen = "Auth",
+                payload = mapOf(
+                    "identifier" to cleaned.take(64),
+                    "errorClass" to e.javaClass.simpleName,
+                    "error" to (e.localizedMessage ?: "Sign-in failed")
+                ),
+                dbOverride = db
+            )
             AuthOutcome.Failure(mapAuthError(e, isSignup = false))
         }
     }
@@ -324,6 +385,10 @@ object UserIdAuthService {
                     )
                 )
             }
+            val googleSearchKeywords = ChatSchemaConstants.buildSearchKeywords(
+                username = claimedUsername.orEmpty(),
+                displayName = displayName
+            )
             batch.set(
                 userDocRef,
                 mapOf(
@@ -334,14 +399,22 @@ object UserIdAuthService {
                     "photoURL" to photoUrl,
                     "bio" to "",
                     "statusMessage" to "",
+                    "city" to "",
                     "interests" to emptyList<String>(),
+                    "searchKeywords" to googleSearchKeywords,
                     "theme" to "noir",
                     "lastSeen" to FieldValue.serverTimestamp(),
+                    "lastActiveAt" to FieldValue.serverTimestamp(),
+                    "lastScreen" to "Auth",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "totalChats" to 0,
+                    "totalChatsStarted" to 0,
+                    "totalLogins" to 1,
                     "totalMessagesSent" to 0,
-                    "totalMediaUploaded" to 0
+                    "totalMediaUploaded" to 0,
+                    "ludoMatchesPlayed" to 0,
+                    "ludoWins" to 0
                 )
             )
             batch.set(
@@ -381,11 +454,37 @@ object UserIdAuthService {
             )
             batch.commit().await()
 
+            if (!claimedUsername.isNullOrBlank()) {
+                ActivityLogger.updateActiveUsername(claimedUsername)
+            }
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.SIGN_UP,
+                screen = "Auth",
+                payload = mapOf(
+                    "method" to "google",
+                    "username" to (claimedUsername ?: ""),
+                    "displayName" to displayName
+                ),
+                uidOverride = uid,
+                usernameOverride = claimedUsername,
+                dbOverride = db
+            )
+
             AuthOutcome.Success(uid = uid, isNewSignup = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(AUTH_TAG, "Google sign-in failed: ${e.message}")
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.LOGIN_FAILED,
+                screen = "Auth",
+                payload = mapOf(
+                    "method" to "google",
+                    "errorClass" to e.javaClass.simpleName,
+                    "error" to (e.localizedMessage ?: "Google sign-in failed")
+                ),
+                dbOverride = db
+            )
             AuthOutcome.Failure(mapAuthError(e, isSignup = false))
         }
     }
@@ -483,7 +582,15 @@ object UserIdAuthService {
             batch.commit().await()
 
             runCatching {
-                userRef.update("lastSeen", FieldValue.serverTimestamp()).await()
+                userRef.set(
+                    mapOf(
+                        "lastSeen" to FieldValue.serverTimestamp(),
+                        "lastActiveAt" to FieldValue.serverTimestamp(),
+                        "lastScreen" to "Auth",
+                        "totalLogins" to FieldValue.increment(1L)
+                    ),
+                    SetOptions.merge()
+                ).await()
             }
         } catch (e: Exception) {
             Log.w(AUTH_TAG, "Non-fatal login telemetry write skipped: ${e.message}")
@@ -531,6 +638,15 @@ object UserIdAuthService {
                 SetOptions.merge()
             )
             batch.commit().await()
+
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.GMAIL_VERIFY_SENT,
+                screen = "Profile",
+                payload = mapOf("gmail" to normalizedGmail),
+                uidOverride = currentUser.uid,
+                usernameOverride = normalizedUsername,
+                dbOverride = db
+            )
 
             GmailVerifyOutcome.VerificationSent(normalizedGmail)
         } catch (e: CancellationException) {
@@ -586,6 +702,17 @@ object UserIdAuthService {
             }
             batch.commit().await()
 
+            if (isVerified) {
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.GMAIL_VERIFIED,
+                    screen = "Profile",
+                    payload = mapOf("gmail" to activeAuthEmail),
+                    uidOverride = refreshedUser.uid,
+                    usernameOverride = normalizedUsername,
+                    dbOverride = db
+                )
+            }
+
             GmailVerifyOutcome.StatusUpdated(
                 isVerified = isVerified,
                 activeAuthEmail = activeAuthEmail
@@ -636,12 +763,21 @@ fun signOutUser(
 ) {
     scope.launch {
         withContext(NonCancellable) {
+            val activeUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+            if (!activeUid.isNullOrBlank()) {
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.LOGOUT,
+                    screen = "Profile",
+                    uidOverride = activeUid
+                )
+            }
             beforeSignOut()
             try {
                 Firebase.auth.signOut()
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Sign-out error: ${e.message}")
             } finally {
+                ActivityLogger.updateActiveUsername("")
                 onSignOutComplete()
             }
         }

@@ -8,6 +8,11 @@ import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.ServerValue
+import com.google.firebase.database.ValueEventListener
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -17,7 +22,9 @@ import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.persistentCacheSettings
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -34,6 +41,12 @@ data class MessageWindowSnapshot(
 data class OlderMessagesPage(
     val messages: List<ChatMessage>,
     val oldestSnapshot: DocumentSnapshot?,
+    val hasMore: Boolean
+)
+
+data class WorldUsersPage(
+    val users: List<UserProfile>,
+    val lastVisible: DocumentSnapshot?,
     val hasMore: Boolean
 )
 
@@ -253,13 +266,24 @@ class ChatRepository(
             val verifiedAfterSave = if (gmailChanged) false else currentEmailVerified
             val device = DeviceMetadataCollector.collect()
 
+            val cleanUsernameForKeywords = ChatSchemaConstants.normalizeUsername(username)
+            val searchKeywords = ChatSchemaConstants.buildSearchKeywords(
+                username = cleanUsernameForKeywords,
+                displayName = trimmedName,
+                city = trimmedCity,
+                interests = cleanedInterests
+            )
+
             val userUpdates = mapOf(
                 "displayName" to trimmedName,
                 "bio" to trimmedBio,
                 "statusMessage" to trimmedStatus,
+                "city" to trimmedCity,
                 "photoURL" to trimmedPhoto,
                 "interests" to cleanedInterests,
+                "searchKeywords" to searchKeywords,
                 "lastSeen" to FieldValue.serverTimestamp(),
+                "lastActiveAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
@@ -428,6 +452,147 @@ class ChatRepository(
         }
     }
 
+    /**
+     * Paginated global user directory query for the "Connect with the World" tab.
+     * Ordered newest-first by `createdAt` DESC with graceful fallback if legacy docs lack `createdAt`.
+     */
+    suspend fun fetchWorldUsersPage(
+        pageSize: Long = 30L,
+        startAfter: DocumentSnapshot? = null
+    ): Result<WorldUsersPage> {
+        val path = "users"
+        return try {
+            requireUserId()
+            val baseQuery = db.collection("users")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(pageSize)
+            val snapshot = if (startAfter != null) {
+                baseQuery.startAfter(startAfter).get().await()
+            } else {
+                baseQuery.get().await()
+            }
+            val docs = snapshot.documents
+            val users = docs.map { it.toUserProfile() }
+                .filter { it.uid.isNotBlank() && it.uid != ChatSchemaConstants.DEMO_ARIA_UID }
+            Result.success(
+                WorldUsersPage(
+                    users = users,
+                    lastVisible = docs.lastOrNull(),
+                    hasMore = docs.size >= pageSize.toInt()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchTotalUsersCount(): Result<Long> {
+        val path = "users"
+        return try {
+            requireUserId()
+            val aggregate = db.collection("users")
+                .count()
+                .get(AggregateSource.SERVER)
+                .await()
+            Result.success(aggregate.count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Total user count fallback: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Firestore prefix search on lowercase `username` for instant global directory lookup.
+     */
+    suspend fun searchUsersByPrefix(rawQuery: String, limit: Long = 30L): Result<List<UserProfile>> {
+        val cleaned = ChatSchemaConstants.normalizeUsername(rawQuery)
+        if (cleaned.isEmpty()) return Result.success(emptyList())
+        val path = "users"
+        return try {
+            requireUserId()
+            val endBound = "$cleaned\uf8ff"
+            val snapshot = db.collection("users")
+                .orderBy("username")
+                .startAt(cleaned)
+                .endAt(endBound)
+                .limit(limit)
+                .get()
+                .await()
+            val results = snapshot.documents
+                .map { it.toUserProfile() }
+                .filter { it.uid.isNotBlank() && it.uid != ChatSchemaConstants.DEMO_ARIA_UID }
+            Result.success(results)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Marks the active user online in Realtime Database `status/{uid}` with `onDisconnect` offline cleanup.
+     * Wrapped in runCatching so missing RTDB config/rules never degrades core Firestore UX.
+     */
+    fun startUserPresence(uid: String) {
+        if (uid.isBlank()) return
+        runCatching {
+            val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return
+            val statusRef = rtdb.getReference("status").child(uid)
+            val onlinePayload = mapOf(
+                "online" to true,
+                "lastChanged" to ServerValue.TIMESTAMP
+            )
+            val offlinePayload = mapOf(
+                "online" to false,
+                "lastChanged" to ServerValue.TIMESTAMP
+            )
+            statusRef.onDisconnect().setValue(offlinePayload)
+            statusRef.setValue(onlinePayload)
+        }.onFailure { err ->
+            Log.w(TAG, "RTDB presence setup skipped: ${err.message}")
+        }
+    }
+
+    /**
+     * Observes Realtime Database `status` node and emits the live set of currently online UIDs.
+     */
+    fun observeOnlineUserIds(): Flow<Set<String>> = callbackFlow {
+        val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull()
+        if (rtdb == null) {
+            trySend(emptySet())
+            close()
+            return@callbackFlow
+        }
+        val statusRef = rtdb.getReference("status")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val online = HashSet<String>()
+                for (child in snapshot.children) {
+                    val uid = child.key ?: continue
+                    val isOnline = child.child("online").getValue(Boolean::class.java) == true
+                    if (isOnline) online.add(uid)
+                }
+                trySend(online)
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "RTDB presence listener cancelled: ${error.message}")
+                trySend(emptySet())
+            }
+        }
+        runCatching { statusRef.addValueEventListener(listener) }
+            .onFailure { trySend(emptySet()) }
+        awaitClose {
+            runCatching { statusRef.removeEventListener(listener) }
+        }
+    }
+
     suspend fun requestGmailVerification(
         username: String,
         gmail: String,
@@ -516,7 +681,13 @@ class ChatRepository(
             chatRef.set(payload).await()
             runCatching {
                 db.collection("users").document(uid)
-                    .update("totalChats", FieldValue.increment(1L))
+                    .update(
+                        mapOf(
+                            "totalChats" to FieldValue.increment(1L),
+                            "totalChatsStarted" to FieldValue.increment(1L),
+                            "lastActiveAt" to FieldValue.serverTimestamp()
+                        )
+                    )
                     .await()
             }
             Result.success(chatId)
@@ -632,7 +803,13 @@ class ChatRepository(
             chatRef.set(payload).await()
             runCatching {
                 db.collection("users").document(uid)
-                    .update("totalChats", FieldValue.increment(1L))
+                    .update(
+                        mapOf(
+                            "totalChats" to FieldValue.increment(1L),
+                            "totalChatsStarted" to FieldValue.increment(1L),
+                            "lastActiveAt" to FieldValue.serverTimestamp()
+                        )
+                    )
                     .await()
             }
             Result.success(chatRef.id)
@@ -1054,6 +1231,8 @@ class ChatRepository(
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
         val rawInterests = get("interests") as? List<*>
         val interests = rawInterests?.mapNotNull { it as? String }.orEmpty()
+        val rawKeywords = get("searchKeywords") as? List<*>
+        val searchKeywords = rawKeywords?.mapNotNull { it as? String }.orEmpty()
         return UserProfile(
             id = id,
             uid = getString("uid") ?: id,
@@ -1063,14 +1242,23 @@ class ChatRepository(
             photoURL = getString("photoURL").orEmpty(),
             bio = getString("bio").orEmpty(),
             statusMessage = getString("statusMessage").orEmpty(),
+            city = getString("city").orEmpty(),
             interests = interests,
+            searchKeywords = searchKeywords,
             theme = getString("theme") ?: "noir",
             lastSeen = getTimestamp("lastSeen", behavior),
+            lastActiveAt = getTimestamp("lastActiveAt", behavior),
+            lastScreen = getString("lastScreen").orEmpty(),
             createdAt = getTimestamp("createdAt", behavior),
             updatedAt = getTimestamp("updatedAt", behavior),
             totalChats = (get("totalChats") as? Number)?.toInt() ?: 0,
+            totalChatsStarted = (get("totalChatsStarted") as? Number)?.toInt() ?: 0,
+            totalLogins = (get("totalLogins") as? Number)?.toInt() ?: 0,
             totalMessagesSent = (get("totalMessagesSent") as? Number)?.toInt() ?: 0,
-            totalMediaUploaded = (get("totalMediaUploaded") as? Number)?.toInt() ?: 0
+            totalMediaUploaded = (get("totalMediaUploaded") as? Number)?.toInt() ?: 0,
+            ludoMatchesPlayed = (get("ludoMatchesPlayed") as? Number)?.toInt() ?: 0,
+            ludoWins = (get("ludoWins") as? Number)?.toInt() ?: 0,
+            isAdmin = getBoolean("isAdmin") ?: false
         )
     }
 

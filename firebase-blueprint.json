@@ -65,9 +65,17 @@
           "type": "string",
           "description": "Short editable status vibe line (0-140 characters)."
         },
+        "city": {
+          "type": "string",
+          "description": "Optional public city displayed on World directory cards (0-80 characters)."
+        },
         "interests": {
           "type": "array",
           "description": "Optional list of up to 12 hashtag interest strings displayed on the Magazine Profile."
+        },
+        "searchKeywords": {
+          "type": "array",
+          "description": "Normalized lowercase search tokens (username prefixes, name words, city, interests) for World directory discovery."
         },
         "theme": {
           "type": "string",
@@ -78,6 +86,15 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp updated on login and profile activity."
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated whenever the user performs meaningful activity."
+        },
+        "lastScreen": {
+          "type": "string",
+          "description": "Most recently active screen name."
         },
         "createdAt": {
           "type": "string",
@@ -93,6 +110,14 @@
           "type": "integer",
           "description": "Count of chats created or joined by the user."
         },
+        "totalChatsStarted": {
+          "type": "integer",
+          "description": "Cumulative count of DMs and groups started by the user."
+        },
+        "totalLogins": {
+          "type": "integer",
+          "description": "Cumulative count of successful sign-ins."
+        },
         "totalMessagesSent": {
           "type": "integer",
           "description": "Cumulative count of messages sent by the user."
@@ -100,6 +125,18 @@
         "totalMediaUploaded": {
           "type": "integer",
           "description": "Cumulative count of media items uploaded by the user."
+        },
+        "ludoMatchesPlayed": {
+          "type": "integer",
+          "description": "Cumulative count of Ludo matches finished by the user."
+        },
+        "ludoWins": {
+          "type": "integer",
+          "description": "Cumulative count of Ludo matches won by the user."
+        },
+        "isAdmin": {
+          "type": "boolean",
+          "description": "Server-managed flag granting access to the Morgan Admin Panel, Live Logs, and Users Data Inspector."
         }
       },
       "required": [
@@ -387,6 +424,63 @@
         "createdAt",
         "deleted"
       ]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Append-only user activity, Ludo match, Admin action, and error log entry stored under appLogs/{logId}.",
+      "type": "object",
+      "properties": {
+        "logId": {
+          "type": "string",
+          "description": "Auto-generated Firestore document ID."
+        },
+        "eventType": {
+          "type": "string",
+          "description": "Canonical event type constant (e.g., SIGN_UP, LOGIN_SUCCESS, WORLD_OPENED, MESSAGE_SENT, LUDO_MATCH_FINISHED, DB_ERROR)."
+        },
+        "uid": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID that produced this event."
+        },
+        "username": {
+          "type": "string",
+          "description": "Normalized lowercase @userId handle when available."
+        },
+        "screen": {
+          "type": "string",
+          "description": "Screen name where the action occurred."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Per-app-launch UUID tying events in the same session together."
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp via FieldValue.serverTimestamp()."
+        },
+        "clientTimeMs": {
+          "type": "integer",
+          "description": "Client epoch milliseconds used for monotonic ordering."
+        },
+        "deviceInfo": {
+          "type": "object",
+          "description": "Device metadata snapshot (manufacturer, model, brand, androidVersion, sdkInt, locale, timeZone, screenWidthDp, screenHeightDp, appVersion)."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Structured event-specific metadata (never raw passwords)."
+        }
+      },
+      "required": [
+        "logId",
+        "eventType",
+        "uid",
+        "screen",
+        "sessionId",
+        "timestamp",
+        "clientTimeMs"
+      ]
     }
   },
   "firestore": {
@@ -400,19 +494,25 @@
       "schema": {
         "$ref": "#/entities/User"
       },
-      "description": "Public user profiles readable by signed-in users for chat display and User ID lookup; writable only by the owning user."
+      "description": "Public user profiles readable and paginated-listable by signed-in users for Connect with the World and chat display; writable only by the owning user."
     },
     "/users/{uid}/private/details": {
       "schema": {
         "$ref": "#/entities/UserPrivateDetails"
       },
-      "description": "Strictly owner-only personal data (phone, Gmail, DOB, gender, city) and device metadata."
+      "description": "Owner and Admin only personal data (phone, Gmail, DOB, gender, city) and device metadata."
     },
     "/users/{uid}/sessions/{sessionId}": {
       "schema": {
         "$ref": "#/entities/UserSession"
       },
-      "description": "Strictly owner-only immutable login session audit log."
+      "description": "Owner and Admin only immutable login session audit log."
+    },
+    "/appLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/ActivityLog"
+      },
+      "description": "Append-only activity, Ludo, Admin, and diagnostic event log writable by signed-in users for their own UID and readable strictly by Admins."
     },
     "/chats/{chatId}": {
       "schema": {

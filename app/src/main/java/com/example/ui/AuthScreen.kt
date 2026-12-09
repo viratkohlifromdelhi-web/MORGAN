@@ -124,10 +124,21 @@ fun AuthScreen(
         if (!isSubmitting && !isGoogleSigningIn) {
             errorMessage = null
             val clientId = try {
-                context.getString(R.string.default_web_client_id)
+                val resId = context.resources.getIdentifier(
+                    "default_web_client_id",
+                    "string",
+                    context.packageName
+                )
+                if (resId != 0) {
+                    context.getString(resId).takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
             } catch (_: Exception) {
-                errorMessage = "Google Sign-In configuration missing: default_web_client_id not found."
                 null
+            }
+            if (clientId == null) {
+                errorMessage = "Google Sign-In configuration missing: add google-services.json with default_web_client_id."
             }
             val activity = context.findActivity()
             if (clientId != null && activity != null) {

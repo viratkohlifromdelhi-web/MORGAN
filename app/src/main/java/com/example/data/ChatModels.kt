@@ -47,14 +47,22 @@ data class UserProfile(
     val photoURL: String = "",
     val bio: String = "",
     val statusMessage: String = "",
+    val city: String = "",
     val interests: List<String> = emptyList(),
+    val searchKeywords: List<String> = emptyList(),
     val theme: String = "noir",
     @ServerTimestamp val lastSeen: Timestamp? = null,
+    @ServerTimestamp val lastActiveAt: Timestamp? = null,
+    val lastScreen: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
     val totalChats: Int = 0,
+    val totalChatsStarted: Int = 0,
+    val totalLogins: Int = 0,
     val totalMessagesSent: Int = 0,
     val totalMediaUploaded: Int = 0,
+    val ludoMatchesPlayed: Int = 0,
+    val ludoWins: Int = 0,
     @get:PropertyName("isAdmin")
     @PropertyName("isAdmin")
     val isAdmin: Boolean = false
@@ -290,6 +298,49 @@ object ChatSchemaConstants {
         listOf(uidA, uidB).sorted().joinToString("_")
 
     fun buildDemoChatId(uid: String): String = "${uid}_${DEMO_ARIA_UID}"
+
+    fun buildSearchKeywords(
+        username: String,
+        displayName: String,
+        city: String = "",
+        interests: List<String> = emptyList()
+    ): List<String> {
+        val tokens = linkedSetOf<String>()
+        val cleanUser = normalizeUsername(username)
+        if (cleanUser.isNotBlank()) {
+            tokens += cleanUser
+            if (cleanUser.length >= 3) {
+                for (len in 3..minOf(cleanUser.length, 10)) {
+                    tokens += cleanUser.substring(0, len)
+                }
+            }
+        }
+        displayName.lowercase(Locale.US)
+            .split(Regex("[^a-z0-9_]+"))
+            .filter { it.length >= 2 }
+            .forEach { tokens += it.take(24) }
+        city.lowercase(Locale.US)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 2 }
+            .forEach { tokens += it.take(24) }
+        interests.forEach { tag ->
+            val cleanTag = tag.trim().lowercase(Locale.US)
+            if (cleanTag.length >= 2) tokens += cleanTag.take(24)
+        }
+        return tokens.take(24)
+    }
+
+    fun formatJoinedRelative(timestamp: Timestamp?, nowMillis: Long = System.currentTimeMillis()): String {
+        val date = timestamp?.toDate() ?: return "Joined recently"
+        val diffDays = ((nowMillis - date.time).coerceAtLeast(0L) / 86_400_000L).toInt()
+        return when {
+            diffDays == 0 -> "Joined today"
+            diffDays == 1 -> "Joined yesterday"
+            diffDays < 7 -> "Joined ${diffDays}d ago"
+            diffDays < 30 -> "Joined ${diffDays / 7}w ago"
+            else -> "Joined ${SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(date)}"
+        }
+    }
 
     fun initialsFor(name: String): String {
         val parts = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
