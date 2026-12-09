@@ -595,7 +595,7 @@ class ChatWorkspaceViewModel(
         }
     }
 
-    fun prepareForSignOut() {
+    suspend fun prepareForSignOut() {
         _selectedChatId.value?.let { repository.setTypingStatus(it, currentUserId, false) }
         typingClearJob?.cancel()
         activeUploadJob?.cancel()
@@ -605,6 +605,7 @@ class ChatWorkspaceViewModel(
         _pendingMessages.value = emptyList()
         _replyTarget.value = null
         _editingTarget.value = null
+        repository.stopUserPresence(currentUserId)
     }
 
     fun updateComposerText(newText: String) {

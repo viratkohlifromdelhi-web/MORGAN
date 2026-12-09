@@ -239,9 +239,6 @@ fun MorganWorkspaceScreen(
     }
 
     val handleSignOut: () -> Unit = {
-        if (ludoBoardState.activeRoomCode != null) {
-            ludoViewModel.leaveRoom()
-        }
         localLudoController.stopMatch()
         isLudoOverlayOpen = false
         isAdminPanelOpen = false
@@ -249,7 +246,10 @@ fun MorganWorkspaceScreen(
         viewModel.closeProfileModal()
         signOutUser(
             scope = scope,
-            beforeSignOut = { viewModel.prepareForSignOut() }
+            beforeSignOut = {
+                ludoViewModel.leaveRoomAndAwait()
+                viewModel.prepareForSignOut()
+            }
         )
     }
 
@@ -627,6 +627,7 @@ fun MorganWorkspaceScreen(
                         scope.launch { adminPreferences.setAutoLuckyEnabled(enabled) }
                     },
                     onToggleAdminTokenShield = { enabled ->
+                        ludoViewModel.setAdminTokenShield(enabled)
                         scope.launch { adminPreferences.setTokenShieldEnabled(enabled) }
                     },
                     onToggleAdminNoTripleSix = { enabled ->
@@ -641,6 +642,7 @@ fun MorganWorkspaceScreen(
                     onLeaveRoom = ludoViewModel::leaveRoom,
                     onRetryRoom = ludoViewModel::retryActiveRoom,
                     onBackToLobby = ludoViewModel::dismissRoomErrorToLobby,
+                    onDismissDebugBanner = ludoViewModel::dismissDebugBanner,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -682,6 +684,7 @@ fun MorganWorkspaceScreen(
                     onOpenSoloTestSetup = { showSoloLudoSetupSheet = true },
                     onRetryRoom = ludoViewModel::retryActiveRoom,
                     onBackToLobby = ludoViewModel::dismissRoomErrorToLobby,
+                    onDismissDebugBanner = ludoViewModel::dismissDebugBanner,
                     modifier = Modifier.fillMaxSize()
                 )
             }

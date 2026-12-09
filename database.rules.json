@@ -31,7 +31,7 @@
           ".indexOn": ["ts"],
           "$msgId": {
             ".write": "auth != null && root.child('ludoRooms').child($roomCode).child('players').hasChild(auth.uid)",
-            ".validate": "newData.hasChildren(['senderUid', 'text', 'ts']) && newData.child('text').isString() && newData.child('text').val().length > 0 && newData.child('text').val().length <= 180 && newData.child('ts').isNumber() && ((!data.exists() && newData.child('senderUid').val() == auth.uid) || (data.exists() && newData.child('senderUid').val() == data.child('senderUid').val() && newData.child('text').val() == data.child('text').val()))"
+            ".validate": "newData.hasChildren(['senderUid', 'text', 'ts']) && newData.child('text').isString() && newData.child('text').val().length > 0 && newData.child('text').val().length <= 600 && newData.child('ts').isNumber() && ((!data.exists() && newData.child('senderUid').val() == auth.uid) || (data.exists() && newData.child('senderUid').val() == data.child('senderUid').val() && newData.child('text').val() == data.child('text').val()))"
           }
         },
         "adminOverrides": {

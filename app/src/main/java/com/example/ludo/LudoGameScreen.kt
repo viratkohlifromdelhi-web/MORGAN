@@ -98,6 +98,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.admin.AdminSettings
 import com.example.data.FirebaseProvider
+import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.MorganThemeDefaults
@@ -142,6 +143,7 @@ fun LudoGameScreen(
     onLeaveRoom: () -> Unit,
     onRetryRoom: () -> Unit = {},
     onBackToLobby: () -> Unit = onLeaveRoom,
+    onDismissDebugBanner: () -> Unit = {},
     isLocalTestMode: Boolean = false,
     isFullSandbox: Boolean = false,
     onRestartLocalMatch: (() -> Unit)? = null,
@@ -181,7 +183,8 @@ fun LudoGameScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        if (!isLocalTestMode && boardState.roomError != null) {
+        // Stay on board during transient nulls/errors; only show missing card after confirmed 2s retry get()
+        if (!isLocalTestMode && boardState.roomMissingConfirmed) {
             LudoRoomStatusPlaceholder(
                 roomCode = boardState.activeRoomCode.orEmpty(),
                 isLoading = false,
@@ -397,6 +400,21 @@ fun LudoGameScreen(
                 onDismiss = onToggleChatExpanded,
                 onSendQuickReaction = onSendQuickReaction,
                 onSendTextMessage = onSendChatMessage
+            )
+        }
+
+        // Non-destructive top debug banner on any RTDB read/write error (keeps player inside match)
+        if (!isLocalTestMode && boardState.debugBanner != null) {
+            CopyableErrorBanner(
+                message = boardState.debugBanner,
+                title = "Ludo RTDB Sync Warning",
+                onDismiss = onDismissDebugBanner,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .widthIn(max = 560.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("ludo_game_debug_banner")
             )
         }
 

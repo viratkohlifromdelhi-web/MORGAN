@@ -11,6 +11,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -136,18 +138,66 @@ object ActivityLogger {
         usernameOverride: String? = null,
         dbOverride: FirebaseFirestore? = null
     ) {
+        scope.launch {
+            writeLogInternal(
+                eventType = eventType,
+                screen = screen,
+                payload = payload,
+                uidOverride = uidOverride,
+                usernameOverride = usernameOverride,
+                dbOverride = dbOverride
+            )
+        }
+    }
+
+    /**
+     * Suspends until the log entry commits (bounded by [timeoutMs]) — used for LOGOUT right before
+     * `FirebaseAuth.signOut()` revokes Firestore auth rules access.
+     */
+    suspend fun logAndAwait(
+        eventType: String,
+        screen: String,
+        payload: Map<String, Any?> = emptyMap(),
+        uidOverride: String? = null,
+        usernameOverride: String? = null,
+        dbOverride: FirebaseFirestore? = null,
+        timeoutMs: Long = 1_500L
+    ) {
+        withTimeoutOrNull(timeoutMs) {
+            writeLogInternal(
+                eventType = eventType,
+                screen = screen,
+                payload = payload,
+                uidOverride = uidOverride,
+                usernameOverride = usernameOverride,
+                dbOverride = dbOverride
+            )
+        }
+    }
+
+    private suspend fun writeLogInternal(
+        eventType: String,
+        screen: String,
+        payload: Map<String, Any?>,
+        uidOverride: String?,
+        usernameOverride: String?,
+        dbOverride: FirebaseFirestore?
+    ) {
         val ctx = appContext
-        val authUid = uidOverride?.takeIf { it.isNotBlank() }
-            ?: runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
-            ?: "anonymous"
+        val liveUid = runCatching {
+            val auth = if (ctx != null) FirebaseProvider.getAuth(ctx).getOrNull() else FirebaseProvider.getAuth().getOrNull()
+            (auth ?: FirebaseAuth.getInstance()).currentUser?.uid
+        }.getOrNull()
+
+        val authUid = uidOverride?.takeIf { it.isNotBlank() } ?: liveUid ?: "anonymous"
         val resolvedUsername = usernameOverride?.takeIf { it.isNotBlank() }
             ?.let { ChatSchemaConstants.normalizeUsername(it) }
             ?: cachedUsername
 
         // Firestore rules require authenticated uid match on appLogs create.
-        // Skip Firestore write if no signed-in user exists to avoid noisy permission errors.
-        if (authUid == "anonymous") {
-            Log.d(TAG, "Local-only log [$eventType] on $screen (no signed-in session)")
+        // Skip Firestore write if no matching signed-in session exists to avoid permission errors during sign-out.
+        if (authUid == "anonymous" || (dbOverride == null && liveUid != authUid)) {
+            Log.d(TAG, "Local-only log [$eventType] on $screen (no matching signed-in session)")
             return
         }
 
@@ -159,29 +209,27 @@ object ActivityLogger {
         )
         val sanitizedPayload = sanitizePayload(payload)
 
-        scope.launch {
-            runCatching {
-                val db = dbOverride ?: run {
-                    if (ctx == null) return@runCatching
-                    FirebaseProvider.getFirestore(ctx).getOrNull() ?: return@runCatching
-                }
-                val docRef = db.collection(COLLECTION_APP_LOGS).document()
-                val logMap = buildLogDocumentMap(
-                    logId = docRef.id,
-                    eventType = eventType,
-                    uid = authUid,
-                    username = resolvedUsername,
-                    screen = screen,
-                    sessionId = sessionId,
-                    clientTimeMs = nowMs,
-                    deviceInfo = deviceMap,
-                    payload = sanitizedPayload,
-                    timestampValue = FieldValue.serverTimestamp()
-                )
-                docRef.set(logMap)
-            }.onFailure { err ->
-                Log.w(TAG, "Append-only log skipped for $eventType: ${err.message}")
+        runCatching {
+            val db = dbOverride ?: run {
+                if (ctx == null) return@runCatching
+                FirebaseProvider.getFirestore(ctx).getOrNull() ?: return@runCatching
             }
+            val docRef = db.collection(COLLECTION_APP_LOGS).document()
+            val logMap = buildLogDocumentMap(
+                logId = docRef.id,
+                eventType = eventType,
+                uid = authUid,
+                username = resolvedUsername,
+                screen = screen,
+                sessionId = sessionId,
+                clientTimeMs = nowMs,
+                deviceInfo = deviceMap,
+                payload = sanitizedPayload,
+                timestampValue = FieldValue.serverTimestamp()
+            )
+            docRef.set(logMap).await()
+        }.onFailure { err ->
+            Log.w(TAG, "Append-only log skipped for $eventType: ${err.message}")
         }
     }
 
@@ -204,6 +252,11 @@ object ActivityLogger {
         val ctx = appContext
         scope.launch {
             runCatching {
+                if (dbOverride == null) {
+                    val auth = if (ctx != null) FirebaseProvider.getAuth(ctx).getOrNull() else FirebaseProvider.getAuth().getOrNull()
+                    val liveUid = (auth ?: FirebaseAuth.getInstance()).currentUser?.uid
+                    if (liveUid != uid) return@runCatching
+                }
                 val db = dbOverride ?: run {
                     if (ctx == null) return@runCatching
                     FirebaseProvider.getFirestore(ctx).getOrNull() ?: return@runCatching
@@ -222,6 +275,7 @@ object ActivityLogger {
                 db.collection("users")
                     .document(uid)
                     .update(updates)
+                    .await()
             }.onFailure { err ->
                 Log.w(TAG, "Footprint update skipped for $uid: ${err.message}")
             }

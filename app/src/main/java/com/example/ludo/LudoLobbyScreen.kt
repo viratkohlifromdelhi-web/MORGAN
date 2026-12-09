@@ -104,6 +104,7 @@ fun LudoLobbyScreen(
     onOpenSoloTestSetup: () -> Unit = {},
     onRetryRoom: () -> Unit = {},
     onBackToLobby: () -> Unit = onLeaveRoom,
+    onDismissDebugBanner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -113,7 +114,7 @@ fun LudoLobbyScreen(
     val authUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid?.takeIf { it.isNotBlank() }
     val effectiveUid = authUid ?: currentUserId
     val activeMeta = boardState.meta
-    val hasRoomError = boardState.activeRoomCode != null && boardState.roomError != null
+    val hasRoomError = boardState.activeRoomCode != null && boardState.roomMissingConfirmed
     val isLoadingActiveRoom = boardState.activeRoomCode != null && boardState.isLoadingRoom && activeMeta == null && !hasRoomError
     val isInWaitingRoom = boardState.activeRoomCode != null && activeMeta != null && !hasRoomError
 
@@ -174,6 +175,15 @@ fun LudoLobbyScreen(
                     .padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (boardState.debugBanner != null) {
+                    CopyableErrorBanner(
+                        message = boardState.debugBanner,
+                        title = "Ludo RTDB Sync Warning",
+                        onDismiss = onDismissDebugBanner,
+                        modifier = Modifier.testTag("ludo_lobby_debug_banner")
+                    )
+                }
+
                 if (hasRoomError) {
                     Surface(
                         shape = RoundedCornerShape(26.dp),

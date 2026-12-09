@@ -58,10 +58,13 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -122,6 +125,7 @@ fun AuthScreen(
 
     var isSubmitting by remember { mutableStateOf(false) }
     var isGoogleSigningIn by remember { mutableStateOf(false) }
+    var googleSignInStage by remember { mutableStateOf<String?>(null) }
     var isSendingReset by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
@@ -133,64 +137,71 @@ fun AuthScreen(
     val submitGoogleSignIn: () -> Unit = {
         if (!isSubmitting && !isGoogleSigningIn) {
             errorMessage = null
-            val clientId = runCatching {
-                context.getString(R.string.default_web_client_id).trim().takeIf { it.isNotBlank() }
-            }.getOrNull()
-            if (clientId == null) {
-                errorMessage = "Google Sign-In configuration missing: add google-services.json with default_web_client_id."
-            }
+            infoMessage = null
             val activity = context.findActivity()
-            if (clientId != null && activity != null) {
+            if (activity == null) {
+                errorMessage = "Unable to resolve Activity context"
+            } else {
+                val webClientId = runCatching {
+                    context.getString(R.string.default_web_client_id)
+                        .replace(Regex("\\s+"), "")
+                        .trim()
+                        .takeIf { it.isNotBlank() }
+                }.getOrNull() ?: FALLBACK_WEB_CLIENT_ID
+
                 isGoogleSigningIn = true
+                googleSignInStage = "1/3 Opening Google account chooser..."
                 scope.launch {
                     try {
-                        val db = FirebaseProvider.getFirestore(context.applicationContext).getOrElse { err ->
-                            isGoogleSigningIn = false
-                            errorMessage = err.localizedMessage ?: "Firebase is not configured for this build."
-                            return@launch
-                        }
+                        val db = FirebaseProvider.getFirestore(context.applicationContext).getOrThrow()
                         val credentialManager = CredentialManager.create(activity)
-                        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+                        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId).build()
                         val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
                         val cred = credentialManager.getCredential(activity, request).credential
                         if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                             val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                            googleSignInStage = "2/3 Signing into Firebase..."
                             when (
                                 val outcome = UserIdAuthService.signInWithGoogleIdToken(
                                     db = db,
                                     idToken = googleCred.idToken,
                                     fallbackDisplayName = googleCred.displayName,
-                                    fallbackPhotoUrl = googleCred.profilePictureUri?.toString()
+                                    fallbackPhotoUrl = googleCred.profilePictureUri?.toString(),
+                                    onStageChange = { stage -> googleSignInStage = stage }
                                 )
                             ) {
                                 is AuthOutcome.Success -> {
-                                    isGoogleSigningIn = false
                                     onAuthSuccess(outcome.uid, outcome.isNewSignup)
                                 }
                                 is AuthOutcome.Failure -> {
-                                    isGoogleSigningIn = false
                                     errorMessage = outcome.message
                                 }
                             }
                         } else {
-                            isGoogleSigningIn = false
-                            errorMessage = "Unexpected Google credential type. Please try again."
+                            errorMessage = "UnexpectedCredentialType: ${cred.type}"
                         }
                     } catch (e: GetCredentialCancellationException) {
-                        Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-                        isGoogleSigningIn = false
+                        Log.w("Auth", "Google Sign-In cancelled: ${e.message}", e)
+                        errorMessage = "${e::class.java.simpleName}: ${e.message}"
                     } catch (e: NoCredentialException) {
-                        Log.w("Auth", "No Google credentials available on device: ${e.message}", e)
-                        isGoogleSigningIn = false
-                        errorMessage = "No Google account found on this device. Add a Google account in device settings or sign in with your User ID."
+                        Log.w("Auth", "No Google credentials available: ${e.message}", e)
+                        errorMessage = "${e::class.java.simpleName}: ${e.message}"
+                    } catch (e: GetCredentialException) {
+                        Log.e("Auth", "Google Sign-In credential error: ${e.message}", e)
+                        errorMessage = "${e::class.java.simpleName}: ${e.message}"
+                    } catch (e: GoogleIdTokenParsingException) {
+                        Log.e("Auth", "Google ID token parse error: ${e.message}", e)
+                        errorMessage = "${e::class.java.simpleName}: ${e.message}"
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        Log.e("Auth", "Google Sign-In failed", e)
+                        Log.e("Auth", "Google Sign-In failed: ${e.message}", e)
+                        errorMessage = "${e::class.java.simpleName}: ${e.message}"
+                    } finally {
                         isGoogleSigningIn = false
-                        errorMessage = DiagnosticErrorFormatter.format(e, "Google Sign-In failed")
+                        googleSignInStage = null
                     }
                 }
-            } else if (activity == null) {
-                errorMessage = "Unable to open Google Sign-In dialog right now."
             }
         }
     }
@@ -738,10 +749,23 @@ fun AuthScreen(
                             .testTag("google_sign_in_button")
                     ) {
                         if (isGoogleSigningIn) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = googleSignInStage ?: "1/3 Opening Google account chooser...",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("google_sign_in_stage_text")
+                                )
+                            }
                         } else {
                             Text(
                                 text = stringResource(R.string.auth_google_continue),
@@ -806,6 +830,9 @@ fun AuthScreen(
         }
     }
 }
+
+private const val FALLBACK_WEB_CLIENT_ID =
+    "92833088079-ubjirirk99kf98opeihl2lpcfs7scf5k.apps.googleusercontent.com"
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

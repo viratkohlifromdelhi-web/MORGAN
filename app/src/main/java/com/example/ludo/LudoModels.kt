@@ -153,7 +153,8 @@ data class LudoGameState(
     val turnStartedAt: Long = 0L,
     val tokens: Map<Int, List<Int>> = defaultTokenMap(),
     val lastAction: LudoLastAction = LudoLastAction(),
-    val finishOrder: List<Int> = emptyList()
+    val finishOrder: List<Int> = emptyList(),
+    val lastConsumedOverrideId: String = ""
 ) {
     fun tokensForSeat(seat: Int): List<Int> =
         tokens[seat] ?: List(4) { LudoEngine.BASE_STEP }

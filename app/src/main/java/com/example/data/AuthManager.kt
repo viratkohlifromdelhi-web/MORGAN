@@ -28,7 +28,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
@@ -462,14 +464,17 @@ object UserIdAuthService {
         db: FirebaseFirestore,
         idToken: String,
         fallbackDisplayName: String?,
-        fallbackPhotoUrl: String?
+        fallbackPhotoUrl: String?,
+        onStageChange: (String) -> Unit = {}
     ): AuthOutcome {
         return try {
-            val authResult = Firebase.auth
+            onStageChange("2/3 Signing into Firebase...")
+            val auth = FirebaseProvider.getAuth().getOrElse { Firebase.auth }
+            val authResult = auth
                 .signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
                 .await()
             val firebaseUser = authResult.user
-                ?: return AuthOutcome.Failure("Google sign-in failed. Please try again.")
+                ?: return AuthOutcome.Failure("FirebaseAuthException: Google sign-in returned null user.")
             val uid = firebaseUser.uid
             val email = firebaseUser.email?.trim()?.lowercase(Locale.US).orEmpty()
             val displayName = (firebaseUser.displayName ?: fallbackDisplayName)
@@ -481,23 +486,26 @@ object UserIdAuthService {
                 .orEmpty()
                 .take(1000)
 
+            onStageChange("3/3 Loading profile...")
             var isNewGoogleSignup = false
             withContext(NonCancellable) {
-                val userDocRef = db.collection("users").document(uid)
-                val existingUser = runCatching { userDocRef.get().await() }.getOrNull()
+                try {
+                    withTimeout(10_000L) {
+                        val userDocRef = db.collection("users").document(uid)
+                        val existingUser = runCatching { userDocRef.get().await() }.getOrNull()
 
-                if (existingUser != null && existingUser.exists()) {
-                    val existingUsername = existingUser.getString("username").orEmpty()
-                    ensurePostLoginDocuments(
-                        db = db,
-                        firebaseUser = firebaseUser,
-                        userId = existingUsername.takeIf { it.isNotBlank() },
-                        matchedEmail = email,
-                        loginMethod = "gmail",
-                        promotedUsername = null,
-                        promotedEmail = null
-                    )
-                } else {
+                        if (existingUser != null && existingUser.exists()) {
+                            val existingUsername = existingUser.getString("username").orEmpty()
+                            ensurePostLoginDocuments(
+                                db = db,
+                                firebaseUser = firebaseUser,
+                                userId = existingUsername.takeIf { it.isNotBlank() },
+                                matchedEmail = email,
+                                loginMethod = "gmail",
+                                promotedUsername = null,
+                                promotedEmail = null
+                            )
+                        } else {
                     isNewGoogleSignup = true
                     val claimedUsername = allocateUniqueUsername(db, email, displayName)
                     val device = DeviceMetadataCollector.collect()
@@ -608,14 +616,24 @@ object UserIdAuthService {
                         usernameOverride = claimedUsername,
                         dbOverride = db
                     )
+                        }
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    Log.w(AUTH_TAG, "Google post-login profile lookup timed out after 10s", e)
+                    AuthSyncWarningStore.post(
+                        "Signed in with Google, but profile sync timed out after 10s (${e::class.java.simpleName}: ${e.message})."
+                    )
                 }
             }
 
             AuthOutcome.Success(uid = uid, isNewSignup = isNewGoogleSignup)
+        } catch (e: TimeoutCancellationException) {
+            Log.w(AUTH_TAG, "Google sign-in timed out: ${e.message}", e)
+            AuthOutcome.Failure("${e::class.java.simpleName}: ${e.message}")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(AUTH_TAG, "Google sign-in failed: ${e.message}")
+            Log.w(AUTH_TAG, "Google sign-in failed: ${e.message}", e)
             ActivityLogger.log(
                 eventType = ActivityLogEvent.LOGIN_FAILED,
                 screen = "Auth",
@@ -626,7 +644,7 @@ object UserIdAuthService {
                 ),
                 dbOverride = db
             )
-            AuthOutcome.Failure(mapAuthError(e, isSignup = false))
+            AuthOutcome.Failure("${e::class.java.simpleName}: ${e.message}")
         }
     }
 
@@ -1334,22 +1352,24 @@ object UserIdAuthService {
 
 fun signOutUser(
     scope: CoroutineScope,
-    beforeSignOut: () -> Unit = {},
+    beforeSignOut: suspend () -> Unit = {},
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
         withContext(NonCancellable) {
-            val activeUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+            val authInstance = FirebaseProvider.getAuth().getOrElse { Firebase.auth }
+            val activeUid = runCatching { authInstance.currentUser?.uid }.getOrNull()
             if (!activeUid.isNullOrBlank()) {
-                ActivityLogger.log(
+                ActivityLogger.logAndAwait(
                     eventType = ActivityLogEvent.LOGOUT,
                     screen = "Profile",
                     uidOverride = activeUid
                 )
             }
-            beforeSignOut()
+            runCatching { beforeSignOut() }
+                .onFailure { err -> Log.w(AUTH_TAG, "Pre-sign-out cleanup warning: ${err.message}") }
             try {
-                Firebase.auth.signOut()
+                authInstance.signOut()
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Sign-out error: ${e.message}")
             } finally {

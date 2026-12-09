@@ -108,10 +108,7 @@ object FirebaseProvider {
                 if (!storageBucket.isNullOrBlank()) {
                     optionsBuilder.setStorageBucket(storageBucket)
                 }
-                val effectiveDbUrl = dbUrl?.takeIf { it.startsWith("https://") }
-                    ?: RTDB_URL.takeIf { it.startsWith("https://") }
-                    ?: "https://${projectId}-default-rtdb.firebaseio.com"
-                optionsBuilder.setDatabaseUrl(effectiveDbUrl)
+                optionsBuilder.setDatabaseUrl(RTDB_URL)
                 FirebaseApp.initializeApp(appContext, optionsBuilder.build())
                 FirebaseStartupState.Ready
             } else {
@@ -175,33 +172,8 @@ object FirebaseProvider {
         firestore
     }
 
-    fun resolveRealtimeDatabaseUrl(context: Context? = appContextRef): String {
-        val envOverride = runCatching { BuildConfig.FIREBASE_RTDB_URL }.getOrNull()?.trim().orEmpty()
-        if (envOverride.startsWith("https://") && !envOverride.contains("YOUR_") && !envOverride.contains("PASTE_")) {
-            return envOverride
-        }
-        val appDbUrl = runCatching { FirebaseApp.getInstance().options.databaseUrl }
-            .getOrNull()
-            ?.trim()
-            .orEmpty()
-        if (appDbUrl.startsWith("https://")) {
-            return appDbUrl
-        }
-        val resUrl = context?.let { readStringResource(it.applicationContext, "firebase_database_url") }
-            ?.trim()
-            .orEmpty()
-        if (resUrl.startsWith("https://")) {
-            return resUrl
-        }
-        if (RTDB_URL.startsWith("https://") && !RTDB_URL.contains("PASTE_")) {
-            return RTDB_URL
-        }
-        val projectId = runCatching { FirebaseApp.getInstance().options.projectId }.getOrNull().orEmpty()
-        if (projectId.isNotBlank() && projectId != PLACEHOLDER_PROJECT_ID) {
-            return "https://${projectId}-default-rtdb.firebaseio.com"
-        }
-        return RTDB_URL
-    }
+    fun resolveRealtimeDatabaseUrl(@Suppress("UNUSED_PARAMETER") context: Context? = appContextRef): String =
+        RTDB_URL
 
     /**
      * Canonical single Realtime Database accessor. NEVER calls bare FirebaseDatabase.getInstance().
@@ -210,7 +182,7 @@ object FirebaseProvider {
         getRealtimeDatabase(context).getOrThrow()
 
     /**
-     * Lazily creates the Realtime Database instance using an explicit RTDB URL.
+     * Lazily creates the Realtime Database instance using the explicit RTDB_URL constant.
      * NEVER calls bare FirebaseDatabase.getInstance().
      */
     fun getRealtimeDatabase(context: Context? = appContextRef): Result<FirebaseDatabase> = runCatching {
@@ -224,11 +196,7 @@ object FirebaseProvider {
                     throw IllegalStateException(state.reason)
                 }
             }
-            val url = resolveRealtimeDatabaseUrl(ctx)
-            require(url.startsWith("https://")) {
-                "Realtime Database URL is not configured. Add FIREBASE_RTDB_URL or update google-services.json."
-            }
-            val db = FirebaseDatabase.getInstance(url)
+            val db = FirebaseDatabase.getInstance(RTDB_URL)
             cachedRealtimeDb = db
             lastRealtimeError = null
             db

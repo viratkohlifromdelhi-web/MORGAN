@@ -126,20 +126,43 @@ class AdminInspectorRepository(
         startAfter: DocumentSnapshot? = null
     ): Result<WorldUsersPage> {
         return try {
-            val baseQuery = db.collection("users")
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(pageSize)
-            val snapshot = if (startAfter != null) {
-                baseQuery.startAfter(startAfter).get().await()
-            } else {
-                baseQuery.get().await()
+            val primarySnap = runCatching {
+                val baseQuery = db.collection("users")
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(pageSize)
+                if (startAfter != null) {
+                    baseQuery.startAfter(startAfter).get().await()
+                } else {
+                    baseQuery.get().await()
+                }
             }
-            val docs = snapshot.documents
+            val primaryDocs = primarySnap.getOrNull()?.documents
+            if (primaryDocs != null && (primaryDocs.isNotEmpty() || startAfter != null)) {
+                return Result.success(
+                    WorldUsersPage(
+                        users = primaryDocs.map { it.toAdminUserProfile() },
+                        lastVisible = primaryDocs.lastOrNull(),
+                        hasMore = primaryDocs.size >= pageSize.toInt()
+                    )
+                )
+            }
+
+            // Fallback when legacy user documents lack `createdAt`
+            val fallbackSnap = runCatching {
+                db.collection("users")
+                    .orderBy("lastSeen", Query.Direction.DESCENDING)
+                    .limit(pageSize)
+                    .get()
+                    .await()
+            }.getOrNull()?.takeIf { it.documents.isNotEmpty() }
+                ?: db.collection("users").limit(pageSize).get().await()
+
+            val fallbackDocs = fallbackSnap.documents
             Result.success(
                 WorldUsersPage(
-                    users = docs.map { it.toAdminUserProfile() },
-                    lastVisible = docs.lastOrNull(),
-                    hasMore = docs.size >= pageSize.toInt()
+                    users = fallbackDocs.map { it.toAdminUserProfile() },
+                    lastVisible = null,
+                    hasMore = false
                 )
             )
         } catch (e: CancellationException) {

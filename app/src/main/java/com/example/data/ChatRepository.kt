@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 data class UserPresenceInfo(
@@ -329,21 +330,29 @@ class ChatRepository(
             val userRef = db.collection("users").document(uid)
             val privateRef = userRef.collection("private").document("details")
             batch.update(userRef, userUpdates)
-            batch.set(privateRef, privatePayload, com.google.firebase.firestore.SetOptions.merge())
-            activeChatIds.take(25).forEach { chatId ->
-                val chatRef = db.collection("chats").document(chatId)
-                batch.update(
-                    chatRef,
-                    mapOf(
-                        "participantInfo.$uid" to mapOf(
-                            "displayName" to trimmedName,
-                            "photoURL" to trimmedPhoto,
-                            "username" to cleanUsername
-                        )
-                    )
-                )
-            }
+            batch.set(privateRef, privatePayload, SetOptions.merge())
             batch.commit().await()
+
+            // Propagate display name / avatar to active chats as best-effort secondary writes
+            // so a single stale or deleted chat doc can never roll back the user's profile save.
+            val participantSummaryUpdate = mapOf(
+                "participantInfo.$uid" to mapOf(
+                    "displayName" to trimmedName,
+                    "photoURL" to trimmedPhoto,
+                    "username" to cleanUsername
+                )
+            )
+            activeChatIds.distinct().take(25).forEach { chatId ->
+                if (chatId.isNotBlank()) {
+                    runCatching {
+                        db.collection("chats").document(chatId)
+                            .update(participantSummaryUpdate)
+                            .await()
+                    }.onFailure { err ->
+                        Log.w(TAG, "Non-fatal participantInfo sync skipped for chat $chatId: ${err.message}")
+                    }
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -368,30 +377,33 @@ class ChatRepository(
             val safeName = displayName.trim().ifBlank { "Morgan User" }.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
             val cleanUsername = ChatSchemaConstants.normalizeUsername(username)
 
-            val batch = db.batch()
             val userRef = db.collection("users").document(uid)
-            batch.update(
-                userRef,
+            userRef.update(
                 mapOf(
                     "photoURL" to safePhoto,
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "lastSeen" to FieldValue.serverTimestamp()
                 )
-            )
-            activeChatIds.take(25).forEach { chatId ->
-                val chatRef = db.collection("chats").document(chatId)
-                batch.update(
-                    chatRef,
-                    mapOf(
-                        "participantInfo.$uid" to mapOf(
-                            "displayName" to safeName,
-                            "photoURL" to safePhoto,
-                            "username" to cleanUsername
-                        )
-                    )
+            ).await()
+
+            val participantSummaryUpdate = mapOf(
+                "participantInfo.$uid" to mapOf(
+                    "displayName" to safeName,
+                    "photoURL" to safePhoto,
+                    "username" to cleanUsername
                 )
+            )
+            activeChatIds.distinct().take(25).forEach { chatId ->
+                if (chatId.isNotBlank()) {
+                    runCatching {
+                        db.collection("chats").document(chatId)
+                            .update(participantSummaryUpdate)
+                            .await()
+                    }.onFailure { err ->
+                        Log.w(TAG, "Non-fatal avatar sync skipped for chat $chatId: ${err.message}")
+                    }
+                }
             }
-            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -479,22 +491,48 @@ class ChatRepository(
         val path = "users"
         return try {
             requireUserId()
-            val baseQuery = db.collection("users")
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(pageSize)
-            val snapshot = if (startAfter != null) {
-                baseQuery.startAfter(startAfter).get().await()
-            } else {
-                baseQuery.get().await()
+            val primarySnap = runCatching {
+                val baseQuery = db.collection("users")
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(pageSize)
+                if (startAfter != null) {
+                    baseQuery.startAfter(startAfter).get().await()
+                } else {
+                    baseQuery.get().await()
+                }
             }
-            val docs = snapshot.documents
-            val users = docs.map { it.toUserProfile() }
+
+            val primaryDocs = primarySnap.getOrNull()?.documents
+            if (primaryDocs != null && (primaryDocs.isNotEmpty() || startAfter != null)) {
+                val users = primaryDocs.map { it.toUserProfile() }
+                    .filter { it.uid.isNotBlank() && it.uid != ChatSchemaConstants.DEMO_ARIA_UID }
+                return Result.success(
+                    WorldUsersPage(
+                        users = users,
+                        lastVisible = primaryDocs.lastOrNull(),
+                        hasMore = primaryDocs.size >= pageSize.toInt()
+                    )
+                )
+            }
+
+            // First-page fallback for legacy user documents lacking `createdAt`
+            val fallbackSnap = runCatching {
+                db.collection("users")
+                    .orderBy("lastSeen", Query.Direction.DESCENDING)
+                    .limit(pageSize)
+                    .get()
+                    .await()
+            }.getOrNull()?.takeIf { it.documents.isNotEmpty() }
+                ?: db.collection("users").limit(pageSize).get().await()
+
+            val fallbackDocs = fallbackSnap.documents
+            val users = fallbackDocs.map { it.toUserProfile() }
                 .filter { it.uid.isNotBlank() && it.uid != ChatSchemaConstants.DEMO_ARIA_UID }
             Result.success(
                 WorldUsersPage(
                     users = users,
-                    lastVisible = docs.lastOrNull(),
-                    hasMore = docs.size >= pageSize.toInt()
+                    lastVisible = null,
+                    hasMore = false
                 )
             )
         } catch (e: CancellationException) {
@@ -572,6 +610,27 @@ class ChatRepository(
             statusRef.setValue(onlinePayload)
         }.onFailure { err ->
             Log.w(TAG, "RTDB presence setup skipped: ${err.message}")
+        }
+    }
+
+    /**
+     * Marks the active user offline in RTDB `status/{uid}` before Firebase Auth sign-out revokes write access.
+     */
+    suspend fun stopUserPresence(uid: String) {
+        if (uid.isBlank()) return
+        withTimeoutOrNull(1_500L) {
+            runCatching {
+                val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return@runCatching
+                val statusRef = rtdb.getReference("status").child(uid)
+                val offlinePayload = mapOf(
+                    "online" to false,
+                    "lastChanged" to ServerValue.TIMESTAMP
+                )
+                runCatching { statusRef.onDisconnect().cancel().await() }
+                statusRef.setValue(offlinePayload).await()
+            }.onFailure { err ->
+                Log.w(TAG, "RTDB offline presence update skipped: ${err.message}")
+            }
         }
     }
 
@@ -1099,8 +1158,8 @@ class ChatRepository(
                 "mediaUrls" to mediaUrls?.take(4)?.takeIf { it.isNotEmpty() },
                 "thumbnailUrl" to thumbnailUrl?.take(2048),
                 "fileName" to fileName?.take(255),
-                "fileSize" to fileSize,
-                "durationSec" to durationSec,
+                "fileSize" to fileSize?.coerceIn(0L, 52_428_800L),
+                "durationSec" to durationSec?.coerceIn(0L, 3600L),
                 "poll" to pollMap,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "replyTo" to replyMap,
@@ -1282,6 +1341,9 @@ class ChatRepository(
                 if (msg.deleted) return@runTransaction
 
                 val nextReactions = msg.reactions.mapValues { it.value.toMutableList() }.toMutableMap()
+                if (emoji !in nextReactions && nextReactions.size >= 20) {
+                    return@runTransaction
+                }
                 val voters = nextReactions.getOrPut(emoji) { mutableListOf() }
                 if (reactorUid in voters) {
                     voters.remove(reactorUid)
@@ -1351,10 +1413,12 @@ class ChatRepository(
         return try {
             requireUserId()
             val chatRef = db.collection("chats").document(chatId)
+            val safeMessageId = messageId?.trim()?.takeIf { it.isNotBlank() }
+            val safeSnippet = if (safeMessageId != null) snippet?.take(180) else null
             chatRef.update(
                 mapOf(
-                    "pinnedMessageId" to messageId,
-                    "pinnedMessageText" to snippet?.take(180)
+                    "pinnedMessageId" to safeMessageId,
+                    "pinnedMessageText" to safeSnippet
                 )
             ).await()
             Result.success(Unit)
