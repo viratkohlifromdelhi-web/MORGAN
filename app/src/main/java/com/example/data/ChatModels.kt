@@ -273,7 +273,7 @@ object ChatSchemaConstants {
     const val DEMO_ARIA_UID = "morgan_demo_aria"
     const val DEMO_ARIA_NAME = "Aria Chen (Demo)"
     const val DEMO_ARIA_USERNAME = "aria_demo"
-    const val INTERNAL_AUTH_DOMAIN = "chatapp.local"
+    const val INTERNAL_AUTH_DOMAIN = AuthIdentityHelper.SYNTHETIC_DOMAIN
     val USERNAME_REGEX = Regex("^[a-z0-9_]{3,20}$")
     const val MIN_PASSWORD_LENGTH = 6
     const val MAX_MESSAGE_LENGTH = 2000
@@ -286,13 +286,13 @@ object ChatSchemaConstants {
     const val MESSAGE_PAGE_SIZE = 30L
 
     fun normalizeUsername(raw: String): String =
-        raw.trim().removePrefix("@").lowercase(Locale.US)
+        AuthIdentityHelper.normalizeUserId(raw)
 
     fun isValidUsername(raw: String): Boolean =
         USERNAME_REGEX.matches(normalizeUsername(raw))
 
     fun syntheticAuthEmail(normalizedUsername: String): String =
-        "$normalizedUsername@$INTERNAL_AUTH_DOMAIN"
+        AuthIdentityHelper.toSyntheticEmail(normalizedUsername)
 
     fun buildDirectChatId(uidA: String, uidB: String): String =
         listOf(uidA, uidB).sorted().joinToString("_")

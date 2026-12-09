@@ -216,7 +216,7 @@ object ActivityLogger {
 
                 db.collection("users")
                     .document(uid)
-                    .set(updates, SetOptions.merge())
+                    .update(updates)
             }.onFailure { err ->
                 Log.w(TAG, "Footprint update skipped for $uid: ${err.message}")
             }

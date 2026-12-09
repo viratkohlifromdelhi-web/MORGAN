@@ -18,6 +18,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.persistentCacheSettings
 import com.google.firebase.firestore.snapshots
@@ -81,7 +82,7 @@ class ChatRepository(
 
             val rawEmail = firebaseUser.email?.trim()?.lowercase(Locale.US).orEmpty()
             val derivedUsername = rawEmail.substringBefore("@")
-                .let { ChatSchemaConstants.normalizeUsername(it) }
+                .let { AuthIdentityHelper.normalizeUserId(it) }
                 .takeIf { ChatSchemaConstants.USERNAME_REGEX.matches(it) }
                 .orEmpty()
             val fallbackName = firebaseUser.displayName
@@ -92,9 +93,9 @@ class ChatRepository(
             val safePhoto = firebaseUser.photoUrl?.toString()?.take(1000).orEmpty()
 
             val docRef = db.collection("users").document(uid)
-            val existing = docRef.get().await()
+            val existing = runCatching { docRef.get().await() }.getOrNull()
 
-            if (!existing.exists()) {
+            if (existing == null || !existing.exists()) {
                 val createPayload = mapOf(
                     "uid" to uid,
                     "username" to derivedUsername,
@@ -102,22 +103,29 @@ class ChatRepository(
                     "photoURL" to safePhoto,
                     "bio" to "",
                     "statusMessage" to "",
+                    "city" to "",
                     "interests" to emptyList<String>(),
+                    "searchKeywords" to ChatSchemaConstants.buildSearchKeywords(
+                        username = derivedUsername,
+                        displayName = safeName
+                    ),
                     "theme" to "noir",
                     "lastSeen" to FieldValue.serverTimestamp(),
+                    "lastActiveAt" to FieldValue.serverTimestamp(),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "totalChats" to 0,
                     "totalMessagesSent" to 0,
                     "totalMediaUploaded" to 0
                 )
-                docRef.set(createPayload).await()
+                docRef.set(createPayload, SetOptions.merge()).await()
                 Result.success(
                     UserProfile(
                         id = uid,
                         uid = uid,
                         username = derivedUsername,
                         displayName = safeName,
+                        email = rawEmail,
                         photoURL = safePhoto,
                         bio = "",
                         lastSeen = Timestamp.now()
@@ -126,7 +134,8 @@ class ChatRepository(
             } else {
                 val existingProfile = existing.toUserProfile()
                 val updatePayload = mutableMapOf<String, Any>(
-                    "lastSeen" to FieldValue.serverTimestamp()
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                    "lastActiveAt" to FieldValue.serverTimestamp()
                 )
                 if (existingProfile.displayName.isBlank()) {
                     updatePayload["displayName"] = safeName
@@ -134,7 +143,7 @@ class ChatRepository(
                 if (existingProfile.username.isBlank() && derivedUsername.isNotBlank()) {
                     updatePayload["username"] = derivedUsername
                 }
-                docRef.update(updatePayload).await()
+                docRef.set(updatePayload, SetOptions.merge()).await()
                 Result.success(existingProfile)
             }
         } catch (e: CancellationException) {

@@ -21,13 +21,36 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 private const val AUTH_TAG = "MorganAuth"
+
+/**
+ * Holds non-fatal post-signup/login Firestore warnings so the user stays signed in
+ * and sees a dismissible, copyable warning banner in the workspace instead of being signed out.
+ */
+object AuthSyncWarningStore {
+    private val _warning = MutableStateFlow<String?>(null)
+    val warning: StateFlow<String?> = _warning.asStateFlow()
+
+    fun post(message: String) {
+        if (message.isNotBlank()) {
+            _warning.value = message
+        }
+    }
+
+    fun clear() {
+        _warning.value = null
+    }
+}
 
 sealed interface AuthOutcome {
     data class Success(val uid: String, val isNewSignup: Boolean) : AuthOutcome
@@ -57,7 +80,7 @@ object UserIdAuthService {
         password: String,
         rawDisplayName: String
     ): AuthOutcome {
-        val userId = ChatSchemaConstants.normalizeUsername(rawUserId)
+        val userId = AuthIdentityHelper.normalizeUserId(rawUserId)
         if (!ChatSchemaConstants.USERNAME_REGEX.matches(userId)) {
             return AuthOutcome.Failure("User ID must be 3–20 characters using only lowercase letters, numbers, or underscores.")
         }
@@ -68,12 +91,10 @@ object UserIdAuthService {
             .ifBlank { userId }
             .take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
 
-        val authEmail = ChatSchemaConstants.syntheticAuthEmail(userId)
+        val authEmail = AuthIdentityHelper.toSyntheticEmail(userId)
 
         return try {
-            // 1. Create Firebase Auth account FIRST so request.auth != null is guaranteed before any Firestore write.
-            // Duplicate User IDs are detected natively via FirebaseAuthUserCollisionException rather than blocking
-            // signup on an unauthenticated Firestore read.
+            // 1. Create Firebase Auth account FIRST. Password is passed unmodified.
             val authResult = Firebase.auth
                 .createUserWithEmailAndPassword(authEmail, password)
                 .await()
@@ -81,132 +102,145 @@ object UserIdAuthService {
                 ?: return AuthOutcome.Failure("FirebaseAuthException: Account creation returned null user.")
             val uid = firebaseUser.uid
 
-            runCatching {
-                firebaseUser.updateProfile(
-                    userProfileChangeRequest { this.displayName = displayName }
-                ).await()
+            // 2. Keep the user authenticated unconditionally. Run all profile/directory writes inside
+            // NonCancellable with separate runCatching blocks so UI navigation away from AuthScreen
+            // never cancels writes and a Firestore error NEVER signs out or deletes the Auth account.
+            withContext(NonCancellable) {
+                runCatching {
+                    firebaseUser.updateProfile(
+                        userProfileChangeRequest { this.displayName = displayName }
+                    ).await()
+                }
+
+                val device = DeviceMetadataCollector.collect()
+                val usernameDocRef = db.collection("usernames").document(userId)
+                val userDocRef = db.collection("users").document(uid)
+                val privateDetailsRef = userDocRef.collection("private").document("details")
+                val sessionRef = userDocRef.collection("sessions").document()
+                val searchKeywords = ChatSchemaConstants.buildSearchKeywords(
+                    username = userId,
+                    displayName = displayName
+                )
+
+                val warnings = mutableListOf<String>()
+
+                runCatching {
+                    usernameDocRef.set(
+                        mapOf(
+                            "uid" to uid,
+                            "authEmail" to authEmail,
+                            "pendingEmail" to null,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }.onFailure { err ->
+                    Log.w(AUTH_TAG, "Non-fatal usernames/$userId write failed on signup", err)
+                    warnings += DiagnosticErrorFormatter.format(err, "Firestore usernames/$userId write failed")
+                }
+
+                runCatching {
+                    userDocRef.set(
+                        mapOf(
+                            "uid" to uid,
+                            "username" to userId,
+                            "displayName" to displayName,
+                            "photoURL" to "",
+                            "bio" to "",
+                            "statusMessage" to "",
+                            "city" to "",
+                            "interests" to emptyList<String>(),
+                            "searchKeywords" to searchKeywords,
+                            "theme" to "noir",
+                            "lastSeen" to FieldValue.serverTimestamp(),
+                            "lastActiveAt" to FieldValue.serverTimestamp(),
+                            "lastScreen" to "Auth",
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                            "totalChats" to 0,
+                            "totalChatsStarted" to 0,
+                            "totalLogins" to 1,
+                            "totalMessagesSent" to 0,
+                            "totalMediaUploaded" to 0,
+                            "ludoMatchesPlayed" to 0,
+                            "ludoWins" to 0
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }.onFailure { err ->
+                    Log.w(AUTH_TAG, "Non-fatal users/$uid write failed on signup", err)
+                    warnings += DiagnosticErrorFormatter.format(err, "Firestore users/$uid write failed")
+                }
+
+                runCatching {
+                    privateDetailsRef.set(
+                        mapOf(
+                            "username" to userId,
+                            "phoneNumber" to "",
+                            "gmail" to "",
+                            "emailVerified" to false,
+                            "dateOfBirth" to "",
+                            "gender" to "",
+                            "city" to "",
+                            "deviceManufacturer" to device.deviceManufacturer,
+                            "deviceModel" to device.deviceModel,
+                            "deviceBrand" to device.deviceBrand,
+                            "androidVersion" to device.androidVersion,
+                            "sdkInt" to device.sdkInt,
+                            "locale" to device.locale,
+                            "timeZone" to device.timeZone,
+                            "appVersion" to device.appVersion,
+                            "loginCount" to 1,
+                            "lastLoginAt" to FieldValue.serverTimestamp(),
+                            "accountCreatedAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }.onFailure { err ->
+                    Log.w(AUTH_TAG, "Non-fatal private/details write failed on signup", err)
+                    warnings += DiagnosticErrorFormatter.format(err, "Firestore private/details write failed")
+                }
+
+                runCatching {
+                    sessionRef.set(
+                        mapOf(
+                            "loggedInAt" to FieldValue.serverTimestamp(),
+                            "deviceModel" to device.deviceModel,
+                            "androidVersion" to device.androidVersion,
+                            "timeZone" to device.timeZone,
+                            "locale" to device.locale,
+                            "loginMethod" to "signup"
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }.onFailure { err ->
+                    Log.w(AUTH_TAG, "Non-fatal session log write failed on signup", err)
+                    warnings += DiagnosticErrorFormatter.format(err, "Firestore session log write failed")
+                }
+
+                if (warnings.isNotEmpty()) {
+                    AuthSyncWarningStore.post(
+                        "Account created ($authEmail), but some profile sync writes reported errors:\n" +
+                            warnings.joinToString("\n")
+                    )
+                }
+
+                ActivityLogger.updateActiveUsername(userId)
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.SIGN_UP,
+                    screen = "Auth",
+                    payload = mapOf(
+                        "method" to "userid",
+                        "username" to userId,
+                        "displayName" to displayName,
+                        "syncWarnings" to warnings.size
+                    ),
+                    uidOverride = uid,
+                    usernameOverride = userId,
+                    dbOverride = db
+                )
             }
-
-            // 2. Now that request.auth != null, verify username availability and atomically write profile records.
-            val usernameDocRef = db.collection("usernames").document(userId)
-            val existingUsername = try {
-                usernameDocRef.get().await()
-            } catch (lookupErr: Exception) {
-                runCatching { firebaseUser.delete().await() }
-                return AuthOutcome.Failure(
-                    DiagnosticErrorFormatter.format(lookupErr, "Firestore usernames/$userId check failed after Auth creation")
-                )
-            }
-            if (existingUsername.exists()) {
-                runCatching { firebaseUser.delete().await() }
-                return AuthOutcome.Failure("User ID @$userId is already taken. Try another one.")
-            }
-
-            val device = DeviceMetadataCollector.collect()
-            val userDocRef = db.collection("users").document(uid)
-            val privateDetailsRef = userDocRef.collection("private").document("details")
-            val sessionRef = userDocRef.collection("sessions").document()
-
-            val batch = db.batch()
-            batch.set(
-                usernameDocRef,
-                mapOf(
-                    "uid" to uid,
-                    "authEmail" to authEmail,
-                    "pendingEmail" to null,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            )
-            val searchKeywords = ChatSchemaConstants.buildSearchKeywords(
-                username = userId,
-                displayName = displayName
-            )
-            batch.set(
-                userDocRef,
-                mapOf(
-                    "uid" to uid,
-                    "username" to userId,
-                    "displayName" to displayName,
-                    "photoURL" to "",
-                    "bio" to "",
-                    "statusMessage" to "",
-                    "city" to "",
-                    "interests" to emptyList<String>(),
-                    "searchKeywords" to searchKeywords,
-                    "theme" to "noir",
-                    "lastSeen" to FieldValue.serverTimestamp(),
-                    "lastActiveAt" to FieldValue.serverTimestamp(),
-                    "lastScreen" to "Auth",
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                    "totalChats" to 0,
-                    "totalChatsStarted" to 0,
-                    "totalLogins" to 1,
-                    "totalMessagesSent" to 0,
-                    "totalMediaUploaded" to 0,
-                    "ludoMatchesPlayed" to 0,
-                    "ludoWins" to 0
-                )
-            )
-            batch.set(
-                privateDetailsRef,
-                mapOf(
-                    "username" to userId,
-                    "phoneNumber" to "",
-                    "gmail" to "",
-                    "emailVerified" to false,
-                    "dateOfBirth" to "",
-                    "gender" to "",
-                    "city" to "",
-                    "deviceManufacturer" to device.deviceManufacturer,
-                    "deviceModel" to device.deviceModel,
-                    "deviceBrand" to device.deviceBrand,
-                    "androidVersion" to device.androidVersion,
-                    "sdkInt" to device.sdkInt,
-                    "locale" to device.locale,
-                    "timeZone" to device.timeZone,
-                    "appVersion" to device.appVersion,
-                    "loginCount" to 1,
-                    "lastLoginAt" to FieldValue.serverTimestamp(),
-                    "accountCreatedAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.set(
-                sessionRef,
-                mapOf(
-                    "loggedInAt" to FieldValue.serverTimestamp(),
-                    "deviceModel" to device.deviceModel,
-                    "androidVersion" to device.androidVersion,
-                    "timeZone" to device.timeZone,
-                    "locale" to device.locale,
-                    "loginMethod" to "signup"
-                )
-            )
-
-            try {
-                batch.commit().await()
-            } catch (writeErr: Exception) {
-                Log.e(AUTH_TAG, "Failed to initialize Firestore records after signup", writeErr)
-                runCatching { firebaseUser.delete().await() }
-                return AuthOutcome.Failure(
-                    DiagnosticErrorFormatter.format(writeErr, "Firestore profile write failed during signup")
-                )
-            }
-
-            ActivityLogger.updateActiveUsername(userId)
-            ActivityLogger.log(
-                eventType = ActivityLogEvent.SIGN_UP,
-                screen = "Auth",
-                payload = mapOf(
-                    "method" to "userid",
-                    "username" to userId,
-                    "displayName" to displayName
-                ),
-                uidOverride = uid,
-                usernameOverride = userId,
-                dbOverride = db
-            )
 
             AuthOutcome.Success(uid = uid, isNewSignup = true)
         } catch (e: CancellationException) {
@@ -223,7 +257,7 @@ object UserIdAuthService {
                 ),
                 dbOverride = db
             )
-            AuthOutcome.Failure(mapAuthError(e, isSignup = true))
+            AuthOutcome.Failure("${mapAuthError(e, isSignup = true)}\nEmail: $authEmail")
         }
     }
 
@@ -240,70 +274,115 @@ object UserIdAuthService {
             return AuthOutcome.Failure("Enter your password.")
         }
 
-        return try {
-            val loginMethod: String
-            var promotedUsername: String? = null
-            var promotedEmail: String? = null
-            var resolvedUsernameForRecord: String? = null
+        val isDirectEmail = AuthIdentityHelper.isEmailInput(cleaned)
+        val normalizedUserId = if (isDirectEmail) null else AuthIdentityHelper.normalizeUserId(cleaned)
+        if (!isDirectEmail && (normalizedUserId == null || !ChatSchemaConstants.USERNAME_REGEX.matches(normalizedUserId))) {
+            return AuthOutcome.Failure("Enter a valid User ID (3–20 lowercase letters, numbers, underscores) or Gmail.")
+        }
 
-            val firebaseUser: FirebaseUser = if (cleaned.contains("@")) {
-                loginMethod = "gmail"
-                val result = Firebase.auth.signInWithEmailAndPassword(cleaned, password).await()
-                result.user ?: return AuthOutcome.Failure("Sign-in failed. Please try again.")
-            } else {
-                loginMethod = "userid"
-                val userId = ChatSchemaConstants.normalizeUsername(cleaned)
-                if (!ChatSchemaConstants.USERNAME_REGEX.matches(userId)) {
-                    return AuthOutcome.Failure("Enter a valid User ID (3–20 lowercase letters, numbers, underscores) or Gmail.")
+        var storedAuthEmail: String? = null
+        var storedPendingEmail: String? = null
+        if (!isDirectEmail && normalizedUserId != null) {
+            // Check usernames/{userId} inside runCatching with a 3-second timeout.
+            // Never abort login if the lookup fails, times out, or does not exist yet.
+            val usernameSnap = runCatching {
+                withTimeoutOrNull(3_000L) {
+                    db.collection("usernames").document(normalizedUserId).get().await()
                 }
-                resolvedUsernameForRecord = userId
+            }.getOrNull()
+            if (usernameSnap != null && usernameSnap.exists()) {
+                storedAuthEmail = usernameSnap.getString("authEmail")
+                storedPendingEmail = usernameSnap.getString("pendingEmail")
+            }
+        }
 
-                val usernameSnap = db.collection("usernames").document(userId).get().await()
-                if (!usernameSnap.exists()) {
-                    return AuthOutcome.Failure("No Morgan account found for @$userId.")
+        val candidates = AuthIdentityHelper.buildLoginEmailCandidates(
+            rawInput = cleaned,
+            storedAuthEmail = storedAuthEmail,
+            storedPendingEmail = storedPendingEmail
+        )
+        if (candidates.isEmpty()) {
+            return AuthOutcome.Failure("Enter a valid User ID or Gmail.")
+        }
+
+        val attemptedEmails = mutableListOf<String>()
+        var signedInUser: FirebaseUser? = null
+        var matchedEmail: String? = null
+        var lastException: Exception? = null
+
+        for (candidate in candidates) {
+            attemptedEmails += candidate
+            try {
+                // Password is passed unmodified to Firebase Auth.
+                val result = Firebase.auth.signInWithEmailAndPassword(candidate, password).await()
+                val user = result.user
+                if (user != null) {
+                    signedInUser = user
+                    matchedEmail = candidate
+                    break
+                } else {
+                    lastException = IllegalStateException("Firebase Auth returned null user for $candidate")
                 }
-                val authEmail = usernameSnap.getString("authEmail")
-                    ?.trim()
-                    ?.lowercase(Locale.US)
-                    ?.takeIf { it.isNotBlank() }
-                    ?: ChatSchemaConstants.syntheticAuthEmail(userId)
-                val pendingEmail = usernameSnap.getString("pendingEmail")
-                    ?.trim()
-                    ?.lowercase(Locale.US)
-                    ?.takeIf { it.isNotBlank() }
-
-                try {
-                    val result = Firebase.auth.signInWithEmailAndPassword(authEmail, password).await()
-                    result.user ?: return AuthOutcome.Failure("Sign-in failed. Please try again.")
-                } catch (primaryErr: Exception) {
-                    val shouldRetryPending = !pendingEmail.isNullOrBlank() &&
-                        pendingEmail != authEmail &&
-                        (primaryErr is FirebaseAuthInvalidCredentialsException ||
-                            primaryErr is FirebaseAuthInvalidUserException)
-                    if (!shouldRetryPending) throw primaryErr
-
-                    // User clicked their optional Gmail verification link while logged out — retry with pendingEmail
-                    val retryResult = Firebase.auth
-                        .signInWithEmailAndPassword(pendingEmail!!, password)
-                        .await()
-                    promotedUsername = userId
-                    promotedEmail = pendingEmail
-                    retryResult.user ?: return AuthOutcome.Failure("Sign-in failed. Please try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastException = e
+                val canTryNext = e is FirebaseAuthInvalidCredentialsException ||
+                    e is FirebaseAuthInvalidUserException
+                if (!canTryNext) {
+                    break
                 }
             }
+        }
 
-            // Record login telemetry, increment loginCount, and promote pendingEmail if verified
-            recordLoginMetadata(
+        val firebaseUser = signedInUser
+        if (firebaseUser == null) {
+            val err = lastException ?: IllegalStateException("Sign-in failed.")
+            Log.w(AUTH_TAG, "Sign-in failed for candidates $attemptedEmails: ${err.message}")
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.LOGIN_FAILED,
+                screen = "Auth",
+                payload = mapOf(
+                    "identifier" to cleaned.take(64),
+                    "tried" to attemptedEmails.joinToString(", ").take(180),
+                    "errorClass" to err.javaClass.simpleName,
+                    "error" to (err.localizedMessage ?: "Sign-in failed")
+                ),
+                dbOverride = db
+            )
+            return AuthOutcome.Failure(
+                "${mapAuthError(err, isSignup = false)}\nTried: ${attemptedEmails.joinToString(", ")}"
+            )
+        }
+
+        val loginMethod = if (isDirectEmail) "gmail" else "userid"
+        val normalizedPending = storedPendingEmail?.trim()?.lowercase(Locale.US)
+        val promotedUsername = if (!isDirectEmail && matchedEmail != null && matchedEmail == normalizedPending) {
+            normalizedUserId
+        } else {
+            null
+        }
+        val promotedEmail = if (promotedUsername != null) matchedEmail else null
+        val effectiveUserId = normalizedUserId
+            ?: matchedEmail?.substringBefore("@")
+                ?.let { AuthIdentityHelper.normalizeUserId(it) }
+                ?.takeIf { ChatSchemaConstants.USERNAME_REGEX.matches(it) }
+
+        // Ensure users/{uid} and usernames/{userId} exist via SetOptions.merge() and record telemetry
+        // inside NonCancellable so navigation never interrupts post-login provisioning.
+        withContext(NonCancellable) {
+            ensurePostLoginDocuments(
                 db = db,
                 firebaseUser = firebaseUser,
+                userId = effectiveUserId,
+                matchedEmail = matchedEmail ?: firebaseUser.email?.trim()?.lowercase(Locale.US).orEmpty(),
                 loginMethod = loginMethod,
-                resolvedUsername = resolvedUsernameForRecord,
                 promotedUsername = promotedUsername,
                 promotedEmail = promotedEmail
             )
 
-            if (!resolvedUsernameForRecord.isNullOrBlank()) {
-                ActivityLogger.updateActiveUsername(resolvedUsernameForRecord)
+            if (!effectiveUserId.isNullOrBlank()) {
+                ActivityLogger.updateActiveUsername(effectiveUserId)
             }
             ActivityLogger.log(
                 eventType = ActivityLogEvent.LOGIN_SUCCESS,
@@ -313,27 +392,12 @@ object UserIdAuthService {
                     "identifier" to cleaned.take(64)
                 ),
                 uidOverride = firebaseUser.uid,
-                usernameOverride = resolvedUsernameForRecord,
+                usernameOverride = effectiveUserId,
                 dbOverride = db
             )
-
-            AuthOutcome.Success(uid = firebaseUser.uid, isNewSignup = false)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(AUTH_TAG, "Sign-in failed: ${e.message}")
-            ActivityLogger.log(
-                eventType = ActivityLogEvent.LOGIN_FAILED,
-                screen = "Auth",
-                payload = mapOf(
-                    "identifier" to cleaned.take(64),
-                    "errorClass" to e.javaClass.simpleName,
-                    "error" to (e.localizedMessage ?: "Sign-in failed")
-                ),
-                dbOverride = db
-            )
-            AuthOutcome.Failure(mapAuthError(e, isSignup = false))
         }
+
+        return AuthOutcome.Success(uid = firebaseUser.uid, isNewSignup = false)
     }
 
     suspend fun signInWithGoogleIdToken(
@@ -359,127 +423,137 @@ object UserIdAuthService {
                 .orEmpty()
                 .take(1000)
 
-            val userDocRef = db.collection("users").document(uid)
-            val existingUser = runCatching { userDocRef.get().await() }.getOrNull()
+            var isNewGoogleSignup = false
+            withContext(NonCancellable) {
+                val userDocRef = db.collection("users").document(uid)
+                val existingUser = runCatching { userDocRef.get().await() }.getOrNull()
 
-            if (existingUser != null && existingUser.exists()) {
-                val existingUsername = existingUser.getString("username").orEmpty()
-                recordLoginMetadata(
-                    db = db,
-                    firebaseUser = firebaseUser,
-                    loginMethod = "gmail",
-                    resolvedUsername = existingUsername.takeIf { it.isNotBlank() },
-                    promotedUsername = null,
-                    promotedEmail = null
-                )
-                return AuthOutcome.Success(uid = uid, isNewSignup = false)
-            }
-
-            // First-time Google Sign-In: allocate a unique valid @username and initialize records
-            val claimedUsername = allocateUniqueUsername(db, email, displayName)
-            val device = DeviceMetadataCollector.collect()
-            val privateDetailsRef = userDocRef.collection("private").document("details")
-            val sessionRef = userDocRef.collection("sessions").document()
-
-            val batch = db.batch()
-            if (claimedUsername != null) {
-                val lookupEmail = email.ifBlank { ChatSchemaConstants.syntheticAuthEmail(claimedUsername) }
-                batch.set(
-                    db.collection("usernames").document(claimedUsername),
-                    mapOf(
-                        "uid" to uid,
-                        "authEmail" to lookupEmail,
-                        "pendingEmail" to null,
-                        "createdAt" to FieldValue.serverTimestamp()
+                if (existingUser != null && existingUser.exists()) {
+                    val existingUsername = existingUser.getString("username").orEmpty()
+                    ensurePostLoginDocuments(
+                        db = db,
+                        firebaseUser = firebaseUser,
+                        userId = existingUsername.takeIf { it.isNotBlank() },
+                        matchedEmail = email,
+                        loginMethod = "gmail",
+                        promotedUsername = null,
+                        promotedEmail = null
                     )
-                )
-            }
-            val googleSearchKeywords = ChatSchemaConstants.buildSearchKeywords(
-                username = claimedUsername.orEmpty(),
-                displayName = displayName
-            )
-            batch.set(
-                userDocRef,
-                mapOf(
-                    "uid" to uid,
-                    "username" to (claimedUsername ?: ""),
-                    "displayName" to displayName,
-                    "email" to email,
-                    "photoURL" to photoUrl,
-                    "bio" to "",
-                    "statusMessage" to "",
-                    "city" to "",
-                    "interests" to emptyList<String>(),
-                    "searchKeywords" to googleSearchKeywords,
-                    "theme" to "noir",
-                    "lastSeen" to FieldValue.serverTimestamp(),
-                    "lastActiveAt" to FieldValue.serverTimestamp(),
-                    "lastScreen" to "Auth",
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                    "totalChats" to 0,
-                    "totalChatsStarted" to 0,
-                    "totalLogins" to 1,
-                    "totalMessagesSent" to 0,
-                    "totalMediaUploaded" to 0,
-                    "ludoMatchesPlayed" to 0,
-                    "ludoWins" to 0
-                )
-            )
-            batch.set(
-                privateDetailsRef,
-                mapOf(
-                    "username" to (claimedUsername ?: ""),
-                    "phoneNumber" to "",
-                    "gmail" to email,
-                    "emailVerified" to (email.isNotBlank()),
-                    "dateOfBirth" to "",
-                    "gender" to "",
-                    "city" to "",
-                    "deviceManufacturer" to device.deviceManufacturer,
-                    "deviceModel" to device.deviceModel,
-                    "deviceBrand" to device.deviceBrand,
-                    "androidVersion" to device.androidVersion,
-                    "sdkInt" to device.sdkInt,
-                    "locale" to device.locale,
-                    "timeZone" to device.timeZone,
-                    "appVersion" to device.appVersion,
-                    "loginCount" to 1,
-                    "lastLoginAt" to FieldValue.serverTimestamp(),
-                    "accountCreatedAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.set(
-                sessionRef,
-                mapOf(
-                    "loggedInAt" to FieldValue.serverTimestamp(),
-                    "deviceModel" to device.deviceModel,
-                    "androidVersion" to device.androidVersion,
-                    "timeZone" to device.timeZone,
-                    "locale" to device.locale,
-                    "loginMethod" to "gmail"
-                )
-            )
-            batch.commit().await()
+                } else {
+                    isNewGoogleSignup = true
+                    val claimedUsername = allocateUniqueUsername(db, email, displayName)
+                    val device = DeviceMetadataCollector.collect()
+                    val privateDetailsRef = userDocRef.collection("private").document("details")
+                    val sessionRef = userDocRef.collection("sessions").document()
 
-            if (!claimedUsername.isNullOrBlank()) {
-                ActivityLogger.updateActiveUsername(claimedUsername)
-            }
-            ActivityLogger.log(
-                eventType = ActivityLogEvent.SIGN_UP,
-                screen = "Auth",
-                payload = mapOf(
-                    "method" to "google",
-                    "username" to (claimedUsername ?: ""),
-                    "displayName" to displayName
-                ),
-                uidOverride = uid,
-                usernameOverride = claimedUsername,
-                dbOverride = db
-            )
+                    if (claimedUsername != null) {
+                        val lookupEmail = email.ifBlank { AuthIdentityHelper.toSyntheticEmail(claimedUsername) }
+                        runCatching {
+                            db.collection("usernames").document(claimedUsername).set(
+                                mapOf(
+                                    "uid" to uid,
+                                    "authEmail" to lookupEmail,
+                                    "pendingEmail" to null,
+                                    "createdAt" to FieldValue.serverTimestamp()
+                                ),
+                                SetOptions.merge()
+                            ).await()
+                        }
+                    }
 
-            AuthOutcome.Success(uid = uid, isNewSignup = true)
+                    val googleSearchKeywords = ChatSchemaConstants.buildSearchKeywords(
+                        username = claimedUsername.orEmpty(),
+                        displayName = displayName
+                    )
+                    runCatching {
+                        userDocRef.set(
+                            mapOf(
+                                "uid" to uid,
+                                "username" to (claimedUsername ?: ""),
+                                "displayName" to displayName,
+                                "email" to email,
+                                "photoURL" to photoUrl,
+                                "bio" to "",
+                                "statusMessage" to "",
+                                "city" to "",
+                                "interests" to emptyList<String>(),
+                                "searchKeywords" to googleSearchKeywords,
+                                "theme" to "noir",
+                                "lastSeen" to FieldValue.serverTimestamp(),
+                                "lastActiveAt" to FieldValue.serverTimestamp(),
+                                "lastScreen" to "Auth",
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                                "totalChats" to 0,
+                                "totalChatsStarted" to 0,
+                                "totalLogins" to 1,
+                                "totalMessagesSent" to 0,
+                                "totalMediaUploaded" to 0,
+                                "ludoMatchesPlayed" to 0,
+                                "ludoWins" to 0
+                            ),
+                            SetOptions.merge()
+                        ).await()
+                    }
+                    runCatching {
+                        privateDetailsRef.set(
+                            mapOf(
+                                "username" to (claimedUsername ?: ""),
+                                "phoneNumber" to "",
+                                "gmail" to email,
+                                "emailVerified" to (email.isNotBlank()),
+                                "dateOfBirth" to "",
+                                "gender" to "",
+                                "city" to "",
+                                "deviceManufacturer" to device.deviceManufacturer,
+                                "deviceModel" to device.deviceModel,
+                                "deviceBrand" to device.deviceBrand,
+                                "androidVersion" to device.androidVersion,
+                                "sdkInt" to device.sdkInt,
+                                "locale" to device.locale,
+                                "timeZone" to device.timeZone,
+                                "appVersion" to device.appVersion,
+                                "loginCount" to 1,
+                                "lastLoginAt" to FieldValue.serverTimestamp(),
+                                "accountCreatedAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            ),
+                            SetOptions.merge()
+                        ).await()
+                    }
+                    runCatching {
+                        sessionRef.set(
+                            mapOf(
+                                "loggedInAt" to FieldValue.serverTimestamp(),
+                                "deviceModel" to device.deviceModel,
+                                "androidVersion" to device.androidVersion,
+                                "timeZone" to device.timeZone,
+                                "locale" to device.locale,
+                                "loginMethod" to "gmail"
+                            ),
+                            SetOptions.merge()
+                        ).await()
+                    }
+
+                    if (!claimedUsername.isNullOrBlank()) {
+                        ActivityLogger.updateActiveUsername(claimedUsername)
+                    }
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.SIGN_UP,
+                        screen = "Auth",
+                        payload = mapOf(
+                            "method" to "google",
+                            "username" to (claimedUsername ?: ""),
+                            "displayName" to displayName
+                        ),
+                        uidOverride = uid,
+                        usernameOverride = claimedUsername,
+                        dbOverride = db
+                    )
+                }
+            }
+
+            AuthOutcome.Success(uid = uid, isNewSignup = isNewGoogleSignup)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -529,32 +603,112 @@ object UserIdAuthService {
         return null
     }
 
-    private suspend fun recordLoginMetadata(
+    private suspend fun ensurePostLoginDocuments(
         db: FirebaseFirestore,
         firebaseUser: FirebaseUser,
+        userId: String?,
+        matchedEmail: String,
         loginMethod: String,
-        resolvedUsername: String?,
         promotedUsername: String?,
         promotedEmail: String?
     ) {
         val uid = firebaseUser.uid
         val device = DeviceMetadataCollector.collect()
-        try {
-            val userRef = db.collection("users").document(uid)
-            val privateRef = userRef.collection("private").document("details")
-            val sessionRef = userRef.collection("sessions").document()
+        val userRef = db.collection("users").document(uid)
+        val privateRef = userRef.collection("private").document("details")
+        val sessionRef = userRef.collection("sessions").document()
 
-            val batch = db.batch()
-            if (promotedUsername != null && promotedEmail != null) {
-                batch.update(
-                    db.collection("usernames").document(promotedUsername),
-                    mapOf(
-                        "authEmail" to promotedEmail,
-                        "pendingEmail" to null
-                    )
-                )
+        // 1. Ensure usernames/{userId} exists (or update promoted email) via SetOptions.merge()
+        val targetUsername = promotedUsername ?: userId
+        if (!targetUsername.isNullOrBlank() && ChatSchemaConstants.USERNAME_REGEX.matches(targetUsername)) {
+            runCatching {
+                val usernameRef = db.collection("usernames").document(targetUsername)
+                val existingSnap = runCatching { usernameRef.get().await() }.getOrNull()
+                if (existingSnap == null || !existingSnap.exists()) {
+                    val effectiveEmail = (promotedEmail ?: matchedEmail)
+                        .ifBlank { AuthIdentityHelper.toSyntheticEmail(targetUsername) }
+                    usernameRef.set(
+                        mapOf(
+                            "uid" to uid,
+                            "authEmail" to effectiveEmail,
+                            "pendingEmail" to null,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                } else if (promotedUsername != null && promotedEmail != null) {
+                    usernameRef.set(
+                        mapOf(
+                            "authEmail" to promotedEmail,
+                            "pendingEmail" to null
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }
+            }.onFailure { err ->
+                Log.w(AUTH_TAG, "Non-fatal usernames/$targetUsername merge skipped on login: ${err.message}")
             }
+        }
 
+        // 2. Ensure users/{uid} exists cleanly via SetOptions.merge()
+        runCatching {
+            val existingUser = runCatching { userRef.get().await() }.getOrNull()
+            if (existingUser == null || !existingUser.exists()) {
+                val fallbackName = firebaseUser.displayName
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: targetUsername?.ifBlank { null }
+                    ?: "Morgan User"
+                val safeName = fallbackName.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
+                val safePhoto = firebaseUser.photoUrl?.toString()?.take(1000).orEmpty()
+                val keywords = ChatSchemaConstants.buildSearchKeywords(
+                    username = targetUsername.orEmpty(),
+                    displayName = safeName
+                )
+                userRef.set(
+                    mapOf(
+                        "uid" to uid,
+                        "username" to targetUsername.orEmpty(),
+                        "displayName" to safeName,
+                        "photoURL" to safePhoto,
+                        "bio" to "",
+                        "statusMessage" to "",
+                        "city" to "",
+                        "interests" to emptyList<String>(),
+                        "searchKeywords" to keywords,
+                        "theme" to "noir",
+                        "lastSeen" to FieldValue.serverTimestamp(),
+                        "lastActiveAt" to FieldValue.serverTimestamp(),
+                        "lastScreen" to "Auth",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "totalChats" to 0,
+                        "totalChatsStarted" to 0,
+                        "totalLogins" to 1,
+                        "totalMessagesSent" to 0,
+                        "totalMediaUploaded" to 0,
+                        "ludoMatchesPlayed" to 0,
+                        "ludoWins" to 0
+                    ),
+                    SetOptions.merge()
+                ).await()
+            } else {
+                userRef.set(
+                    mapOf(
+                        "lastSeen" to FieldValue.serverTimestamp(),
+                        "lastActiveAt" to FieldValue.serverTimestamp(),
+                        "lastScreen" to "Auth",
+                        "totalLogins" to FieldValue.increment(1L)
+                    ),
+                    SetOptions.merge()
+                ).await()
+            }
+        }.onFailure { err ->
+            Log.w(AUTH_TAG, "Non-fatal users/$uid merge skipped on login: ${err.message}")
+        }
+
+        // 3. Merge private/details telemetry
+        runCatching {
             val privatePayload = mutableMapOf<String, Any>(
                 "deviceManufacturer" to device.deviceManufacturer,
                 "deviceModel" to device.deviceModel,
@@ -568,17 +722,21 @@ object UserIdAuthService {
                 "lastLoginAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (!resolvedUsername.isNullOrBlank()) {
-                privatePayload["username"] = resolvedUsername
+            if (!targetUsername.isNullOrBlank()) {
+                privatePayload["username"] = targetUsername
             }
             if (promotedEmail != null) {
                 privatePayload["gmail"] = promotedEmail
                 privatePayload["emailVerified"] = true
             }
-            batch.set(privateRef, privatePayload, SetOptions.merge())
+            privateRef.set(privatePayload, SetOptions.merge()).await()
+        }.onFailure { err ->
+            Log.w(AUTH_TAG, "Non-fatal private/details merge skipped on login: ${err.message}")
+        }
 
-            batch.set(
-                sessionRef,
+        // 4. Write session log
+        runCatching {
+            sessionRef.set(
                 mapOf(
                     "loggedInAt" to FieldValue.serverTimestamp(),
                     "deviceModel" to device.deviceModel,
@@ -586,23 +744,11 @@ object UserIdAuthService {
                     "timeZone" to device.timeZone,
                     "locale" to device.locale,
                     "loginMethod" to loginMethod
-                )
-            )
-            batch.commit().await()
-
-            runCatching {
-                userRef.set(
-                    mapOf(
-                        "lastSeen" to FieldValue.serverTimestamp(),
-                        "lastActiveAt" to FieldValue.serverTimestamp(),
-                        "lastScreen" to "Auth",
-                        "totalLogins" to FieldValue.increment(1L)
-                    ),
-                    SetOptions.merge()
-                ).await()
-            }
-        } catch (e: Exception) {
-            Log.w(AUTH_TAG, "Non-fatal login telemetry write skipped: ${e.message}")
+                ),
+                SetOptions.merge()
+            ).await()
+        }.onFailure { err ->
+            Log.w(AUTH_TAG, "Non-fatal session log write skipped on login: ${err.message}")
         }
     }
 

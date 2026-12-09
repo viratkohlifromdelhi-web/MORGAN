@@ -83,6 +83,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AuthIdentityHelper
 import com.example.data.AuthOutcome
 import com.example.data.ChatSchemaConstants
 import com.example.data.DiagnosticErrorFormatter
@@ -122,7 +123,7 @@ fun AuthScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var showDiagnostics by remember { mutableStateOf(false) }
 
-    val normalizedSignupId = ChatSchemaConstants.normalizeUsername(signupUserId)
+    val normalizedSignupId = AuthIdentityHelper.normalizeUserId(signupUserId)
     val isSignupIdValid = ChatSchemaConstants.USERNAME_REGEX.matches(normalizedSignupId)
 
     val submitGoogleSignIn: () -> Unit = {

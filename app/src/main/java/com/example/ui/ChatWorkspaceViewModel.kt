@@ -8,6 +8,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ActivityLogEvent
 import com.example.data.ActivityLogger
+import com.example.data.AuthIdentityHelper
+import com.example.data.AuthSyncWarningStore
 import com.example.data.ChatMessage
 import com.example.data.ChatRepository
 import com.example.data.ChatRoom
@@ -144,6 +146,7 @@ class ChatWorkspaceViewModel(
 
     fun dismissErrorBanner() {
         _activeErrorBanner.value = null
+        AuthSyncWarningStore.clear()
     }
 
     private fun reportExactError(action: String, error: Throwable): String {
@@ -192,16 +195,17 @@ class ChatWorkspaceViewModel(
         )
 
     val currentUserProfile: StateFlow<UserProfile?> = repository.observeUserProfile(currentUserId)
+        .map { it ?: fallbackCurrentUserProfile() }
         .catch { error ->
             val firestoreError = unwrapFirestoreException(error)
             if (firestoreError == null && error is CancellationException) throw error
-            Log.w(TAG, "Error observing profile", firestoreError ?: error)
-            emit(null)
+            Log.w(TAG, "Error observing profile — staying signed in with fallback profile", firestoreError ?: error)
+            emit(fallbackCurrentUserProfile())
         }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = null
+            initialValue = fallbackCurrentUserProfile()
         )
 
     val privateDetails: StateFlow<UserPrivateDetails?> = repository.observePrivateDetails(currentUserId)
@@ -355,6 +359,13 @@ class ChatWorkspaceViewModel(
         syncUserProfileOnce()
         repository.startUserPresence(currentUserId)
         viewModelScope.launch {
+            AuthSyncWarningStore.warning.collect { warning ->
+                if (!warning.isNullOrBlank()) {
+                    _activeErrorBanner.value = warning
+                }
+            }
+        }
+        viewModelScope.launch {
             currentUserProfile.collect { profile ->
                 if (profile != null && profile.username.isNotBlank()) {
                     ActivityLogger.updateActiveUsername(profile.username)
@@ -368,7 +379,7 @@ class ChatWorkspaceViewModel(
         if (firebaseUser.uid != currentUserId) return
         viewModelScope.launch {
             repository.upsertUserOnLogin(firebaseUser).onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Profile sync delayed")
+                reportExactError("Profile sync warning", err)
             }
         }
     }
@@ -1841,7 +1852,7 @@ class ChatWorkspaceViewModel(
         val fb = Firebase.auth.currentUser
         val email = fb?.email?.trim()?.lowercase().orEmpty()
         val derivedUsername = email.substringBefore("@")
-            .let { ChatSchemaConstants.normalizeUsername(it) }
+            .let { AuthIdentityHelper.normalizeUserId(it) }
             .takeIf { ChatSchemaConstants.USERNAME_REGEX.matches(it) }
             .orEmpty()
         val name = fb?.displayName?.trim()?.takeIf { it.isNotEmpty() }
