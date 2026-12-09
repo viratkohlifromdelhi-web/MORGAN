@@ -131,6 +131,8 @@
     <string name="auth_password_min_hint">At least 6 characters</string>
     <string name="auth_toggle_password_desc">Toggle password visibility</string>
     <string name="auth_login_cta">Log In</string>
+    <string name="auth_forgot_password">Forgot / Reset Password?</string>
+    <string name="auth_sending_reset">Sending reset link…</string>
     <string name="auth_userid_label">Choose a User ID</string>
     <string name="auth_userid_placeholder">rahul_07</string>
     <string name="auth_userid_hint">3–20 lowercase letters, numbers, or underscores</string>

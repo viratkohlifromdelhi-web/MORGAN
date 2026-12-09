@@ -208,7 +208,7 @@ class LocalLudoController(
             players = players,
             game = initialGame,
             turnRemainingFraction = 1f,
-            turnRemainingSeconds = 18
+            turnRemainingSeconds = LudoEngine.TURN_DURATION_SECONDS
         )
         _isActive.value = true
     }

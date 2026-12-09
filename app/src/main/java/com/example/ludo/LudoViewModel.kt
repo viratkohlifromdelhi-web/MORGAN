@@ -38,7 +38,7 @@ data class LudoBoardUiState(
     val isDiceRollingOptimistic: Boolean = false,
     val optimisticDiceFace: Int = 1,
     val turnRemainingFraction: Float = 1f,
-    val turnRemainingSeconds: Int = 18,
+    val turnRemainingSeconds: Int = LudoEngine.TURN_DURATION_SECONDS,
     val bannerMessage: String? = null,
     val isLoadingRoom: Boolean = false,
     val roomError: String? = null,
@@ -895,7 +895,12 @@ class LudoViewModel(
         val game = state.game
         if (meta.status != LudoRoomStatus.PLAYING || game.phase == LudoGamePhase.FINISHED) {
             if (state.turnRemainingFraction != 1f) {
-                _boardState.update { it.copy(turnRemainingFraction = 1f, turnRemainingSeconds = 18) }
+                _boardState.update {
+                    it.copy(
+                        turnRemainingFraction = 1f,
+                        turnRemainingSeconds = LudoEngine.TURN_DURATION_SECONDS
+                    )
+                }
             }
             offlineStartMs = null
             offlineTrackedSeat = -1
@@ -907,7 +912,7 @@ class LudoViewModel(
         val elapsedMs = (nowServerMs - startedAt).coerceAtLeast(0L)
         val remainingMs = (LudoEngine.TURN_DURATION_MS - elapsedMs).coerceAtLeast(0L)
         val fraction = (remainingMs.toFloat() / LudoEngine.TURN_DURATION_MS.toFloat()).coerceIn(0f, 1f)
-        val seconds = ((remainingMs + 999L) / 1000L).toInt().coerceIn(0, 18)
+        val seconds = ((remainingMs + 999L) / 1000L).toInt().coerceIn(0, LudoEngine.TURN_DURATION_SECONDS)
 
         _boardState.update {
             it.copy(turnRemainingFraction = fraction, turnRemainingSeconds = seconds)

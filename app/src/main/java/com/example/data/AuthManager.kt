@@ -299,8 +299,15 @@ object UserIdAuthService {
             return AuthOutcome.Failure("Enter a valid User ID (3–20 lowercase letters, numbers, underscores) or Gmail.")
         }
 
+        val auth = FirebaseProvider.getAuth().getOrElse { Firebase.auth }
         var storedAuthEmail: String? = null
         var storedPendingEmail: String? = null
+        val fallbackPrefixUserId = if (isDirectEmail) {
+            AuthIdentityHelper.normalizeUserId(cleaned.substringBefore("@"))
+                .takeIf { ChatSchemaConstants.USERNAME_REGEX.matches(it) }
+        } else {
+            null
+        }
         if (!isDirectEmail && normalizedUserId != null) {
             // Check usernames/{userId} inside runCatching with a 3-second timeout.
             // Never abort login if the lookup fails, times out, or does not exist yet.
@@ -319,7 +326,7 @@ object UserIdAuthService {
             rawInput = cleaned,
             storedAuthEmail = storedAuthEmail,
             storedPendingEmail = storedPendingEmail
-        )
+        ).toMutableList()
         if (candidates.isEmpty()) {
             return AuthOutcome.Failure("Enter a valid User ID or Gmail.")
         }
@@ -328,12 +335,16 @@ object UserIdAuthService {
         var signedInUser: FirebaseUser? = null
         var matchedEmail: String? = null
         var lastException: Exception? = null
+        var triedDirectPrefixFallback = false
 
-        for (candidate in candidates) {
+        var index = 0
+        while (index < candidates.size) {
+            val candidate = candidates[index]
+            index++
             attemptedEmails += candidate
             try {
                 // Password is passed unmodified to Firebase Auth.
-                val result = Firebase.auth.signInWithEmailAndPassword(candidate, password).await()
+                val result = auth.signInWithEmailAndPassword(candidate, password).await()
                 val user = result.user
                 if (user != null) {
                     signedInUser = user
@@ -350,6 +361,30 @@ object UserIdAuthService {
                     e is FirebaseAuthInvalidUserException
                 if (!canTryNext) {
                     break
+                }
+                // If direct Gmail login failed, also check whether a matching User ID handle
+                // exists in usernames/{prefix} (e.g. account registered via @<prefix> / @chatapp.local).
+                if (isDirectEmail && !triedDirectPrefixFallback && fallbackPrefixUserId != null) {
+                    triedDirectPrefixFallback = true
+                    val prefixSnap = runCatching {
+                        withTimeoutOrNull(3_000L) {
+                            db.collection("usernames").document(fallbackPrefixUserId).get().await()
+                        }
+                    }.getOrNull()
+                    if (prefixSnap != null && prefixSnap.exists()) {
+                        val prefixAuthEmail = prefixSnap.getString("authEmail")?.trim()?.lowercase(Locale.US)
+                        val prefixPendingEmail = prefixSnap.getString("pendingEmail")?.trim()?.lowercase(Locale.US)
+                        val extraCandidates = listOfNotNull(
+                            prefixAuthEmail?.takeIf { AuthIdentityHelper.isEmailInput(it) },
+                            prefixPendingEmail?.takeIf { AuthIdentityHelper.isEmailInput(it) },
+                            AuthIdentityHelper.toSyntheticEmail(fallbackPrefixUserId)
+                        )
+                        for (extra in extraCandidates) {
+                            if (extra !in candidates && extra !in attemptedEmails) {
+                                candidates.add(extra)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -369,8 +404,12 @@ object UserIdAuthService {
                 ),
                 dbOverride = db
             )
+            val activeProjectId = runCatching {
+                com.google.firebase.FirebaseApp.getInstance().options.projectId
+            }.getOrNull().orEmpty()
+            val mapped = mapAuthError(err, isSignup = false, isEmailInput = isDirectEmail, projectId = activeProjectId)
             return AuthOutcome.Failure(
-                "${mapAuthError(err, isSignup = false)}\nTried: ${attemptedEmails.joinToString(", ")}"
+                "$mapped\nTried: ${attemptedEmails.joinToString(", ")}"
             )
         }
 
@@ -663,6 +702,20 @@ object UserIdAuthService {
                         ),
                         SetOptions.merge()
                     ).await()
+                } else if (existingSnap.getString("uid") == uid) {
+                    val liveEmail = (matchedEmail.ifBlank { firebaseUser.email.orEmpty() })
+                        .trim()
+                        .lowercase(Locale.US)
+                    val currentStoredEmail = existingSnap.getString("authEmail")?.trim()?.lowercase(Locale.US).orEmpty()
+                    if (liveEmail.isNotBlank() && AuthIdentityHelper.isEmailInput(liveEmail) && liveEmail != currentStoredEmail) {
+                        usernameRef.set(
+                            mapOf(
+                                "authEmail" to liveEmail,
+                                "pendingEmail" to null
+                            ),
+                            SetOptions.merge()
+                        ).await()
+                    }
                 }
             }.onFailure { err ->
                 Log.w(AUTH_TAG, "Non-fatal usernames/$targetUsername merge skipped on login: ${err.message}")
@@ -1018,16 +1071,32 @@ object UserIdAuthService {
         }
 
         return try {
-            val hasPasswordProvider = currentUser.providerData.any {
+            runCatching { currentUser.reload().await() }
+            val refreshedUser = FirebaseProvider.getAuth().getOrElse { Firebase.auth }.currentUser ?: currentUser
+            var hasPasswordProvider = refreshedUser.providerData.any {
                 it.providerId == EmailAuthProvider.PROVIDER_ID
             }
             if (!hasPasswordProvider) {
                 val credential = EmailAuthProvider.getCredential(activeEmail, newPassword)
-                currentUser.linkWithCredential(credential).await()
+                try {
+                    refreshedUser.linkWithCredential(credential).await()
+                } catch (collision: FirebaseAuthUserCollisionException) {
+                    // Provider may already be linked on the server while cached providerData was stale.
+                    runCatching { refreshedUser.reload().await() }
+                    val nowHasPassword = refreshedUser.providerData.any {
+                        it.providerId == EmailAuthProvider.PROVIDER_ID
+                    }
+                    if (nowHasPassword) {
+                        hasPasswordProvider = true
+                        refreshedUser.updatePassword(newPassword).await()
+                    } else {
+                        throw collision
+                    }
+                }
             } else {
-                currentUser.updatePassword(newPassword).await()
+                refreshedUser.updatePassword(newPassword).await()
             }
-            runCatching { currentUser.reload().await() }
+            runCatching { refreshedUser.reload().await() }
 
             val syncWarnings = mutableListOf<String>()
             withContext(NonCancellable) {
@@ -1078,12 +1147,13 @@ object UserIdAuthService {
                             interests = currentInterests
                         )
                         db.collection("users").document(currentUser.uid)
-                            .update(
+                            .set(
                                 mapOf(
                                     "username" to normalizedNewUsername,
                                     "searchKeywords" to keywords,
                                     "updatedAt" to FieldValue.serverTimestamp()
-                                )
+                                ),
+                                SetOptions.merge()
                             )
                             .await()
                         ActivityLogger.updateActiveUsername(normalizedNewUsername)
@@ -1152,7 +1222,77 @@ object UserIdAuthService {
         }
     }
 
-    private fun mapAuthError(error: Exception, isSignup: Boolean): String {
+    /**
+     * Sends a Firebase Auth password reset email for a Gmail address or a User ID that has a
+     * verified/linked real email. For Google-only accounts, completing the reset link also
+     * enables Email/Password login on the active Firebase project.
+     */
+    suspend fun sendPasswordReset(
+        db: FirebaseFirestore,
+        rawIdentifier: String
+    ): Result<String> {
+        val cleaned = rawIdentifier.trim().lowercase(Locale.US)
+        if (cleaned.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter your Gmail address or User ID first."))
+        }
+
+        val targetEmail: String = if (AuthIdentityHelper.isEmailInput(cleaned)) {
+            if (cleaned.endsWith("@${ChatSchemaConstants.INTERNAL_AUTH_DOMAIN}")) {
+                return Result.failure(
+                    IllegalArgumentException("Password reset emails can only be sent to a real Gmail address.")
+                )
+            }
+            cleaned
+        } else {
+            val normalizedUserId = AuthIdentityHelper.normalizeUserId(cleaned)
+            if (!ChatSchemaConstants.USERNAME_REGEX.matches(normalizedUserId)) {
+                return Result.failure(
+                    IllegalArgumentException("Enter your Gmail address or a valid User ID to reset your password.")
+                )
+            }
+            val snap = runCatching {
+                withTimeoutOrNull(4_000L) {
+                    db.collection("usernames").document(normalizedUserId).get().await()
+                }
+            }.getOrNull()
+            val linkedEmail = listOfNotNull(
+                snap?.getString("authEmail")?.trim()?.lowercase(Locale.US),
+                snap?.getString("pendingEmail")?.trim()?.lowercase(Locale.US)
+            ).firstOrNull { email ->
+                AuthIdentityHelper.isEmailInput(email) &&
+                    !email.endsWith("@${ChatSchemaConstants.INTERNAL_AUTH_DOMAIN}")
+            }
+            linkedEmail ?: return Result.failure(
+                IllegalStateException(
+                    "No linked Gmail found for @$normalizedUserId. Enter your Gmail directly or sign in with Google."
+                )
+            )
+        }
+
+        return try {
+            val auth = FirebaseProvider.getAuth().getOrElse { Firebase.auth }
+            auth.sendPasswordResetEmail(targetEmail).await()
+            val projectId = runCatching {
+                com.google.firebase.FirebaseApp.getInstance().options.projectId
+            }.getOrNull().orEmpty()
+            val suffix = if (projectId.isNotBlank()) " (Project: $projectId)" else ""
+            Result.success(
+                "Password reset link sent to $targetEmail$suffix. Check Inbox/Spam, set a new password, then log in."
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Password reset email failed for $targetEmail: ${e.message}")
+            Result.failure(Exception(mapAuthError(e, isSignup = false, isEmailInput = true)))
+        }
+    }
+
+    private fun mapAuthError(
+        error: Exception,
+        isSignup: Boolean,
+        isEmailInput: Boolean = false,
+        projectId: String = ""
+    ): String {
         val exact = DiagnosticErrorFormatter.format(error)
         if (error is FirebaseAuthUserCollisionException) {
             val hint = if (isSignup) {
@@ -1167,7 +1307,13 @@ object UserIdAuthService {
                 "ERROR_OPERATION_NOT_ALLOWED" ->
                     "Email/Password sign-in is disabled in Firebase Console (Authentication → Sign-in method)."
                 "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
-                    "Incorrect User ID/Gmail or password."
+                    if (isEmailInput) {
+                        val projectNote = if (projectId.isNotBlank()) " on $projectId" else ""
+                        "Incorrect password, or no Email/Password login is set for this Gmail$projectNote yet. " +
+                            "If you signed up with Google, tap 'Continue with Google' (then Profile → Set Login Password) or tap 'Reset Password'."
+                    } else {
+                        "Incorrect User ID/Gmail or password."
+                    }
                 "ERROR_USER_NOT_FOUND" ->
                     "No account found with those credentials."
                 "ERROR_WEAK_PASSWORD" ->

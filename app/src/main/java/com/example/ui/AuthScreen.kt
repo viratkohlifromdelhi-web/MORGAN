@@ -52,6 +52,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -121,7 +122,9 @@ fun AuthScreen(
 
     var isSubmitting by remember { mutableStateOf(false) }
     var isGoogleSigningIn by remember { mutableStateOf(false) }
+    var isSendingReset by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var infoMessage by remember { mutableStateOf<String?>(null) }
     var showDiagnostics by remember { mutableStateOf(false) }
 
     val normalizedSignupId = AuthIdentityHelper.normalizeUserId(signupUserId)
@@ -193,8 +196,9 @@ fun AuthScreen(
     }
 
     val submitLogin: () -> Unit = {
-        if (!isSubmitting) {
+        if (!isSubmitting && !isSendingReset) {
             errorMessage = null
+            infoMessage = null
             isSubmitting = true
             scope.launch {
                 val db = FirebaseProvider.getFirestore(context.applicationContext).getOrElse { err ->
@@ -212,6 +216,30 @@ fun AuthScreen(
                         errorMessage = outcome.message
                     }
                 }
+            }
+        }
+    }
+
+    val submitPasswordReset: () -> Unit = {
+        if (!isSubmitting && !isSendingReset) {
+            errorMessage = null
+            infoMessage = null
+            isSendingReset = true
+            scope.launch {
+                val db = FirebaseProvider.getFirestore(context.applicationContext).getOrElse { err ->
+                    isSendingReset = false
+                    errorMessage = err.localizedMessage ?: "Firebase is not configured for this build."
+                    return@launch
+                }
+                UserIdAuthService.sendPasswordReset(db, loginIdentifier)
+                    .onSuccess { msg ->
+                        isSendingReset = false
+                        infoMessage = msg
+                    }
+                    .onFailure { err ->
+                        isSendingReset = false
+                        errorMessage = err.localizedMessage ?: "Couldn't send password reset email."
+                    }
             }
         }
     }
@@ -410,6 +438,29 @@ fun AuthScreen(
                         )
                     }
 
+                    AnimatedVisibility(
+                        visible = infoMessage != null,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 14.dp)
+                                .testTag("auth_info_banner")
+                        ) {
+                            Text(
+                                text = infoMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                            )
+                        }
+                    }
+
                     AnimatedContent(
                         targetState = selectedTab,
                         label = "auth_tab_transition"
@@ -481,7 +532,26 @@ fun AuthScreen(
                                         .testTag("login_password_input")
                                 )
 
-                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = submitPasswordReset,
+                                        enabled = !isSubmitting && !isSendingReset,
+                                        modifier = Modifier.testTag("login_reset_password_button")
+                                    ) {
+                                        Text(
+                                            text = if (isSendingReset) {
+                                                stringResource(R.string.auth_sending_reset)
+                                            } else {
+                                                stringResource(R.string.auth_forgot_password)
+                                            },
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = chatColors.displayAccent
+                                        )
+                                    }
+                                }
 
                                 GradientActionButton(
                                     text = if (isSubmitting) {
@@ -491,7 +561,7 @@ fun AuthScreen(
                                     },
                                     icon = Icons.AutoMirrored.Rounded.Login,
                                     isLoading = isSubmitting,
-                                    enabled = !isSubmitting && loginIdentifier.isNotBlank() && loginPassword.isNotEmpty(),
+                                    enabled = !isSubmitting && !isSendingReset && loginIdentifier.isNotBlank() && loginPassword.isNotEmpty(),
                                     onClick = submitLogin,
                                     modifier = Modifier.testTag("login_submit_button")
                                 )

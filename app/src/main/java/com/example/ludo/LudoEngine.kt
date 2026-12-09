@@ -14,7 +14,8 @@ object LudoEngine {
     const val HOME_LANE_END_STEP = 55
     const val HOME_STEP = 56
     const val TOKENS_PER_SEAT = 4
-    const val TURN_DURATION_MS = 18_000L
+    const val TURN_DURATION_MS = 60_000L
+    const val TURN_DURATION_SECONDS = (TURN_DURATION_MS / 1000L).toInt()
     const val OFFLINE_GRACE_MS = 5_000L
 
     private const val ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
