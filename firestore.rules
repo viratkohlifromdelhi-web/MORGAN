@@ -16,7 +16,7 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() &&
              exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true;
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true;
     }
 
     function incoming() {
@@ -228,8 +228,7 @@ service cloud.firestore {
                        isValidUsername(username) &&
                        existing().uid == request.auth.uid &&
                        incoming().uid == existing().uid &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['authEmail', 'pendingEmail']) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authEmail', 'pendingEmail', 'createdAt']) &&
                        isValidUsernameDoc(incoming());
 
       allow delete: if false;
@@ -252,9 +251,10 @@ service cloud.firestore {
                          'interests', 'theme',
                          'totalChats', 'totalChatsStarted', 'totalLogins',
                          'totalMessagesSent', 'totalMediaUploaded',
-                         'ludoMatchesPlayed', 'ludoWins'
+                         'ludoMatchesPlayed', 'ludoWins', 'isAdmin'
                        ]) &&
                        incoming().uid == request.auth.uid &&
+                       incoming().get('isAdmin', false) == false &&
                        isValidUser(incoming());
 
       allow update: if isSignedIn() &&
@@ -262,8 +262,7 @@ service cloud.firestore {
                        isValidUser(incoming()) &&
                        request.auth.uid == uid &&
                        incoming().uid == existing().uid &&
-                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-                       (!('isAdmin' in existing()) ? !('isAdmin' in incoming()) : incoming().isAdmin == existing().isAdmin) &&
+                       incoming().get('isAdmin', false) == existing().get('isAdmin', false) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'username', 'displayName', 'email', 'photoURL', 'bio',
                          'statusMessage', 'city', 'searchKeywords',
@@ -317,9 +316,9 @@ service cloud.firestore {
       allow get: if isSignedIn() &&
                     isValidId(chatId) &&
                     ((resource == null && isDeterministicSelfDm(chatId)) ||
-                     (resource != null && request.auth.uid in existing().participantIds));
+                     (resource != null && (request.auth.uid in existing().participantIds || isAdmin())));
 
-      allow list: if isSignedIn() && request.auth.uid in existing().participantIds;
+      allow list: if isSignedIn() && (request.auth.uid in existing().participantIds || isAdmin());
 
       allow create: if isSignedIn() &&
                        isValidId(chatId) &&
@@ -348,8 +347,8 @@ service cloud.firestore {
 
       // --- Subcollection: chats/{chatId}/messages/{messageId} ---
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && isChatParticipant(chatId);
-        allow list: if isSignedIn() && isValidId(chatId) && isChatParticipant(chatId);
+        allow get: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && (isChatParticipant(chatId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(chatId) && (isChatParticipant(chatId) || isAdmin());
 
         allow create: if isSignedIn() &&
                          isValidId(chatId) &&

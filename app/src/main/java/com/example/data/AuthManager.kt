@@ -125,48 +125,62 @@ object UserIdAuthService {
                 val warnings = mutableListOf<String>()
 
                 runCatching {
-                    usernameDocRef.set(
-                        mapOf(
-                            "uid" to uid,
-                            "authEmail" to authEmail,
-                            "pendingEmail" to null,
-                            "createdAt" to FieldValue.serverTimestamp()
-                        ),
-                        SetOptions.merge()
-                    ).await()
+                    val existingUsername = runCatching { usernameDocRef.get().await() }.getOrNull()
+                    if (existingUsername == null || !existingUsername.exists()) {
+                        usernameDocRef.set(
+                            mapOf(
+                                "uid" to uid,
+                                "authEmail" to authEmail,
+                                "pendingEmail" to null,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            ),
+                            SetOptions.merge()
+                        ).await()
+                    } else if (existingUsername.getString("uid") == uid) {
+                        usernameDocRef.set(
+                            mapOf(
+                                "authEmail" to authEmail,
+                                "pendingEmail" to null
+                            ),
+                            SetOptions.merge()
+                        ).await()
+                    } else {
+                        throw IllegalStateException("Username @$userId is already claimed by another user record in Firestore.")
+                    }
                 }.onFailure { err ->
                     Log.w(AUTH_TAG, "Non-fatal usernames/$userId write failed on signup", err)
                     warnings += DiagnosticErrorFormatter.format(err, "Firestore usernames/$userId write failed")
                 }
 
                 runCatching {
-                    userDocRef.set(
-                        mapOf(
-                            "uid" to uid,
-                            "username" to userId,
-                            "displayName" to displayName,
-                            "photoURL" to "",
-                            "bio" to "",
-                            "statusMessage" to "",
-                            "city" to "",
-                            "interests" to emptyList<String>(),
-                            "searchKeywords" to searchKeywords,
-                            "theme" to "noir",
-                            "lastSeen" to FieldValue.serverTimestamp(),
-                            "lastActiveAt" to FieldValue.serverTimestamp(),
-                            "lastScreen" to "Auth",
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                            "totalChats" to 0,
-                            "totalChatsStarted" to 0,
-                            "totalLogins" to 1,
-                            "totalMessagesSent" to 0,
-                            "totalMediaUploaded" to 0,
-                            "ludoMatchesPlayed" to 0,
-                            "ludoWins" to 0
-                        ),
-                        SetOptions.merge()
-                    ).await()
+                    val existingUser = runCatching { userDocRef.get().await() }.getOrNull()
+                    val userPayload = mutableMapOf<String, Any>(
+                        "uid" to uid,
+                        "username" to userId,
+                        "displayName" to displayName,
+                        "photoURL" to "",
+                        "bio" to "",
+                        "statusMessage" to "",
+                        "city" to "",
+                        "interests" to emptyList<String>(),
+                        "searchKeywords" to searchKeywords,
+                        "theme" to "noir",
+                        "lastSeen" to FieldValue.serverTimestamp(),
+                        "lastActiveAt" to FieldValue.serverTimestamp(),
+                        "lastScreen" to "Auth",
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "totalChats" to 0,
+                        "totalChatsStarted" to 0,
+                        "totalLogins" to 1,
+                        "totalMessagesSent" to 0,
+                        "totalMediaUploaded" to 0,
+                        "ludoMatchesPlayed" to 0,
+                        "ludoWins" to 0
+                    )
+                    if (existingUser == null || !existingUser.exists()) {
+                        userPayload["createdAt"] = FieldValue.serverTimestamp()
+                    }
+                    userDocRef.set(userPayload, SetOptions.merge()).await()
                 }.onFailure { err ->
                     Log.w(AUTH_TAG, "Non-fatal users/$uid write failed on signup", err)
                     warnings += DiagnosticErrorFormatter.format(err, "Firestore users/$uid write failed")
