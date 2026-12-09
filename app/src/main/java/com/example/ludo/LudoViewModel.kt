@@ -21,6 +21,8 @@ import kotlinx.coroutines.launch
 import com.example.admin.AdminSettings
 import com.example.data.ActivityLogEvent
 import com.example.data.ActivityLogger
+import com.example.data.DiagnosticErrorFormatter
+import com.example.data.FirebaseProvider
 import kotlin.random.Random
 
 data class LudoLobbyUiState(
@@ -187,13 +189,20 @@ class LudoViewModel(
 
     fun createRoom(username: String, displayName: String, photoUrl: String) {
         if (_lobbyState.value.isBusy) return
+        val activeUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid
+        if (activeUid.isNullOrBlank()) {
+            val msg = "FirebaseAuthException: currentUser is null — sign in again before creating a Ludo room."
+            _lobbyState.update { it.copy(errorMessage = msg) }
+            _toastEvents.tryEmit(msg)
+            return
+        }
         ensureRealtimeConnected()
         val maxPlayers = _lobbyState.value.selectedMaxPlayers
         val allowCustomDice = _lobbyState.value.allowCustomDiceForAll
         viewModelScope.launch {
             _lobbyState.update { it.copy(isBusy = true, errorMessage = null) }
             val result = repository.createRoom(
-                hostUid = currentUserId,
+                hostUid = activeUid,
                 username = username,
                 displayName = displayName,
                 photoUrl = photoUrl,
@@ -210,16 +219,17 @@ class LudoViewModel(
                         "maxPlayers" to maxPlayers,
                         "allowCustomDice" to allowCustomDice
                     ),
-                    uidOverride = currentUserId
+                    uidOverride = activeUid
                 )
                 attachToRoom(code)
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Failed to create Ludo room"
+                val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: DiagnosticErrorFormatter.format(err, "Failed to create Ludo room")
                 ActivityLogger.log(
                     eventType = ActivityLogEvent.DB_ERROR,
                     screen = "LudoLobby",
                     payload = mapOf("action" to "createLudoRoom", "error" to msg),
-                    uidOverride = currentUserId
+                    uidOverride = activeUid
                 )
                 _lobbyState.update { it.copy(errorMessage = msg) }
                 _toastEvents.tryEmit(msg)
@@ -234,6 +244,13 @@ class LudoViewModel(
             _lobbyState.update { it.copy(errorMessage = "Enter a valid 6-character room code.") }
             return
         }
+        val activeUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid
+        if (activeUid.isNullOrBlank()) {
+            val msg = "FirebaseAuthException: currentUser is null — sign in again before joining a Ludo room."
+            _lobbyState.update { it.copy(errorMessage = msg) }
+            _toastEvents.tryEmit(msg)
+            return
+        }
         // Already inside this room
         if (_boardState.value.activeRoomCode == code) return
         if (_lobbyState.value.isBusy) return
@@ -245,11 +262,11 @@ class LudoViewModel(
             val previousCode = _boardState.value.activeRoomCode
             if (previousCode != null && previousCode != code) {
                 detachRoomListeners()
-                repository.leaveRoom(previousCode, currentUserId)
+                repository.leaveRoom(previousCode, activeUid)
             }
             val result = repository.joinRoom(
                 rawCode = code,
-                uid = currentUserId,
+                uid = activeUid,
                 username = username,
                 displayName = displayName,
                 photoUrl = photoUrl
@@ -260,16 +277,17 @@ class LudoViewModel(
                     eventType = ActivityLogEvent.LUDO_ROOM_JOINED,
                     screen = "LudoLobby",
                     payload = mapOf("roomCode" to joinedCode),
-                    uidOverride = currentUserId
+                    uidOverride = activeUid
                 )
                 attachToRoom(joinedCode)
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Could not join room $code"
+                val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: DiagnosticErrorFormatter.format(err, "Could not join room $code")
                 ActivityLogger.log(
                     eventType = ActivityLogEvent.DB_ERROR,
                     screen = "LudoLobby",
                     payload = mapOf("action" to "joinLudoRoom", "roomCode" to code, "error" to msg),
-                    uidOverride = currentUserId
+                    uidOverride = activeUid
                 )
                 _lobbyState.update { it.copy(errorMessage = msg) }
                 _toastEvents.tryEmit(msg)

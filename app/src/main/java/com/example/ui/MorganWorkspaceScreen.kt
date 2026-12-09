@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -46,6 +48,7 @@ import com.example.ludo.LudoLobbyScreen
 import com.example.ludo.LudoRepository
 import com.example.ludo.LudoRoomStatus
 import com.example.ludo.LudoViewModel
+import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.FloatingPillNavDock
 import com.example.ui.components.MorganNavigationRail
 import com.example.ui.components.WorkspaceNavTab
@@ -90,6 +93,7 @@ fun MorganWorkspaceScreen(
     val gmailReauthError by viewModel.gmailReauthError.collectAsStateWithLifecycle()
     val worldState by viewModel.worldState.collectAsStateWithLifecycle()
     val onlineUserIds by viewModel.onlineUserIds.collectAsStateWithLifecycle()
+    val activeErrorBanner by viewModel.activeErrorBanner.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf(WorkspaceNavTab.CHATS) }
     var chatHubFilter by remember { mutableStateOf(ChatHubFilter.ALL) }
@@ -694,6 +698,18 @@ fun MorganWorkspaceScreen(
                 onPlayNormalReset = handlePanicPlayNormal,
                 onShowSnackbar = viewModel::emitSnackbar,
                 modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        activeErrorBanner?.let { exactError ->
+            CopyableErrorBanner(
+                message = exactError,
+                onDismiss = viewModel::dismissErrorBanner,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .widthIn(max = 560.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             )
         }
 

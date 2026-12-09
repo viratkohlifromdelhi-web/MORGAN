@@ -74,7 +74,7 @@ class MediaStorageService {
      * Hybrid free-tier upload router:
      * - Heavy videos or files (> 5 MB) route to Backblaze B2 presigned PUT when B2_PRESIGN_URL is set.
      * - Images, doodles, voice notes, thumbnails, and small files (or fallback when B2 is unset)
-     *   upload directly to the public Supabase Storage bucket `chat-media`.
+     *   upload directly to the public Supabase Storage bucket `chat`.
      */
     suspend fun uploadMedia(
         chatId: String,
@@ -122,7 +122,49 @@ class MediaStorageService {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Media upload error", e)
-            Result.failure(e)
+            Result.failure(IllegalStateException(DiagnosticErrorFormatter.format(e, "Media upload failed"), e))
+        }
+    }
+
+    data class SupabaseCheckResult(
+        val isReachable: Boolean,
+        val detail: String
+    )
+
+    suspend fun checkSupabaseBucketReachability(): SupabaseCheckResult = withContext(Dispatchers.IO) {
+        val listEndpoint = "$supabaseUrl/storage/v1/object/list/$SUPABASE_BUCKET"
+        try {
+            val body = """{"prefix":"","limit":1,"offset":0}"""
+                .toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+            val request = Request.Builder()
+                .url(listEndpoint)
+                .post(body)
+                .addHeader("apikey", supabasePublishableKey)
+                .addHeader("Authorization", "Bearer $supabasePublishableKey")
+                .addHeader("Content-Type", "application/json")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string()?.take(240).orEmpty()
+                if (response.isSuccessful) {
+                    SupabaseCheckResult(
+                        isReachable = true,
+                        detail = "HTTP ${response.code} OK | bucket='$SUPABASE_BUCKET' @ $supabaseUrl"
+                    )
+                } else {
+                    SupabaseCheckResult(
+                        isReachable = false,
+                        detail = "HTTP ${response.code} on $listEndpoint | body=$rawBody"
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SupabaseCheckResult(
+                isReachable = false,
+                detail = "${DiagnosticErrorFormatter.format(e)} | url=$listEndpoint"
+            )
         }
     }
 
@@ -152,15 +194,15 @@ class MediaStorageService {
             .addHeader("apikey", supabasePublishableKey)
             .addHeader("Authorization", "Bearer $supabasePublishableKey")
             .addHeader("Content-Type", contentType)
-            .addHeader("x-upsert", "false")
+            .addHeader("x-upsert", "true")
             .build()
 
         client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                val errBody = response.body?.string()?.take(240).orEmpty()
+            if (response.code != 200 && response.code != 201) {
+                val errBody = response.body?.string()?.take(400).orEmpty()
                 return Result.failure(
                     IllegalStateException(
-                        "Supabase upload failed (${response.code}). Check '$SUPABASE_BUCKET' bucket & insert policy. $errBody"
+                        "Supabase Storage HTTP ${response.code} on POST $uploadEndpoint: ${errBody.ifBlank { response.message }}"
                     )
                 )
             }
@@ -319,7 +361,7 @@ class MediaStorageService {
 
     companion object {
         private const val TAG = "MediaStorageService"
-        private const val SUPABASE_BUCKET = "chat-media"
+        private const val SUPABASE_BUCKET = "chat"
         private const val DEFAULT_SUPABASE_URL = "https://tjzgdzsasqrqukgmacho.supabase.co"
         private const val PLACEHOLDER_SUPABASE_KEY = "YOUR_SUPABASE_PUBLISHABLE_KEY"
         private const val PLACEHOLDER_B2_PRESIGN_URL = "YOUR_B2_PRESIGN_URL"

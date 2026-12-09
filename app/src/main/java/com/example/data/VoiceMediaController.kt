@@ -55,24 +55,33 @@ class VoiceNoteRecorder(private val context: Context) {
     fun stopAndCollect(): Result<Pair<File, Int>> {
         val activeRecorder = recorder ?: return Result.failure(IllegalStateException("Not recording"))
         val file = outputFile ?: return Result.failure(IllegalStateException("Missing audio file"))
-        val durationSec = ((System.currentTimeMillis() - startedAtMillis) / 1000L).toInt().coerceAtLeast(1)
+        val elapsedMs = System.currentTimeMillis() - startedAtMillis
+        val durationSec = (elapsedMs / 1000L).toInt().coerceAtLeast(1)
         return try {
             activeRecorder.stop()
+            runCatching { activeRecorder.reset() }
             activeRecorder.release()
             recorder = null
             outputFile = null
-            if (!file.exists() || file.length() <= 0L) {
-                Result.failure(IllegalStateException("Voice recording was empty."))
+            if (!file.exists() || !file.canRead() || file.length() <= 0L) {
+                runCatching { file.delete() }
+                Result.failure(IllegalStateException("Voice recording was empty. Hold or record for at least 1 second."))
             } else {
                 Result.success(file to durationSec)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed stopping voice recorder", e)
+            runCatching { activeRecorder.reset() }
             runCatching { activeRecorder.release() }
             recorder = null
             runCatching { file.delete() }
             outputFile = null
-            Result.failure(e)
+            val friendly = if (elapsedMs < 600L) {
+                IllegalStateException("Recording was too short (${elapsedMs}ms). Record for at least 1 second.", e)
+            } else {
+                e
+            }
+            Result.failure(friendly)
         }
     }
 

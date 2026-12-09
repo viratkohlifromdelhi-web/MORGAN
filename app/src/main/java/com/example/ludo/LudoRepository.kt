@@ -1,7 +1,9 @@
 package com.example.ludo
 
 import android.util.Log
+import com.example.data.DiagnosticErrorFormatter
 import com.example.data.FirebaseProvider
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.ChildEventListener
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
@@ -113,6 +115,12 @@ class LudoRepository(
         allowCustomDiceForAll: Boolean = false
     ): Result<String> {
         val clampedMax = maxPlayers.coerceIn(2, 4)
+        val activeUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+        if (activeUser == null) {
+            return Result.failure(
+                IllegalStateException("FirebaseAuthException: You are not signed in (currentUser is null). Sign in before creating a Ludo room.")
+            )
+        }
         return try {
             var chosenCode: String? = null
             repeat(5) {
@@ -182,6 +190,12 @@ class LudoRepository(
         val roomCode = LudoEngine.normalizeRoomCode(rawCode)
         if (!LudoEngine.isValidRoomCode(roomCode)) {
             return Result.failure(IllegalArgumentException("Enter a valid 6-character room code."))
+        }
+        val activeUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+        if (activeUser == null) {
+            return Result.failure(
+                IllegalStateException("FirebaseAuthException: You are not signed in (currentUser is null). Sign in before joining a Ludo room.")
+            )
         }
 
         return try {
@@ -1180,15 +1194,16 @@ class LudoRepository(
     }
 
     private fun friendlyRtdbError(t: Throwable): String {
+        val exact = DiagnosticErrorFormatter.format(t)
+        val url = runCatching { FirebaseProvider.resolveRealtimeDatabaseUrl() }.getOrDefault(FirebaseProvider.RTDB_URL)
         val raw = t.localizedMessage.orEmpty()
         return when {
             raw.contains("Permission denied", ignoreCase = true) ->
-                "Realtime Database permission denied. Publish the Ludo RTDB security rules in Firebase Console."
+                "Realtime Database permission denied. Publish database.rules.json in Firebase Console → Realtime Database → Rules.\n($exact | $url)"
             raw.contains("Failed to get FirebaseDatabase", ignoreCase = true) ||
                 raw.contains("firebase_url", ignoreCase = true) ->
-                "Firebase Realtime Database is not configured yet. Create an RTDB instance in Firebase Console."
-            raw.isNotBlank() -> raw
-            else -> "Could not connect to Ludo Realtime Database."
+                "Firebase Realtime Database URL error.\n($exact | $url)"
+            else -> "$exact\n(RTDB: $url)"
         }
     }
 

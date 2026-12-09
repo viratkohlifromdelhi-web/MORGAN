@@ -12,6 +12,7 @@ import com.example.data.ChatMessage
 import com.example.data.ChatRepository
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
+import com.example.data.DiagnosticErrorFormatter
 import com.example.data.GifItem
 import com.example.data.GmailVerifyOutcome
 import com.example.data.MediaProcessor
@@ -137,6 +138,20 @@ class ChatWorkspaceViewModel(
 
     private val _profileModalState = MutableStateFlow(ProfileModalState())
     val profileModalState: StateFlow<ProfileModalState> = _profileModalState.asStateFlow()
+
+    private val _activeErrorBanner = MutableStateFlow<String?>(null)
+    val activeErrorBanner: StateFlow<String?> = _activeErrorBanner.asStateFlow()
+
+    fun dismissErrorBanner() {
+        _activeErrorBanner.value = null
+    }
+
+    private fun reportExactError(action: String, error: Throwable): String {
+        val exact = DiagnosticErrorFormatter.format(error, action)
+        _activeErrorBanner.value = exact
+        _snackbarEvents.tryEmit(exact)
+        return exact
+    }
 
     private val _gifPickerState = MutableStateFlow(GifPickerState())
     val gifPickerState: StateFlow<GifPickerState> = _gifPickerState.asStateFlow()
@@ -757,14 +772,13 @@ class ChatWorkspaceViewModel(
                 maybeTriggerAriaReply(chatId, MessageType.TEXT, text, sentId, null)
             }.onFailure { err ->
                 if (_composerText.value.isBlank()) _composerText.value = text
-                val msg = err.localizedMessage ?: "Message failed to send"
+                val msg = reportExactError("Send message failed", err)
                 ActivityLogger.log(
                     eventType = ActivityLogEvent.DB_ERROR,
                     screen = "Conversation",
                     payload = mapOf("action" to "sendMessage", "chatId" to chatId, "error" to msg),
                     uidOverride = currentUserId
                 )
-                _snackbarEvents.tryEmit(msg)
             }
             _isSending.value = false
         }
@@ -841,14 +855,13 @@ class ChatWorkspaceViewModel(
                     }
                 ).getOrElse { err ->
                     _uploadState.value = MediaUploadState()
-                    val msg = err.localizedMessage ?: "Photo upload failed"
+                    val msg = reportExactError("Photo upload failed", err)
                     ActivityLogger.log(
                         eventType = ActivityLogEvent.UPLOAD_ERROR,
                         screen = "Conversation",
                         payload = mapOf("kind" to "image", "chatId" to chatId, "error" to msg),
                         uidOverride = currentUserId
                     )
-                    _snackbarEvents.tryEmit(msg)
                     return@launch
                 }
                 uploadedUrls.add(uploaded.publicUrl)
@@ -891,7 +904,7 @@ class ChatWorkspaceViewModel(
                     null
                 )
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to save photo message")
+                reportExactError("Save photo message failed", err)
             }
         }
     }
@@ -911,7 +924,7 @@ class ChatWorkspaceViewModel(
                 maxBytes = storageService.maxVideoBytes
             ).getOrElse { err ->
                 _uploadState.value = MediaUploadState()
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't process video")
+                reportExactError("Video preparation failed", err)
                 return@launch
             }
 
@@ -940,7 +953,7 @@ class ChatWorkspaceViewModel(
                 }
             ).getOrElse { err ->
                 _uploadState.value = MediaUploadState()
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Video upload failed")
+                reportExactError("Video upload failed", err)
                 return@launch
             }
 
@@ -962,7 +975,7 @@ class ChatWorkspaceViewModel(
             sendRes.onSuccess { id ->
                 maybeTriggerAriaReply(chatId, MessageType.VIDEO, prepared.fileName, id, null)
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to save video message")
+                reportExactError("Save video message failed", err)
             }
         }
     }
@@ -981,7 +994,7 @@ class ChatWorkspaceViewModel(
                 maxBytes = storageService.maxFileBytes
             ).getOrElse { err ->
                 _uploadState.value = MediaUploadState()
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't read selected file")
+                reportExactError("Read file failed", err)
                 return@launch
             }
 
@@ -997,7 +1010,7 @@ class ChatWorkspaceViewModel(
                 }
             ).getOrElse { err ->
                 _uploadState.value = MediaUploadState()
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "File upload failed")
+                reportExactError("File upload failed", err)
                 return@launch
             }
 
@@ -1017,7 +1030,7 @@ class ChatWorkspaceViewModel(
             sendRes.onSuccess { id ->
                 maybeTriggerAriaReply(chatId, MessageType.FILE, prepared.fileName, id, null)
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to save file message")
+                reportExactError("Save file message failed", err)
             }
         }
     }
@@ -1033,7 +1046,7 @@ class ChatWorkspaceViewModel(
             _uploadState.value = MediaUploadState(true, 0.1f, "Exporting doodle…")
             val prepared = MediaProcessor.compressDoodleBitmap(bitmap).getOrElse { err ->
                 _uploadState.value = MediaUploadState()
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't export doodle")
+                reportExactError("Doodle export failed", err)
                 return@launch
             }
 
@@ -1049,7 +1062,7 @@ class ChatWorkspaceViewModel(
                 }
             ).getOrElse { err ->
                 _uploadState.value = MediaUploadState()
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Doodle upload failed")
+                reportExactError("Doodle upload failed", err)
                 return@launch
             }
 
@@ -1069,7 +1082,7 @@ class ChatWorkspaceViewModel(
             sendRes.onSuccess { id ->
                 maybeTriggerAriaReply(chatId, MessageType.IMAGE, "Doodle", id, null)
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to send doodle")
+                reportExactError("Save doodle message failed", err)
             }
         }
     }
@@ -1083,7 +1096,17 @@ class ChatWorkspaceViewModel(
         viewModelScope.launch {
             try {
                 _uploadState.value = MediaUploadState(true, 0.1f, "Uploading voice note…")
-                val bytes = audioFile.readBytes()
+                val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    if (!audioFile.exists() || audioFile.length() <= 0L) {
+                        throw IllegalStateException("Recorded voice note file is missing or empty (${audioFile.name}).")
+                    }
+                    audioFile.readBytes()
+                }
+                if (bytes.isEmpty()) {
+                    _uploadState.value = MediaUploadState()
+                    reportExactError("Read voice note failed", IllegalStateException("Voice note file had 0 bytes."))
+                    return@launch
+                }
                 val uploaded = storageService.uploadMedia(
                     chatId = chatId,
                     fileName = audioFile.name,
@@ -1095,7 +1118,7 @@ class ChatWorkspaceViewModel(
                     }
                 ).getOrElse { err ->
                     _uploadState.value = MediaUploadState()
-                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Voice note upload failed")
+                    reportExactError("Voice note upload failed", err)
                     return@launch
                 }
 
@@ -1116,8 +1139,11 @@ class ChatWorkspaceViewModel(
                 sendRes.onSuccess { id ->
                     maybeTriggerAriaReply(chatId, MessageType.AUDIO, "Voice note", id, null)
                 }.onFailure { err ->
-                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to save voice note")
+                    reportExactError("Save voice note failed", err)
                 }
+            } catch (err: Exception) {
+                _uploadState.value = MediaUploadState()
+                reportExactError("Voice note failed", err)
             } finally {
                 runCatching { audioFile.delete() }
             }
@@ -1164,7 +1190,7 @@ class ChatWorkspaceViewModel(
                 )
                 maybeTriggerAriaReply(chatId, MessageType.POLL, trimmedQuestion, id, poll)
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't create poll")
+                reportExactError("Create poll failed", err)
             }
         }
     }
@@ -1211,7 +1237,7 @@ class ChatWorkspaceViewModel(
             sendRes.onSuccess { id ->
                 maybeTriggerAriaReply(chatId, MessageType.GIF, label, id, null)
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send GIF")
+                reportExactError("Send GIF failed", err)
             }
         }
     }
@@ -1261,7 +1287,7 @@ class ChatWorkspaceViewModel(
                 closeNewChatModal()
                 selectChat(chatId)
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't open demo chat")
+                reportExactError("Open demo chat failed", err)
             }
         }
     }
@@ -1409,9 +1435,11 @@ class ChatWorkspaceViewModel(
                     }
                 }
             }.onFailure { err ->
+                val exact = DiagnosticErrorFormatter.format(err, "Search user failed")
                 _newChatModalState.update {
-                    it.copy(isSearching = false, searchError = err.localizedMessage ?: "Search failed.")
+                    it.copy(isSearching = false, searchError = exact)
                 }
+                reportExactError("Search user failed", err)
             }
         }
     }
@@ -1440,9 +1468,11 @@ class ChatWorkspaceViewModel(
                 closeNewChatModal()
                 selectChat(chatId)
             }.onFailure { err ->
+                val exact = DiagnosticErrorFormatter.format(err, "Start DM failed")
                 _newChatModalState.update {
-                    it.copy(isSubmitting = false, searchError = err.localizedMessage ?: "Couldn't start DM.")
+                    it.copy(isSubmitting = false, searchError = exact)
                 }
+                reportExactError("Start DM failed", err)
             }
         }
     }
@@ -1478,9 +1508,11 @@ class ChatWorkspaceViewModel(
                 closeNewChatModal()
                 selectChat(chatId)
             }.onFailure { err ->
+                val exact = DiagnosticErrorFormatter.format(err, "Create group failed")
                 _newChatModalState.update {
-                    it.copy(isSubmitting = false, searchError = err.localizedMessage ?: "Couldn't create group.")
+                    it.copy(isSubmitting = false, searchError = exact)
                 }
+                reportExactError("Create group failed", err)
             }
         }
     }
@@ -1672,7 +1704,7 @@ class ChatWorkspaceViewModel(
             _isUploadingAvatar.value = true
             val compressed = MediaProcessor.compressImageUri(context, uri).getOrElse { err ->
                 _isUploadingAvatar.value = false
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't read selected photo")
+                reportExactError("Read avatar image failed", err)
                 return@launch
             }
             val uploaded = storageService.uploadMedia(
@@ -1683,14 +1715,14 @@ class ChatWorkspaceViewModel(
                 preferHeavyStorage = false
             ).getOrElse { err ->
                 _isUploadingAvatar.value = false
-                val msg = err.localizedMessage ?: "Avatar upload failed"
+                val msg = DiagnosticErrorFormatter.format(err, "Avatar upload failed")
                 ActivityLogger.log(
                     eventType = ActivityLogEvent.UPLOAD_ERROR,
                     screen = "Profile",
                     payload = mapOf("kind" to "avatar", "error" to msg),
                     uidOverride = currentUserId
                 )
-                _snackbarEvents.tryEmit(msg)
+                reportExactError("Avatar upload failed", err)
                 return@launch
             }
             repository.updateUserAvatar(
@@ -1708,7 +1740,7 @@ class ChatWorkspaceViewModel(
                 )
                 _snackbarEvents.tryEmit("Profile photo updated")
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't save avatar")
+                reportExactError("Save avatar URL failed", err)
             }
             _isUploadingAvatar.value = false
         }

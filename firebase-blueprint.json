@@ -55,7 +55,7 @@
         },
         "photoURL": {
           "type": "string",
-          "description": "Public profile avatar URL (e.g., Supabase Storage chat-media) or empty string."
+          "description": "Public profile avatar URL (e.g., Supabase Storage chat bucket) or empty string."
         },
         "bio": {
           "type": "string",

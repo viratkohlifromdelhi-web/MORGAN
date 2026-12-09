@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ChatRoom
 import com.example.data.UserProfile
+import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.ScallopedStickerBadge
 import com.example.ui.components.UserAvatar
@@ -171,18 +172,10 @@ fun LudoLobbyScreen(
                     }
 
                     if (lobbyState.errorMessage != null) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = lobbyState.errorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(14.dp)
-                            )
-                        }
+                        CopyableErrorBanner(
+                            message = lobbyState.errorMessage,
+                            title = "Ludo Connection Error"
+                        )
                     }
 
                     val createRoomCard: @Composable (Modifier) -> Unit = { cardMod ->

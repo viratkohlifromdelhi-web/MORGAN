@@ -71,19 +71,14 @@ object UserIdAuthService {
         val authEmail = ChatSchemaConstants.syntheticAuthEmail(userId)
 
         return try {
-            // 1. Single-doc availability check on usernames/{userId}
-            val usernameDocRef = db.collection("usernames").document(userId)
-            val existingUsername = usernameDocRef.get().await()
-            if (existingUsername.exists()) {
-                return AuthOutcome.Failure("User ID @$userId is already taken. Try another one.")
-            }
-
-            // 2. Create Firebase Auth account (passwords are hashed strictly by Firebase Auth — never stored in Firestore)
+            // 1. Create Firebase Auth account FIRST so request.auth != null is guaranteed before any Firestore write.
+            // Duplicate User IDs are detected natively via FirebaseAuthUserCollisionException rather than blocking
+            // signup on an unauthenticated Firestore read.
             val authResult = Firebase.auth
                 .createUserWithEmailAndPassword(authEmail, password)
                 .await()
             val firebaseUser = authResult.user
-                ?: return AuthOutcome.Failure("Account creation failed. Please try again.")
+                ?: return AuthOutcome.Failure("FirebaseAuthException: Account creation returned null user.")
             val uid = firebaseUser.uid
 
             runCatching {
@@ -92,7 +87,21 @@ object UserIdAuthService {
                 ).await()
             }
 
-            // 3. Atomically write usernames/{userId}, users/{uid}, users/{uid}/private/details, and initial session log
+            // 2. Now that request.auth != null, verify username availability and atomically write profile records.
+            val usernameDocRef = db.collection("usernames").document(userId)
+            val existingUsername = try {
+                usernameDocRef.get().await()
+            } catch (lookupErr: Exception) {
+                runCatching { firebaseUser.delete().await() }
+                return AuthOutcome.Failure(
+                    DiagnosticErrorFormatter.format(lookupErr, "Firestore usernames/$userId check failed after Auth creation")
+                )
+            }
+            if (existingUsername.exists()) {
+                runCatching { firebaseUser.delete().await() }
+                return AuthOutcome.Failure("User ID @$userId is already taken. Try another one.")
+            }
+
             val device = DeviceMetadataCollector.collect()
             val userDocRef = db.collection("users").document(uid)
             val privateDetailsRef = userDocRef.collection("private").document("details")
@@ -181,7 +190,7 @@ object UserIdAuthService {
                 Log.e(AUTH_TAG, "Failed to initialize Firestore records after signup", writeErr)
                 runCatching { firebaseUser.delete().await() }
                 return AuthOutcome.Failure(
-                    "Could not finish creating @$userId. It may have just been claimed — please try again."
+                    DiagnosticErrorFormatter.format(writeErr, "Firestore profile write failed during signup")
                 )
             }
 
@@ -726,33 +735,36 @@ object UserIdAuthService {
     }
 
     private fun mapAuthError(error: Exception, isSignup: Boolean): String {
+        val exact = DiagnosticErrorFormatter.format(error)
         if (error is FirebaseAuthUserCollisionException) {
-            return if (isSignup) {
+            val hint = if (isSignup) {
                 "That User ID is already registered. Choose another one."
             } else {
                 "That Gmail address is already linked to another account."
             }
+            return "$hint\n($exact)"
         }
         if (error is FirebaseAuthException) {
-            return when (error.errorCode) {
+            val hint = when (error.errorCode) {
                 "ERROR_OPERATION_NOT_ALLOWED" ->
-                    "Email/Password isn't enabled yet in Firebase Console (Authentication → Sign-in method). Enable it there for User ID signup, or tap \"Continue with Google\" below right now."
+                    "Email/Password sign-in is disabled in Firebase Console (Authentication → Sign-in method)."
                 "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
-                    "Incorrect User ID/Gmail or password. Double-check and try again."
+                    "Incorrect User ID/Gmail or password."
                 "ERROR_USER_NOT_FOUND" ->
                     "No account found with those credentials."
                 "ERROR_WEAK_PASSWORD" ->
-                    "Password is too weak. Use at least 6 characters."
+                    "Password is too weak (min 6 characters)."
                 "ERROR_INVALID_EMAIL" ->
-                    "Please enter a valid email address."
+                    "Invalid email address format."
                 "ERROR_TOO_MANY_REQUESTS" ->
-                    "Too many attempts. Please wait a moment and try again."
+                    "Too many attempts — wait a moment and retry."
                 "ERROR_NETWORK_REQUEST_FAILED" ->
-                    "Network error. Check your internet connection and retry."
-                else -> error.localizedMessage ?: "Authentication failed. Please try again."
+                    "Network error — check internet connection."
+                else -> null
             }
+            return if (hint != null) "$hint\n($exact)" else exact
         }
-        return error.localizedMessage ?: "Authentication failed. Please try again."
+        return exact
     }
 }
 

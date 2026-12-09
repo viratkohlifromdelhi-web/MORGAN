@@ -287,4 +287,13 @@
     <string name="admin_tab_users">Users Data</string>
     <string name="admin_export_logs_cta">Export (.json)</string>
     <string name="admin_crown_desc">Open Admin Panel</string>
+    <string name="diag_button_label">Connection Check</string>
+    <string name="diag_title">Live Connection Check</string>
+    <string name="diag_running_summary">Testing Firebase &amp; Supabase connections…</string>
+    <string name="diag_rerun_cta">Re-Run</string>
+    <string name="diag_copy_cta">Copy Diagnostics</string>
+    <string name="diag_copied_label">Copied!</string>
+    <string name="diag_close_desc">Close diagnostics</string>
+    <string name="error_banner_default_title">Action Failed (Exact Error)</string>
+    <string name="error_banner_copy_cta">Copy Error</string>
 </resources>

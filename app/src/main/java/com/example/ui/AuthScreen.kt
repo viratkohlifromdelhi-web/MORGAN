@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Login
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -84,9 +85,12 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AuthOutcome
 import com.example.data.ChatSchemaConstants
+import com.example.data.DiagnosticErrorFormatter
 import com.example.data.FirebaseProvider
 import com.example.data.ThemeMode
 import com.example.data.UserIdAuthService
+import com.example.ui.components.ConnectionDiagnosticsDialog
+import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.ScallopedStickerBadge
 import com.example.ui.theme.CandyOrange
@@ -116,6 +120,7 @@ fun AuthScreen(
     var isSubmitting by remember { mutableStateOf(false) }
     var isGoogleSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showDiagnostics by remember { mutableStateOf(false) }
 
     val normalizedSignupId = ChatSchemaConstants.normalizeUsername(signupUserId)
     val isSignupIdValid = ChatSchemaConstants.USERNAME_REGEX.matches(normalizedSignupId)
@@ -183,7 +188,7 @@ fun AuthScreen(
                     } catch (e: Exception) {
                         Log.e("Auth", "Google Sign-In failed", e)
                         isGoogleSigningIn = false
-                        errorMessage = e.localizedMessage ?: "Google Sign-In failed. Please try again."
+                        errorMessage = DiagnosticErrorFormatter.format(e, "Google Sign-In failed")
                     }
                 }
             } else if (activity == null) {
@@ -403,20 +408,11 @@ fun AuthScreen(
                         enter = fadeIn(),
                         exit = fadeOut()
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 14.dp)
-                        ) {
-                            Text(
-                                text = errorMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                            )
-                        }
+                        CopyableErrorBanner(
+                            message = errorMessage.orEmpty(),
+                            onDismiss = { errorMessage = null },
+                            modifier = Modifier.padding(bottom = 14.dp)
+                        )
                     }
 
                     AnimatedContent(
@@ -689,8 +685,37 @@ fun AuthScreen(
                             )
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = { showDiagnostics = true },
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("auth_connection_check_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NetworkCheck,
+                            contentDescription = null,
+                            tint = chatColors.displayAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text(
+                            text = stringResource(R.string.diag_button_label),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
+        }
+
+        if (showDiagnostics) {
+            ConnectionDiagnosticsDialog(onDismiss = { showDiagnostics = false })
         }
     }
 }

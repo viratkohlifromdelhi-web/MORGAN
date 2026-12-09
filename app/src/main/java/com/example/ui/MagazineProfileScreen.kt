@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MarkEmailRead
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Verified
@@ -56,6 +57,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,6 +84,7 @@ import com.example.data.ThemeSettings
 import com.example.data.UserPrivateDetails
 import com.example.data.UserProfile
 import com.example.data.UserSessionLog
+import com.example.ui.components.ConnectionDiagnosticsDialog
 import com.example.ui.components.GradientActionButton
 import com.example.ui.theme.CandyAcidLime
 import com.example.ui.theme.CandyInk
@@ -110,6 +116,7 @@ fun MagazineProfileScreen(
 ) {
     val chatColors = MorganThemeDefaults.chatColors
     val bgColor = MaterialTheme.colorScheme.background
+    var showDiagnostics by remember { mutableStateOf(false) }
     val displayName = userProfile?.displayName?.ifBlank { "Morgan User" } ?: "Morgan User"
     val handle = userProfile?.handleLabel ?: "@morgan"
     val statusMsg = userProfile?.statusMessage.orEmpty()
@@ -768,6 +775,31 @@ fun MagazineProfileScreen(
             Spacer(modifier = Modifier.height(12.dp))
 
             OutlinedButton(
+                onClick = { showDiagnostics = true },
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("profile_connection_check_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.NetworkCheck,
+                    contentDescription = null,
+                    tint = chatColors.displayAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.diag_button_label),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            OutlinedButton(
                 onClick = onSignOut,
                 shape = RoundedCornerShape(18.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
@@ -789,6 +821,9 @@ fun MagazineProfileScreen(
                 )
             }
         }
+    }
+    if (showDiagnostics) {
+        ConnectionDiagnosticsDialog(onDismiss = { showDiagnostics = false })
     }
     }
 }
