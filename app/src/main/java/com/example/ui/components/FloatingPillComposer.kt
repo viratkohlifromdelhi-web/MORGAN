@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -126,6 +127,7 @@ fun FloatingPillComposer(
     onQuickPickPhoto: () -> Unit,
     onQuickPickVideo: () -> Unit,
     onQuickOpenDoodle: () -> Unit,
+    onQuickOpenPoll: () -> Unit = {},
     onOpenPhotoPreview: (String) -> Unit,
     onComposerTextChanged: (String) -> Unit,
     onSendMessage: () -> Unit,
@@ -216,19 +218,46 @@ fun FloatingPillComposer(
                 item(key = "quick_photo") {
                     QuickMediaActionTile(
                         icon = Icons.Outlined.PhotoLibrary,
-                        label = "Photos",
+                        label = "Photo",
                         tint = chatColors.displayAccent,
                         onClick = onQuickPickPhoto,
                         modifier = Modifier.testTag("quick_media_photo_tile")
                     )
                 }
-                item(key = "quick_video") {
+                item(key = "quick_gif_sticker") {
                     QuickMediaActionTile(
-                        icon = Icons.Outlined.Videocam,
-                        label = "Video",
-                        tint = MaterialTheme.colorScheme.secondary,
-                        onClick = onQuickPickVideo,
-                        modifier = Modifier.testTag("quick_media_video_tile")
+                        icon = Icons.Rounded.GifBox,
+                        label = "GIF/Sticker",
+                        tint = Color(0xFFEC4899),
+                        onClick = {
+                            onToggleQuickMediaStrip()
+                            onOpenGifPicker()
+                        },
+                        modifier = Modifier.testTag("quick_media_gif_tile")
+                    )
+                }
+                item(key = "quick_voice_orb") {
+                    QuickMediaActionTile(
+                        icon = Icons.Rounded.Mic,
+                        label = "Voice Orb",
+                        tint = Color(0xFF22C55E),
+                        onClick = {
+                            onToggleQuickMediaStrip()
+                            onStartVoiceTap()
+                        },
+                        modifier = Modifier.testTag("quick_media_voice_tile")
+                    )
+                }
+                item(key = "quick_poll") {
+                    QuickMediaActionTile(
+                        icon = Icons.Rounded.Poll,
+                        label = "Poll",
+                        tint = Color(0xFFF59E0B),
+                        onClick = {
+                            onToggleQuickMediaStrip()
+                            onQuickOpenPoll()
+                        },
+                        modifier = Modifier.testTag("quick_media_poll_tile")
                     )
                 }
                 item(key = "quick_doodle") {
@@ -238,6 +267,15 @@ fun FloatingPillComposer(
                         tint = if (chatColors.isNoirDark) Color(0xFFC7FF2E) else CandyOrange,
                         onClick = onQuickOpenDoodle,
                         modifier = Modifier.testTag("quick_media_doodle_tile")
+                    )
+                }
+                item(key = "quick_video") {
+                    QuickMediaActionTile(
+                        icon = Icons.Outlined.Videocam,
+                        label = "Video",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        onClick = onQuickPickVideo,
+                        modifier = Modifier.testTag("quick_media_video_tile")
                     )
                 }
                 items(

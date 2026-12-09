@@ -842,17 +842,19 @@ fun GifMessageBlock(
 ) {
     val url = message.mediaUrl.orEmpty()
     if (url.startsWith("http://") || url.startsWith("https://")) {
+        val gifLoader = rememberMorganGifImageLoader()
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             color = Color.Black.copy(alpha = 0.08f),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 120.dp, max = 210.dp)
+                .heightIn(min = 128.dp, max = 230.dp)
                 .testTag("gif_message_${message.id}")
         ) {
             SubcomposeAsyncImage(
                 model = url,
-                contentDescription = message.text.ifBlank { "Reaction GIF" },
+                imageLoader = gifLoader,
+                contentDescription = message.text.ifBlank { "Animated GIF" },
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxWidth(),
                 loading = {
@@ -860,52 +862,63 @@ fun GifMessageBlock(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp)
+                            .height(150.dp)
                             .background(shimmer)
                     )
                 }
             )
         }
     } else {
-        val builtIn = MediaStorageService.BUILT_IN_REACTIONS.firstOrNull { it.url == url }
-        val emoji = builtIn?.emojiBadge ?: "✨"
-        val title = builtIn?.title ?: message.text.ifBlank { "Reaction" }
-        val gradient = if (isOwnMessage) {
-            Brush.linearGradient(
-                listOf(
-                    MaterialTheme.colorScheme.primary,
-                    MaterialTheme.colorScheme.primaryContainer
-                )
+        val kinetic = KineticStickerPack.resolveByUrl(url)
+        if (kinetic != null) {
+            KineticStickerCard(
+                sticker = kinetic,
+                compact = false,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("gif_sticker_${message.id}")
             )
         } else {
-            Brush.linearGradient(
-                listOf(
-                    MaterialTheme.colorScheme.secondaryContainer,
-                    MaterialTheme.colorScheme.primaryContainer
+            val builtIn = MediaStorageService.BUILT_IN_REACTIONS.firstOrNull { it.url == url }
+            val emoji = builtIn?.emojiBadge ?: "✨"
+            val title = builtIn?.title ?: message.text.ifBlank { "Reaction" }
+            val gradient = if (isOwnMessage) {
+                Brush.linearGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.primary,
+                        MaterialTheme.colorScheme.primaryContainer
+                    )
                 )
-            )
-        }
+            } else {
+                Brush.linearGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.secondaryContainer,
+                        MaterialTheme.colorScheme.primaryContainer
+                    )
+                )
+            }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(gradient)
-                .padding(horizontal = 16.dp, vertical = 14.dp)
-                .testTag("gif_sticker_${message.id}"),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = emoji,
-                    fontSize = 44.sp
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (isOwnMessage) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(gradient)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .testTag("gif_sticker_${message.id}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = emoji,
+                        fontSize = 44.sp
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (isOwnMessage) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
             }
         }
     }

@@ -19,11 +19,14 @@ import com.example.data.GifItem
 import com.example.data.GmailVerifyOutcome
 import com.example.data.MediaProcessor
 import com.example.data.MediaStorageService
+import com.example.data.MessageDeliveryStatus
 import com.example.data.MessageType
+import com.example.data.OptimisticMessageMerger
 import com.example.data.PollData
 import com.example.data.PollOption
 import com.example.data.ReplyPreview
 import com.example.data.UiState
+import com.example.data.UserPresenceInfo
 import com.example.data.UserPrivateDetails
 import com.example.data.UserProfile
 import com.example.data.UserSessionLog
@@ -102,6 +105,7 @@ data class GifPickerState(
     val isOpen: Boolean = false,
     val query: String = "",
     val isLoading: Boolean = false,
+    val isGiphyConfigured: Boolean = false,
     val items: List<GifItem> = MediaStorageService.BUILT_IN_REACTIONS
 )
 
@@ -156,8 +160,11 @@ class ChatWorkspaceViewModel(
         return exact
     }
 
-    private val _gifPickerState = MutableStateFlow(GifPickerState())
+    private val _gifPickerState = MutableStateFlow(
+        GifPickerState(isGiphyConfigured = storageService.isGiphyConfigured)
+    )
     val gifPickerState: StateFlow<GifPickerState> = _gifPickerState.asStateFlow()
+    private var typingClearJob: Job? = null
 
     private val _isPollModalOpen = MutableStateFlow(false)
     val isPollModalOpen: StateFlow<Boolean> = _isPollModalOpen.asStateFlow()
@@ -258,6 +265,32 @@ class ChatWorkspaceViewModel(
         initialValue = null
     )
 
+    val activeChatTypingUsers: StateFlow<Set<String>> = _selectedChatId
+        .flatMapLatest { chatId ->
+            if (chatId == null) flowOf(emptySet())
+            else repository.observeTypingUserIds(chatId, currentUserId).catch { emit(emptySet()) }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptySet()
+        )
+
+    val activeDmPresence: StateFlow<UserPresenceInfo> = activeChat
+        .map { chat ->
+            if (chat == null || chat.isGroup) ""
+            else chat.participantIds.firstOrNull { it != currentUserId }.orEmpty()
+        }
+        .flatMapLatest { otherUid ->
+            if (otherUid.isBlank()) flowOf(UserPresenceInfo())
+            else repository.observeUserPresence(otherUid).catch { emit(UserPresenceInfo()) }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UserPresenceInfo()
+        )
+
     private sealed interface LiveMessagesStream {
         data object Idle : LiveMessagesStream
         data object Loading : LiveMessagesStream
@@ -322,26 +355,18 @@ class ChatWorkspaceViewModel(
             LiveMessagesStream.Loading -> ActiveMessagesState(isLoading = true)
             is LiveMessagesStream.Failed -> ActiveMessagesState(errorMessage = live.message)
             is LiveMessagesStream.Ready -> {
-                val liveIds = live.messages.map { it.id }.toSet()
-                val dedupedOlder = older.filter { it.id !in liveIds }
-                val combinedServer = (dedupedOlder + live.messages).sortedBy {
-                    it.createdAt?.toDate()?.time ?: Long.MAX_VALUE
-                }
-                val remainingPending = pending.filter { optimistic ->
-                    live.messages.none { serverMsg ->
-                        serverMsg.senderId == optimistic.senderId &&
-                            serverMsg.text == optimistic.text &&
-                            serverMsg.type == optimistic.type &&
-                            !serverMsg.deleted
-                    }
-                }
+                val mergedMessages = OptimisticMessageMerger.merge(
+                    older = older,
+                    live = live.messages,
+                    optimistic = pending
+                )
                 val canLoadMore = !exhaustedOlder &&
                     (oldestLoadedCursor != null) &&
                     (live.mightHaveMore || older.isNotEmpty())
 
                 ActiveMessagesState(
                     isLoading = false,
-                    messages = combinedServer + remainingPending,
+                    messages = mergedMessages,
                     errorMessage = null,
                     canLoadOlder = canLoadMore,
                     isLoadingOlder = loadingOlder,
@@ -542,7 +567,12 @@ class ChatWorkspaceViewModel(
     }
 
     fun selectChat(chatId: String?) {
-        if (_selectedChatId.value == chatId) return
+        val previousChatId = _selectedChatId.value
+        if (previousChatId == chatId) return
+        if (previousChatId != null) {
+            typingClearJob?.cancel()
+            repository.setTypingStatus(previousChatId, currentUserId, false)
+        }
         _selectedChatId.value = chatId
         _olderMessages.value = emptyList()
         _pendingMessages.value = emptyList()
@@ -560,6 +590,8 @@ class ChatWorkspaceViewModel(
     }
 
     fun prepareForSignOut() {
+        _selectedChatId.value?.let { repository.setTypingStatus(it, currentUserId, false) }
+        typingClearJob?.cancel()
         activeUploadJob?.cancel()
         _uploadState.value = MediaUploadState()
         _selectedChatId.value = null
@@ -572,6 +604,17 @@ class ChatWorkspaceViewModel(
     fun updateComposerText(newText: String) {
         if (newText.length <= ChatSchemaConstants.MAX_MESSAGE_LENGTH) {
             _composerText.value = newText
+            val chatId = _selectedChatId.value ?: return
+            typingClearJob?.cancel()
+            if (newText.isBlank()) {
+                repository.setTypingStatus(chatId, currentUserId, false)
+            } else {
+                repository.setTypingStatus(chatId, currentUserId, true)
+                typingClearJob = viewModelScope.launch {
+                    delay(2600L)
+                    repository.setTypingStatus(chatId, currentUserId, false)
+                }
+            }
         }
     }
 
@@ -707,11 +750,14 @@ class ChatWorkspaceViewModel(
     fun sendMessage() {
         val chatId = _selectedChatId.value ?: return
         val text = _composerText.value.trim()
-        if (text.isEmpty() || _isSending.value) return
+        if (text.isEmpty()) return
+
+        typingClearJob?.cancel()
+        repository.setTypingStatus(chatId, currentUserId, false)
 
         val editing = _editingTarget.value
         if (editing != null) {
-            val isLatest = activeMessagesState.value.messages.lastOrNull { !it.isPendingLocal }?.id == editing.id
+            val isLatest = activeMessagesState.value.messages.lastOrNull { !it.isSendingLocal && !it.isFailedLocal }?.id == editing.id
             _editingTarget.value = null
             _composerText.value = ""
             _isSending.value = true
@@ -738,10 +784,13 @@ class ChatWorkspaceViewModel(
 
         val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
         val reply = buildCurrentReplyPreview()
+        val otherParticipantIds = activeChat.value?.participantIds.orEmpty()
 
-        val optimisticId = "pending_${UUID.randomUUID()}"
+        // 0ms optimistic send: pre-generate exact Firestore message ID so there is zero flicker on commit
+        val messageId = runCatching { repository.newMessageId(chatId) }
+            .getOrElse { "pending_${UUID.randomUUID()}" }
         val optimisticMessage = ChatMessage(
-            id = optimisticId,
+            id = messageId,
             senderId = sender.uid,
             senderName = sender.displayName,
             type = MessageType.TEXT.wireValue,
@@ -749,40 +798,55 @@ class ChatWorkspaceViewModel(
             createdAt = Timestamp.now(),
             replyTo = reply,
             deleted = false,
-            isPendingLocal = true
+            isPendingLocal = true,
+            deliveryStatus = MessageDeliveryStatus.SENDING
         )
 
         _pendingMessages.update { it + optimisticMessage }
         _composerText.value = ""
         _replyTarget.value = null
-        _isSending.value = true
 
+        commitOptimisticMessage(
+            chatId = chatId,
+            message = optimisticMessage,
+            otherParticipantIds = otherParticipantIds
+        )
+    }
+
+    private fun commitOptimisticMessage(
+        chatId: String,
+        message: ChatMessage,
+        otherParticipantIds: List<String>
+    ) {
         viewModelScope.launch {
             val result = repository.sendRichMessage(
                 chatId = chatId,
-                senderId = sender.uid,
-                senderName = sender.displayName,
-                type = MessageType.TEXT,
-                text = text,
-                replyTo = reply,
-                otherParticipantIds = activeChat.value?.participantIds.orEmpty()
+                senderId = message.senderId,
+                senderName = message.senderName,
+                type = message.messageType,
+                text = message.text,
+                mediaUrl = message.mediaUrl,
+                replyTo = message.replyTo,
+                otherParticipantIds = otherParticipantIds,
+                messageId = message.id
             )
-            _pendingMessages.update { list -> list.filterNot { it.id == optimisticId } }
             result.onSuccess { sentId ->
+                _pendingMessages.update { list -> list.filterNot { it.id == message.id } }
                 ActivityLogger.log(
                     eventType = ActivityLogEvent.MESSAGE_SENT,
                     screen = "Conversation",
                     payload = mapOf(
                         "chatId" to chatId,
                         "messageId" to sentId,
-                        "type" to MessageType.TEXT.wireValue,
-                        "length" to text.length
+                        "type" to message.type,
+                        "length" to message.text.length
                     ),
                     uidOverride = currentUserId
                 )
-                maybeTriggerAriaReply(chatId, MessageType.TEXT, text, sentId, null)
+                maybeTriggerAriaReply(chatId, message.messageType, message.text, sentId, null)
             }.onFailure { err ->
-                if (_composerText.value.isBlank()) _composerText.value = text
+                // Keep bubble visible with red Retry tap target instead of losing user text
+                _pendingMessages.update { list -> OptimisticMessageMerger.markFailed(list, message.id) }
                 val msg = reportExactError("Send message failed", err)
                 ActivityLogger.log(
                     eventType = ActivityLogEvent.DB_ERROR,
@@ -791,8 +855,21 @@ class ChatWorkspaceViewModel(
                     uidOverride = currentUserId
                 )
             }
-            _isSending.value = false
         }
+    }
+
+    fun retryFailedMessage(messageId: String) {
+        val chatId = _selectedChatId.value ?: return
+        val failed = _pendingMessages.value.firstOrNull { it.id == messageId && it.isFailedLocal } ?: return
+        _pendingMessages.update { list -> OptimisticMessageMerger.markSending(list, messageId) }
+        commitOptimisticMessage(
+            chatId = chatId,
+            message = failed.copy(
+                isPendingLocal = true,
+                deliveryStatus = MessageDeliveryStatus.SENDING
+            ),
+            otherParticipantIds = activeChat.value?.participantIds.orEmpty()
+        )
     }
 
     fun sendLudoInviteToChat(chatId: String, roomCode: String) {
@@ -1231,25 +1308,110 @@ class ChatWorkspaceViewModel(
         val chatId = _selectedChatId.value ?: return
         val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
         val reply = buildCurrentReplyPreview()
+        val otherParticipantIds = activeChat.value?.participantIds.orEmpty()
         closeGifPicker()
         _replyTarget.value = null
 
-        viewModelScope.launch {
-            val label = if (gif.emojiBadge.isNotBlank()) "${gif.emojiBadge} ${gif.title}" else gif.title
-            val sendRes = repository.sendRichMessage(
+        val label = if (gif.emojiBadge.isNotBlank()) "${gif.emojiBadge} ${gif.title}" else gif.title
+        val messageId = runCatching { repository.newMessageId(chatId) }
+            .getOrElse { "pending_gif_${UUID.randomUUID()}" }
+        val optimisticGif = ChatMessage(
+            id = messageId,
+            senderId = sender.uid,
+            senderName = sender.displayName,
+            type = MessageType.GIF.wireValue,
+            text = label,
+            mediaUrl = gif.url,
+            createdAt = Timestamp.now(),
+            replyTo = reply,
+            deleted = false,
+            isPendingLocal = true,
+            deliveryStatus = MessageDeliveryStatus.SENDING
+        )
+        _pendingMessages.update { it + optimisticGif }
+
+        commitOptimisticMessage(
+            chatId = chatId,
+            message = optimisticGif,
+            otherParticipantIds = otherParticipantIds
+        )
+    }
+
+    /**
+     * Zero-permission custom `.gif` upload directly to Supabase Storage bucket `chat` (`image/gif`).
+     */
+    fun sendCustomGifUri(context: Context, uri: Uri) {
+        val chatId = _selectedChatId.value ?: return
+        if (_uploadState.value.isUploading) return
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val reply = buildCurrentReplyPreview()
+        val otherParticipantIds = activeChat.value?.participantIds.orEmpty()
+        closeGifPicker()
+
+        activeUploadJob = viewModelScope.launch {
+            _uploadState.value = MediaUploadState(true, 0.1f, "Reading GIF…", uri)
+            val bytes = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val raw = stream.readBytes()
+                        if (raw.isEmpty()) throw IllegalStateException("Selected GIF file is empty.")
+                        if (raw.size > 8 * 1024 * 1024) {
+                            throw IllegalArgumentException("GIF is larger than 8 MB. Pick a smaller GIF.")
+                        }
+                        raw
+                    } ?: throw IllegalStateException("Unable to open selected GIF.")
+                }
+            }.getOrElse { err ->
+                _uploadState.value = MediaUploadState()
+                reportExactError("Read GIF failed", err)
+                return@launch
+            }
+
+            val uploaded = storageService.uploadMedia(
                 chatId = chatId,
+                fileName = "custom_${System.currentTimeMillis()}.gif",
+                contentType = "image/gif",
+                bytes = bytes,
+                preferHeavyStorage = false,
+                onProgress = { p ->
+                    _uploadState.value = MediaUploadState(
+                        isUploading = true,
+                        progress = (0.15f + p * 0.8f).coerceIn(0.15f, 0.98f),
+                        statusLabel = "Uploading GIF…",
+                        previewUri = uri
+                    )
+                }
+            ).getOrElse { err ->
+                _uploadState.value = MediaUploadState()
+                reportExactError("GIF upload failed", err)
+                return@launch
+            }
+
+            _uploadState.value = MediaUploadState()
+            activeUploadJob = null
+            _replyTarget.value = null
+
+            val messageId = runCatching { repository.newMessageId(chatId) }
+                .getOrElse { "pending_gif_${UUID.randomUUID()}" }
+            val optimisticGif = ChatMessage(
+                id = messageId,
                 senderId = sender.uid,
                 senderName = sender.displayName,
-                type = MessageType.GIF,
-                text = label,
-                mediaUrl = gif.url,
-                replyTo = reply
+                type = MessageType.GIF.wireValue,
+                text = "Custom GIF",
+                mediaUrl = uploaded.publicUrl,
+                createdAt = Timestamp.now(),
+                replyTo = reply,
+                deleted = false,
+                isPendingLocal = true,
+                deliveryStatus = MessageDeliveryStatus.SENDING
             )
-            sendRes.onSuccess { id ->
-                maybeTriggerAriaReply(chatId, MessageType.GIF, label, id, null)
-            }.onFailure { err ->
-                reportExactError("Send GIF failed", err)
-            }
+            _pendingMessages.update { it + optimisticGif }
+            commitOptimisticMessage(
+                chatId = chatId,
+                message = optimisticGif,
+                otherParticipantIds = otherParticipantIds
+            )
         }
     }
 

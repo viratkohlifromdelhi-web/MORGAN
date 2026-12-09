@@ -152,7 +152,11 @@ object FirebaseProvider {
             val firestore = FirebaseFirestore.getInstance(databaseId)
             runCatching {
                 firestore.firestoreSettings = firestoreSettings {
-                    setLocalCacheSettings(persistentCacheSettings {})
+                    setLocalCacheSettings(
+                        persistentCacheSettings {
+                            setSizeBytes(com.google.firebase.firestore.FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED)
+                        }
+                    )
                 }
             }.onFailure { e ->
                 Log.d(TAG, "Firestore settings already configured: ${e.message}")

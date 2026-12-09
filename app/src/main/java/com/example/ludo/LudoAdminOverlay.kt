@@ -104,11 +104,15 @@ fun LudoAdminOverlay(
     if (!isAdminActive && !showPartyCustomStrip) return
 
     var showMoreDrawer by remember(isAdminDockExpanded) { mutableStateOf(false) }
+    val hasVisibleBar = (isAdminActive && isAdminDockExpanded) || showPartyCustomStrip
 
     val containerModifier = if (embeddedInSidePane) {
         modifier
             .fillMaxWidth()
-            .padding(top = 8.dp)
+            .padding(
+                top = if (hasVisibleBar) 6.dp else 0.dp,
+                bottom = if (hasVisibleBar) 4.dp else 0.dp
+            )
     } else {
         modifier
             .fillMaxWidth()

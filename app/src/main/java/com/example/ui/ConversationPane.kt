@@ -9,18 +9,27 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseInOutSine
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +52,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,17 +61,23 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.outlined.DoNotDisturb
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -125,11 +141,13 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.Color
 import com.example.data.ChatWallpaper
+import com.example.data.UserPresenceInfo
 import com.example.ui.components.GlowingVoiceOrb
 import com.example.ui.components.NoirMoodyWallpaperBackdrop
 import com.example.ludo.LudoInviteCodec
 import com.example.ludo.LudoTopBarEmblem
 import com.example.ui.components.ScallopedStickerBadge
+import com.example.ui.theme.OnlinePresenceGreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -175,6 +193,10 @@ fun ConversationPane(
     onOpenVideoPlayer: (String) -> Unit,
     onShowSnackbar: (String) -> Unit,
     onJoinLudoInvite: (String) -> Unit = {},
+    dmPresence: UserPresenceInfo = UserPresenceInfo(),
+    isOtherTyping: Boolean = false,
+    onRetryFailedMessage: (String) -> Unit = {},
+    onInviteToLudo: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -187,6 +209,9 @@ fun ConversationPane(
     var actionTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var isAttachSheetOpen by remember { mutableStateOf(false) }
     var showQuickMediaStrip by remember(chat.id) { mutableStateOf(false) }
+    var isSearchOpen by remember(chat.id) { mutableStateOf(false) }
+    var searchQuery by remember(chat.id) { mutableStateOf("") }
+    var isChatLocked by remember(chat.id) { mutableStateOf(false) }
 
     // Voice recording & playback + live amplitude for GlowingVoiceOrb
     val voiceRecorder = remember(context) { VoiceNoteRecorder(context) }
@@ -277,17 +302,24 @@ fun ConversationPane(
     }
 
     val messages = messagesState.messages
+    val filteredMessages = remember(messages, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) messages
+        else messages.filter { msg ->
+            !msg.deleted && (
+                msg.text.contains(q, ignoreCase = true) ||
+                    msg.senderName.contains(q, ignoreCase = true) ||
+                    (msg.fileName?.contains(q, ignoreCase = true) == true)
+                )
+        }
+    }
+    val reversedMessages = remember(filteredMessages) { filteredMessages.asReversed() }
     val newestMessageKey = messages.lastOrNull()?.id
 
-    // Scroll-to-bottom FAB & Unread Counter tracking
+    // ReverseLayout = true: index 0 is the bottom-most (newest) item!
     val isAtBottom by remember {
         derivedStateOf {
-            val totalItems = listState.layoutInfo.totalItemsCount
-            if (totalItems == 0) true
-            else {
-                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible >= totalItems - 2
-            }
+            listState.firstVisibleItemIndex <= 1
         }
     }
     var unreadWhileScrolledUp by remember(chat.id) { mutableIntStateOf(0) }
@@ -306,27 +338,28 @@ fun ConversationPane(
 
         if (wasFirstLoad || isAtBottom || latest?.senderId == currentUserId || uploadState.isUploading) {
             unreadWhileScrolledUp = 0
-            val targetIndex = messages.size +
-                (if (messagesState.canLoadOlder) 1 else 0) +
-                (if (uploadState.isUploading) 1 else 0)
-            listState.animateScrollToItem(index = targetIndex.coerceAtLeast(0))
+            listState.animateScrollToItem(index = 0)
         } else if (isNewArrival) {
             unreadWhileScrolledUp += 1
         }
     }
 
-    // Floating scroll-only Sticky Date Pill
+    // Floating scroll-only Sticky Date Pill (for reverseLayout, top visible is last visible item in viewport)
     var showFloatingDatePill by remember { mutableStateOf(false) }
-    val floatingDateLabel by remember(messages, messagesState.canLoadOlder) {
+    val floatingDateLabel by remember(reversedMessages, uploadState.isUploading) {
         derivedStateOf {
-            val offset = if (messagesState.canLoadOlder) 1 else 0
-            val msgIndex = (listState.firstVisibleItemIndex - offset).coerceIn(0, (messages.size - 1).coerceAtLeast(0))
-            messages.getOrNull(msgIndex)?.let { ChatSchemaConstants.formatDayHeader(it.createdAt) }.orEmpty()
+            val uploadOffset = if (uploadState.isUploading) 1 else 0
+            val topVisibleRevIdx = (
+                (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: listState.firstVisibleItemIndex) - uploadOffset
+                ).coerceIn(0, (reversedMessages.size - 1).coerceAtLeast(0))
+            reversedMessages.getOrNull(topVisibleRevIdx)?.let {
+                ChatSchemaConstants.formatDayHeader(it.createdAt)
+            }.orEmpty()
         }
     }
 
     LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress && messages.isNotEmpty()) {
+        if (listState.isScrollInProgress && reversedMessages.isNotEmpty()) {
             showFloatingDatePill = true
         } else if (showFloatingDatePill) {
             delay(1050L)
@@ -344,7 +377,12 @@ fun ConversationPane(
         else -> stringResource(R.string.chats_direct_message_label)
     }
 
-    val topContentPadding = if (!chat.pinnedMessageText.isNullOrBlank()) 136.dp else 94.dp
+    val topContentPadding = when {
+        isSearchOpen && !chat.pinnedMessageText.isNullOrBlank() -> 228.dp
+        isSearchOpen -> 186.dp
+        !chat.pinnedMessageText.isNullOrBlank() -> 174.dp
+        else -> 132.dp
+    }
     val recentMediaUrls = remember(messages) {
         messages.asReversed()
             .filter { !it.deleted }
@@ -434,6 +472,7 @@ fun ConversationPane(
                 else -> {
                     LazyColumn(
                         state = listState,
+                        reverseLayout = true,
                         contentPadding = PaddingValues(
                             start = 12.dp,
                             end = 12.dp,
@@ -442,9 +481,117 @@ fun ConversationPane(
                         ),
                         modifier = Modifier
                             .fillMaxSize()
+                            .then(
+                                if (isChatLocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    Modifier.blur(20.dp)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .imePadding()
                     ) {
-                        if (messagesState.canLoadOlder) {
+                        // Index 0 (bottom): Blurry Media Preview Bubble while uploading
+                        if (uploadState.isUploading) {
+                            item(key = "uploading_media_preview") {
+                                UploadingMediaBubble(
+                                    previewUri = uploadState.previewUri,
+                                    progress = uploadState.progress,
+                                    statusLabel = uploadState.statusLabel,
+                                    onCancel = onCancelUpload,
+                                    modifier = Modifier.padding(top = 10.dp)
+                                )
+                            }
+                        }
+
+                        // Reversed items: index 0 = newest message at bottom, zero scroll-jump jitter!
+                        items(
+                            count = reversedMessages.size,
+                            key = { revIdx -> reversedMessages[revIdx].id }
+                        ) { revIdx ->
+                            val chronoIndex = filteredMessages.size - 1 - revIdx
+                            val msg = reversedMessages[revIdx]
+                            val prev = filteredMessages.getOrNull(chronoIndex - 1)
+                            val next = filteredMessages.getOrNull(chronoIndex + 1)
+
+                            val currentDay = ChatSchemaConstants.dayBucketKey(msg.createdAt)
+                            val prevDay = prev?.let { ChatSchemaConstants.dayBucketKey(it.createdAt) }
+                            val showDayDivider = prev == null || currentDay != prevDay
+
+                            // Smart 2-minute bubble grouping
+                            val groupedWithPrev = !showDayDivider &&
+                                prev != null &&
+                                prev.senderId == msg.senderId &&
+                                ChatSchemaConstants.isWithinGroupingWindow(prev.createdAt, msg.createdAt)
+                            val groupedWithNext = next != null &&
+                                ChatSchemaConstants.dayBucketKey(next.createdAt) == currentDay &&
+                                next.senderId == msg.senderId &&
+                                ChatSchemaConstants.isWithinGroupingWindow(msg.createdAt, next.createdAt)
+
+                            val topGap = if (groupedWithPrev) 2.dp else 10.dp
+                            val senderPhoto = chat.participantInfo[msg.senderId]?.photoURL.orEmpty()
+                            val msgTimeMs = msg.createdAt?.toDate()?.time ?: 0L
+                            val isSeenByOther = msg.senderId == currentUserId &&
+                                !msg.isSendingLocal &&
+                                !msg.isFailedLocal &&
+                                msgTimeMs > 0L &&
+                                chat.lastReadAt.any { (uid, readTs) ->
+                                    uid != currentUserId && readTs.toDate().time >= msgTimeMs
+                                }
+
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (showDayDivider) {
+                                    DayDividerPill(
+                                        label = ChatSchemaConstants.formatDayHeader(msg.createdAt),
+                                        modifier = Modifier.padding(vertical = 10.dp)
+                                    )
+                                }
+
+                                SwipeableMessageBubbleRow(
+                                    message = msg,
+                                    currentUserId = currentUserId,
+                                    senderPhotoUrl = senderPhoto,
+                                    isOwnMessage = msg.senderId == currentUserId,
+                                    isSeenByOther = isSeenByOther,
+                                    showSenderName = chat.isGroup && msg.senderId != currentUserId && !groupedWithPrev,
+                                    isFirstInGroup = !groupedWithPrev,
+                                    isLastInGroup = !groupedWithNext,
+                                    audioState = audioState,
+                                    onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
+                                    onAudioSeek = { msgId, frac -> playbackManager.seekToFraction(msgId, frac) },
+                                    onAudioCycleSpeed = { msgId -> playbackManager.cycleSpeed(msgId) },
+                                    onTogglePollVote = onTogglePollVote,
+                                    onOpenPhotoLightbox = onOpenPhotoLightbox,
+                                    onOpenVideoPlayer = onOpenVideoPlayer,
+                                    onCopyCode = { onCopyCode() },
+                                    onSwipeReply = {
+                                        if (!msg.deleted && !msg.isSendingLocal && !msg.isFailedLocal) onStartReply(msg)
+                                    },
+                                    onDoubleTapHeart = {
+                                        if (!msg.deleted && !msg.isSendingLocal && !msg.isFailedLocal) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onToggleReaction(msg.id, "❤️")
+                                        }
+                                    },
+                                    onReactionChipClick = { emoji ->
+                                        if (!msg.deleted && !msg.isSendingLocal && !msg.isFailedLocal) {
+                                            onToggleReaction(msg.id, emoji)
+                                        }
+                                    },
+                                    onLongPressActions = {
+                                        if (!msg.isSendingLocal && !msg.isFailedLocal) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            actionTargetMessage = msg
+                                        }
+                                    },
+                                    onRetryFailed = { onRetryFailedMessage(msg.id) },
+                                    onJoinLudoInvite = onJoinLudoInvite,
+                                    modifier = Modifier.padding(top = topGap)
+                                )
+                            }
+                        }
+
+                        // Top of list (last item in reverseLayout): Load Older button
+                        if (messagesState.canLoadOlder && searchQuery.isBlank()) {
                             item(key = "load_older_header") {
                                 Box(
                                     modifier = Modifier
@@ -479,105 +626,62 @@ fun ConversationPane(
                                 }
                             }
                         }
+                    }
+                }
+            }
 
-                        items(
-                            count = messages.size,
-                            key = { index -> messages[index].id }
-                        ) { index ->
-                            val msg = messages[index]
-                            val prev = messages.getOrNull(index - 1)
-                            val next = messages.getOrNull(index + 1)
-
-                            val currentDay = ChatSchemaConstants.dayBucketKey(msg.createdAt)
-                            val prevDay = prev?.let { ChatSchemaConstants.dayBucketKey(it.createdAt) }
-                            val showDayDivider = prev == null || currentDay != prevDay
-
-                            // Smart 2-minute bubble grouping!
-                            val groupedWithPrev = !showDayDivider &&
-                                prev != null &&
-                                prev.senderId == msg.senderId &&
-                                ChatSchemaConstants.isWithinGroupingWindow(prev.createdAt, msg.createdAt)
-                            val groupedWithNext = next != null &&
-                                ChatSchemaConstants.dayBucketKey(next.createdAt) == currentDay &&
-                                next.senderId == msg.senderId &&
-                                ChatSchemaConstants.isWithinGroupingWindow(msg.createdAt, next.createdAt)
-
-                            if (showDayDivider) {
-                                DayDividerPill(
-                                    label = ChatSchemaConstants.formatDayHeader(msg.createdAt),
-                                    modifier = Modifier.padding(vertical = 10.dp)
-                                )
-                            }
-
-                            val topGap = if (groupedWithPrev) 2.dp else 10.dp
-                            val senderPhoto = chat.participantInfo[msg.senderId]?.photoURL.orEmpty()
-                            val msgTimeMs = msg.createdAt?.toDate()?.time ?: 0L
-                            val isSeenByOther = msg.senderId == currentUserId &&
-                                !msg.isPendingLocal &&
-                                msgTimeMs > 0L &&
-                                chat.lastReadAt.any { (uid, readTs) ->
-                                    uid != currentUserId && readTs.toDate().time >= msgTimeMs
-                                }
-
-                            SwipeableMessageBubbleRow(
-                                message = msg,
-                                currentUserId = currentUserId,
-                                senderPhotoUrl = senderPhoto,
-                                isOwnMessage = msg.senderId == currentUserId,
-                                isSeenByOther = isSeenByOther,
-                                showSenderName = chat.isGroup && msg.senderId != currentUserId && !groupedWithPrev,
-                                isFirstInGroup = !groupedWithPrev,
-                                isLastInGroup = !groupedWithNext,
-                                audioState = audioState,
-                                onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
-                                onAudioSeek = { msgId, frac -> playbackManager.seekToFraction(msgId, frac) },
-                                onAudioCycleSpeed = { msgId -> playbackManager.cycleSpeed(msgId) },
-                                onTogglePollVote = onTogglePollVote,
-                                onOpenPhotoLightbox = onOpenPhotoLightbox,
-                                onOpenVideoPlayer = onOpenVideoPlayer,
-                                onCopyCode = { onCopyCode() },
-                                onSwipeReply = {
-                                    if (!msg.deleted && !msg.isPendingLocal) onStartReply(msg)
-                                },
-                                onDoubleTapHeart = {
-                                    if (!msg.deleted && !msg.isPendingLocal) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onToggleReaction(msg.id, "❤️")
-                                    }
-                                },
-                                onReactionChipClick = { emoji ->
-                                    if (!msg.deleted && !msg.isPendingLocal) {
-                                        onToggleReaction(msg.id, emoji)
-                                    }
-                                },
-                                onLongPressActions = {
-                                    if (!msg.isPendingLocal) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        actionTargetMessage = msg
-                                    }
-                                },
-                                onJoinLudoInvite = onJoinLudoInvite,
-                                modifier = Modifier.padding(top = topGap)
+            // Local Session Privacy Shield overlay when Chat Lock is toggled on
+            AnimatedVisibility(
+                visible = isChatLocked,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            if (chatColors.isNoirDark) Color(0xE009090D) else Color(0xE8F7F6F2)
+                        )
+                        .clickable { isChatLocked = false }
+                        .testTag("chat_lock_privacy_overlay"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(26.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Chat locked",
+                                tint = chatColors.displayAccent,
+                                modifier = Modifier.size(34.dp)
                             )
-                        }
-
-                        // Blurry Media Preview Bubble with Circular Progress Ring & Cancel X
-                        if (uploadState.isUploading) {
-                            item(key = "uploading_media_preview") {
-                                UploadingMediaBubble(
-                                    previewUri = uploadState.previewUri,
-                                    progress = uploadState.progress,
-                                    statusLabel = uploadState.statusLabel,
-                                    onCancel = onCancelUpload,
-                                    modifier = Modifier.padding(top = 10.dp)
-                                )
-                            }
+                            Text(
+                                text = "Privacy Shield Active",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Messages are blurred for privacy. Tap anywhere to unlock.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
                 }
             }
 
-            // 2. Translucent Floating Top App Bar + Optional Pinned Message Strip + Scroll-Only Sticky Date Pill
+            // 2. Top Glassmorphism Header + Compact Quick Action Pills + Optional Search / Pinned Strip
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -591,7 +695,7 @@ fun ConversationPane(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (showBackButton) {
@@ -611,12 +715,21 @@ fun ConversationPane(
                                 Spacer(modifier = Modifier.width(10.dp))
                             }
 
-                            UserAvatar(
-                                name = title,
-                                photoUrl = photoUrl,
-                                size = 40.dp,
-                                isGroup = chat.isGroup
-                            )
+                            Box {
+                                UserAvatar(
+                                    name = title,
+                                    photoUrl = photoUrl,
+                                    size = 40.dp,
+                                    isGroup = chat.isGroup
+                                )
+                                if (!chat.isGroup && (dmPresence.isOnline || chat.isDemoChat)) {
+                                    PulsingOnlineDot(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .offset(x = 1.dp, y = 1.dp)
+                                    )
+                                }
+                            }
 
                             Spacer(modifier = Modifier.width(12.dp))
 
@@ -628,13 +741,48 @@ fun ConversationPane(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                when {
+                                    isOtherTyping -> {
+                                        TypingDotsWaveform()
+                                    }
+                                    !chat.isGroup && (dmPresence.isOnline || chat.isDemoChat) -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(OnlinePresenceGreen)
+                                            )
+                                            Text(
+                                                text = "Online",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = OnlinePresenceGreen,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    !chat.isGroup && dmPresence.lastChangedMs > 0L -> {
+                                        Text(
+                                            text = formatRelativeLastSeen(dmPresence.lastChangedMs),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    else -> {
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
 
                             if (audioState.isPlaying) {
@@ -663,6 +811,101 @@ fun ConversationPane(
                                 )
                             }
                         }
+
+                        // Compact Quick Action Pills: Search • Pin • Ludo Invite • Chat Lock
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp)
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            HeaderQuickActionPill(
+                                icon = Icons.Rounded.Search,
+                                label = "Search",
+                                isActive = isSearchOpen,
+                                onClick = {
+                                    isSearchOpen = !isSearchOpen
+                                    if (!isSearchOpen) searchQuery = ""
+                                },
+                                modifier = Modifier.testTag("header_pill_search")
+                            )
+                            HeaderQuickActionPill(
+                                icon = Icons.Outlined.PushPin,
+                                label = if (!chat.pinnedMessageText.isNullOrBlank()) "Pinned" else "Pin",
+                                isActive = !chat.pinnedMessageText.isNullOrBlank(),
+                                onClick = {
+                                    val pinnedId = chat.pinnedMessageId
+                                    if (pinnedId != null) {
+                                        val idx = reversedMessages.indexOfFirst { it.id == pinnedId }
+                                        if (idx >= 0) {
+                                            scope.launch { listState.animateScrollToItem(idx) }
+                                        } else {
+                                            onShowSnackbar("Pinned: ${chat.pinnedMessageText.orEmpty()}")
+                                        }
+                                    } else {
+                                        onShowSnackbar("Long-press any message to pin it to this chat.")
+                                    }
+                                },
+                                modifier = Modifier.testTag("header_pill_pin")
+                            )
+                            HeaderQuickActionPill(
+                                icon = Icons.Rounded.Casino,
+                                label = "Ludo Invite",
+                                isActive = false,
+                                onClick = onInviteToLudo,
+                                modifier = Modifier.testTag("header_pill_ludo")
+                            )
+                            HeaderQuickActionPill(
+                                icon = if (isChatLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                label = if (isChatLocked) "Locked" else "Chat Lock",
+                                isActive = isChatLocked,
+                                onClick = { isChatLocked = !isChatLocked },
+                                modifier = Modifier.testTag("header_pill_lock")
+                            )
+                        }
+
+                        // Collapsible Inline Search Bar
+                        AnimatedVisibility(
+                            visible = isSearchOpen,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it.take(80) },
+                                placeholder = {
+                                    Text("Search in this chat…", style = MaterialTheme.typography.bodySmall)
+                                },
+                                singleLine = true,
+                                trailingIcon = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (searchQuery.isNotBlank()) {
+                                            Text(
+                                                text = "${filteredMessages.size}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = chatColors.displayAccent
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            searchQuery = ""
+                                            isSearchOpen = false
+                                        }) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Close search", modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 8.dp)
+                                    .testTag("chat_inline_search_input")
+                            )
+                        }
+
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                             thickness = 1.dp
@@ -762,9 +1005,7 @@ fun ConversationPane(
                         onClick = {
                             unreadWhileScrolledUp = 0
                             scope.launch {
-                                val target = (messages.size + if (messagesState.canLoadOlder) 1 else 0)
-                                    .coerceAtLeast(0)
-                                listState.animateScrollToItem(target)
+                                listState.animateScrollToItem(0)
                             }
                         },
                         shape = CircleShape,
@@ -826,6 +1067,10 @@ fun ConversationPane(
                 onQuickOpenDoodle = {
                     showQuickMediaStrip = false
                     onOpenDoodleModal()
+                },
+                onQuickOpenPoll = {
+                    showQuickMediaStrip = false
+                    onOpenPollModal()
                 },
                 onOpenPhotoPreview = onOpenPhotoLightbox,
                 onComposerTextChanged = onComposerTextChanged,
@@ -948,6 +1193,7 @@ private fun SwipeableMessageBubbleRow(
     onDoubleTapHeart: () -> Unit,
     onReactionChipClick: (String) -> Unit,
     onLongPressActions: () -> Unit,
+    onRetryFailed: () -> Unit = {},
     onJoinLudoInvite: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -960,30 +1206,31 @@ private fun SwipeableMessageBubbleRow(
     val triggerThresholdPx = 110f
     val maxSwipePx = 160f
 
-    // Expressive grouped corner radii: soften only touching inner corners
+    // Modern asymmetric message bubble corners: 20dp outer, 6dp inner grouped
     val bubbleShape = if (isOwnMessage) {
         RoundedCornerShape(
-            topStart = 22.dp,
-            topEnd = if (isFirstInGroup) 22.dp else 6.dp,
-            bottomStart = 22.dp,
-            bottomEnd = if (isLastInGroup) 6.dp else 6.dp
+            topStart = 20.dp,
+            topEnd = if (isFirstInGroup) 20.dp else 6.dp,
+            bottomStart = 20.dp,
+            bottomEnd = 6.dp
         )
     } else {
         RoundedCornerShape(
-            topStart = if (isFirstInGroup) 22.dp else 6.dp,
-            topEnd = 22.dp,
-            bottomStart = if (isLastInGroup) 6.dp else 6.dp,
-            bottomEnd = 22.dp
+            topStart = if (isFirstInGroup) 20.dp else 6.dp,
+            topEnd = 20.dp,
+            bottomStart = 6.dp,
+            bottomEnd = 20.dp
         )
     }
 
     val bubbleColor = if (isOwnMessage) chatColors.outgoingBubble else chatColors.incomingBubble
     val textColor = if (isOwnMessage) chatColors.onOutgoingBubble else chatColors.onIncomingBubble
     val timeColor = if (isOwnMessage) chatColors.outgoingTimestamp else chatColors.incomingTimestamp
-    val border = if (isOwnMessage) {
-        null
-    } else {
-        BorderStroke(1.dp, chatColors.hairlineBorder)
+    val border = when {
+        message.isFailedLocal -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.error)
+        !isOwnMessage -> BorderStroke(1.dp, chatColors.hairlineBorder)
+        chatColors.isNoirDark -> BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+        else -> null
     }
 
     val minWidth = when (message.messageType) {
@@ -998,7 +1245,7 @@ private fun SwipeableMessageBubbleRow(
         modifier = modifier
             .fillMaxWidth()
             .pointerInput(message.id, message.deleted, isOwnMessage) {
-                if (message.deleted || message.isPendingLocal) return@pointerInput
+                if (message.deleted || message.isSendingLocal || message.isFailedLocal) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragEnd = {
                         val reached = abs(dragOffsetX.value) >= triggerThresholdPx
@@ -1096,7 +1343,7 @@ private fun SwipeableMessageBubbleRow(
                     tonalElevation = if (isOwnMessage) 0.dp else 1.dp,
                     modifier = Modifier
                         .widthIn(min = minWidth, max = 520.dp)
-                        .alpha(if (message.isPendingLocal) 0.72f else 1f)
+                        .alpha(if (message.isSendingLocal) 0.78f else 1f)
                         .clip(bubbleShape)
                         .pointerInput(message.id, message.deleted) {
                             detectTapGestures(
@@ -1239,20 +1486,49 @@ private fun SwipeableMessageBubbleRow(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = timeColor
                             )
-                            if (message.isPendingLocal) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Schedule,
-                                    contentDescription = "Sending",
-                                    tint = timeColor,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            } else if (isOwnMessage && !message.deleted) {
-                                Icon(
-                                    imageVector = if (isSeenByOther) Icons.Rounded.DoneAll else Icons.Rounded.Done,
-                                    contentDescription = if (isSeenByOther) "Seen" else "Sent",
-                                    tint = if (isSeenByOther) chatColors.displayAccent else timeColor.copy(alpha = 0.75f),
-                                    modifier = Modifier.size(14.dp)
-                                )
+                            when {
+                                message.isFailedLocal -> {
+                                    Surface(
+                                        onClick = onRetryFailed,
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.testTag("retry_message_${message.id}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = "Retry sending",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Text(
+                                                text = "Retry",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                                message.isSendingLocal -> {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Schedule,
+                                        contentDescription = "Sending",
+                                        tint = timeColor,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                isOwnMessage && !message.deleted -> {
+                                    Icon(
+                                        imageVector = if (isSeenByOther) Icons.Rounded.DoneAll else Icons.Rounded.Done,
+                                        contentDescription = if (isSeenByOther) "Seen" else "Sent",
+                                        tint = if (isSeenByOther) chatColors.displayAccent else timeColor.copy(alpha = 0.75f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1449,6 +1725,130 @@ private fun LudoInviteMessageCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun HeaderQuickActionPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    isActive: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val chatColors = MorganThemeDefaults.chatColors
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (isActive) {
+            chatColors.displayAccent.copy(alpha = 0.18f)
+        } else if (chatColors.isNoirDark) {
+            Color.White.copy(alpha = 0.06f)
+        } else {
+            Color.Black.copy(alpha = 0.05f)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (isActive) chatColors.displayAccent.copy(alpha = 0.65f) else chatColors.hairlineBorder
+        ),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (isActive) chatColors.displayAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = if (isActive) chatColors.displayAccent else MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun PulsingOnlineDot(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "online_pulse")
+    val scale by transition.animateFloat(
+        initialValue = 0.88f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = EaseInOutSine),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "online_scale"
+    )
+    Box(
+        modifier = modifier
+            .size(12.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(2.dp)
+            .scale(scale)
+            .clip(CircleShape)
+            .background(OnlinePresenceGreen)
+    )
+}
+
+@Composable
+private fun TypingDotsWaveform(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "typing_dots")
+    val d0 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -4f,
+        animationSpec = infiniteRepeatable(tween(420, delayMillis = 0, easing = EaseInOutSine), RepeatMode.Reverse),
+        label = "dot0"
+    )
+    val d1 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -4f,
+        animationSpec = infiniteRepeatable(tween(420, delayMillis = 140, easing = EaseInOutSine), RepeatMode.Reverse),
+        label = "dot1"
+    )
+    val d2 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -4f,
+        animationSpec = infiniteRepeatable(tween(420, delayMillis = 280, easing = EaseInOutSine), RepeatMode.Reverse),
+        label = "dot2"
+    )
+    val accent = MorganThemeDefaults.chatColors.displayAccent
+    Row(
+        modifier = modifier.testTag("typing_indicator_waveform"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = "typing",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = accent
+        )
+        listOf(d0, d1, d2).forEach { dy ->
+            Box(
+                modifier = Modifier
+                    .offset(y = dy.dp)
+                    .size(4.5.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+            )
+        }
+    }
+}
+
+private fun formatRelativeLastSeen(lastSeenMs: Long): String {
+    val diffMs = (System.currentTimeMillis() - lastSeenMs).coerceAtLeast(0L)
+    val mins = diffMs / 60_000L
+    return when {
+        mins < 1L -> "Last seen just now"
+        mins < 60L -> "Last seen ${mins}m ago"
+        mins < 24L * 60L -> "Last seen ${mins / 60L}h ago"
+        else -> "Last seen ${mins / (24L * 60L)}d ago"
     }
 }
 

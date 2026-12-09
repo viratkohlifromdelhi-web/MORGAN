@@ -100,6 +100,8 @@ fun MorganWorkspaceScreen(
     val worldState by viewModel.worldState.collectAsStateWithLifecycle()
     val onlineUserIds by viewModel.onlineUserIds.collectAsStateWithLifecycle()
     val activeErrorBanner by viewModel.activeErrorBanner.collectAsStateWithLifecycle()
+    val activeChatTypingUsers by viewModel.activeChatTypingUsers.collectAsStateWithLifecycle()
+    val activeDmPresence by viewModel.activeDmPresence.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf(WorkspaceNavTab.CHATS) }
     var chatHubFilter by remember { mutableStateOf(ChatHubFilter.ALL) }
@@ -202,6 +204,16 @@ fun MorganWorkspaceScreen(
             displayName = profile?.displayName.orEmpty(),
             photoUrl = profile?.photoURL.orEmpty()
         )
+    }
+
+    val handleInviteActiveChatToLudo: () -> Unit = {
+        val currentRoomCode = ludoBoardState.activeRoomCode
+        val chatId = activeChat?.id
+        if (currentRoomCode != null && chatId != null) {
+            viewModel.sendLudoInviteToChat(chatId, currentRoomCode)
+        } else {
+            isLudoOverlayOpen = true
+        }
     }
 
     val handleSelectThemeMode: (ThemeMode) -> Unit = { mode ->
@@ -400,6 +412,10 @@ fun MorganWorkspaceScreen(
                             onOpenVideoPlayer = { url -> activeVideoUrl = url },
                             onShowSnackbar = viewModel::emitSnackbar,
                             onJoinLudoInvite = handleJoinLudoInvite,
+                            dmPresence = activeDmPresence,
+                            isOtherTyping = activeChatTypingUsers.isNotEmpty(),
+                            onRetryFailedMessage = viewModel::retryFailedMessage,
+                            onInviteToLudo = handleInviteActiveChatToLudo,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -464,6 +480,10 @@ fun MorganWorkspaceScreen(
                         onOpenVideoPlayer = { url -> activeVideoUrl = url },
                         onShowSnackbar = viewModel::emitSnackbar,
                         onJoinLudoInvite = handleJoinLudoInvite,
+                        dmPresence = activeDmPresence,
+                        isOtherTyping = activeChatTypingUsers.isNotEmpty(),
+                        onRetryFailedMessage = viewModel::retryFailedMessage,
+                        onInviteToLudo = handleInviteActiveChatToLudo,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -873,11 +893,12 @@ fun MorganWorkspaceScreen(
     }
 
     if (gifPickerState.isOpen) {
-        GifPickerModalSheet(
+        GifStickerSheet(
             state = gifPickerState,
             onDismiss = viewModel::closeGifPicker,
             onQueryChanged = viewModel::updateGifQuery,
-            onSelectGif = viewModel::sendGif
+            onSelectGif = viewModel::sendGif,
+            onUploadCustomGifUri = { uri -> viewModel.sendCustomGifUri(context, uri) }
         )
     }
 

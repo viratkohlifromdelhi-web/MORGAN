@@ -23,6 +23,7 @@ import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.persistentCacheSettings
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -31,7 +32,13 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.util.Locale
+
+data class UserPresenceInfo(
+    val isOnline: Boolean = false,
+    val lastChangedMs: Long = 0L
+)
 
 data class MessageWindowSnapshot(
     val messages: List<ChatMessage>,
@@ -602,6 +609,108 @@ class ChatRepository(
         }
     }
 
+    /**
+     * Observes a single user's live presence (`online` + `lastChanged`) in RTDB `status/{uid}`.
+     */
+    fun observeUserPresence(uid: String): Flow<UserPresenceInfo> = callbackFlow {
+        if (uid.isBlank() || uid == ChatSchemaConstants.DEMO_ARIA_UID) {
+            trySend(UserPresenceInfo(isOnline = uid == ChatSchemaConstants.DEMO_ARIA_UID, lastChangedMs = 0L))
+            close()
+            return@callbackFlow
+        }
+        val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull()
+        if (rtdb == null) {
+            trySend(UserPresenceInfo())
+            close()
+            return@callbackFlow
+        }
+        val ref = rtdb.getReference("status").child(uid)
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val online = snapshot.child("online").getValue(Boolean::class.java) == true
+                val lastChanged = (snapshot.child("lastChanged").value as? Number)?.toLong() ?: 0L
+                trySend(UserPresenceInfo(isOnline = online, lastChangedMs = lastChanged))
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                trySend(UserPresenceInfo())
+            }
+        }
+        runCatching { ref.addValueEventListener(listener) }
+            .onFailure { trySend(UserPresenceInfo()) }
+        awaitClose {
+            runCatching { ref.removeEventListener(listener) }
+        }
+    }
+
+    /**
+     * Publishes lightweight typing presence under RTDB `typing/{chatId}/{uid}` with onDisconnect cleanup.
+     */
+    fun setTypingStatus(chatId: String, uid: String, isTyping: Boolean) {
+        if (chatId.isBlank() || uid.isBlank()) return
+        runCatching {
+            val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return
+            val ref = rtdb.getReference("typing").child(chatId).child(uid)
+            if (isTyping) {
+                ref.onDisconnect().removeValue()
+                ref.setValue(ServerValue.TIMESTAMP)
+            } else {
+                ref.removeValue()
+            }
+        }
+    }
+
+    /**
+     * Observes typing users in `typing/{chatId}` (excluding `currentUid`).
+     */
+    fun observeTypingUserIds(chatId: String, currentUid: String): Flow<Set<String>> = callbackFlow {
+        if (chatId.isBlank()) {
+            trySend(emptySet())
+            close()
+            return@callbackFlow
+        }
+        val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull()
+        if (rtdb == null) {
+            trySend(emptySet())
+            close()
+            return@callbackFlow
+        }
+        val ref = rtdb.getReference("typing").child(chatId)
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val now = System.currentTimeMillis()
+                val active = HashSet<String>()
+                for (child in snapshot.children) {
+                    val key = child.key ?: continue
+                    if (key == currentUid) continue
+                    val ts = (child.value as? Number)?.toLong() ?: 0L
+                    // Consider stale entries older than 12s inactive
+                    if (ts == 0L || now - ts < 12_000L) {
+                        active.add(key)
+                    }
+                }
+                trySend(active)
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                trySend(emptySet())
+            }
+        }
+        runCatching { ref.addValueEventListener(listener) }
+            .onFailure { trySend(emptySet()) }
+        awaitClose {
+            runCatching { ref.removeEventListener(listener) }
+        }
+    }
+
+    fun newMessageId(chatId: String): String {
+        return db.collection("chats")
+            .document(chatId)
+            .collection("messages")
+            .document()
+            .id
+    }
+
     suspend fun requestGmailVerification(
         username: String,
         gmail: String,
@@ -907,10 +1016,11 @@ class ChatRepository(
         durationSec: Long? = null,
         poll: PollData? = null,
         replyTo: ReplyPreview? = null,
-        otherParticipantIds: List<String> = emptyList()
-    ): Result<String> {
+        otherParticipantIds: List<String> = emptyList(),
+        messageId: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
         var path = "chats/$chatId/messages"
-        return try {
+        try {
             val uid = requireUserId()
             val isDemoBot = chatId == ChatSchemaConstants.buildDemoChatId(uid) &&
                 senderId == ChatSchemaConstants.DEMO_ARIA_UID
@@ -927,10 +1037,14 @@ class ChatRepository(
                 }
             }
 
-            val messageRef = db.collection("chats")
+            val messagesCollection = db.collection("chats")
                 .document(chatId)
                 .collection("messages")
-                .document()
+            val messageRef = if (!messageId.isNullOrBlank()) {
+                messagesCollection.document(messageId)
+            } else {
+                messagesCollection.document()
+            }
             path = messageRef.path
 
             val replyMap = replyTo?.let { reply ->

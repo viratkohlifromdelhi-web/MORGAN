@@ -55,7 +55,7 @@ import com.example.data.ChatMessage
 import com.example.data.MessageType
 import com.example.ui.theme.MorganThemeDefaults
 
-private val QUICK_EMOJIS = listOf("❤️", "😂", "😮", "😢", "🙏", "🔥")
+private val QUICK_EMOJIS = listOf("❤️", "😂", "🔥", "😮", "😢", "🙏")
 
 @Composable
 fun MessageContextOverlay(

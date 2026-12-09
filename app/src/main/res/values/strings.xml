@@ -211,6 +211,8 @@
     <string name="ludo_chat_empty">Say hi or send a quick reaction while playing!</string>
     <string name="ludo_chat_input_placeholder">Message players…</string>
     <string name="ludo_chat_ticker_placeholder">Tap to chat with room players…</string>
+    <string name="ludo_chat_stickers_button">Stickers</string>
+    <string name="ludo_chat_stickers_desc">Toggle Ludo banter stickers</string>
     <string name="ludo_party_custom_dice_title">Custom Dice Mode for Everyone</string>
     <string name="ludo_party_custom_dice_sub">Let all players in this room pick 1–6 or random dice (Party Mode)</string>
     <string name="ludo_party_custom_dice_badge">PARTY DICE ON</string>

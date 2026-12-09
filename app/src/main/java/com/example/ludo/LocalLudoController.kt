@@ -532,7 +532,7 @@ class LocalLudoController(
     private fun showReactionBubble(seat: Int, text: String, msgId: String) {
         _reactionBubbles.update { it + (seat to LudoReactionBubble(seat, text, msgId)) }
         scope.launch {
-            delay(2800L)
+            delay(3500L)
             _reactionBubbles.update { cur ->
                 if (cur[seat]?.messageId == msgId) cur - seat else cur
             }

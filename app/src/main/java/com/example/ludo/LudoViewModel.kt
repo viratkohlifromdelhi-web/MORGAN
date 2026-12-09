@@ -637,10 +637,8 @@ class LudoViewModel(
                     val newMessages = messages.filter { it.id !in seenChatIds }
                     newMessages.forEach { msg ->
                         seenChatIds.add(msg.id)
-                        if (msg.isQuickEmoji) {
-                            showFloatingReactionBubble(msg.seat, msg.text, msg.id)
-                        }
-                        if (!_isChatExpanded.value && msg.senderUid != currentUserId && !msg.isQuickEmoji) {
+                        showFloatingReactionBubble(msg.seat, msg.text, msg.id)
+                        if (!_isChatExpanded.value && msg.senderUid != currentUserId) {
                             _unreadChatCount.update { it + 1 }
                         }
                     }
@@ -823,7 +821,7 @@ class LudoViewModel(
         val bubble = LudoReactionBubble(seat = seat, text = text, messageId = messageId)
         _reactionBubbles.update { it + (seat to bubble) }
         viewModelScope.launch {
-            delay(2500L)
+            delay(3500L)
             _reactionBubbles.update { map ->
                 if (map[seat]?.messageId == messageId) map - seat else map
             }

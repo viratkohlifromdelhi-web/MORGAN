@@ -64,6 +64,19 @@ class MediaStorageService {
     val isBackblazeConfigured: Boolean
         get() = b2PresignUrl.startsWith("http://") || b2PresignUrl.startsWith("https://")
 
+    val resolvedGiphyApiKey: String
+        get() {
+            val raw = BuildConfig.GIPHY_API_KEY.trim()
+            return if (
+                raw.isBlank() ||
+                raw.equals("NONE", ignoreCase = true) ||
+                raw == PLACEHOLDER_GIPHY_KEY
+            ) "" else raw
+        }
+
+    val isGiphyConfigured: Boolean
+        get() = resolvedGiphyApiKey.isNotBlank()
+
     val maxVideoBytes: Long
         get() = if (isBackblazeConfigured) MAX_B2_BYTES else MAX_SUPABASE_VIDEO_BYTES
 
@@ -276,8 +289,7 @@ class MediaStorageService {
     }
 
     suspend fun searchGifs(query: String): List<GifItem> = withContext(Dispatchers.IO) {
-        val rawKey = BuildConfig.GIPHY_API_KEY.trim()
-        val apiKey = if (rawKey == PLACEHOLDER_GIPHY_KEY) "" else rawKey
+        val apiKey = resolvedGiphyApiKey
         val trimmed = query.trim()
 
         if (apiKey.isNotBlank()) {

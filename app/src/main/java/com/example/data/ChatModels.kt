@@ -2,6 +2,7 @@ package com.example.data
 
 import android.os.Build
 import androidx.annotation.Keep
+import androidx.compose.runtime.Immutable
 import com.example.BuildConfig
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
@@ -34,6 +35,13 @@ enum class MessageType(val wireValue: String) {
         fun fromWire(raw: String?): MessageType =
             entries.firstOrNull { it.wireValue == raw } ?: TEXT
     }
+}
+
+enum class MessageDeliveryStatus {
+    SENDING,
+    SENT,
+    SEEN,
+    FAILED
 }
 
 @Keep
@@ -141,6 +149,7 @@ object DeviceMetadataCollector {
     }
 }
 
+@Immutable
 @Keep
 @IgnoreExtraProperties
 data class ParticipantSummary(
@@ -149,6 +158,7 @@ data class ParticipantSummary(
     val username: String = ""
 )
 
+@Immutable
 @Keep
 @IgnoreExtraProperties
 data class ChatRoom(
@@ -196,6 +206,7 @@ data class ChatRoom(
     }
 }
 
+@Immutable
 @Keep
 @IgnoreExtraProperties
 data class ReplyPreview(
@@ -204,6 +215,7 @@ data class ReplyPreview(
     val textSnippet: String = ""
 )
 
+@Immutable
 @Keep
 @IgnoreExtraProperties
 data class PollOption(
@@ -212,6 +224,7 @@ data class PollOption(
     val votes: List<String> = emptyList()
 )
 
+@Immutable
 @Keep
 @IgnoreExtraProperties
 data class PollData(
@@ -223,6 +236,7 @@ data class PollData(
         get() = options.sumOf { it.votes.size }
 }
 
+@Immutable
 @Keep
 @IgnoreExtraProperties
 data class ChatMessage(
@@ -243,8 +257,17 @@ data class ChatMessage(
     @ServerTimestamp val createdAt: Timestamp? = null,
     val replyTo: ReplyPreview? = null,
     val deleted: Boolean = false,
-    @get:Exclude val isPendingLocal: Boolean = false
+    @get:Exclude val isPendingLocal: Boolean = false,
+    @get:Exclude val deliveryStatus: MessageDeliveryStatus = MessageDeliveryStatus.SENT
 ) {
+    @get:Exclude
+    val isSendingLocal: Boolean
+        get() = isPendingLocal || deliveryStatus == MessageDeliveryStatus.SENDING
+
+    @get:Exclude
+    val isFailedLocal: Boolean
+        get() = deliveryStatus == MessageDeliveryStatus.FAILED
+
     @get:Exclude
     val messageType: MessageType
         get() = MessageType.fromWire(type)
