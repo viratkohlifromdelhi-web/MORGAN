@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Log
 import com.example.BuildConfig
@@ -24,11 +25,12 @@ object FirebaseProvider {
     private const val PLACEHOLDER_PROJECT_ID = "remixed-project-id"
 
     /**
-     * Explicit United States (us-central1) Realtime Database URL for this Firebase project.
+     * Explicit Realtime Database URL for the gen-lang-client-0754090753 Firebase project.
      * Can also be overridden via FIREBASE_RTDB_URL in .env / Secrets or google-services.json firebase_url.
      */
     const val RTDB_URL = "https://gen-lang-client-0754090753-default-rtdb.firebaseio.com"
 
+    @SuppressLint("StaticFieldLeak")
     @Volatile
     private var appContextRef: Context? = null
 
@@ -36,7 +38,7 @@ object FirebaseProvider {
     private var cachedAuth: FirebaseAuth? = null
 
     @Volatile
-    private var cachedFirestore: FirebaseFirestore? = null
+    private var firestoreSettingsApplied: Boolean = false
 
     @Volatile
     private var cachedRealtimeDb: FirebaseDatabase? = null
@@ -101,7 +103,9 @@ object FirebaseProvider {
                 if (!storageBucket.isNullOrBlank()) {
                     optionsBuilder.setStorageBucket(storageBucket)
                 }
-                val effectiveDbUrl = dbUrl?.takeIf { it.startsWith("https://") } ?: RTDB_URL
+                val effectiveDbUrl = dbUrl?.takeIf { it.startsWith("https://") }
+                    ?: RTDB_URL.takeIf { it.startsWith("https://") }
+                    ?: "https://${projectId}-default-rtdb.firebaseio.com"
                 optionsBuilder.setDatabaseUrl(effectiveDbUrl)
                 FirebaseApp.initializeApp(appContext, optionsBuilder.build())
                 FirebaseStartupState.Ready
@@ -136,34 +140,41 @@ object FirebaseProvider {
     }
 
     fun getFirestore(context: Context? = appContextRef): Result<FirebaseFirestore> = runCatching {
-        cachedFirestore?.let { return@runCatching it }
-        synchronized(this) {
-            cachedFirestore?.let { return@runCatching it }
-            val ctx = context?.applicationContext ?: appContextRef
-                ?: throw IllegalStateException("Application context not bound before Firestore access.")
-            val state = ensureInitialized(ctx)
-            if (state is FirebaseStartupState.Unavailable) {
-                throw IllegalStateException(state.reason)
-            }
-            val databaseId = runCatching { ctx.getString(R.string.firestore_database_id) }
-                .getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?: "(default)"
-            val firestore = FirebaseFirestore.getInstance(databaseId)
-            runCatching {
-                firestore.firestoreSettings = firestoreSettings {
-                    setLocalCacheSettings(
-                        persistentCacheSettings {
-                            setSizeBytes(com.google.firebase.firestore.FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED)
-                        }
-                    )
-                }
-            }.onFailure { e ->
-                Log.d(TAG, "Firestore settings already configured: ${e.message}")
-            }
-            cachedFirestore = firestore
-            firestore
+        val ctx = context?.applicationContext ?: appContextRef
+            ?: throw IllegalStateException("Application context not bound before Firestore access.")
+        val state = ensureInitialized(ctx)
+        if (state is FirebaseStartupState.Unavailable) {
+            throw IllegalStateException(state.reason)
         }
+        val databaseId = runCatching { ctx.getString(R.string.firestore_database_id) }
+            .getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: "(default)"
+        val firestore = if (databaseId == "(default)") {
+            FirebaseFirestore.getInstance()
+        } else {
+            FirebaseFirestore.getInstance(databaseId)
+        }
+        if (!firestoreSettingsApplied) {
+            synchronized(this) {
+                if (!firestoreSettingsApplied) {
+                    runCatching {
+                        firestore.firestoreSettings = firestoreSettings {
+                            setLocalCacheSettings(
+                                persistentCacheSettings {
+                                    setSizeBytes(com.google.firebase.firestore.FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED)
+                                }
+                            )
+                        }
+                    }.onFailure { e ->
+                        Log.d(TAG, "Firestore settings already configured: ${e.message}")
+                    }
+                    firestoreSettingsApplied = true
+                }
+            }
+        }
+        firestore
     }
 
     fun resolveRealtimeDatabaseUrl(context: Context? = appContextRef): String {
@@ -193,6 +204,12 @@ object FirebaseProvider {
         }
         return RTDB_URL
     }
+
+    /**
+     * Canonical single Realtime Database accessor. NEVER calls bare FirebaseDatabase.getInstance().
+     */
+    fun rtdb(context: Context? = appContextRef): FirebaseDatabase =
+        getRealtimeDatabase(context).getOrThrow()
 
     /**
      * Lazily creates the Realtime Database instance using an explicit RTDB URL.

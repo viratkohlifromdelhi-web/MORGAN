@@ -20,10 +20,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -63,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -363,8 +366,10 @@ fun LudoInGameChatModalSheet(
     val ludoBanterStickers = remember {
         KineticStickerPack.byCategory(KineticStickerCategory.LUDO_BANTER)
     }
+    val density = LocalDensity.current
+    val imeBottom = WindowInsets.ime.getBottom(density)
 
-    LaunchedEffect(chatMessages.size) {
+    LaunchedEffect(imeBottom, chatMessages.size) {
         if (chatMessages.isNotEmpty()) {
             listState.animateScrollToItem(chatMessages.lastIndex)
         }
@@ -388,6 +393,7 @@ fun LudoInGameChatModalSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 480.dp)
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 14.dp)
@@ -431,8 +437,9 @@ fun LudoInGameChatModalSheet(
             if (chatMessages.isEmpty()) {
                 Box(
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .fillMaxWidth()
-                        .height(140.dp),
+                        .heightIn(min = 120.dp, max = 180.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -447,8 +454,9 @@ fun LudoInGameChatModalSheet(
                     contentPadding = PaddingValues(vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .fillMaxWidth()
-                        .heightIn(min = 140.dp, max = 280.dp)
+                        .heightIn(min = 100.dp, max = 280.dp)
                 ) {
                     items(chatMessages, key = { it.id }) { msg ->
                         LudoChatRow(message = msg)
@@ -596,8 +604,10 @@ fun LudoDockedChatPanel(
         KineticStickerPack.byCategory(KineticStickerCategory.LUDO_BANTER) +
             KineticStickerPack.byCategory(KineticStickerCategory.TRENDING).take(4)
     }
+    val density = LocalDensity.current
+    val imeBottom = WindowInsets.ime.getBottom(density)
 
-    LaunchedEffect(chatMessages.size) {
+    LaunchedEffect(imeBottom, chatMessages.size) {
         if (chatMessages.isNotEmpty()) {
             listState.animateScrollToItem(chatMessages.lastIndex)
         }
@@ -623,6 +633,7 @@ fun LudoDockedChatPanel(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .imePadding()
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -754,9 +765,7 @@ fun LudoDockedChatPanel(
 
             // Always-ready message composer
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .imePadding(),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {

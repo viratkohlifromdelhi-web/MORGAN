@@ -38,10 +38,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -102,6 +104,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -329,6 +332,16 @@ fun ConversationPane(
         if (isAtBottom) unreadWhileScrolledUp = 0
     }
 
+    val density = LocalDensity.current
+    val imeBottom = WindowInsets.ime.getBottom(density)
+
+    LaunchedEffect(imeBottom, messages.size) {
+        if (imeBottom > 0 && messages.isNotEmpty()) {
+            unreadWhileScrolledUp = 0
+            listState.animateScrollToItem(index = 0)
+        }
+    }
+
     LaunchedEffect(chat.id, newestMessageKey, uploadState.isUploading) {
         if (messages.isEmpty()) return@LaunchedEffect
         val latest = messages.lastOrNull()
@@ -377,12 +390,6 @@ fun ConversationPane(
         else -> stringResource(R.string.chats_direct_message_label)
     }
 
-    val topContentPadding = when {
-        isSearchOpen && !chat.pinnedMessageText.isNullOrBlank() -> 228.dp
-        isSearchOpen -> 186.dp
-        !chat.pinnedMessageText.isNullOrBlank() -> 174.dp
-        else -> 132.dp
-    }
     val recentMediaUrls = remember(messages) {
         messages.asReversed()
             .filter { !it.deleted }
@@ -408,10 +415,13 @@ fun ConversationPane(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Main Feed + Floating Bars (softly blurred when context overlay is active on Android 12+)
-        Box(
+        // Single vertical Column so message list shrinks dynamically above keyboard with ZERO composer overlap
+        Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .then(
                     if (actionTargetMessage != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         Modifier.blur(12.dp)
@@ -420,278 +430,13 @@ fun ConversationPane(
                     }
                 )
         ) {
-            // 1. Underlying Message Feed (scrolls seamlessly behind translucent header & pill composer)
-            when {
-                messagesState.isLoading && messages.isEmpty() -> {
-                    MessageFeedSkeleton(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = topContentPadding, bottom = 90.dp)
-                    )
-                }
-
-                messagesState.errorMessage != null && messages.isEmpty() -> {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(24.dp)
-                    ) {
-                        Text(
-                            text = messagesState.errorMessage,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
-                }
-
-                messages.isEmpty() && !uploadState.isUploading -> {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.chats_no_messages_yet),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
-                            )
-                        }
-                    }
-                }
-
-                else -> {
-                    LazyColumn(
-                        state = listState,
-                        reverseLayout = true,
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = topContentPadding,
-                            bottom = 112.dp
-                        ),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (isChatLocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    Modifier.blur(20.dp)
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .imePadding()
-                    ) {
-                        // Index 0 (bottom): Blurry Media Preview Bubble while uploading
-                        if (uploadState.isUploading) {
-                            item(key = "uploading_media_preview") {
-                                UploadingMediaBubble(
-                                    previewUri = uploadState.previewUri,
-                                    progress = uploadState.progress,
-                                    statusLabel = uploadState.statusLabel,
-                                    onCancel = onCancelUpload,
-                                    modifier = Modifier.padding(top = 10.dp)
-                                )
-                            }
-                        }
-
-                        // Reversed items: index 0 = newest message at bottom, zero scroll-jump jitter!
-                        items(
-                            count = reversedMessages.size,
-                            key = { revIdx -> reversedMessages[revIdx].id }
-                        ) { revIdx ->
-                            val chronoIndex = filteredMessages.size - 1 - revIdx
-                            val msg = reversedMessages[revIdx]
-                            val prev = filteredMessages.getOrNull(chronoIndex - 1)
-                            val next = filteredMessages.getOrNull(chronoIndex + 1)
-
-                            val currentDay = ChatSchemaConstants.dayBucketKey(msg.createdAt)
-                            val prevDay = prev?.let { ChatSchemaConstants.dayBucketKey(it.createdAt) }
-                            val showDayDivider = prev == null || currentDay != prevDay
-
-                            // Smart 2-minute bubble grouping
-                            val groupedWithPrev = !showDayDivider &&
-                                prev != null &&
-                                prev.senderId == msg.senderId &&
-                                ChatSchemaConstants.isWithinGroupingWindow(prev.createdAt, msg.createdAt)
-                            val groupedWithNext = next != null &&
-                                ChatSchemaConstants.dayBucketKey(next.createdAt) == currentDay &&
-                                next.senderId == msg.senderId &&
-                                ChatSchemaConstants.isWithinGroupingWindow(msg.createdAt, next.createdAt)
-
-                            val topGap = if (groupedWithPrev) 2.dp else 10.dp
-                            val senderPhoto = chat.participantInfo[msg.senderId]?.photoURL.orEmpty()
-                            val msgTimeMs = msg.createdAt?.toDate()?.time ?: 0L
-                            val isSeenByOther = msg.senderId == currentUserId &&
-                                !msg.isSendingLocal &&
-                                !msg.isFailedLocal &&
-                                msgTimeMs > 0L &&
-                                chat.lastReadAt.any { (uid, readTs) ->
-                                    uid != currentUserId && readTs.toDate().time >= msgTimeMs
-                                }
-
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                if (showDayDivider) {
-                                    DayDividerPill(
-                                        label = ChatSchemaConstants.formatDayHeader(msg.createdAt),
-                                        modifier = Modifier.padding(vertical = 10.dp)
-                                    )
-                                }
-
-                                SwipeableMessageBubbleRow(
-                                    message = msg,
-                                    currentUserId = currentUserId,
-                                    senderPhotoUrl = senderPhoto,
-                                    isOwnMessage = msg.senderId == currentUserId,
-                                    isSeenByOther = isSeenByOther,
-                                    showSenderName = chat.isGroup && msg.senderId != currentUserId && !groupedWithPrev,
-                                    isFirstInGroup = !groupedWithPrev,
-                                    isLastInGroup = !groupedWithNext,
-                                    audioState = audioState,
-                                    onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
-                                    onAudioSeek = { msgId, frac -> playbackManager.seekToFraction(msgId, frac) },
-                                    onAudioCycleSpeed = { msgId -> playbackManager.cycleSpeed(msgId) },
-                                    onTogglePollVote = onTogglePollVote,
-                                    onOpenPhotoLightbox = onOpenPhotoLightbox,
-                                    onOpenVideoPlayer = onOpenVideoPlayer,
-                                    onCopyCode = { onCopyCode() },
-                                    onSwipeReply = {
-                                        if (!msg.deleted && !msg.isSendingLocal && !msg.isFailedLocal) onStartReply(msg)
-                                    },
-                                    onDoubleTapHeart = {
-                                        if (!msg.deleted && !msg.isSendingLocal && !msg.isFailedLocal) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onToggleReaction(msg.id, "❤️")
-                                        }
-                                    },
-                                    onReactionChipClick = { emoji ->
-                                        if (!msg.deleted && !msg.isSendingLocal && !msg.isFailedLocal) {
-                                            onToggleReaction(msg.id, emoji)
-                                        }
-                                    },
-                                    onLongPressActions = {
-                                        if (!msg.isSendingLocal && !msg.isFailedLocal) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            actionTargetMessage = msg
-                                        }
-                                    },
-                                    onRetryFailed = { onRetryFailedMessage(msg.id) },
-                                    onJoinLudoInvite = onJoinLudoInvite,
-                                    modifier = Modifier.padding(top = topGap)
-                                )
-                            }
-                        }
-
-                        // Top of list (last item in reverseLayout): Load Older button
-                        if (messagesState.canLoadOlder && searchQuery.isBlank()) {
-                            item(key = "load_older_header") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(bottom = 12.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    OutlinedButton(
-                                        onClick = onLoadOlderMessages,
-                                        enabled = !messagesState.isLoadingOlder,
-                                        shape = CircleShape,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                        modifier = Modifier.testTag("load_older_button")
-                                    ) {
-                                        if (messagesState.isLoadingOlder) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(stringResource(R.string.chats_loading_older))
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.ExpandLess,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(stringResource(R.string.chats_load_older))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Local Session Privacy Shield overlay when Chat Lock is toggled on
-            AnimatedVisibility(
-                visible = isChatLocked,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            if (chatColors.isNoirDark) Color(0xE009090D) else Color(0xE8F7F6F2)
-                        )
-                        .clickable { isChatLocked = false }
-                        .testTag("chat_lock_privacy_overlay"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(26.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shadowElevation = 10.dp,
-                        modifier = Modifier.padding(24.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = "Chat locked",
-                                tint = chatColors.displayAccent,
-                                modifier = Modifier.size(34.dp)
-                            )
-                            Text(
-                                text = "Privacy Shield Active",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Messages are blurred for privacy. Tap anywhere to unlock.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. Top Glassmorphism Header + Compact Quick Action Pills + Optional Search / Pinned Strip
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-            ) {
+            // 1. Fixed Top Bar + Compact Quick Action Pills + Optional Search & Pinned Strip
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Surface(
                     color = chatColors.translucentBarBg,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.statusBarsPadding()) {
+                    Column {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -970,14 +715,280 @@ fun ConversationPane(
                         }
                     }
                 }
+            }
+
+            // 2. Dynamically sized Message Feed (weight(1f)) sitting cleanly between TopBar and Composer
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                when {
+                    messagesState.isLoading && messages.isEmpty() -> {
+                        MessageFeedSkeleton(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(vertical = 12.dp)
+                        )
+                    }
+
+                    messagesState.errorMessage != null && messages.isEmpty() -> {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp)
+                        ) {
+                            Text(
+                                text = messagesState.errorMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    }
+
+                    messages.isEmpty() && !uploadState.isUploading -> {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.chats_no_messages_yet),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            state = listState,
+                            reverseLayout = true,
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 12.dp,
+                                bottom = 10.dp
+                            ),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (isChatLocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        Modifier.blur(20.dp)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                        ) {
+                        // Index 0 (bottom): Blurry Media Preview Bubble while uploading
+                        if (uploadState.isUploading) {
+                            item(key = "uploading_media_preview") {
+                                UploadingMediaBubble(
+                                    previewUri = uploadState.previewUri,
+                                    progress = uploadState.progress,
+                                    statusLabel = uploadState.statusLabel,
+                                    onCancel = onCancelUpload,
+                                    modifier = Modifier.padding(top = 10.dp)
+                                )
+                            }
+                        }
+
+                        // Reversed items: index 0 = newest message at bottom, zero scroll-jump jitter!
+                        items(
+                            count = reversedMessages.size,
+                            key = { revIdx -> reversedMessages[revIdx].id }
+                        ) { revIdx ->
+                            val chronoIndex = filteredMessages.size - 1 - revIdx
+                            val msg = reversedMessages[revIdx]
+                            val prev = filteredMessages.getOrNull(chronoIndex - 1)
+                            val next = filteredMessages.getOrNull(chronoIndex + 1)
+
+                            val currentDay = ChatSchemaConstants.dayBucketKey(msg.createdAt)
+                            val prevDay = prev?.let { ChatSchemaConstants.dayBucketKey(it.createdAt) }
+                            val showDayDivider = prev == null || currentDay != prevDay
+
+                            // Smart 2-minute bubble grouping
+                            val groupedWithPrev = !showDayDivider &&
+                                prev != null &&
+                                prev.senderId == msg.senderId &&
+                                ChatSchemaConstants.isWithinGroupingWindow(prev.createdAt, msg.createdAt)
+                            val groupedWithNext = next != null &&
+                                ChatSchemaConstants.dayBucketKey(next.createdAt) == currentDay &&
+                                next.senderId == msg.senderId &&
+                                ChatSchemaConstants.isWithinGroupingWindow(msg.createdAt, next.createdAt)
+
+                            val topGap = if (groupedWithPrev) 2.dp else 10.dp
+                            val senderPhoto = chat.participantInfo[msg.senderId]?.photoURL.orEmpty()
+                            val msgTimeMs = msg.createdAt?.toDate()?.time ?: 0L
+                            val isSeenByOther = msg.senderId == currentUserId &&
+                                !msg.isSendingLocal &&
+                                !msg.isFailedLocal &&
+                                msgTimeMs > 0L &&
+                                chat.lastReadAt.any { (uid, readTs) ->
+                                    uid != currentUserId && readTs.toDate().time >= msgTimeMs
+                                }
+
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (showDayDivider) {
+                                    DayDividerPill(
+                                        label = ChatSchemaConstants.formatDayHeader(msg.createdAt),
+                                        modifier = Modifier.padding(vertical = 10.dp)
+                                    )
+                                }
+
+                                SwipeableMessageBubbleRow(
+                                    message = msg,
+                                    currentUserId = currentUserId,
+                                    senderPhotoUrl = senderPhoto,
+                                    isOwnMessage = msg.senderId == currentUserId,
+                                    isSeenByOther = isSeenByOther,
+                                    showSenderName = chat.isGroup && msg.senderId != currentUserId && !groupedWithPrev,
+                                    isFirstInGroup = !groupedWithPrev,
+                                    isLastInGroup = !groupedWithNext,
+                                    audioState = audioState,
+                                    onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
+                                    onAudioSeek = { msgId, frac -> playbackManager.seekToFraction(msgId, frac) },
+                                    onAudioCycleSpeed = { msgId -> playbackManager.cycleSpeed(msgId) },
+                                    onTogglePollVote = onTogglePollVote,
+                                    onOpenPhotoLightbox = onOpenPhotoLightbox,
+                                    onOpenVideoPlayer = onOpenVideoPlayer,
+                                    onCopyCode = { onCopyCode() },
+                                    onSwipeReply = {
+                                        if (!msg.deleted && !msg.isSendingLocal && !msg.isFailedLocal) onStartReply(msg)
+                                    },
+                                    onDoubleTapHeart = {
+                                        if (!msg.deleted && !msg.isSendingLocal && !msg.isFailedLocal) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onToggleReaction(msg.id, "❤️")
+                                        }
+                                    },
+                                    onReactionChipClick = { emoji ->
+                                        if (!msg.deleted && !msg.isSendingLocal && !msg.isFailedLocal) {
+                                            onToggleReaction(msg.id, emoji)
+                                        }
+                                    },
+                                    onLongPressActions = {
+                                        if (!msg.isSendingLocal && !msg.isFailedLocal) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            actionTargetMessage = msg
+                                        }
+                                    },
+                                    onRetryFailed = { onRetryFailedMessage(msg.id) },
+                                    onJoinLudoInvite = onJoinLudoInvite,
+                                    modifier = Modifier.padding(top = topGap)
+                                )
+                            }
+                        }
+
+                        // Top of list (last item in reverseLayout): Load Older button
+                        if (messagesState.canLoadOlder && searchQuery.isBlank()) {
+                            item(key = "load_older_header") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onLoadOlderMessages,
+                                        enabled = !messagesState.isLoadingOlder,
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                        modifier = Modifier.testTag("load_older_button")
+                                    ) {
+                                        if (messagesState.isLoadingOlder) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(stringResource(R.string.chats_loading_older))
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ExpandLess,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(stringResource(R.string.chats_load_older))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+                // Local Session Privacy Shield overlay when Chat Lock is toggled on
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isChatLocked,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                if (chatColors.isNoirDark) Color(0xE009090D) else Color(0xE8F7F6F2)
+                            )
+                            .clickable { isChatLocked = false }
+                            .testTag("chat_lock_privacy_overlay"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(26.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shadowElevation = 10.dp,
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = "Chat locked",
+                                    tint = chatColors.displayAccent,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                Text(
+                                    text = "Privacy Shield Active",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Messages are blurred for privacy. Tap anywhere to unlock.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
 
                 // Floating Scalloped Sticky Date Sticker (visible ONLY while scrolling, fades out when idle)
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = showFloatingDatePill && floatingDateLabel.isNotBlank(),
                     enter = fadeIn() + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
                     exit = fadeOut() + scaleOut(),
                     modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
+                        .align(Alignment.TopCenter)
                         .padding(top = 10.dp)
                 ) {
                     ScallopedStickerBadge(
@@ -987,59 +998,57 @@ fun ConversationPane(
                         modifier = Modifier.testTag("floating_sticky_date_pill")
                     )
                 }
-            }
 
-            // 3. Scroll-to-Bottom FAB with Live Unread Badge
-            AnimatedVisibility(
-                visible = !isAtBottom && messages.isNotEmpty(),
-                enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
-                exit = scaleOut() + fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .imePadding()
-                    .navigationBarsPadding()
-                    .padding(end = 16.dp, bottom = 82.dp)
-            ) {
-                Box(contentAlignment = Alignment.TopEnd) {
-                    SmallFloatingActionButton(
-                        onClick = {
-                            unreadWhileScrolledUp = 0
-                            scope.launch {
-                                listState.animateScrollToItem(0)
-                            }
-                        },
-                        shape = CircleShape,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("scroll_to_bottom_fab")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = stringResource(R.string.chats_scroll_bottom_desc)
-                        )
-                    }
-                    if (unreadWhileScrolledUp > 0) {
-                        Surface(
+                // Scroll-to-Bottom FAB with Live Unread Badge (always anchored neatly above the composer)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isAtBottom && messages.isNotEmpty(),
+                    enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+                    exit = scaleOut() + fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 12.dp)
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        SmallFloatingActionButton(
+                            onClick = {
+                                unreadWhileScrolledUp = 0
+                                scope.launch {
+                                    listState.animateScrollToItem(0)
+                                }
+                            },
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
-                                .offset(x = 4.dp, y = (-6).dp)
-                                .testTag("unread_count_badge")
+                                .size(44.dp)
+                                .testTag("scroll_to_bottom_fab")
                         ) {
-                            Text(
-                                text = if (unreadWhileScrolledUp > 99) "99+" else unreadWhileScrolledUp.toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = stringResource(R.string.chats_scroll_bottom_desc)
                             )
+                        }
+                        if (unreadWhileScrolledUp > 0) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .offset(x = 4.dp, y = (-6).dp)
+                                    .testTag("unread_count_badge")
+                            ) {
+                                Text(
+                                    text = if (unreadWhileScrolledUp > 99) "99+" else unreadWhileScrolledUp.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // 4. Floating Pill Bottom Composer with Quick-Media Strip, Glowing Voice Orb & Morphing FAB
+            // 3. Bottom Composer sitting at the bottom of the Column, rising smoothly with the keyboard
             FloatingPillComposer(
                 composerText = composerText,
                 replyTarget = replyTarget,
@@ -1096,7 +1105,8 @@ fun ConversationPane(
                             onShowSnackbar(err.localizedMessage ?: "Recording was too short")
                         }
                 },
-                modifier = Modifier.align(Alignment.BottomCenter)
+                applyBottomInsets = false,
+                modifier = Modifier.fillMaxWidth()
             )
         }
 

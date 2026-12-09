@@ -33,10 +33,14 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ChatRoom
+import com.example.data.FirebaseProvider
 import com.example.data.UserProfile
 import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.GradientActionButton
@@ -97,14 +102,20 @@ fun LudoLobbyScreen(
     onSendInviteToChat: (chatId: String, roomCode: String) -> Unit,
     onCopyCodeFeedback: () -> Unit,
     onOpenSoloTestSetup: () -> Unit = {},
+    onRetryRoom: () -> Unit = {},
+    onBackToLobby: () -> Unit = onLeaveRoom,
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
     val clipboard = LocalClipboardManager.current
     var showInviteSheet by remember { mutableStateOf(false) }
 
+    val authUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid?.takeIf { it.isNotBlank() }
+    val effectiveUid = authUid ?: currentUserId
     val activeMeta = boardState.meta
-    val isInWaitingRoom = boardState.activeRoomCode != null && activeMeta != null
+    val hasRoomError = boardState.activeRoomCode != null && boardState.roomError != null
+    val isLoadingActiveRoom = boardState.activeRoomCode != null && boardState.isLoadingRoom && activeMeta == null && !hasRoomError
+    val isInWaitingRoom = boardState.activeRoomCode != null && activeMeta != null && !hasRoomError
 
     Column(
         modifier = modifier
@@ -155,7 +166,7 @@ fun LudoLobbyScreen(
                 .verticalScroll(rememberScrollState()),
             contentAlignment = Alignment.TopCenter
         ) {
-            val isWideLobby = maxWidth >= 720.dp && !isInWaitingRoom
+            val isWideLobby = maxWidth >= 720.dp && !isInWaitingRoom && !hasRoomError && !isLoadingActiveRoom
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -163,7 +174,90 @@ fun LudoLobbyScreen(
                     .padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                if (!isInWaitingRoom) {
+                if (hasRoomError) {
+                    Surface(
+                        shape = RoundedCornerShape(26.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(38.dp)
+                            )
+                            Text(
+                                text = boardState.roomError.orEmpty(),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("ludo_lobby_room_error_text")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onBackToLobby,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("ludo_lobby_error_back_button")
+                                ) {
+                                    Text("Back to Lobby")
+                                }
+                                Button(
+                                    onClick = onRetryRoom,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("ludo_lobby_error_retry_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Retry")
+                                }
+                            }
+                        }
+                    }
+                } else if (isLoadingActiveRoom) {
+                    Surface(
+                        shape = RoundedCornerShape(26.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("ludo_lobby_loading_spinner")
+                            )
+                            Text(
+                                text = "Connecting to room ${boardState.activeRoomCode.orEmpty()}…",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else if (!isInWaitingRoom) {
                     // --- LOBBY ENTRY: CREATE ROOM OR JOIN ROOM ---
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         ScallopedStickerBadge(
@@ -451,7 +545,7 @@ fun LudoLobbyScreen(
                 } else {
                 // --- LIVE WAITING ROOM ---
                 val roomCode = activeMeta.roomCode
-                val isHost = activeMeta.hostUid == currentUserId
+                val isHost = activeMeta.hostUid == effectiveUid || activeMeta.hostUid == currentUserId
                 val onlineCount = boardState.players.values.count { it.online }
                 val seatSlots = LudoEngine.seatOrderForMaxPlayers(activeMeta.maxPlayers)
 

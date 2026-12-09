@@ -52,8 +52,12 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -93,6 +97,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.admin.AdminSettings
+import com.example.data.FirebaseProvider
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.MorganThemeDefaults
@@ -135,6 +140,8 @@ fun LudoGameScreen(
     onPanicPlayNormal: () -> Unit,
     onRematch: () -> Unit,
     onLeaveRoom: () -> Unit,
+    onRetryRoom: () -> Unit = {},
+    onBackToLobby: () -> Unit = onLeaveRoom,
     isLocalTestMode: Boolean = false,
     isFullSandbox: Boolean = false,
     onRestartLocalMatch: (() -> Unit)? = null,
@@ -146,7 +153,9 @@ fun LudoGameScreen(
 
     val meta = boardState.meta
     val game = boardState.game
-    val myPlayer = boardState.playerByUid(currentUserId)
+    val authUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid?.takeIf { it.isNotBlank() }
+    val effectiveUid = authUid ?: currentUserId
+    val myPlayer = boardState.playerByUid(effectiveUid) ?: boardState.playerByUid(currentUserId)
     val mySeat = myPlayer?.seat
     val effectiveSeat = if (isFullSandbox) game.turnSeat else mySeat
     val isMyTurn = effectiveSeat != null && game.turnSeat == effectiveSeat && game.phase != LudoGamePhase.FINISHED
@@ -172,6 +181,29 @@ fun LudoGameScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        if (!isLocalTestMode && boardState.roomError != null) {
+            LudoRoomStatusPlaceholder(
+                roomCode = boardState.activeRoomCode.orEmpty(),
+                isLoading = false,
+                errorMessage = boardState.roomError,
+                onMinimizeToChats = onMinimizeToChats,
+                onRetry = onRetryRoom,
+                onBackToLobby = onBackToLobby
+            )
+            return@BoxWithConstraints
+        }
+        if (!isLocalTestMode && boardState.isLoadingRoom && meta == null) {
+            LudoRoomStatusPlaceholder(
+                roomCode = boardState.activeRoomCode.orEmpty(),
+                isLoading = true,
+                errorMessage = null,
+                onMinimizeToChats = onMinimizeToChats,
+                onRetry = onRetryRoom,
+                onBackToLobby = onBackToLobby
+            )
+            return@BoxWithConstraints
+        }
+
         val isTabletSplitArena = maxWidth >= 840.dp && maxWidth > maxHeight
 
         if (isTabletSplitArena) {
@@ -402,6 +434,150 @@ fun LudoGameScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun LudoRoomStatusPlaceholder(
+    roomCode: String,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onMinimizeToChats: () -> Unit,
+    onRetry: () -> Unit,
+    onBackToLobby: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onMinimizeToChats,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("ludo_placeholder_minimize_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.chats_back_desc),
+                    tint = MaterialTheme.colorScheme.onBackground
+                )
+            }
+            if (roomCode.isNotBlank()) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Text(
+                        text = roomCode,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 420.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("ludo_room_loading_spinner")
+                        )
+                        Text(
+                            text = if (roomCode.isNotBlank()) {
+                                "Loading room $roomCode…"
+                            } else {
+                                "Loading Ludo match…"
+                            },
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Syncing board state and players from Firebase Realtime Database.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Text(
+                            text = errorMessage ?: "Unable to load room $roomCode.",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.testTag("ludo_room_error_message")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onBackToLobby,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("ludo_error_back_lobby_button")
+                            ) {
+                                Text("Back to Lobby")
+                            }
+                            Button(
+                                onClick = onRetry,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("ludo_error_retry_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Retry")
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

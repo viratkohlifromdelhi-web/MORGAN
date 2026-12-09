@@ -949,6 +949,209 @@ object UserIdAuthService {
         }
     }
 
+    /**
+     * Links or updates an Email/Password credential for a Google Sign-In user so they can log in
+     * via either User ID + Password or Google Sign-In on the exact same Firebase Auth account,
+     * and optionally updates their username and private date of birth.
+     * Passwords are handled exclusively by Firebase Authentication and are NEVER stored in Firestore or logs.
+     */
+    suspend fun updateGoogleAccountAndSetPassword(
+        db: FirebaseFirestore,
+        newPassword: String,
+        confirmPassword: String,
+        rawUsername: String,
+        rawDateOfBirth: String,
+        currentDisplayName: String,
+        existingUsername: String,
+        currentCity: String = "",
+        currentInterests: List<String> = emptyList()
+    ): Result<String> {
+        val currentUser = Firebase.auth.currentUser
+            ?: return Result.failure(IllegalStateException("You must be signed in to update your account."))
+        val activeEmail = currentUser.email?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("Your Google account email is unavailable."))
+
+        if (newPassword.length < ChatSchemaConstants.MIN_PASSWORD_LENGTH) {
+            return Result.failure(
+                IllegalArgumentException("Password must be at least ${ChatSchemaConstants.MIN_PASSWORD_LENGTH} characters.")
+            )
+        }
+        if (newPassword != confirmPassword) {
+            return Result.failure(IllegalArgumentException("Passwords do not match."))
+        }
+
+        val cleanedUsernameInput = rawUsername.trim()
+        val normalizedNewUsername: String? = if (cleanedUsernameInput.isNotEmpty()) {
+            val candidate = AuthIdentityHelper.normalizeUserId(cleanedUsernameInput)
+            if (!ChatSchemaConstants.USERNAME_REGEX.matches(candidate)) {
+                return Result.failure(
+                    IllegalArgumentException("User ID must be 3–20 lowercase letters, numbers, or underscores.")
+                )
+            }
+            candidate
+        } else {
+            null
+        }
+
+        val cleanDob = rawDateOfBirth.trim().take(20)
+
+        // Pre-validate username availability BEFORE modifying Firebase Auth credentials.
+        var newUsernameDocExists = false
+        if (normalizedNewUsername != null) {
+            try {
+                val snap = db.collection("usernames").document(normalizedNewUsername).get().await()
+                if (snap.exists()) {
+                    val ownerUid = snap.getString("uid").orEmpty()
+                    if (ownerUid.isNotBlank() && ownerUid != currentUser.uid) {
+                        return Result.failure(
+                            IllegalArgumentException("User ID @$normalizedNewUsername is already taken. Choose another one.")
+                        )
+                    }
+                    newUsernameDocExists = true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(AUTH_TAG, "Username availability check failed: ${e.message}")
+                return Result.failure(Exception("Couldn't verify User ID availability. Please check your connection and try again."))
+            }
+        }
+
+        return try {
+            val hasPasswordProvider = currentUser.providerData.any {
+                it.providerId == EmailAuthProvider.PROVIDER_ID
+            }
+            if (!hasPasswordProvider) {
+                val credential = EmailAuthProvider.getCredential(activeEmail, newPassword)
+                currentUser.linkWithCredential(credential).await()
+            } else {
+                currentUser.updatePassword(newPassword).await()
+            }
+            runCatching { currentUser.reload().await() }
+
+            val syncWarnings = mutableListOf<String>()
+            withContext(NonCancellable) {
+                val cleanExisting = AuthIdentityHelper.normalizeUserId(existingUsername)
+                    .takeIf { ChatSchemaConstants.USERNAME_REGEX.matches(it) }
+                val effectiveUsername = normalizedNewUsername ?: cleanExisting
+
+                // 1. Write/update usernames/{effectiveUsername} so User ID + Password login maps to activeEmail
+                if (effectiveUsername != null) {
+                    runCatching {
+                        val usernameRef = db.collection("usernames").document(effectiveUsername)
+                        val existsOwnedByMe = if (effectiveUsername == normalizedNewUsername) {
+                            newUsernameDocExists
+                        } else {
+                            val existingSnap = usernameRef.get().await()
+                            existingSnap.exists() && existingSnap.getString("uid") == currentUser.uid
+                        }
+                        if (existsOwnedByMe) {
+                            usernameRef.update(
+                                mapOf(
+                                    "authEmail" to activeEmail,
+                                    "pendingEmail" to null
+                                )
+                            ).await()
+                        } else {
+                            usernameRef.set(
+                                mapOf(
+                                    "uid" to currentUser.uid,
+                                    "authEmail" to activeEmail,
+                                    "createdAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                    }.onFailure { err ->
+                        Log.w(AUTH_TAG, "Failed syncing usernames/$effectiveUsername: ${err.message}")
+                        syncWarnings += "User ID directory sync failed"
+                    }
+                }
+
+                // 2. Update users/{uid} with new username + searchKeywords if entered
+                if (normalizedNewUsername != null) {
+                    runCatching {
+                        val safeDisplayName = currentDisplayName.trim().ifBlank { normalizedNewUsername }
+                        val keywords = ChatSchemaConstants.buildSearchKeywords(
+                            username = normalizedNewUsername,
+                            displayName = safeDisplayName,
+                            city = currentCity,
+                            interests = currentInterests
+                        )
+                        db.collection("users").document(currentUser.uid)
+                            .update(
+                                mapOf(
+                                    "username" to normalizedNewUsername,
+                                    "searchKeywords" to keywords,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                            .await()
+                        ActivityLogger.updateActiveUsername(normalizedNewUsername)
+                    }.onFailure { err ->
+                        Log.w(AUTH_TAG, "Failed updating users/${currentUser.uid} username: ${err.message}")
+                        syncWarnings += "Profile username update failed"
+                    }
+                }
+
+                // 3. Update users/{uid}/private/details (whitelisted fields only; never store passwords)
+                val privateUpdates = mutableMapOf<String, Any>(
+                    "gmail" to activeEmail,
+                    "emailVerified" to currentUser.isEmailVerified,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (normalizedNewUsername != null) {
+                    privateUpdates["username"] = normalizedNewUsername
+                }
+                if (cleanDob.isNotEmpty()) {
+                    privateUpdates["dateOfBirth"] = cleanDob
+                }
+                runCatching {
+                    db.collection("users").document(currentUser.uid)
+                        .collection("private").document("details")
+                        .set(privateUpdates, SetOptions.merge())
+                        .await()
+                }.onFailure { err ->
+                    Log.w(AUTH_TAG, "Failed updating private/details: ${err.message}")
+                    syncWarnings += "Private details update failed"
+                }
+
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.PROFILE_UPDATED,
+                    screen = "Profile",
+                    payload = mapOf(
+                        "passwordLinked" to !hasPasswordProvider,
+                        "passwordUpdated" to true,
+                        "usernameUpdated" to (normalizedNewUsername != null),
+                        "dobUpdated" to cleanDob.isNotEmpty()
+                    ),
+                    uidOverride = currentUser.uid,
+                    usernameOverride = effectiveUsername.orEmpty(),
+                    dbOverride = db
+                )
+            }
+
+            val baseMsg = if (!hasPasswordProvider) {
+                "Login password set! You can now sign in with Google or your User ID & password."
+            } else {
+                "Account & login password updated."
+            }
+            if (syncWarnings.isNotEmpty()) {
+                Result.success("$baseMsg (Note: ${syncWarnings.joinToString(", ")}.)")
+            } else {
+                Result.success(baseMsg)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: FirebaseAuthRecentLoginRequiredException) {
+            Result.failure(
+                IllegalStateException("For security, please sign out and sign back in with Google before updating your password.")
+            )
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Google account password setup failed: ${e.message}")
+            Result.failure(Exception(mapAuthError(e, isSignup = false)))
+        }
+    }
+
     private fun mapAuthError(error: Exception, isSignup: Boolean): String {
         val exact = DiagnosticErrorFormatter.format(error)
         if (error is FirebaseAuthUserCollisionException) {

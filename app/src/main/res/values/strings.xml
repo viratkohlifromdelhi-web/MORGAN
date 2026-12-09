@@ -302,4 +302,14 @@
     <string name="diag_close_desc">Close diagnostics</string>
     <string name="error_banner_default_title">Action Failed (Exact Error)</string>
     <string name="error_banner_copy_cta">Copy Error</string>
+    <string name="profile_google_setup_title">Update Account &amp; Set Login Password</string>
+    <string name="profile_google_setup_sub_unset">Set a password to sign in with User ID + Password or Google</string>
+    <string name="profile_google_setup_sub_set">Password linked • Update password, User ID, or date of birth</string>
+    <string name="profile_google_setup_badge_set">Password Set</string>
+    <string name="profile_google_setup_badge_unset">Set Password</string>
+    <string name="profile_google_setup_new_password">New Password (Required)</string>
+    <string name="profile_google_setup_confirm_password">Confirm Password (Required)</string>
+    <string name="profile_google_setup_username_optional">Username / User ID (Optional)</string>
+    <string name="profile_google_setup_dob_optional">Date of Birth (Optional)</string>
+    <string name="profile_google_setup_save">Save &amp; Set Password</string>
 </resources>

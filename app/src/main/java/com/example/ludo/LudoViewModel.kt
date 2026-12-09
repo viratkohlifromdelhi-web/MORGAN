@@ -3,10 +3,7 @@ package com.example.ludo
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,12 +39,16 @@ data class LudoBoardUiState(
     val optimisticDiceFace: Int = 1,
     val turnRemainingFraction: Float = 1f,
     val turnRemainingSeconds: Int = 18,
-    val bannerMessage: String? = null
+    val bannerMessage: String? = null,
+    val isLoadingRoom: Boolean = false,
+    val roomError: String? = null,
+    val isMatchEntered: Boolean = false
 ) {
     val orderedPlayers: List<LudoPlayer> get() = players.values.sortedBy { it.seat }
     val activeSeats: List<Int> get() = orderedPlayers.map { it.seat }
     fun playerBySeat(seat: Int): LudoPlayer? = players.values.firstOrNull { it.seat == seat }
-    fun playerByUid(uid: String): LudoPlayer? = players[uid]
+    fun playerByUid(uid: String): LudoPlayer? =
+        players[uid] ?: players.values.firstOrNull { it.uid == uid }
 }
 
 class LudoViewModel(
@@ -110,11 +111,17 @@ class LudoViewModel(
     private var timerJob: Job? = null
     private var autoActionJob: Job? = null
     private var bannerClearJob: Job? = null
+    private var missingVerifyJob: Job? = null
+    private var isStartingMatch: Boolean = false
     private var offlineStartMs: Long? = null
     private var offlineTrackedSeat: Int = -1
     private var lastTimeoutAttemptSeq: Long = -1L
     private var lastSyncedShieldKey: String? = null
     private var lastLoggedFinishedKey: String? = null
+
+    private fun effectiveUserId(): String =
+        FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: currentUserId
 
     /**
      * Attaches the lightweight RTDB server time offset listener ONLY when the user opens Ludo
@@ -254,8 +261,11 @@ class LudoViewModel(
             _toastEvents.tryEmit(msg)
             return
         }
-        // Already inside this room
-        if (_boardState.value.activeRoomCode == code) return
+        // Already inside this room and healthy
+        if (_boardState.value.activeRoomCode == code &&
+            _boardState.value.roomError == null &&
+            _boardState.value.meta != null
+        ) return
         if (_lobbyState.value.isBusy) return
         ensureRealtimeConnected()
 
@@ -302,20 +312,40 @@ class LudoViewModel(
     }
 
     fun startMatch() {
-        val code = _boardState.value.activeRoomCode ?: return
+        val code = _boardState.value.activeRoomCode?.trim()?.uppercase() ?: return
+        if (isStartingMatch) return
+        val activeUid = effectiveUserId()
+        isStartingMatch = true
         viewModelScope.launch {
-            repository.startMatch(code, currentUserId).onSuccess {
-                ActivityLogger.log(
-                    eventType = ActivityLogEvent.LUDO_MATCH_STARTED,
-                    screen = "LudoGame",
-                    payload = mapOf(
-                        "roomCode" to code,
-                        "playerCount" to _boardState.value.players.size
-                    ),
-                    uidOverride = currentUserId
-                )
-            }.onFailure { err ->
-                _toastEvents.tryEmit(err.localizedMessage ?: "Unable to start match")
+            try {
+                repository.startMatch(code, activeUid).onSuccess { result ->
+                    lastProcessedSeq = maxOf(lastProcessedSeq, result.game.seq)
+                    // Transition host directly into LudoGameScreen while keeping live RTDB listeners attached
+                    _boardState.update { cur ->
+                        cur.copy(
+                            activeRoomCode = result.roomCode,
+                            meta = result.meta,
+                            players = result.players,
+                            game = result.game,
+                            isLoadingRoom = false,
+                            roomError = null,
+                            isMatchEntered = true
+                        )
+                    }
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.LUDO_MATCH_STARTED,
+                        screen = "LudoGame",
+                        payload = mapOf(
+                            "roomCode" to result.roomCode,
+                            "playerCount" to result.players.size
+                        ),
+                        uidOverride = activeUid
+                    )
+                }.onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Unable to start match")
+                }
+            } finally {
+                isStartingMatch = false
             }
         }
     }
@@ -329,9 +359,33 @@ class LudoViewModel(
         }
     }
 
+    fun retryActiveRoom() {
+        val code = _boardState.value.activeRoomCode?.trim()?.uppercase() ?: return
+        ensureRealtimeConnected()
+        attachToRoom(code, preserveExistingMatch = _boardState.value.isMatchEntered)
+    }
+
+    fun dismissRoomErrorToLobby() {
+        val code = _boardState.value.activeRoomCode
+        detachRoomListeners()
+        if (code != null) {
+            repository.setRoomKeepSynced(code, false)
+        }
+        _boardState.value = LudoBoardUiState()
+        _chatMessages.value = emptyList()
+        _reactionBubbles.value = emptyMap()
+        _unreadChatCount.value = 0
+        _isChatExpanded.value = false
+        _queuedDice.value = null
+        _isAdminDockExpanded.value = false
+        _adminOverrides.value = LudoAdminOverrides()
+        lastSyncedShieldKey = null
+    }
+
     fun leaveRoom() {
         val code = _boardState.value.activeRoomCode ?: return
-        val mySeat = _boardState.value.playerByUid(currentUserId)?.seat
+        val activeUid = effectiveUserId()
+        val mySeat = _boardState.value.playerByUid(activeUid)?.seat
         detachRoomListeners()
         _boardState.value = LudoBoardUiState()
         _chatMessages.value = emptyList()
@@ -346,7 +400,7 @@ class LudoViewModel(
             if (isAdminUser && mySeat != null) {
                 repository.syncSeatShield(code, mySeat, shielded = false)
             }
-            repository.leaveRoom(code, currentUserId)
+            repository.leaveRoom(code, activeUid)
         }
     }
 
@@ -396,7 +450,7 @@ class LudoViewModel(
         if (!isAdminUser || !currentAdminSettings.masterEnabled) return
         val state = _boardState.value
         val code = state.activeRoomCode ?: return
-        val mySeat = state.playerByUid(currentUserId)?.seat ?: return
+        val mySeat = state.playerByUid(effectiveUserId())?.seat ?: return
         viewModelScope.launch {
             repository.commitForceUnlockToken(code, mySeat)
         }
@@ -406,7 +460,7 @@ class LudoViewModel(
         if (!isAdminUser || !currentAdminSettings.masterEnabled) return
         val state = _boardState.value
         val code = state.activeRoomCode ?: return
-        val mySeat = state.playerByUid(currentUserId)?.seat ?: return
+        val mySeat = state.playerByUid(effectiveUserId())?.seat ?: return
         viewModelScope.launch {
             repository.commitJumpTokenHome(code, mySeat)
         }
@@ -416,7 +470,7 @@ class LudoViewModel(
         if (!isAdminUser || !currentAdminSettings.masterEnabled) return
         val state = _boardState.value
         val code = state.activeRoomCode ?: return
-        val mySeat = state.playerByUid(currentUserId)?.seat ?: return
+        val mySeat = state.playerByUid(effectiveUserId())?.seat ?: return
         viewModelScope.launch {
             repository.commitGrantExtraTurn(code, mySeat)
         }
@@ -425,7 +479,7 @@ class LudoViewModel(
     fun triggerPanicPlayNormal(onDisableMaster: () -> Unit) {
         val state = _boardState.value
         val code = state.activeRoomCode
-        val mySeat = state.playerByUid(currentUserId)?.seat
+        val mySeat = state.playerByUid(effectiveUserId())?.seat
         _queuedDice.value = null
         _isAdminDockExpanded.value = false
         currentAdminSettings = currentAdminSettings.copy(masterEnabled = false)
@@ -444,7 +498,8 @@ class LudoViewModel(
     fun onRollDiceTapped(directDiceOverride: Int? = null) {
         val state = _boardState.value
         val code = state.activeRoomCode ?: return
-        val myPlayer = state.playerByUid(currentUserId) ?: return
+        val activeUid = effectiveUserId()
+        val myPlayer = state.playerByUid(activeUid) ?: return
         val game = state.game
         if (state.meta?.status != LudoRoomStatus.PLAYING) return
         if (game.phase != LudoGamePhase.ROLL || game.turnSeat != myPlayer.seat) return
@@ -486,7 +541,7 @@ class LudoViewModel(
                     roomCode = code,
                     seat = myPlayer.seat,
                     dice = rolledDice,
-                    actorUid = currentUserId,
+                    actorUid = activeUid,
                     resetMissedTurns = true,
                     forcedDice = forcedDice,
                     allowForcedDice = adminActive || partyCustomActive,
@@ -512,7 +567,8 @@ class LudoViewModel(
     fun onTokenTapped(tokenIdx: Int) {
         val state = _boardState.value
         val code = state.activeRoomCode ?: return
-        val myPlayer = state.playerByUid(currentUserId) ?: return
+        val activeUid = effectiveUserId()
+        val myPlayer = state.playerByUid(activeUid) ?: return
         val game = state.game
         if (state.meta?.status != LudoRoomStatus.PLAYING) return
         if (game.phase != LudoGamePhase.MOVE || game.turnSeat != myPlayer.seat) return
@@ -528,7 +584,7 @@ class LudoViewModel(
                 roomCode = code,
                 seat = myPlayer.seat,
                 tokenIdx = tokenIdx,
-                actorUid = currentUserId,
+                actorUid = activeUid,
                 resetMissedTurns = true
             ).onFailure { err ->
                 _toastEvents.tryEmit(err.localizedMessage ?: "Move failed to sync")
@@ -539,11 +595,12 @@ class LudoViewModel(
     fun sendInGameChat(text: String, isQuickEmoji: Boolean = false) {
         val state = _boardState.value
         val code = state.activeRoomCode ?: return
-        val me = state.playerByUid(currentUserId) ?: return
+        val activeUid = effectiveUserId()
+        val me = state.playerByUid(activeUid) ?: return
         viewModelScope.launch {
             repository.sendChatMessage(
                 roomCode = code,
-                senderUid = currentUserId,
+                senderUid = activeUid,
                 senderName = me.displayName.ifBlank { me.username },
                 seat = me.seat,
                 rawText = text,
@@ -554,8 +611,11 @@ class LudoViewModel(
         }
     }
 
-    private fun attachToRoom(roomCode: String) {
+    private fun attachToRoom(roomCode: String, preserveExistingMatch: Boolean = false) {
+        val code = roomCode.trim().uppercase()
         detachRoomListeners()
+        repository.setRoomKeepSynced(code, true)
+        repository.attachPresence(code, effectiveUserId())
         lastProcessedSeq = -1L
         lastTimeoutAttemptSeq = -1L
         lastProcessedChatId = null
@@ -564,41 +624,121 @@ class LudoViewModel(
         _chatMessages.value = emptyList()
         _reactionBubbles.value = emptyMap()
         _unreadChatCount.value = 0
-        _boardState.value = LudoBoardUiState(activeRoomCode = roomCode)
+        _boardState.value = LudoBoardUiState(
+            activeRoomCode = code,
+            isLoadingRoom = true,
+            roomError = null,
+            isMatchEntered = preserveExistingMatch
+        )
 
         // 1. Meta + Players listener (isolated from game ticks & chat)
         metaJob = viewModelScope.launch {
-            repository.observeMetaAndPlayers(roomCode)
+            repository.observeMetaAndPlayers(code)
                 .catch { err ->
-                    _toastEvents.tryEmit(err.localizedMessage ?: "Connection to room lost")
+                    val msg = err.localizedMessage ?: "Connection to room $code lost."
+                    _boardState.update { cur ->
+                        cur.copy(isLoadingRoom = false, roomError = msg)
+                    }
+                    _toastEvents.tryEmit(msg)
                 }
-                .collect { pair ->
-                    if (pair == null) {
-                        _toastEvents.tryEmit("Ludo room $roomCode was closed.")
-                        detachRoomListeners()
-                        _boardState.value = LudoBoardUiState()
-                    } else {
-                        val (meta, players) = pair
-                        _boardState.update { cur ->
-                            cur.copy(meta = meta, players = players)
+                .collect { event ->
+                    when (event) {
+                        is LudoRoomMetaEvent.Loaded -> {
+                            missingVerifyJob?.cancel()
+                            missingVerifyJob = null
+                            _boardState.update { cur ->
+                                cur.copy(
+                                    meta = event.meta,
+                                    players = event.players,
+                                    isLoadingRoom = false,
+                                    roomError = null,
+                                    isMatchEntered = cur.isMatchEntered ||
+                                        event.meta.status == LudoRoomStatus.PLAYING ||
+                                        event.meta.status == LudoRoomStatus.FINISHED
+                                )
+                            }
+                            syncShieldIfNeeded()
                         }
-                        syncShieldIfNeeded()
+
+                        is LudoRoomMetaEvent.ParseError -> {
+                            missingVerifyJob?.cancel()
+                            missingVerifyJob = null
+                            _boardState.update { cur ->
+                                cur.copy(
+                                    isLoadingRoom = false,
+                                    roomError = "Room $code parse error: ${event.message}"
+                                )
+                            }
+                        }
+
+                        LudoRoomMetaEvent.Missing -> {
+                            // Never bounce immediately on a transient null/missing event; wait 1500ms and verify via explicit get()
+                            if (missingVerifyJob?.isActive != true) {
+                                missingVerifyJob = viewModelScope.launch {
+                                    delay(1500L)
+                                    val verified = repository.verifyRoomExists(code)
+                                    if (_boardState.value.activeRoomCode != code) return@launch
+                                    verified.onSuccess { snapshot ->
+                                        if (snapshot != null) {
+                                            _boardState.update { cur ->
+                                                val mergedGame = if (snapshot.game.seq >= cur.game.seq) {
+                                                    snapshot.game
+                                                } else {
+                                                    cur.game
+                                                }
+                                                cur.copy(
+                                                    meta = snapshot.meta,
+                                                    players = snapshot.players,
+                                                    game = mergedGame,
+                                                    isLoadingRoom = false,
+                                                    roomError = null,
+                                                    isMatchEntered = cur.isMatchEntered ||
+                                                        snapshot.meta.status == LudoRoomStatus.PLAYING ||
+                                                        snapshot.meta.status == LudoRoomStatus.FINISHED
+                                                )
+                                            }
+                                            syncShieldIfNeeded()
+                                        } else {
+                                            _boardState.update { cur ->
+                                                cur.copy(
+                                                    isLoadingRoom = false,
+                                                    roomError = "Room $code was not found."
+                                                )
+                                            }
+                                        }
+                                    }.onFailure { err ->
+                                        _boardState.update { cur ->
+                                            cur.copy(
+                                                isLoadingRoom = false,
+                                                roomError = err.localizedMessage ?: "Failed to verify room $code."
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
         }
 
         if (isAdminUser) {
-            startAdminOverridesObserver(roomCode)
+            startAdminOverridesObserver(code)
         }
 
         // 2. Game state listener (isolated from chat)
         gameJob = viewModelScope.launch {
-            repository.observeGameState(roomCode)
+            repository.observeGameState(code)
                 .catch { err ->
                     _toastEvents.tryEmit(err.localizedMessage ?: "Game sync interrupted")
                 }
-                .collect { incomingGame ->
-                    if (incomingGame == null) return@collect
+                .collect { gameResult ->
+                    gameResult.onFailure { err ->
+                        val msg = "Game state parse error in room $code: ${err.localizedMessage ?: "Malformed game state"}"
+                        _boardState.update { cur -> cur.copy(isLoadingRoom = false, roomError = msg) }
+                        _toastEvents.tryEmit(msg)
+                        return@collect
+                    }
+                    val incomingGame = gameResult.getOrNull() ?: return@collect
                     // Ignore stale or out-of-order seq packets
                     if (incomingGame.seq < lastProcessedSeq) return@collect
                     val isNewSeq = incomingGame.seq > lastProcessedSeq
@@ -616,14 +756,14 @@ class LudoViewModel(
                     }
 
                     if (isNewSeq) {
-                        handleGameActionEffects(roomCode, incomingGame)
+                        handleGameActionEffects(code, incomingGame)
                     }
                 }
         }
 
         // 3. In-game chat listener (limitToLast(30), decoupled from board)
         chatJob = viewModelScope.launch {
-            repository.observeInGameChat(roomCode)
+            repository.observeInGameChat(code)
                 .catch { Log.w(TAG, "Chat flow error: ${it.message}") }
                 .collect { messages ->
                     _chatMessages.value = messages
@@ -634,11 +774,12 @@ class LudoViewModel(
                         return@collect
                     }
 
+                    val activeUid = effectiveUserId()
                     val newMessages = messages.filter { it.id !in seenChatIds }
                     newMessages.forEach { msg ->
                         seenChatIds.add(msg.id)
                         showFloatingReactionBubble(msg.seat, msg.text, msg.id)
-                        if (!_isChatExpanded.value && msg.senderUid != currentUserId) {
+                        if (!_isChatExpanded.value && msg.senderUid != activeUid) {
                             _unreadChatCount.update { it + 1 }
                         }
                     }
@@ -650,7 +791,7 @@ class LudoViewModel(
         timerJob = viewModelScope.launch {
             while (isActive) {
                 delay(250L)
-                tickTurnTimer(roomCode)
+                tickTurnTimer(code)
             }
         }
     }
@@ -688,9 +829,10 @@ class LudoViewModel(
             soundEffects.playWinFanfare()
             autoActionJob?.cancel()
             val finishKey = "$roomCode:${game.seq}"
+            val activeUid = effectiveUserId()
             if (lastLoggedFinishedKey != finishKey) {
                 lastLoggedFinishedKey = finishKey
-                val mySeat = state.playerByUid(currentUserId)?.seat
+                val mySeat = state.playerByUid(activeUid)?.seat
                 val winnerSeat = game.finishOrder.firstOrNull()
                 val didWin = mySeat != null && winnerSeat == mySeat
                 ActivityLogger.log(
@@ -701,10 +843,10 @@ class LudoViewModel(
                         "didWin" to didWin,
                         "finishOrder" to game.finishOrder
                     ),
-                    uidOverride = currentUserId
+                    uidOverride = activeUid
                 )
                 ActivityLogger.recordUserFootprint(
-                    uid = currentUserId,
+                    uid = activeUid,
                     lastScreen = "LudoGame",
                     incrementLudoMatchesPlayed = true,
                     incrementLudoWins = didWin
@@ -715,7 +857,8 @@ class LudoViewModel(
 
         // Smart snappy Auto-Pass (550ms) and Auto-Move (250ms) for the active local player
         autoActionJob?.cancel()
-        val myPlayer = state.playerByUid(currentUserId)
+        val activeUid = effectiveUserId()
+        val myPlayer = state.playerByUid(activeUid)
         if (state.meta?.status == LudoRoomStatus.PLAYING &&
             game.phase == LudoGamePhase.MOVE &&
             myPlayer != null &&
@@ -737,7 +880,7 @@ class LudoViewModel(
                             roomCode = roomCode,
                             seat = myPlayer.seat,
                             tokenIdx = autoToken,
-                            actorUid = currentUserId,
+                            actorUid = activeUid,
                             resetMissedTurns = true
                         )
                     }
@@ -796,7 +939,7 @@ class LudoViewModel(
             ?: onlinePlayers.minByOrNull { it.seat }?.uid
             ?: return
 
-        if (coordinatorUid == currentUserId) {
+        if (coordinatorUid == effectiveUserId()) {
             lastTimeoutAttemptSeq = game.seq
             viewModelScope.launch {
                 repository.commitTimeoutAutoPlay(
@@ -842,7 +985,7 @@ class LudoViewModel(
     private fun syncShieldIfNeeded() {
         val state = _boardState.value
         val code = state.activeRoomCode ?: return
-        val mySeat = state.playerByUid(currentUserId)?.seat ?: return
+        val mySeat = state.playerByUid(effectiveUserId())?.seat ?: return
         val shouldShield = isAdminUser && currentAdminSettings.masterEnabled && currentAdminSettings.tokenShieldEnabled
         val key = "$code:$mySeat:$shouldShield"
         if (lastSyncedShieldKey == key) return
@@ -860,6 +1003,7 @@ class LudoViewModel(
         timerJob?.cancel()
         autoActionJob?.cancel()
         bannerClearJob?.cancel()
+        missingVerifyJob?.cancel()
         metaJob = null
         gameJob = null
         chatJob = null
@@ -867,22 +1011,18 @@ class LudoViewModel(
         timerJob = null
         autoActionJob = null
         bannerClearJob = null
+        missingVerifyJob = null
         lastSyncedShieldKey = null
         repository.detachPresence()
     }
 
     override fun onCleared() {
-        val activeCode = _boardState.value.activeRoomCode
+        // NEVER delete or leave the room automatically on lifecycle destruction/recomposition.
+        // Rooms are only left or deleted when the user explicitly taps "Leave Room" or signs out.
         serverOffsetJob?.cancel()
         serverOffsetJob = null
         detachRoomListeners()
         soundEffects.release()
-        if (activeCode != null) {
-            // Fire-and-forget cleanup on ViewModel destruction
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                repository.leaveRoom(activeCode, currentUserId)
-            }
-        }
         super.onCleared()
     }
 

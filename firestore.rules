@@ -15,7 +15,7 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       return isSignedIn() && (
-        request.auth.token.email == 'aditya@chatapp.local' ||
+        ('email' in request.auth.token && request.auth.token.email == 'aditya@chatapp.local') ||
         request.auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' ||
         (
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
@@ -288,7 +288,7 @@ service cloud.firestore {
                              'ludoMatchesPlayed', 'ludoWins', 'isAdmin', 'isSuperAdmin'
                            ]) &&
                            (
-                             request.auth.token.email == 'aditya@chatapp.local' ||
+                             ('email' in request.auth.token && request.auth.token.email == 'aditya@chatapp.local') ||
                              request.auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' ||
                              (
                                incoming().get('isAdmin', false) == existing().get('isAdmin', false) &&

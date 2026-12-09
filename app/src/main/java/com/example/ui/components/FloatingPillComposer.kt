@@ -140,6 +140,7 @@ fun FloatingPillComposer(
     onLockVoiceRecording: () -> Unit,
     onCancelVoiceRecording: () -> Unit,
     onSendVoiceRecording: () -> Unit,
+    applyBottomInsets: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -160,8 +161,15 @@ fun FloatingPillComposer(
         modifier = modifier
             .fillMaxWidth()
             .background(bottomScrim)
-            .imePadding()
-            .navigationBarsPadding()
+            .then(
+                if (applyBottomInsets) {
+                    Modifier
+                        .imePadding()
+                        .navigationBarsPadding()
+                } else {
+                    Modifier
+                }
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {

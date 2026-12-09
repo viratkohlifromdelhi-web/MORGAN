@@ -1,9 +1,6 @@
 package com.example.data
 
 import android.content.Context
-import android.util.Log
-import com.google.firebase.FirebaseApp
-import com.google.firebase.FirebaseOptions
 
 sealed interface FirebaseStartupState {
     data object Ready : FirebaseStartupState

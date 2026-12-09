@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -33,11 +35,14 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.rounded.AddAPhoto
+import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MarkEmailRead
@@ -46,15 +51,21 @@ import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -73,13 +84,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.admin.SuperAdminIdentity
+import com.example.data.AuthIdentityHelper
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
+import com.example.data.FirebaseProvider
 import com.example.data.ThemeMode
 import com.example.data.ThemeSettings
 import com.example.data.UserPrivateDetails
@@ -94,6 +112,8 @@ import com.example.ui.theme.MorganThemeDefaults
 import com.example.ui.theme.NoirCard
 import com.example.ui.theme.NoirGradientAmber
 import com.example.ui.theme.NoirGradientPurple
+import com.google.firebase.auth.EmailAuthProvider
+import com.google.firebase.auth.GoogleAuthProvider
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -113,11 +133,32 @@ fun MagazineProfileScreen(
     onSignOut: () -> Unit,
     isAdminModeActive: Boolean = false,
     onOpenAdminPanel: () -> Unit = {},
+    isSavingGoogleAccountSetup: Boolean = false,
+    googleAccountSetupError: String? = null,
+    onClearGoogleAccountSetupError: () -> Unit = {},
+    onUpdateGoogleAccountAndSetPassword: (
+        newPassword: String,
+        confirmPassword: String,
+        username: String,
+        dateOfBirth: String,
+        onSuccess: () -> Unit
+    ) -> Unit = { _, _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
     val bgColor = MaterialTheme.colorScheme.background
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showGoogleAccountSetupDialog by remember { mutableStateOf(false) }
+    var passwordLinkedThisSession by remember(userProfile?.uid) { mutableStateOf(false) }
+
+    val authUser = FirebaseProvider.getAuth().getOrNull()?.currentUser
+    val isGoogleSignedIn = authUser?.providerData?.any {
+        it.providerId == GoogleAuthProvider.PROVIDER_ID
+    } == true
+    val hasPasswordProvider = passwordLinkedThisSession || (authUser?.providerData?.any {
+        it.providerId == EmailAuthProvider.PROVIDER_ID
+    } == true)
+
     val displayName = userProfile?.displayName?.ifBlank { "Morgan User" } ?: "Morgan User"
     val handle = userProfile?.handleLabel ?: "@morgan"
     val statusMsg = userProfile?.statusMessage.orEmpty()
@@ -630,6 +671,112 @@ fun MagazineProfileScreen(
 
             Spacer(modifier = Modifier.height(22.dp))
 
+            // 5a. Google Sign-In: Update Account & Set Login Password Card
+            if (isGoogleSignedIn) {
+                Surface(
+                    onClick = {
+                        onClearGoogleAccountSetupError()
+                        showGoogleAccountSetupDialog = true
+                    },
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(
+                        width = 1.2.dp,
+                        color = if (hasPasswordProvider) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        } else {
+                            chatColors.displayAccent.copy(alpha = 0.6f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_google_account_setup_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = chatColors.displayAccent.copy(alpha = 0.16f),
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    tint = chatColors.displayAccent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.profile_google_setup_title),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (hasPasswordProvider) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        chatColors.displayAccent.copy(alpha = 0.2f)
+                                    }
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            if (hasPasswordProvider) {
+                                                R.string.profile_google_setup_badge_set
+                                            } else {
+                                                R.string.profile_google_setup_badge_unset
+                                            }
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (hasPasswordProvider) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            chatColors.displayAccent
+                                        },
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = stringResource(
+                                    if (hasPasswordProvider) {
+                                        R.string.profile_google_setup_sub_set
+                                    } else {
+                                        R.string.profile_google_setup_sub_unset
+                                    }
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(22.dp))
+            }
+
             // 5b. Admin Panel Entry Card — strictly rendered ONLY for Super Admin / admins
             if (SuperAdminIdentity.isSuperAdmin(userProfile)) {
                 Surface(
@@ -826,6 +973,350 @@ fun MagazineProfileScreen(
     if (showDiagnostics) {
         ConnectionDiagnosticsDialog(onDismiss = { showDiagnostics = false })
     }
+    if (showGoogleAccountSetupDialog) {
+        GoogleAccountPasswordDialog(
+            currentUsername = userProfile?.username.orEmpty(),
+            currentDob = privateDetails?.dateOfBirth.orEmpty(),
+            googleEmail = authUser?.email.orEmpty(),
+            hasExistingPassword = hasPasswordProvider,
+            isSaving = isSavingGoogleAccountSetup,
+            serverError = googleAccountSetupError,
+            onClearError = onClearGoogleAccountSetupError,
+            onDismiss = {
+                if (!isSavingGoogleAccountSetup) {
+                    onClearGoogleAccountSetupError()
+                    showGoogleAccountSetupDialog = false
+                }
+            },
+            onSave = { newPassword, confirmPassword, usernameInput, dobInput ->
+                onUpdateGoogleAccountAndSetPassword(
+                    newPassword,
+                    confirmPassword,
+                    usernameInput,
+                    dobInput
+                ) {
+                    passwordLinkedThisSession = true
+                    showGoogleAccountSetupDialog = false
+                }
+            }
+        )
+    }
+    }
+}
+
+@Composable
+private fun GoogleAccountPasswordDialog(
+    currentUsername: String,
+    currentDob: String,
+    googleEmail: String,
+    hasExistingPassword: Boolean,
+    isSaving: Boolean,
+    serverError: String?,
+    onClearError: () -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (newPassword: String, confirmPassword: String, username: String, dateOfBirth: String) -> Unit
+) {
+    val chatColors = MorganThemeDefaults.chatColors
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showNewPassword by remember { mutableStateOf(false) }
+    var showConfirmPassword by remember { mutableStateOf(false) }
+    var usernameInput by remember { mutableStateOf("") }
+    var dobInput by remember { mutableStateOf("") }
+    var localError by remember { mutableStateOf<String?>(null) }
+
+    val displayedError = localError ?: serverError
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 24.dp)
+                .widthIn(max = 520.dp)
+                .imePadding()
+                .testTag("google_account_setup_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = chatColors.displayAccent.copy(alpha = 0.16f),
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    tint = chatColors.displayAccent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = stringResource(R.string.profile_google_setup_title),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (googleEmail.isNotBlank()) {
+                                Text(
+                                    text = googleEmail,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        enabled = !isSaving,
+                        modifier = Modifier.testTag("google_setup_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.close_desc),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Text(
+                    text = if (hasExistingPassword) {
+                        "Update your login password, and optionally change your User ID or date of birth. You can keep signing in with either Google or User ID + Password."
+                    } else {
+                        "Link a password to your Google account so you can log in with either Google Sign-In or User ID + Password on this same account."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                // 1. New Password (COMPULSORY, min 6 chars)
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = {
+                        newPassword = it
+                        localError = null
+                        onClearError()
+                    },
+                    label = { Text(stringResource(R.string.profile_google_setup_new_password)) },
+                    placeholder = { Text(stringResource(R.string.auth_password_min_hint)) },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showNewPassword = !showNewPassword }) {
+                            Icon(
+                                imageVector = if (showNewPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = stringResource(R.string.auth_toggle_password_desc)
+                            )
+                        }
+                    },
+                    visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("google_setup_new_password_input")
+                )
+
+                // 1b. Confirm Password (COMPULSORY)
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = {
+                        confirmPassword = it
+                        localError = null
+                        onClearError()
+                    },
+                    label = { Text(stringResource(R.string.profile_google_setup_confirm_password)) },
+                    placeholder = { Text("Re-enter new password") },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
+                            Icon(
+                                imageVector = if (showConfirmPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = stringResource(R.string.auth_toggle_password_desc)
+                            )
+                        }
+                    },
+                    visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("google_setup_confirm_password_input")
+                )
+
+                // 2. Username / User ID (OPTIONAL)
+                OutlinedTextField(
+                    value = usernameInput,
+                    onValueChange = {
+                        usernameInput = it.replace(" ", "").take(21)
+                        localError = null
+                        onClearError()
+                    },
+                    label = { Text(stringResource(R.string.profile_google_setup_username_optional)) },
+                    placeholder = {
+                        Text(
+                            if (currentUsername.isNotBlank()) "Current: @$currentUsername (leave blank to keep)"
+                            else "e.g. rahul_07"
+                        )
+                    },
+                    supportingText = {
+                        Text("Leave blank to keep current User ID. 3–20 lowercase letters, numbers, or _.")
+                    },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.AlternateEmail,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("google_setup_username_input")
+                )
+
+                // 3. Date of Birth (OPTIONAL)
+                OutlinedTextField(
+                    value = dobInput,
+                    onValueChange = {
+                        dobInput = it.take(20)
+                        localError = null
+                        onClearError()
+                    },
+                    label = { Text(stringResource(R.string.profile_google_setup_dob_optional)) },
+                    placeholder = {
+                        Text(
+                            if (currentDob.isNotBlank()) "Current: $currentDob (leave blank to keep)"
+                            else "YYYY-MM-DD (e.g. 1999-08-15)"
+                        )
+                    },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Cake,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("google_setup_dob_input")
+                )
+
+                if (!displayedError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = displayedError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !isSaving,
+                        modifier = Modifier.testTag("google_setup_cancel_button")
+                    ) {
+                        Text(stringResource(R.string.profile_reauth_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            val trimmedUsername = usernameInput.trim()
+                            when {
+                                newPassword.length < ChatSchemaConstants.MIN_PASSWORD_LENGTH -> {
+                                    localError = "Password must be at least ${ChatSchemaConstants.MIN_PASSWORD_LENGTH} characters."
+                                }
+                                newPassword != confirmPassword -> {
+                                    localError = "Passwords do not match."
+                                }
+                                trimmedUsername.isNotEmpty() &&
+                                    !ChatSchemaConstants.USERNAME_REGEX.matches(
+                                        AuthIdentityHelper.normalizeUserId(trimmedUsername)
+                                    ) -> {
+                                    localError = "User ID must be 3–20 lowercase letters, numbers, or underscores."
+                                }
+                                else -> {
+                                    localError = null
+                                    onSave(newPassword, confirmPassword, trimmedUsername, dobInput.trim())
+                                }
+                            }
+                        },
+                        enabled = !isSaving && newPassword.isNotEmpty() && confirmPassword.isNotEmpty(),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.testTag("google_setup_save_button")
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.profile_saving))
+                        } else {
+                            Text(stringResource(R.string.profile_google_setup_save))
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

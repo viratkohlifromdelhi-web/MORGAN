@@ -347,14 +347,15 @@ class AdminInspectorRepository(
             close()
             return@callbackFlow
         }
-        val ref = rtdb.getReference("ludoRooms").child(roomCode)
+        val normalizedCode = roomCode.trim().uppercase()
+        val ref = rtdb.getReference("ludoRooms").child(normalizedCode)
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 if (!snapshot.exists()) {
                     trySend(Result.success(null))
                     return
                 }
-                val meta = parseRoomMeta(snapshot.child("meta"), roomCode)
+                val meta = parseRoomMeta(snapshot.child("meta"), normalizedCode)
                 val players = parsePlayers(snapshot.child("players"))
                 val game = parseGame(snapshot.child("game"))
                 val chats = snapshot.child("chat").children
@@ -364,7 +365,7 @@ class AdminInspectorRepository(
                 trySend(
                     Result.success(
                         AdminLudoRoomLiveState(
-                            roomCode = roomCode,
+                            roomCode = normalizedCode,
                             snapshot = LudoRoomSnapshot(meta = meta, players = players, game = game),
                             chatMessages = chats,
                             adminOverrides = overrides
@@ -386,7 +387,7 @@ class AdminInspectorRepository(
             ?: return Result.failure(IllegalStateException("Realtime Database is not configured."))
         return try {
             val target = rtdb.getReference("ludoRooms")
-                .child(roomCode)
+                .child(roomCode.trim().uppercase())
                 .child("adminOverrides")
                 .child("nextDice")
                 .child(seat.toString())
@@ -408,7 +409,7 @@ class AdminInspectorRepository(
             ?: return Result.failure(IllegalStateException("Realtime Database is not configured."))
         return try {
             val target = rtdb.getReference("ludoRooms")
-                .child(roomCode)
+                .child(roomCode.trim().uppercase())
                 .child("adminOverrides")
                 .child("shieldedSeats")
                 .child(seat.toString())
@@ -429,7 +430,7 @@ class AdminInspectorRepository(
         val rtdb = rtdbProvider()
             ?: return Result.failure(IllegalStateException("Realtime Database is not configured."))
         return try {
-            rtdb.getReference("ludoRooms").child(roomCode).removeValue().await()
+            rtdb.getReference("ludoRooms").child(roomCode.trim().uppercase()).removeValue().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

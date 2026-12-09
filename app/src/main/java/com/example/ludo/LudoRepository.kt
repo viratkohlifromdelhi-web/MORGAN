@@ -23,17 +23,30 @@ import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.resume
 import kotlin.random.Random
 
+sealed interface LudoRoomMetaEvent {
+    data class Loaded(val meta: LudoRoomMeta, val players: Map<String, LudoPlayer>) : LudoRoomMetaEvent
+    data object Missing : LudoRoomMetaEvent
+    data class ParseError(val message: String) : LudoRoomMetaEvent
+}
+
+data class LudoStartMatchResult(
+    val roomCode: String,
+    val meta: LudoRoomMeta,
+    val players: Map<String, LudoPlayer>,
+    val game: LudoGameState
+)
+
 /**
  * Ultra-low-latency Firebase Realtime Database repository for multiplayer Ludo.
  *
  * Keeps meta+players, game state, and in-game chat strictly decoupled on separate listeners
  * so chat messages never trigger board recompositions.
- * Uses FirebaseProvider with an explicit RTDB URL so it NEVER crashes when google-services.json
- * lacks a firebase_url field.
+ * Uses FirebaseProvider.rtdb() with an explicit RTDB URL so it NEVER crashes when google-services.json
+ * lacks a firebase_url field, and routes EVERY read/write/transaction/listener through [roomRef].
  */
 class LudoRepository(
     private val databaseProvider: () -> FirebaseDatabase = {
-        FirebaseProvider.getRealtimeDatabase().getOrThrow()
+        FirebaseProvider.rtdb()
     }
 ) {
     private var cachedDatabase: FirebaseDatabase? = null
@@ -45,7 +58,17 @@ class LudoRepository(
         return db
     }
 
-    private val roomsRef: DatabaseReference get() = requireDatabase().getReference("ludoRooms")
+    /**
+     * Single unified RTDB room reference helper used by every read, write, transaction, and listener.
+     */
+    fun roomRef(roomCode: String): DatabaseReference =
+        requireDatabase().getReference("ludoRooms").child(roomCode.trim().uppercase())
+
+    fun setRoomKeepSynced(roomCode: String, synced: Boolean) {
+        val code = roomCode.trim().uppercase()
+        if (code.isBlank()) return
+        runCatching { roomRef(code).keepSynced(synced) }
+    }
 
     private var activePresenceRef: DatabaseReference? = null
     private var activeConnectedListener: ValueEventListener? = null
@@ -61,7 +84,7 @@ class LudoRepository(
         val offsetRef = db.getReference(".info/serverTimeOffset")
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                trySend(snapshot.getValue(Long::class.java) ?: 0L)
+                trySend((snapshot.value as? Number)?.toLong() ?: 0L)
             }
 
             override fun onCancelled(error: DatabaseError) {
@@ -74,12 +97,15 @@ class LudoRepository(
 
     fun attachPresence(roomCode: String, uid: String) {
         detachPresence()
+        val code = roomCode.trim().uppercase()
+        if (code.isBlank() || uid.isBlank()) return
         val db = runCatching { requireDatabase() }.getOrNull() ?: return
         val connectedRef = db.getReference(".info/connected")
-        val onlineRef = db.getReference("ludoRooms").child(roomCode).child("players").child(uid).child("online")
+        // Only mark players/{uid}/online = false on disconnect; NEVER delete the room node automatically.
+        val onlineRef = roomRef(code).child("players").child(uid).child("online")
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                val connected = snapshot.getValue(Boolean::class.java) == true
+                val connected = (snapshot.value as? Boolean) == true
                 if (connected) {
                     onlineRef.onDisconnect().setValue(false)
                     onlineRef.setValue(true)
@@ -127,14 +153,14 @@ class LudoRepository(
             val roomCode = withTimeout(RTDB_OP_TIMEOUT_MS) {
                 var chosenCode: String? = null
                 repeat(5) {
-                    val candidate = LudoEngine.generateRoomCode()
-                    val snap = roomsRef.child(candidate).child("meta").get().await()
+                    val candidate = LudoEngine.generateRoomCode().trim().uppercase()
+                    val snap = roomRef(candidate).child("meta").get().await()
                     if (!snap.exists()) {
                         chosenCode = candidate
                         return@repeat
                     }
                 }
-                val allocated = chosenCode
+                val allocated = chosenCode?.trim()?.uppercase()
                     ?: throw IllegalStateException("Could not allocate a unique room code. Try again.")
 
                 val seats = LudoEngine.seatOrderForMaxPlayers(clampedMax)
@@ -174,7 +200,9 @@ class LudoRepository(
                     "game" to gameStateToWireMap(initialGame, useServerTurnTimestamp = true)
                 )
 
-                roomsRef.child(allocated).setValue(payload).await()
+                val targetRef = roomRef(allocated)
+                targetRef.setValue(payload).await()
+                targetRef.keepSynced(true)
                 allocated
             }
             attachPresence(roomCode, hostUid)
@@ -204,70 +232,91 @@ class LudoRepository(
         }
 
         return try {
-            val roomRef = roomsRef.child(roomCode)
-            // Quick existence check before transaction so users get immediate feedback
+            val targetRef = roomRef(roomCode)
+            targetRef.keepSynced(true)
+            // Explicit check before modifying so users get accurate feedback and seated players rejoin cleanly
             val initialSnap = withTimeout(RTDB_OP_TIMEOUT_MS) {
-                roomRef.child("meta").get().await()
+                targetRef.get().await()
             }
-            if (!initialSnap.exists()) {
+            if (!initialSnap.exists() || !initialSnap.child("meta").exists()) {
                 return Result.failure(IllegalStateException("Room $roomCode was not found."))
+            }
+
+            // Fast non-destructive rejoin path for players already seated in this room (avoids root transaction race)
+            val existingPlayersSnap = parsePlayersFromSnapshot(initialSnap.child("players"))
+            val alreadySeated = existingPlayersSnap[uid] ?: existingPlayersSnap.values.firstOrNull { it.uid == uid }
+            if (alreadySeated != null) {
+                val playerKey = initialSnap.child("players").children
+                    .firstOrNull { it.key == uid || (it.child("uid").value as? String) == uid }
+                    ?.key ?: uid
+                withTimeout(RTDB_OP_TIMEOUT_MS) {
+                    targetRef.child("players").child(playerKey).updateChildren(
+                        mapOf(
+                            "online" to true,
+                            "displayName" to displayName.ifBlank { alreadySeated.displayName },
+                            "photoUrl" to photoUrl.ifBlank { alreadySeated.photoUrl }
+                        )
+                    ).await()
+                }
+                attachPresence(roomCode, uid)
+                return Result.success(roomCode)
             }
 
             var rejectReason: String? = null
             val txResult = withTimeout(RTDB_OP_TIMEOUT_MS) {
-                runRtdbTransaction(roomRef) { currentData ->
-                val rawMap = currentData.value as? Map<*, *>
-                    ?: return@runRtdbTransaction Transaction.success(currentData)
+                runRtdbTransaction(targetRef) { currentData ->
+                    val rawMap = currentData.value as? Map<*, *>
+                        ?: return@runRtdbTransaction Transaction.success(currentData)
 
-                val metaMap = rawMap["meta"] as? Map<*, *>
-                if (metaMap == null) {
-                    rejectReason = "Room $roomCode no longer exists."
-                    return@runRtdbTransaction Transaction.abort()
-                }
-                val status = LudoRoomStatus.fromWire(metaMap["status"] as? String)
-                val maxPlayers = ((metaMap["maxPlayers"] as? Number)?.toInt() ?: 4).coerceIn(2, 4)
+                    val metaMap = rawMap["meta"] as? Map<*, *>
+                    if (metaMap == null) {
+                        rejectReason = "Room $roomCode no longer exists."
+                        return@runRtdbTransaction Transaction.abort()
+                    }
+                    val status = LudoRoomStatus.fromWire(metaMap["status"] as? String)
+                    val maxPlayers = ((metaMap["maxPlayers"] as? Number)?.toInt() ?: 4).coerceIn(2, 4)
 
-                val playersNode = currentData.child("players")
-                val existingPlayers = parsePlayersFromMutable(playersNode)
+                    val playersNode = currentData.child("players")
+                    val existingPlayers = parsePlayersFromMutable(playersNode)
 
-                // Rejoining an existing seat is always allowed (even if match is already playing)
-                val existingSelf = existingPlayers[uid]
-                if (existingSelf != null) {
-                    playersNode.child(uid).child("online").value = true
-                    playersNode.child(uid).child("displayName").value =
-                        displayName.ifBlank { existingSelf.displayName }
-                    playersNode.child(uid).child("photoUrl").value = photoUrl.ifBlank { existingSelf.photoUrl }
-                    return@runRtdbTransaction Transaction.success(currentData)
-                }
+                    // Rejoining an existing seat is always allowed (even if match is already playing)
+                    val existingSelf = existingPlayers[uid]
+                    if (existingSelf != null) {
+                        playersNode.child(uid).child("online").value = true
+                        playersNode.child(uid).child("displayName").value =
+                            displayName.ifBlank { existingSelf.displayName }
+                        playersNode.child(uid).child("photoUrl").value = photoUrl.ifBlank { existingSelf.photoUrl }
+                        return@runRtdbTransaction Transaction.success(currentData)
+                    }
 
-                if (status != LudoRoomStatus.WAITING) {
-                    rejectReason = "Match already started in room $roomCode."
-                    return@runRtdbTransaction Transaction.abort()
-                }
+                    if (status != LudoRoomStatus.WAITING) {
+                        rejectReason = "Match already started in room $roomCode."
+                        return@runRtdbTransaction Transaction.abort()
+                    }
 
-                if (existingPlayers.size >= maxPlayers) {
-                    rejectReason = "Room $roomCode is already full ($maxPlayers/$maxPlayers)."
-                    return@runRtdbTransaction Transaction.abort()
-                }
+                    if (existingPlayers.size >= maxPlayers) {
+                        rejectReason = "Room $roomCode is already full ($maxPlayers/$maxPlayers)."
+                        return@runRtdbTransaction Transaction.abort()
+                    }
 
-                val occupiedSeats = existingPlayers.values.map { it.seat }.toSet()
-                val assignedSeat = LudoEngine.nextAvailableSeat(maxPlayers, occupiedSeats)
-                if (assignedSeat == null) {
-                    rejectReason = "No available seats left in room $roomCode."
-                    return@runRtdbTransaction Transaction.abort()
-                }
+                    val occupiedSeats = existingPlayers.values.map { it.seat }.toSet()
+                    val assignedSeat = LudoEngine.nextAvailableSeat(maxPlayers, occupiedSeats)
+                    if (assignedSeat == null) {
+                        rejectReason = "No available seats left in room $roomCode."
+                        return@runRtdbTransaction Transaction.abort()
+                    }
 
-                playersNode.child(uid).value = mapOf(
-                    "uid" to uid,
-                    "username" to username,
-                    "displayName" to displayName.ifBlank { username.ifBlank { "Player" } },
-                    "photoUrl" to photoUrl,
-                    "seat" to assignedSeat,
-                    "ready" to true,
-                    "online" to true,
-                    "missedTurns" to 0
-                )
-                Transaction.success(currentData)
+                    playersNode.child(uid).value = mapOf(
+                        "uid" to uid,
+                        "username" to username,
+                        "displayName" to displayName.ifBlank { username.ifBlank { "Player" } },
+                        "photoUrl" to photoUrl,
+                        "seat" to assignedSeat,
+                        "ready" to true,
+                        "online" to true,
+                        "missedTurns" to 0
+                    )
+                    Transaction.success(currentData)
                 }
             }
 
@@ -286,65 +335,138 @@ class LudoRepository(
         }
     }
 
-    suspend fun startMatch(roomCode: String, hostUid: String): Result<Unit> {
+    /**
+     * Starts a match using [DatabaseReference.updateChildren] (never setValue or a root transaction),
+     * preserving existing `players`, `meta`, and `hostUid` without triggering a local null cache event.
+     */
+    suspend fun startMatch(roomCode: String, hostUid: String): Result<LudoStartMatchResult> {
+        val code = roomCode.trim().uppercase()
         return try {
-            val roomRef = roomsRef.child(roomCode)
-            var rejectReason: String? = null
-            val txResult = runRtdbTransaction(roomRef) { currentData ->
-                val rawMap = currentData.value as? Map<*, *>
-                    ?: return@runRtdbTransaction Transaction.success(currentData)
-                val metaMap = rawMap["meta"] as? Map<*, *>
-                if (metaMap == null) {
-                    rejectReason = "Room not found."
-                    return@runRtdbTransaction Transaction.abort()
-                }
-                val actualHost = metaMap["hostUid"] as? String
-                if (actualHost != hostUid) {
-                    rejectReason = "Only the room host can start the match."
-                    return@runRtdbTransaction Transaction.abort()
-                }
-                val players = parsePlayersFromMutable(currentData.child("players"))
-                val onlinePlayers = players.values.filter { it.online }
-                if (onlinePlayers.size < 2) {
-                    rejectReason = "At least 2 online players are needed to start."
-                    return@runRtdbTransaction Transaction.abort()
-                }
+            val targetRef = roomRef(code)
+            targetRef.keepSynced(true)
 
-                val activeSeats = players.values.map { it.seat }.sorted()
-                val freshGame = LudoGameState(
-                    seq = 1L,
-                    turnSeat = activeSeats.first(),
-                    phase = LudoGamePhase.ROLL,
-                    diceValue = 0,
-                    consecutiveSixes = 0,
-                    turnStartedAt = 0L,
-                    tokens = LudoGameState.defaultTokenMap(activeSeats),
-                    lastAction = LudoLastAction(seq = 1L, type = LudoActionType.NONE, seat = activeSeats.first()),
-                    finishOrder = emptyList()
+            val snap = withTimeout(RTDB_OP_TIMEOUT_MS) {
+                targetRef.get().await()
+            }
+            if (!snap.exists() || !snap.child("meta").exists()) {
+                return Result.failure(IllegalStateException("Room $code was not found."))
+            }
+
+            val currentMeta = parseMetaFromSnapshot(snap.child("meta"), fallbackCode = code)
+            if (currentMeta.hostUid != hostUid) {
+                return Result.failure(IllegalStateException("Only the room host can start the match."))
+            }
+
+            val currentPlayers = parsePlayersFromSnapshot(snap.child("players"))
+            val onlinePlayers = currentPlayers.values.filter { it.online || it.uid == hostUid }
+            if (onlinePlayers.size < 2) {
+                return Result.failure(IllegalStateException("At least 2 online players are needed to start."))
+            }
+
+            val activeSeats = currentPlayers.values.map { it.seat }.distinct().sorted()
+            val firstActiveSeat = activeSeats.firstOrNull() ?: 0
+            val defaultTokens = LudoGameState.defaultTokenMap(activeSeats)
+            val freshGame = LudoGameState(
+                seq = 1L,
+                turnSeat = firstActiveSeat,
+                phase = LudoGamePhase.ROLL,
+                diceValue = 0,
+                consecutiveSixes = 0,
+                turnStartedAt = System.currentTimeMillis(),
+                tokens = defaultTokens,
+                lastAction = LudoLastAction(seq = 1L, type = LudoActionType.NONE, seat = firstActiveSeat),
+                finishOrder = emptyList()
+            )
+
+            // Strictly String keys for updateChildren so existing meta/players/hostUid are NEVER wiped
+            val updates = LinkedHashMap<String, Any?>()
+            updates["meta/status"] = LudoRoomStatus.PLAYING.wire
+            updates["game/seq"] = 1L
+            updates["game/turnSeat"] = firstActiveSeat
+            updates["game/phase"] = LudoGamePhase.ROLL.wire
+            updates["game/diceValue"] = 0
+            updates["game/consecutiveSixes"] = 0
+            updates["game/turnStartedAt"] = ServerValue.TIMESTAMP
+            updates["game/tokens"] = activeSeats.associate { seat ->
+                seat.toString() to List(4) { LudoEngine.BASE_STEP }
+            }
+            updates["game/lastAction"] = mapOf(
+                "seq" to 1L,
+                "type" to LudoActionType.NONE.wire,
+                "seat" to firstActiveSeat,
+                "tokenIdx" to -1,
+                "fromStep" to -1,
+                "toStep" to -1,
+                "capturedSeat" to -1,
+                "capturedTokenIdx" to -1,
+                "dice" to 0
+            )
+            updates["game/finishOrder"] = emptyList<Int>()
+            currentPlayers.keys.forEach { pid ->
+                updates["players/$pid/missedTurns"] = 0
+            }
+            if (currentPlayers.containsKey(hostUid)) {
+                updates["players/$hostUid/online"] = true
+            }
+
+            withTimeout(RTDB_OP_TIMEOUT_MS) {
+                targetRef.updateChildren(updates).await()
+            }
+
+            val updatedMeta = currentMeta.copy(status = LudoRoomStatus.PLAYING)
+            val updatedPlayers = currentPlayers.mapValues { (uidKey, player) ->
+                player.copy(
+                    missedTurns = 0,
+                    online = if (uidKey == hostUid) true else player.online
                 )
-                currentData.child("meta").child("status").value = LudoRoomStatus.PLAYING.wire
-                currentData.child("game").value = gameStateToWireMap(freshGame, useServerTurnTimestamp = true)
-                players.keys.forEach { pid ->
-                    currentData.child("players").child(pid).child("missedTurns").value = 0
-                }
-                Transaction.success(currentData)
             }
-            if (txResult.error != null) {
-                Result.failure(Exception(friendlyRtdbError(txResult.error.toException())))
-            } else if (!txResult.committed) {
-                Result.failure(IllegalStateException(rejectReason ?: "Could not start match."))
-            } else {
-                Result.success(Unit)
-            }
+            Result.success(
+                LudoStartMatchResult(
+                    roomCode = code,
+                    meta = updatedMeta,
+                    players = updatedPlayers,
+                    game = freshGame
+                )
+            )
         } catch (t: Throwable) {
+            Log.e(TAG, "startMatch failed for $code", t)
+            Result.failure(Exception(friendlyRtdbError(t)))
+        }
+    }
+
+    /**
+     * Explicit one-shot verification check against RTDB (used before declaring a room missing).
+     * Returns `Result.success(null)` ONLY when the snapshot genuinely does not exist.
+     * Parsing or network exceptions return `Result.failure(...)` so they are never misreported as "not found".
+     */
+    suspend fun verifyRoomExists(roomCode: String): Result<LudoRoomSnapshot?> {
+        val code = roomCode.trim().uppercase()
+        return try {
+            val snap = withTimeout(RTDB_OP_TIMEOUT_MS) {
+                roomRef(code).get().await()
+            }
+            if (!snap.exists() || !snap.child("meta").exists()) {
+                return Result.success(null)
+            }
+            val meta = parseMetaFromSnapshot(snap.child("meta"), fallbackCode = code)
+            val players = parsePlayersFromSnapshot(snap.child("players"))
+            val activeSeats = players.values.map { it.seat }.distinct().sorted()
+            val game = if (snap.child("game").exists()) {
+                parseGameFromSnapshot(snap.child("game"), activeSeats)
+            } else {
+                LudoGameState(tokens = LudoGameState.defaultTokenMap(activeSeats))
+            }
+            Result.success(LudoRoomSnapshot(meta = meta, players = players, game = game))
+        } catch (t: Throwable) {
+            Log.w(TAG, "verifyRoomExists failed for $code", t)
             Result.failure(Exception(friendlyRtdbError(t)))
         }
     }
 
     suspend fun requestRematch(roomCode: String): Result<Unit> {
         return try {
-            val roomRef = roomsRef.child(roomCode)
-            val txResult = runRtdbTransaction(roomRef) { currentData ->
+            val targetRef = roomRef(roomCode)
+            val txResult = runRtdbTransaction(targetRef) { currentData ->
                 if (currentData.value == null) return@runRtdbTransaction Transaction.success(currentData)
                 val players = parsePlayersFromMutable(currentData.child("players"))
                 if (players.size < 2) return@runRtdbTransaction Transaction.abort()
@@ -391,9 +513,9 @@ class LudoRepository(
         ignoreTripleSixPenalty: Boolean = false
     ): Result<Int?> {
         return try {
-            val roomRef = roomsRef.child(roomCode)
+            val targetRef = roomRef(roomCode)
             var resolvedDice: Int? = null
-            val txResult = runRtdbTransaction(roomRef) { currentData ->
+            val txResult = runRtdbTransaction(targetRef) { currentData ->
                 if (currentData.value == null) return@runRtdbTransaction Transaction.success(currentData)
                 val players = parsePlayersFromMutable(currentData.child("players"))
                 val activeSeats = players.values.map { it.seat }.sorted()
@@ -444,8 +566,8 @@ class LudoRepository(
 
     suspend fun commitSkipNoMoves(roomCode: String, expectedSeq: Long): Result<Boolean> {
         return try {
-            val roomRef = roomsRef.child(roomCode)
-            val txResult = runRtdbTransaction(roomRef) { currentData ->
+            val targetRef = roomRef(roomCode)
+            val txResult = runRtdbTransaction(targetRef) { currentData ->
                 if (currentData.value == null) return@runRtdbTransaction Transaction.success(currentData)
                 val players = parsePlayersFromMutable(currentData.child("players"))
                 val activeSeats = players.values.map { it.seat }.sorted()
@@ -479,8 +601,8 @@ class LudoRepository(
         resetMissedTurns: Boolean
     ): Result<Boolean> {
         return try {
-            val roomRef = roomsRef.child(roomCode)
-            val txResult = runRtdbTransaction(roomRef) { currentData ->
+            val targetRef = roomRef(roomCode)
+            val txResult = runRtdbTransaction(targetRef) { currentData ->
                 if (currentData.value == null) return@runRtdbTransaction Transaction.success(currentData)
                 val players = parsePlayersFromMutable(currentData.child("players"))
                 val activeSeats = players.values.map { it.seat }.sorted()
@@ -530,8 +652,8 @@ class LudoRepository(
         activeSeat: Int
     ): Result<Boolean> {
         return try {
-            val roomRef = roomsRef.child(roomCode)
-            val txResult = runRtdbTransaction(roomRef) { currentData ->
+            val targetRef = roomRef(roomCode)
+            val txResult = runRtdbTransaction(targetRef) { currentData ->
                 if (currentData.value == null) return@runRtdbTransaction Transaction.success(currentData)
                 val players = parsePlayersFromMutable(currentData.child("players"))
                 val activeSeats = players.values.map { it.seat }.sorted()
@@ -632,34 +754,36 @@ class LudoRepository(
     }
 
     suspend fun leaveRoom(roomCode: String, uid: String) {
+        val code = roomCode.trim().uppercase()
         detachPresence()
+        setRoomKeepSynced(code, false)
         runCatching {
-            val roomRef = roomsRef.child(roomCode)
-            val snap = roomRef.get().await()
+            val targetRef = roomRef(code)
+            val snap = targetRef.get().await()
             if (!snap.exists()) return
-            val status = LudoRoomStatus.fromWire(snap.child("meta").child("status").getValue(String::class.java))
-            val hostUid = snap.child("meta").child("hostUid").getValue(String::class.java).orEmpty()
+            val status = LudoRoomStatus.fromWire(snap.child("meta").child("status").value as? String)
+            val hostUid = (snap.child("meta").child("hostUid").value as? String).orEmpty()
             val players = parsePlayersFromSnapshot(snap.child("players"))
 
             if (status == LudoRoomStatus.WAITING) {
                 val remaining = players.filterKeys { it != uid }
                 if (remaining.isEmpty() || remaining.values.none { it.online }) {
-                    roomRef.removeValue().await()
+                    targetRef.removeValue().await()
                 } else {
-                    roomRef.child("players").child(uid).removeValue().await()
+                    targetRef.child("players").child(uid).removeValue().await()
                     if (hostUid == uid) {
                         val nextHost = remaining.values.sortedBy { it.seat }.firstOrNull { it.online }
                             ?: remaining.values.sortedBy { it.seat }.first()
-                        roomRef.child("meta").child("hostUid").setValue(nextHost.uid).await()
+                        targetRef.child("meta").child("hostUid").setValue(nextHost.uid).await()
                     }
                 }
             } else {
                 // Playing or finished: mark offline and clean up room if nobody else is online
                 val othersOnline = players.filterKeys { it != uid }.values.any { it.online }
                 if (!othersOnline) {
-                    roomRef.removeValue().await()
+                    targetRef.removeValue().await()
                 } else {
-                    roomRef.child("players").child(uid).child("online").setValue(false).await()
+                    targetRef.child("players").child(uid).child("online").setValue(false).await()
                 }
             }
         }.onFailure {
@@ -669,12 +793,15 @@ class LudoRepository(
 
     /**
      * Decoupled listener for room meta & players ONLY (never triggered by chat messages or game ticks).
+     * Parses snapshots manually with safe defaults so parse errors are NEVER reported as "Room not found".
      */
-    fun observeMetaAndPlayers(roomCode: String): Flow<Pair<LudoRoomMeta, Map<String, LudoPlayer>>?> =
+    fun observeMetaAndPlayers(roomCode: String): Flow<LudoRoomMetaEvent> =
         callbackFlow {
-            val roomRef = roomsRef.child(roomCode)
-            val metaRef = roomRef.child("meta")
-            val playersRef = roomRef.child("players")
+            val code = roomCode.trim().uppercase()
+            val targetRef = roomRef(code)
+            runCatching { targetRef.keepSynced(true) }
+            val metaRef = targetRef.child("meta")
+            val playersRef = targetRef.child("players")
 
             var latestMeta: LudoRoomMeta? = null
             var latestPlayers: Map<String, LudoPlayer> = emptyMap()
@@ -684,17 +811,29 @@ class LudoRepository(
                 if (!metaSeen) return
                 val meta = latestMeta
                 if (meta == null) {
-                    trySend(null)
+                    trySend(LudoRoomMetaEvent.Missing)
                 } else {
-                    trySend(meta to latestPlayers)
+                    trySend(LudoRoomMetaEvent.Loaded(meta = meta, players = latestPlayers))
                 }
             }
 
             val metaListener = object : ValueEventListener {
                 override fun onDataChange(snapshot: DataSnapshot) {
                     metaSeen = true
-                    latestMeta = if (!snapshot.exists()) null else parseMetaFromSnapshot(snapshot)
-                    emitCombined()
+                    if (!snapshot.exists()) {
+                        latestMeta = null
+                        emitCombined()
+                        return
+                    }
+                    runCatching { parseMetaFromSnapshot(snapshot, fallbackCode = code) }
+                        .onSuccess { parsed ->
+                            latestMeta = parsed
+                            emitCombined()
+                        }
+                        .onFailure { err ->
+                            Log.e(TAG, "Failed to parse meta for $code", err)
+                            trySend(LudoRoomMetaEvent.ParseError(err.localizedMessage ?: "Malformed room metadata"))
+                        }
                 }
 
                 override fun onCancelled(error: DatabaseError) {
@@ -703,8 +842,15 @@ class LudoRepository(
             }
             val playersListener = object : ValueEventListener {
                 override fun onDataChange(snapshot: DataSnapshot) {
-                    latestPlayers = parsePlayersFromSnapshot(snapshot)
-                    emitCombined()
+                    runCatching { parsePlayersFromSnapshot(snapshot) }
+                        .onSuccess { parsed ->
+                            latestPlayers = parsed
+                            emitCombined()
+                        }
+                        .onFailure { err ->
+                            Log.e(TAG, "Failed to parse players for $code", err)
+                            trySend(LudoRoomMetaEvent.ParseError(err.localizedMessage ?: "Malformed player list"))
+                        }
                 }
 
                 override fun onCancelled(error: DatabaseError) {
@@ -723,14 +869,16 @@ class LudoRepository(
     /**
      * Decoupled listener for game state ONLY (zero recomposition from chat traffic).
      */
-    fun observeGameState(roomCode: String): Flow<LudoGameState?> = callbackFlow {
-        val gameRef = roomsRef.child(roomCode).child("game")
+    fun observeGameState(roomCode: String): Flow<Result<LudoGameState?>> = callbackFlow {
+        val code = roomCode.trim().uppercase()
+        val gameRef = roomRef(code).child("game")
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 if (!snapshot.exists()) {
-                    trySend(null)
+                    trySend(Result.success(null))
                 } else {
-                    trySend(parseGameFromSnapshot(snapshot))
+                    val parsed = runCatching { parseGameFromSnapshot(snapshot) }
+                    trySend(parsed)
                 }
             }
 
@@ -746,7 +894,7 @@ class LudoRepository(
      * Decoupled in-game chat listener restricted strictly to limitToLast(30).
      */
     fun observeInGameChat(roomCode: String): Flow<List<LudoChatMessage>> = callbackFlow {
-        val chatQuery = roomsRef.child(roomCode).child("chat").orderByChild("ts").limitToLast(30)
+        val chatQuery = roomRef(roomCode).child("chat").orderByChild("ts").limitToLast(30)
         val ordered = LinkedHashMap<String, LudoChatMessage>()
 
         fun emitList() {
@@ -802,7 +950,7 @@ class LudoRepository(
                 "isQuickEmoji" to isQuickEmoji,
                 "ts" to ServerValue.TIMESTAMP
             )
-            roomsRef.child(roomCode).child("chat").push().setValue(payload).await()
+            roomRef(roomCode).child("chat").push().setValue(payload).await()
             Result.success(Unit)
         } catch (t: Throwable) {
             Result.failure(Exception(friendlyRtdbError(t)))
@@ -812,13 +960,12 @@ class LudoRepository(
     // --- Admin Overrides & Instant Token Tools (RTDB) ---
 
     fun observeAdminOverrides(roomCode: String): Flow<LudoAdminOverrides> = callbackFlow {
-        val db = runCatching { requireDatabase() }.getOrNull()
-        if (db == null) {
+        val ref = runCatching { roomRef(roomCode).child("adminOverrides") }.getOrNull()
+        if (ref == null) {
             trySend(LudoAdminOverrides())
             close()
             return@callbackFlow
         }
-        val ref = db.getReference("ludoRooms").child(roomCode).child("adminOverrides")
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 val nextDice = parseNextDiceFromAny(snapshot.child("nextDice").value)
@@ -836,7 +983,7 @@ class LudoRepository(
 
     suspend fun setOpponentNextDice(roomCode: String, targetSeat: Int, diceOrNull: Int?) {
         runCatching {
-            val node = roomsRef.child(roomCode)
+            val node = roomRef(roomCode)
                 .child("adminOverrides")
                 .child("nextDice")
                 .child(targetSeat.toString())
@@ -850,7 +997,7 @@ class LudoRepository(
 
     suspend fun syncSeatShield(roomCode: String, seat: Int, shielded: Boolean) {
         runCatching {
-            val node = roomsRef.child(roomCode)
+            val node = roomRef(roomCode)
                 .child("adminOverrides")
                 .child("shieldedSeats")
                 .child(seat.toString())
@@ -864,7 +1011,7 @@ class LudoRepository(
 
     suspend fun clearAdminOverridesForRoom(roomCode: String, seat: Int?) {
         runCatching {
-            val overridesRef = roomsRef.child(roomCode).child("adminOverrides")
+            val overridesRef = roomRef(roomCode).child("adminOverrides")
             overridesRef.child("nextDice").removeValue().await()
             if (seat != null) {
                 overridesRef.child("shieldedSeats").child(seat.toString()).removeValue().await()
@@ -874,8 +1021,8 @@ class LudoRepository(
 
     suspend fun commitForceUnlockToken(roomCode: String, seat: Int): Result<Boolean> {
         return try {
-            val roomRef = roomsRef.child(roomCode)
-            val txResult = runRtdbTransaction(roomRef) { currentData ->
+            val targetRef = roomRef(roomCode)
+            val txResult = runRtdbTransaction(targetRef) { currentData ->
                 if (currentData.value == null) return@runRtdbTransaction Transaction.success(currentData)
                 val players = parsePlayersFromMutable(currentData.child("players"))
                 val activeSeats = players.values.map { it.seat }.sorted()
@@ -893,8 +1040,8 @@ class LudoRepository(
 
     suspend fun commitJumpTokenHome(roomCode: String, seat: Int): Result<Boolean> {
         return try {
-            val roomRef = roomsRef.child(roomCode)
-            val txResult = runRtdbTransaction(roomRef) { currentData ->
+            val targetRef = roomRef(roomCode)
+            val txResult = runRtdbTransaction(targetRef) { currentData ->
                 if (currentData.value == null) return@runRtdbTransaction Transaction.success(currentData)
                 val players = parsePlayersFromMutable(currentData.child("players"))
                 val activeSeats = players.values.map { it.seat }.sorted()
@@ -915,8 +1062,8 @@ class LudoRepository(
 
     suspend fun commitGrantExtraTurn(roomCode: String, seat: Int): Result<Boolean> {
         return try {
-            val roomRef = roomsRef.child(roomCode)
-            val txResult = runRtdbTransaction(roomRef) { currentData ->
+            val targetRef = roomRef(roomCode)
+            val txResult = runRtdbTransaction(targetRef) { currentData ->
                 if (currentData.value == null) return@runRtdbTransaction Transaction.success(currentData)
                 val players = parsePlayersFromMutable(currentData.child("players"))
                 val activeSeats = players.values.map { it.seat }.sorted()
@@ -995,28 +1142,56 @@ class LudoRepository(
         )
     }
 
-    private fun parseMetaFromSnapshot(snap: DataSnapshot): LudoRoomMeta = LudoRoomMeta(
-        roomCode = snap.child("roomCode").getValue(String::class.java).orEmpty(),
-        hostUid = snap.child("hostUid").getValue(String::class.java).orEmpty(),
-        maxPlayers = (snap.child("maxPlayers").getValue(Long::class.java)?.toInt() ?: 4).coerceIn(2, 4),
-        status = LudoRoomStatus.fromWire(snap.child("status").getValue(String::class.java)),
-        createdAt = snap.child("createdAt").getValue(Long::class.java) ?: 0L,
-        allowCustomDiceForAll = snap.child("allowCustomDiceForAll").getValue(Boolean::class.java) ?: false
-    )
+    private fun DataSnapshot.childString(key: String, default: String = ""): String =
+        (child(key).value as? String) ?: child(key).value?.toString() ?: default
+
+    private fun DataSnapshot.childLong(key: String, default: Long = 0L): Long =
+        when (val raw = child(key).value) {
+            is Number -> raw.toLong()
+            is String -> raw.toLongOrNull() ?: default
+            else -> default
+        }
+
+    private fun DataSnapshot.childInt(key: String, default: Int = 0): Int =
+        when (val raw = child(key).value) {
+            is Number -> raw.toInt()
+            is String -> raw.toIntOrNull() ?: default
+            else -> default
+        }
+
+    private fun DataSnapshot.childBoolean(key: String, default: Boolean = false): Boolean =
+        when (val raw = child(key).value) {
+            is Boolean -> raw
+            is String -> raw.equals("true", ignoreCase = true)
+            else -> default
+        }
+
+    private fun parseMetaFromSnapshot(snap: DataSnapshot, fallbackCode: String = ""): LudoRoomMeta {
+        val rawCode = snap.childString("roomCode", fallbackCode).trim().uppercase()
+        return LudoRoomMeta(
+            roomCode = rawCode.ifBlank { fallbackCode.trim().uppercase() },
+            hostUid = snap.childString("hostUid"),
+            maxPlayers = snap.childInt("maxPlayers", 4).coerceIn(2, 4),
+            status = LudoRoomStatus.fromWire(snap.childString("status", LudoRoomStatus.WAITING.wire)),
+            createdAt = snap.childLong("createdAt", 0L),
+            allowCustomDiceForAll = snap.childBoolean("allowCustomDiceForAll", false)
+        )
+    }
 
     private fun parsePlayersFromSnapshot(snap: DataSnapshot): Map<String, LudoPlayer> {
         val out = LinkedHashMap<String, LudoPlayer>()
         for (child in snap.children) {
-            val uid = child.child("uid").getValue(String::class.java) ?: child.key ?: continue
+            val uid = child.childString("uid").ifBlank { child.key.orEmpty() }
+            if (uid.isBlank()) continue
             out[uid] = LudoPlayer(
                 uid = uid,
-                username = child.child("username").getValue(String::class.java).orEmpty(),
-                displayName = child.child("displayName").getValue(String::class.java).orEmpty(),
-                photoUrl = child.child("photoUrl").getValue(String::class.java).orEmpty(),
-                seat = child.child("seat").getValue(Long::class.java)?.toInt() ?: 0,
-                ready = child.child("ready").getValue(Boolean::class.java) ?: true,
-                online = child.child("online").getValue(Boolean::class.java) ?: false,
-                missedTurns = child.child("missedTurns").getValue(Long::class.java)?.toInt() ?: 0
+                username = child.childString("username"),
+                displayName = child.childString("displayName"),
+                photoUrl = child.childString("photoUrl"),
+                seat = child.childInt("seat", 0).coerceIn(0, 3),
+                ready = child.childBoolean("ready", true),
+                online = child.childBoolean("online", false),
+                missedTurns = child.childInt("missedTurns", 0)
             )
         }
         return out
@@ -1041,28 +1216,28 @@ class LudoRepository(
         return out
     }
 
-    private fun parseGameFromSnapshot(snap: DataSnapshot): LudoGameState {
-        val tokens = parseTokensFromAny(snap.child("tokens").value, emptyList())
+    private fun parseGameFromSnapshot(snap: DataSnapshot, fallbackSeats: List<Int> = emptyList()): LudoGameState {
+        val tokens = parseTokensFromAny(snap.child("tokens").value, fallbackSeats)
         val lastSnap = snap.child("lastAction")
         val lastAction = LudoLastAction(
-            seq = lastSnap.child("seq").getValue(Long::class.java) ?: 0L,
-            type = LudoActionType.fromWire(lastSnap.child("type").getValue(String::class.java)),
-            seat = lastSnap.child("seat").getValue(Long::class.java)?.toInt() ?: 0,
-            tokenIdx = lastSnap.child("tokenIdx").getValue(Long::class.java)?.toInt() ?: -1,
-            fromStep = lastSnap.child("fromStep").getValue(Long::class.java)?.toInt() ?: -1,
-            toStep = lastSnap.child("toStep").getValue(Long::class.java)?.toInt() ?: -1,
-            capturedSeat = lastSnap.child("capturedSeat").getValue(Long::class.java)?.toInt() ?: -1,
-            capturedTokenIdx = lastSnap.child("capturedTokenIdx").getValue(Long::class.java)?.toInt() ?: -1,
-            dice = lastSnap.child("dice").getValue(Long::class.java)?.toInt() ?: 0
+            seq = lastSnap.childLong("seq", 0L),
+            type = LudoActionType.fromWire(lastSnap.childString("type", LudoActionType.NONE.wire)),
+            seat = lastSnap.childInt("seat", 0),
+            tokenIdx = lastSnap.childInt("tokenIdx", -1),
+            fromStep = lastSnap.childInt("fromStep", -1),
+            toStep = lastSnap.childInt("toStep", -1),
+            capturedSeat = lastSnap.childInt("capturedSeat", -1),
+            capturedTokenIdx = lastSnap.childInt("capturedTokenIdx", -1),
+            dice = lastSnap.childInt("dice", 0)
         )
         val finishOrder = parseIntListFromAny(snap.child("finishOrder").value)
         return LudoGameState(
-            seq = snap.child("seq").getValue(Long::class.java) ?: 0L,
-            turnSeat = snap.child("turnSeat").getValue(Long::class.java)?.toInt() ?: 0,
-            phase = LudoGamePhase.fromWire(snap.child("phase").getValue(String::class.java)),
-            diceValue = snap.child("diceValue").getValue(Long::class.java)?.toInt() ?: 0,
-            consecutiveSixes = snap.child("consecutiveSixes").getValue(Long::class.java)?.toInt() ?: 0,
-            turnStartedAt = snap.child("turnStartedAt").getValue(Long::class.java) ?: 0L,
+            seq = snap.childLong("seq", 0L),
+            turnSeat = snap.childInt("turnSeat", 0),
+            phase = LudoGamePhase.fromWire(snap.childString("phase", LudoGamePhase.ROLL.wire)),
+            diceValue = snap.childInt("diceValue", 0),
+            consecutiveSixes = snap.childInt("consecutiveSixes", 0),
+            turnStartedAt = snap.childLong("turnStartedAt", 0L),
             tokens = tokens,
             lastAction = lastAction,
             finishOrder = finishOrder
@@ -1164,15 +1339,16 @@ class LudoRepository(
 
     private fun parseChatMessage(snap: DataSnapshot): LudoChatMessage? {
         val id = snap.key ?: return null
-        val text = snap.child("text").getValue(String::class.java) ?: return null
+        val text = snap.childString("text")
+        if (text.isBlank()) return null
         return LudoChatMessage(
             id = id,
-            senderUid = snap.child("senderUid").getValue(String::class.java).orEmpty(),
-            senderName = snap.child("senderName").getValue(String::class.java).orEmpty(),
-            seat = snap.child("seat").getValue(Long::class.java)?.toInt() ?: 0,
+            senderUid = snap.childString("senderUid"),
+            senderName = snap.childString("senderName"),
+            seat = snap.childInt("seat", 0),
             text = text,
-            isQuickEmoji = snap.child("isQuickEmoji").getValue(Boolean::class.java) ?: false,
-            ts = snap.child("ts").getValue(Long::class.java) ?: 0L
+            isQuickEmoji = snap.childBoolean("isQuickEmoji", false),
+            ts = snap.childLong("ts", 0L)
         )
     }
 

@@ -731,6 +731,27 @@ class ChatRepository(
         savedGmail = savedGmail
     )
 
+    suspend fun updateGoogleAccountAndSetPassword(
+        newPassword: String,
+        confirmPassword: String,
+        rawUsername: String,
+        rawDateOfBirth: String,
+        currentDisplayName: String,
+        existingUsername: String,
+        currentCity: String = "",
+        currentInterests: List<String> = emptyList()
+    ): Result<String> = UserIdAuthService.updateGoogleAccountAndSetPassword(
+        db = db,
+        newPassword = newPassword,
+        confirmPassword = confirmPassword,
+        rawUsername = rawUsername,
+        rawDateOfBirth = rawDateOfBirth,
+        currentDisplayName = currentDisplayName,
+        existingUsername = existingUsername,
+        currentCity = currentCity,
+        currentInterests = currentInterests
+    )
+
     fun observeUserChats(uid: String): Flow<List<ChatRoom>> = flow {
         require(uid.isNotBlank()) { "UID must not be blank" }
         val path = "chats"

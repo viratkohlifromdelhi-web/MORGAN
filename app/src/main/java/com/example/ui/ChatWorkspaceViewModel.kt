@@ -187,6 +187,12 @@ class ChatWorkspaceViewModel(
     private val _gmailReauthError = MutableStateFlow<String?>(null)
     val gmailReauthError: StateFlow<String?> = _gmailReauthError.asStateFlow()
 
+    private val _isSavingGoogleAccountSetup = MutableStateFlow(false)
+    val isSavingGoogleAccountSetup: StateFlow<Boolean> = _isSavingGoogleAccountSetup.asStateFlow()
+
+    private val _googleAccountSetupError = MutableStateFlow<String?>(null)
+    val googleAccountSetupError: StateFlow<String?> = _googleAccountSetupError.asStateFlow()
+
     private val _worldState = MutableStateFlow(WorldDirectoryState())
     val worldState: StateFlow<WorldDirectoryState> = _worldState.asStateFlow()
     private var worldLastVisible: DocumentSnapshot? = null
@@ -1983,6 +1989,47 @@ class ChatWorkspaceViewModel(
                 else -> Unit
             }
             _isVerifyingGmail.value = false
+        }
+    }
+
+    fun clearGoogleAccountSetupError() {
+        _googleAccountSetupError.value = null
+    }
+
+    fun updateGoogleAccountAndSetPassword(
+        newPassword: String,
+        confirmPassword: String,
+        rawUsername: String,
+        rawDateOfBirth: String,
+        onSuccess: () -> Unit
+    ) {
+        if (_isSavingGoogleAccountSetup.value) return
+        val profile = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val priv = privateDetails.value
+
+        viewModelScope.launch {
+            _isSavingGoogleAccountSetup.value = true
+            _googleAccountSetupError.value = null
+            val result = repository.updateGoogleAccountAndSetPassword(
+                newPassword = newPassword,
+                confirmPassword = confirmPassword,
+                rawUsername = rawUsername,
+                rawDateOfBirth = rawDateOfBirth,
+                currentDisplayName = profile.displayName.ifBlank { "Morgan User" },
+                existingUsername = profile.username.ifBlank { priv?.username.orEmpty() },
+                currentCity = priv?.city ?: profile.city,
+                currentInterests = profile.interests
+            )
+            result.onSuccess { message ->
+                _isSavingGoogleAccountSetup.value = false
+                _googleAccountSetupError.value = null
+                _snackbarEvents.tryEmit(message)
+                onSuccess()
+            }.onFailure { err ->
+                _isSavingGoogleAccountSetup.value = false
+                _googleAccountSetupError.value = err.localizedMessage
+                    ?: "Couldn't update account credentials. Please try again."
+            }
         }
     }
 

@@ -37,8 +37,8 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Visibility
@@ -57,6 +57,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -129,20 +130,9 @@ fun AuthScreen(
     val submitGoogleSignIn: () -> Unit = {
         if (!isSubmitting && !isGoogleSigningIn) {
             errorMessage = null
-            val clientId = try {
-                val resId = context.resources.getIdentifier(
-                    "default_web_client_id",
-                    "string",
-                    context.packageName
-                )
-                if (resId != 0) {
-                    context.getString(resId).takeIf { it.isNotBlank() }
-                } else {
-                    null
-                }
-            } catch (_: Exception) {
-                null
-            }
+            val clientId = runCatching {
+                context.getString(R.string.default_web_client_id).trim().takeIf { it.isNotBlank() }
+            }.getOrNull()
             if (clientId == null) {
                 errorMessage = "Google Sign-In configuration missing: add google-services.json with default_web_client_id."
             }
@@ -186,6 +176,10 @@ fun AuthScreen(
                     } catch (e: GetCredentialCancellationException) {
                         Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
                         isGoogleSigningIn = false
+                    } catch (e: NoCredentialException) {
+                        Log.w("Auth", "No Google credentials available on device: ${e.message}", e)
+                        isGoogleSigningIn = false
+                        errorMessage = "No Google account found on this device. Add a Google account in device settings or sign in with your User ID."
                     } catch (e: Exception) {
                         Log.e("Auth", "Google Sign-In failed", e)
                         isGoogleSigningIn = false
@@ -495,7 +489,7 @@ fun AuthScreen(
                                     } else {
                                         stringResource(R.string.auth_login_cta)
                                     },
-                                    icon = Icons.Rounded.Login,
+                                    icon = Icons.AutoMirrored.Rounded.Login,
                                     isLoading = isSubmitting,
                                     enabled = !isSubmitting && loginIdentifier.isNotBlank() && loginPassword.isNotEmpty(),
                                     onClick = submitLogin,

@@ -97,6 +97,8 @@ fun MorganWorkspaceScreen(
     val isVerifyingGmail by viewModel.isVerifyingGmail.collectAsStateWithLifecycle()
     val showGmailReauthDialog by viewModel.showGmailReauthDialog.collectAsStateWithLifecycle()
     val gmailReauthError by viewModel.gmailReauthError.collectAsStateWithLifecycle()
+    val isSavingGoogleAccountSetup by viewModel.isSavingGoogleAccountSetup.collectAsStateWithLifecycle()
+    val googleAccountSetupError by viewModel.googleAccountSetupError.collectAsStateWithLifecycle()
     val worldState by viewModel.worldState.collectAsStateWithLifecycle()
     val onlineUserIds by viewModel.onlineUserIds.collectAsStateWithLifecycle()
     val activeErrorBanner by viewModel.activeErrorBanner.collectAsStateWithLifecycle()
@@ -196,10 +198,11 @@ fun MorganWorkspaceScreen(
     }
 
     val handleJoinLudoInvite: (String) -> Unit = { roomCode ->
+        val normalizedCode = roomCode.trim().uppercase()
         val profile = currentUser
         isLudoOverlayOpen = true
         ludoViewModel.joinRoom(
-            rawCode = roomCode,
+            rawCode = normalizedCode,
             username = profile?.username.orEmpty(),
             displayName = profile?.displayName.orEmpty(),
             photoUrl = profile?.photoURL.orEmpty()
@@ -207,7 +210,7 @@ fun MorganWorkspaceScreen(
     }
 
     val handleInviteActiveChatToLudo: () -> Unit = {
-        val currentRoomCode = ludoBoardState.activeRoomCode
+        val currentRoomCode = ludoBoardState.activeRoomCode?.trim()?.uppercase()
         val chatId = activeChat?.id
         if (currentRoomCode != null && chatId != null) {
             viewModel.sendLudoInviteToChat(chatId, currentRoomCode)
@@ -333,6 +336,10 @@ fun MorganWorkspaceScreen(
                                     onSignOut = handleSignOut,
                                     isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
                                     onOpenAdminPanel = handleOpenAdminPanel,
+                                    isSavingGoogleAccountSetup = isSavingGoogleAccountSetup,
+                                    googleAccountSetupError = googleAccountSetupError,
+                                    onClearGoogleAccountSetupError = viewModel::clearGoogleAccountSetupError,
+                                    onUpdateGoogleAccountAndSetPassword = viewModel::updateGoogleAccountAndSetPassword,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -529,6 +536,10 @@ fun MorganWorkspaceScreen(
                                     onSignOut = handleSignOut,
                                     isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
                                     onOpenAdminPanel = handleOpenAdminPanel,
+                                    isSavingGoogleAccountSetup = isSavingGoogleAccountSetup,
+                                    googleAccountSetupError = googleAccountSetupError,
+                                    onClearGoogleAccountSetupError = viewModel::clearGoogleAccountSetupError,
+                                    onUpdateGoogleAccountAndSetPassword = viewModel::updateGoogleAccountAndSetPassword,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -582,7 +593,7 @@ fun MorganWorkspaceScreen(
             }
             val activeStatus = ludoBoardState.meta?.status
             val inActiveMatch = ludoBoardState.activeRoomCode != null &&
-                (activeStatus == LudoRoomStatus.PLAYING || activeStatus == LudoRoomStatus.FINISHED)
+                (ludoBoardState.isMatchEntered || activeStatus == LudoRoomStatus.PLAYING || activeStatus == LudoRoomStatus.FINISHED)
 
             if (inActiveMatch) {
                 LudoGameScreen(
@@ -628,6 +639,8 @@ fun MorganWorkspaceScreen(
                     onPanicPlayNormal = handlePanicPlayNormal,
                     onRematch = ludoViewModel::requestRematch,
                     onLeaveRoom = ludoViewModel::leaveRoom,
+                    onRetryRoom = ludoViewModel::retryActiveRoom,
+                    onBackToLobby = ludoViewModel::dismissRoomErrorToLobby,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -661,12 +674,14 @@ fun MorganWorkspaceScreen(
                     onStartMatch = ludoViewModel::startMatch,
                     onLeaveRoom = ludoViewModel::leaveRoom,
                     onSendInviteToChat = { chatId, roomCode ->
-                        viewModel.sendLudoInviteToChat(chatId, roomCode)
+                        viewModel.sendLudoInviteToChat(chatId, roomCode.trim().uppercase())
                     },
                     onCopyCodeFeedback = {
                         viewModel.emitSnackbar(ludoCodeCopiedMsg)
                     },
                     onOpenSoloTestSetup = { showSoloLudoSetupSheet = true },
+                    onRetryRoom = ludoViewModel::retryActiveRoom,
+                    onBackToLobby = ludoViewModel::dismissRoomErrorToLobby,
                     modifier = Modifier.fillMaxSize()
                 )
             }

@@ -9,6 +9,15 @@
         ".validate": "newData.hasChildren(['online', 'lastChanged']) && newData.child('online').isBoolean() && newData.child('lastChanged').isNumber()"
       }
     },
+    "typing": {
+      "$chatId": {
+        ".read": "auth != null",
+        "$uid": {
+          ".write": "auth != null && auth.uid == $uid",
+          ".validate": "!newData.exists() || newData.isNumber()"
+        }
+      }
+    },
     "ludoRooms": {
       ".read": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
       "$roomCode": {
