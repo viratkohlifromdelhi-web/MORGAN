@@ -33,8 +33,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SmartToy
@@ -72,8 +74,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.ChatRoom
+import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
 import com.example.data.UserProfile
 import com.example.ui.components.CopyableErrorBanner
@@ -93,6 +97,7 @@ fun LudoLobbyScreen(
     availableChats: List<ChatRoom>,
     onBack: () -> Unit,
     onSelectMaxPlayers: (Int) -> Unit,
+    onSelectGameMode: (LudoGameMode) -> Unit = {},
     onToggleCustomDiceForAll: (Boolean) -> Unit,
     onJoinCodeChanged: (String) -> Unit,
     onCreateRoom: () -> Unit,
@@ -105,9 +110,11 @@ fun LudoLobbyScreen(
     onRetryRoom: () -> Unit = {},
     onBackToLobby: () -> Unit = onLeaveRoom,
     onDismissDebugBanner: () -> Unit = {},
+    topChampions: List<LudoChampionEntry> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
+    val selectedBoardTheme by LudoBoardThemePrefs.selectedTheme.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     var showInviteSheet by remember { mutableStateOf(false) }
 
@@ -284,6 +291,56 @@ fun LudoLobbyScreen(
                         )
                     }
 
+                    // Top Ludo Champions Leaderboard Strip
+                    LudoTopChampionsStrip(
+                        champions = topChampions,
+                        accentColor = selectedBoardTheme.accentGold
+                    )
+
+                    // Selectable 3-Board Theme Mini-Preview Strip (Royal Classic, Obsidian Neon, Emerald Parlor)
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Palette,
+                                    contentDescription = null,
+                                    tint = selectedBoardTheme.accentGold,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Board Style",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Switch anytime mid-match from the top bar",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            LudoBoardThemeSelectorRow(
+                                selectedTheme = selectedBoardTheme,
+                                onSelectTheme = { picked ->
+                                    FeedbackManager.playUiTap()
+                                    LudoBoardThemePrefs.setTheme(picked)
+                                }
+                            )
+                        }
+                    }
+
                     // Instant Solo / Sandbox Ludo Card (Zero Network / No Friends Needed)
                     Surface(
                         onClick = onOpenSoloTestSetup,
@@ -419,6 +476,76 @@ fun LudoLobbyScreen(
                                                 )
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2-Pill Game Mode Selector: Classic (Smart Dice) vs Quick Ludo (1 token out, 2 to win)
+                        Text(
+                            text = stringResource(R.string.ludo_select_mode_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            listOf(
+                                Triple(
+                                    LudoGameMode.CLASSIC,
+                                    stringResource(R.string.ludo_mode_classic_title),
+                                    stringResource(R.string.ludo_mode_classic_sub)
+                                ),
+                                Triple(
+                                    LudoGameMode.QUICK,
+                                    stringResource(R.string.ludo_mode_quick_title),
+                                    stringResource(R.string.ludo_mode_quick_sub)
+                                )
+                            ).forEach { (mode, title, subtitle) ->
+                                val selected = lobbyState.selectedMode == mode
+                                Surface(
+                                    onClick = { onSelectGameMode(mode) },
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = when {
+                                        selected && chatColors.isNoirDark -> Color.White
+                                        selected && !chatColors.isNoirDark -> CandyOrange
+                                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("ludo_mode_${mode.wire}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 11.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = title,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                            color = when {
+                                                selected && chatColors.isNoirDark -> Color(0xFF0B0B0E)
+                                                selected && !chatColors.isNoirDark -> Color.White
+                                                else -> MaterialTheme.colorScheme.onSurface
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = when {
+                                                selected && chatColors.isNoirDark -> Color(0xFF2A2A34)
+                                                selected && !chatColors.isNoirDark -> Color.White.copy(alpha = 0.9f)
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
@@ -592,18 +719,44 @@ fun LudoLobbyScreen(
                             )
                         }
 
-                        if (activeMeta.allowCustomDiceForAll) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val isQuick = activeMeta.mode == LudoGameMode.QUICK
                             Surface(
                                 shape = CircleShape,
-                                color = chatColors.displayAccent.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, chatColors.displayAccent.copy(alpha = 0.55f))
+                                color = if (isQuick) CandyOrange.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isQuick) CandyOrange.copy(alpha = 0.75f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                )
                             ) {
                                 Text(
-                                    text = stringResource(R.string.ludo_party_custom_dice_badge),
+                                    text = if (isQuick) {
+                                        stringResource(R.string.ludo_mode_quick_badge)
+                                    } else {
+                                        stringResource(R.string.ludo_mode_classic_badge)
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = chatColors.displayAccent,
+                                    color = if (isQuick) CandyOrange else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                                 )
+                            }
+
+                            if (activeMeta.allowCustomDiceForAll) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = chatColors.displayAccent.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, chatColors.displayAccent.copy(alpha = 0.55f))
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.ludo_party_custom_dice_badge),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = chatColors.displayAccent,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -904,3 +1057,120 @@ fun LudoLobbyScreen(
         }
     }
 }
+
+@Composable
+private fun LudoTopChampionsStrip(
+    champions: List<LudoChampionEntry>,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.55f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("ludo_top_champions_strip")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.EmojiEvents,
+                    contentDescription = null,
+                    tint = Color(0xFFFFD54F),
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Top Champions",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = "ALL-TIME WINS",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp
+                    ),
+                    color = accentColor
+                )
+            }
+
+            if (champions.isEmpty()) {
+                Text(
+                    text = "Win a live Ludo match to claim the #1 Champion crown!",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    champions.take(3).forEachIndexed { idx, entry ->
+                        val medalBadge = when (idx) {
+                            0 -> "👑 #1"
+                            1 -> "🥈 #2"
+                            else -> "🥉 #3"
+                        }
+                        val rankAccent = when (idx) {
+                            0 -> Color(0xFFFFD54F)
+                            1 -> Color(0xFFCBD5E1)
+                            else -> Color(0xFFFDBA74)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (idx == 0) {
+                                Color(0xFFFFD54F).copy(alpha = 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            border = BorderStroke(
+                                width = if (idx == 0) 1.4.dp else 1.dp,
+                                color = rankAccent.copy(alpha = if (idx == 0) 0.85f else 0.45f)
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = medalBadge,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black),
+                                    color = rankAccent
+                                )
+                                UserAvatar(
+                                    name = entry.label,
+                                    photoUrl = entry.photoUrl,
+                                    size = if (idx == 0) 36.dp else 30.dp
+                                )
+                                Text(
+                                    text = entry.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "${entry.ludoWins} ${if (entry.ludoWins == 1) "win" else "wins"}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = rankAccent
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

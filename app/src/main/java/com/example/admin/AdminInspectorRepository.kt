@@ -19,6 +19,7 @@ import com.example.ludo.LudoActionType
 import com.example.ludo.LudoAdminOverrides
 import com.example.ludo.LudoChatMessage
 import com.example.ludo.LudoEngine
+import com.example.ludo.LudoGameMode
 import com.example.ludo.LudoGamePhase
 import com.example.ludo.LudoGameState
 import com.example.ludo.LudoLastAction
@@ -26,19 +27,29 @@ import com.example.ludo.LudoPlayer
 import com.example.ludo.LudoRoomMeta
 import com.example.ludo.LudoRoomSnapshot
 import com.example.ludo.LudoRoomStatus
+import com.example.data.ActivityLogEvent
+import com.example.data.ActivityLogger
+import com.example.data.AuthIdentityHelper
+import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 data class AdminLogsPage(
     val logs: List<ActivityLogEntry>,
@@ -55,6 +66,7 @@ data class AdminChatsPage(
 data class AdminUserInspection(
     val profile: UserProfile,
     val privateDetails: UserPrivateDetails?,
+    val credentialsMeta: Map<String, String> = emptyMap(),
     val sessions: List<UserSessionLog>,
     val recentLogs: List<ActivityLogEntry>
 )
@@ -109,7 +121,7 @@ class AdminInspectorRepository(
             val docs = snapshot.documents
             Result.success(
                 AdminLogsPage(
-                    logs = docs.map { it.toActivityLogEntry() },
+                    logs = docs.mapNotNull { doc -> runCatching { doc.toActivityLogEntry() }.getOrNull() },
                     lastVisible = docs.lastOrNull(),
                     hasMore = docs.size >= pageSize.toInt()
                 )
@@ -140,7 +152,7 @@ class AdminInspectorRepository(
             if (primaryDocs != null && (primaryDocs.isNotEmpty() || startAfter != null)) {
                 return Result.success(
                     WorldUsersPage(
-                        users = primaryDocs.map { it.toAdminUserProfile() },
+                        users = primaryDocs.mapNotNull { doc -> runCatching { doc.toAdminUserProfile() }.getOrNull() },
                         lastVisible = primaryDocs.lastOrNull(),
                         hasMore = primaryDocs.size >= pageSize.toInt()
                     )
@@ -160,11 +172,172 @@ class AdminInspectorRepository(
             val fallbackDocs = fallbackSnap.documents
             Result.success(
                 WorldUsersPage(
-                    users = fallbackDocs.map { it.toAdminUserProfile() },
+                    users = fallbackDocs.mapNotNull { doc -> runCatching { doc.toAdminUserProfile() }.getOrNull() },
                     lastVisible = null,
                     hasMore = false
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setUserHiddenFromWorld(uid: String, hidden: Boolean): Result<Unit> {
+        if (uid.isBlank()) return Result.failure(IllegalArgumentException("Invalid user ID."))
+        return try {
+            db.collection("users")
+                .document(uid)
+                .set(
+                    mapOf(
+                        "hiddenFromWorld" to hidden,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Permanently removes a non-admin user across Firestore, Realtime Database, and (best-effort)
+     * Firebase Authentication via a temporary secondary FirebaseApp so Super Admin stays logged in.
+     */
+    suspend fun deleteUserCompletely(
+        context: Context,
+        target: UserProfile
+    ): Result<Unit> {
+        val uid = target.uid.trim()
+        if (uid.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid user ID."))
+        }
+        if (SuperAdminIdentity.isSuperAdmin(target)) {
+            return Result.failure(IllegalStateException("Super Admin accounts cannot be deleted."))
+        }
+
+        return try {
+            withContext(NonCancellable) {
+                val userRef = db.collection("users").document(uid)
+                val credsRef = userRef.collection("private").document("credentials")
+                val detailsRef = userRef.collection("private").document("details")
+
+                // 1. Read credentials + user profile to retrieve username, authEmail, and plain-text password.
+                val credsSnap = runCatching { credsRef.get().await() }.getOrNull()
+                val userSnap = runCatching { userRef.get().await() }.getOrNull()
+
+                val username = listOf(
+                    credsSnap?.getString("username"),
+                    userSnap?.getString("username"),
+                    target.username
+                ).firstOrNull { !it.isNullOrBlank() }?.trim()?.lowercase(Locale.US).orEmpty()
+
+                val authEmail = listOf(
+                    credsSnap?.getString("authEmail"),
+                    userSnap?.getString("authEmail"),
+                    userSnap?.getString("email"),
+                    target.authEmail,
+                    target.email,
+                    username.takeIf { it.isNotBlank() }?.let { AuthIdentityHelper.toSyntheticEmail(it) }
+                ).firstOrNull { !it.isNullOrBlank() }?.trim()?.lowercase(Locale.US).orEmpty()
+
+                val plainPassword = credsSnap?.getString("passwordPlainText").orEmpty()
+                val deletedAtMs = System.currentTimeMillis()
+
+                // 2. Write deletedAccounts/{uid} tombstone first to immediately trigger client kick watchdog
+                //    and block any future sign-in attempts.
+                db.collection("deletedAccounts")
+                    .document(uid)
+                    .set(
+                        mapOf(
+                            "uid" to uid,
+                            "username" to username,
+                            "deletedBy" to SuperAdminIdentity.SUPER_ADMIN_USERNAME,
+                            "deletedAt" to deletedAtMs
+                        ),
+                        SetOptions.merge()
+                    )
+                    .await()
+
+                // 3. Delete Firestore records: private/credentials, private/details, users/{uid}, and usernames/{username}.
+                runCatching { credsRef.delete().await() }
+                runCatching { detailsRef.delete().await() }
+                runCatching { userRef.delete().await() }
+
+                if (username.isNotBlank()) {
+                    runCatching {
+                        val usernameRef = db.collection("usernames").document(username)
+                        val usernameSnap = usernameRef.get().await()
+                        if (usernameSnap.exists() && usernameSnap.getString("uid") == uid) {
+                            usernameRef.delete().await()
+                        }
+                    }
+                }
+
+                // 4. Remove RTDB presence status/{uid} and strip user from any active ludoRooms/*/players/{uid}.
+                val rtdb = rtdbProvider()
+                if (rtdb != null) {
+                    runCatching {
+                        rtdb.getReference("status").child(uid).removeValue().await()
+                    }
+                    runCatching {
+                        val roomsSnap = rtdb.getReference("ludoRooms").get().await()
+                        for (roomChild in roomsSnap.children) {
+                            if (roomChild.child("players").hasChild(uid)) {
+                                runCatching {
+                                    roomChild.child("players").child(uid).ref.removeValue().await()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. Best-effort Firebase Auth deletion via temporary secondary FirebaseApp (keeps Super Admin signed in).
+                var authDeleted = false
+                if (authEmail.isNotBlank() && plainPassword.isNotBlank()) {
+                    var secondaryApp: FirebaseApp? = null
+                    try {
+                        val defaultApp = FirebaseApp.getInstance()
+                        val tempName = "AdminDelete_${System.currentTimeMillis()}"
+                        secondaryApp = FirebaseApp.initializeApp(
+                            context.applicationContext,
+                            defaultApp.options,
+                            tempName
+                        )
+                        val secondaryAuth = FirebaseAuth.getInstance(secondaryApp)
+                        val signInResult = secondaryAuth
+                            .signInWithEmailAndPassword(authEmail, plainPassword)
+                            .await()
+                        signInResult.user?.delete()?.await()
+                        authDeleted = true
+                        runCatching { secondaryAuth.signOut() }
+                    } catch (err: Exception) {
+                        Log.w(TAG, "Best-effort secondary Firebase Auth delete skipped for $uid: ${err.message}")
+                    } finally {
+                        runCatching { secondaryApp?.delete() }
+                    }
+                }
+
+                // 6. Write Super Admin audit log entry to appLogs.
+                ActivityLogger.logAndAwait(
+                    eventType = ActivityLogEvent.ADMIN_DELETE_USER,
+                    screen = "AdminPanel",
+                    payload = mapOf(
+                        "action" to ActivityLogEvent.ADMIN_DELETE_USER,
+                        "targetUid" to uid,
+                        "targetUsername" to username,
+                        "authDeleted" to authDeleted,
+                        "deletedAt" to deletedAtMs
+                    ),
+                    dbOverride = db
+                )
+            }
+            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -187,6 +360,19 @@ class AdminInspectorRepository(
                 if (snap.exists()) snap.toPrivateDetails() else null
             }.getOrNull()
 
+            // Safe per-user credentials lookup so a missing/denied doc never breaks user inspection or list.
+            val credentialsMeta = runCatching {
+                val snap = userRef.collection("private").document("credentials").get().await()
+                if (snap.exists()) {
+                    snap.data.orEmpty().mapNotNull { (key, value) ->
+                        val vStr = value?.toString()?.trim().orEmpty()
+                        if (key.isNotBlank() && vStr.isNotBlank()) key to vStr else null
+                    }.toMap()
+                } else {
+                    emptyMap()
+                }
+            }.getOrDefault(emptyMap())
+
             val sessions = runCatching {
                 userRef.collection("sessions")
                     .orderBy("loggedInAt", Query.Direction.DESCENDING)
@@ -194,7 +380,7 @@ class AdminInspectorRepository(
                     .get()
                     .await()
                     .documents
-                    .map { it.toSessionLog() }
+                    .mapNotNull { doc -> runCatching { doc.toSessionLog() }.getOrNull() }
             }.getOrDefault(emptyList())
 
             val recentLogs = runCatching {
@@ -204,7 +390,7 @@ class AdminInspectorRepository(
                     .get()
                     .await()
                     .documents
-                    .map { it.toActivityLogEntry() }
+                    .mapNotNull { doc -> runCatching { doc.toActivityLogEntry() }.getOrNull() }
                     .sortedByDescending { it.clientTimeMs }
             }.getOrDefault(emptyList())
 
@@ -212,6 +398,7 @@ class AdminInspectorRepository(
                 AdminUserInspection(
                     profile = freshProfile,
                     privateDetails = privateDetails,
+                    credentialsMeta = credentialsMeta,
                     sessions = sessions,
                     recentLogs = recentLogs
                 )
@@ -254,7 +441,7 @@ class AdminInspectorRepository(
             try {
                 val fallbackSnap = db.collection("chats").limit(pageSize).get().await()
                 val sorted = fallbackSnap.documents
-                    .map { it.toAdminChatRoom() }
+                    .mapNotNull { doc -> runCatching { doc.toAdminChatRoom() }.getOrNull() }
                     .sortedByDescending { it.lastMessageAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L }
                 Result.success(AdminChatsPage(chats = sorted, lastVisible = null, hasMore = false))
             } catch (fallbackErr: Exception) {
@@ -274,7 +461,7 @@ class AdminInspectorRepository(
                 .get()
                 .await()
             val rooms = snapshot.documents
-                .map { it.toAdminChatRoom() }
+                .mapNotNull { doc -> runCatching { doc.toAdminChatRoom() }.getOrNull() }
                 .sortedByDescending { it.lastMessageAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L }
             Result.success(rooms)
         } catch (e: CancellationException) {
@@ -299,7 +486,9 @@ class AdminInspectorRepository(
                     trySend(Result.failure(error))
                     return@addSnapshotListener
                 }
-                val messages = snapshot?.documents?.map { it.toAdminChatMessage() }.orEmpty()
+                val messages = snapshot?.documents
+                    ?.mapNotNull { doc -> runCatching { doc.toAdminChatMessage() }.getOrNull() }
+                    .orEmpty()
                 trySend(Result.success(messages))
             }
         awaitClose { registration.remove() }
@@ -321,11 +510,11 @@ class AdminInspectorRepository(
                 val rooms = mutableListOf<AdminLudoRoomSummary>()
                 for (roomSnap in snapshot.children) {
                     val code = roomSnap.key ?: continue
-                    val meta = parseRoomMeta(roomSnap.child("meta"), code)
-                    val players = parsePlayers(roomSnap.child("players")).values.sortedBy { it.seat }
-                    val game = parseGame(roomSnap.child("game"))
-                    val msgCount = roomSnap.child("chat").childrenCount.toInt()
-                    rooms.add(
+                    val summary = runCatching {
+                        val meta = parseRoomMeta(roomSnap.child("meta"), code)
+                        val players = parsePlayers(roomSnap.child("players")).values.sortedBy { it.seat }
+                        val game = parseGame(roomSnap.child("game"))
+                        val msgCount = roomSnap.child("chat").childrenCount.toInt()
                         AdminLudoRoomSummary(
                             roomCode = code,
                             meta = meta,
@@ -337,7 +526,8 @@ class AdminInspectorRepository(
                             messageCount = msgCount,
                             finishOrder = game.finishOrder
                         )
-                    )
+                    }.getOrNull() ?: continue
+                    rooms.add(summary)
                 }
                 val sorted = rooms.sortedWith(
                     compareBy<AdminLudoRoomSummary> {
@@ -464,27 +654,28 @@ class AdminInspectorRepository(
 
     private fun parseRoomMeta(snap: DataSnapshot, fallbackCode: String): LudoRoomMeta =
         LudoRoomMeta(
-            roomCode = snap.child("roomCode").getValue(String::class.java) ?: fallbackCode,
-            hostUid = snap.child("hostUid").getValue(String::class.java).orEmpty(),
-            maxPlayers = snap.child("maxPlayers").getValue(Long::class.java)?.toInt() ?: 4,
-            status = LudoRoomStatus.fromWire(snap.child("status").getValue(String::class.java)),
-            createdAt = snap.child("createdAt").getValue(Long::class.java) ?: 0L,
-            allowCustomDiceForAll = snap.child("allowCustomDiceForAll").getValue(Boolean::class.java) ?: false
+            roomCode = snap.child("roomCode").safeString(fallbackCode).ifBlank { fallbackCode },
+            hostUid = snap.child("hostUid").safeString(),
+            maxPlayers = snap.child("maxPlayers").safeInt(4).coerceIn(2, 4),
+            status = LudoRoomStatus.fromWire(snap.child("status").safeNullableString()),
+            createdAt = snap.child("createdAt").safeLong(0L),
+            allowCustomDiceForAll = snap.child("allowCustomDiceForAll").safeBoolean(false),
+            mode = LudoGameMode.fromWire(snap.child("mode").safeNullableString())
         )
 
     private fun parsePlayers(snap: DataSnapshot): Map<String, LudoPlayer> {
         val out = LinkedHashMap<String, LudoPlayer>()
         for (child in snap.children) {
-            val uid = child.child("uid").getValue(String::class.java) ?: child.key ?: continue
+            val uid = child.child("uid").safeNullableString()?.takeIf { it.isNotBlank() } ?: child.key ?: continue
             out[uid] = LudoPlayer(
                 uid = uid,
-                username = child.child("username").getValue(String::class.java).orEmpty(),
-                displayName = child.child("displayName").getValue(String::class.java).orEmpty(),
-                photoUrl = child.child("photoUrl").getValue(String::class.java).orEmpty(),
-                seat = child.child("seat").getValue(Long::class.java)?.toInt() ?: 0,
-                ready = child.child("ready").getValue(Boolean::class.java) ?: true,
-                online = child.child("online").getValue(Boolean::class.java) ?: false,
-                missedTurns = child.child("missedTurns").getValue(Long::class.java)?.toInt() ?: 0
+                username = child.child("username").safeString(),
+                displayName = child.child("displayName").safeString(),
+                photoUrl = child.child("photoUrl").safeString(),
+                seat = child.child("seat").safeInt(0).coerceIn(0, 3),
+                ready = child.child("ready").safeBoolean(true),
+                online = child.child("online").safeBoolean(false),
+                missedTurns = child.child("missedTurns").safeInt(0)
             )
         }
         return out
@@ -494,23 +685,23 @@ class AdminInspectorRepository(
         val tokens = parseTokensFromAny(snap.child("tokens").value)
         val lastSnap = snap.child("lastAction")
         val lastAction = LudoLastAction(
-            seq = lastSnap.child("seq").getValue(Long::class.java) ?: 0L,
-            type = LudoActionType.fromWire(lastSnap.child("type").getValue(String::class.java)),
-            seat = lastSnap.child("seat").getValue(Long::class.java)?.toInt() ?: 0,
-            tokenIdx = lastSnap.child("tokenIdx").getValue(Long::class.java)?.toInt() ?: -1,
-            fromStep = lastSnap.child("fromStep").getValue(Long::class.java)?.toInt() ?: -1,
-            toStep = lastSnap.child("toStep").getValue(Long::class.java)?.toInt() ?: -1,
-            capturedSeat = lastSnap.child("capturedSeat").getValue(Long::class.java)?.toInt() ?: -1,
-            capturedTokenIdx = lastSnap.child("capturedTokenIdx").getValue(Long::class.java)?.toInt() ?: -1,
-            dice = lastSnap.child("dice").getValue(Long::class.java)?.toInt() ?: 0
+            seq = lastSnap.child("seq").safeLong(0L),
+            type = LudoActionType.fromWire(lastSnap.child("type").safeNullableString()),
+            seat = lastSnap.child("seat").safeInt(0),
+            tokenIdx = lastSnap.child("tokenIdx").safeInt(-1),
+            fromStep = lastSnap.child("fromStep").safeInt(-1),
+            toStep = lastSnap.child("toStep").safeInt(-1),
+            capturedSeat = lastSnap.child("capturedSeat").safeInt(-1),
+            capturedTokenIdx = lastSnap.child("capturedTokenIdx").safeInt(-1),
+            dice = lastSnap.child("dice").safeInt(0)
         )
         return LudoGameState(
-            seq = snap.child("seq").getValue(Long::class.java) ?: 0L,
-            turnSeat = snap.child("turnSeat").getValue(Long::class.java)?.toInt() ?: 0,
-            phase = LudoGamePhase.fromWire(snap.child("phase").getValue(String::class.java)),
-            diceValue = snap.child("diceValue").getValue(Long::class.java)?.toInt() ?: 0,
-            consecutiveSixes = snap.child("consecutiveSixes").getValue(Long::class.java)?.toInt() ?: 0,
-            turnStartedAt = snap.child("turnStartedAt").getValue(Long::class.java) ?: 0L,
+            seq = snap.child("seq").safeLong(0L),
+            turnSeat = snap.child("turnSeat").safeInt(0).coerceIn(0, 3),
+            phase = LudoGamePhase.fromWire(snap.child("phase").safeNullableString()),
+            diceValue = snap.child("diceValue").safeInt(0),
+            consecutiveSixes = snap.child("consecutiveSixes").safeInt(0),
+            turnStartedAt = snap.child("turnStartedAt").safeLong(0L),
             tokens = tokens,
             lastAction = lastAction,
             finishOrder = parseIntListFromAny(snap.child("finishOrder").value)
@@ -555,15 +746,15 @@ class AdminInspectorRepository(
 
     private fun parseChatMessage(snap: DataSnapshot): LudoChatMessage? {
         val id = snap.key ?: return null
-        val text = snap.child("text").getValue(String::class.java) ?: return null
+        val text = snap.child("text").safeNullableString() ?: return null
         return LudoChatMessage(
             id = id,
-            senderUid = snap.child("senderUid").getValue(String::class.java).orEmpty(),
-            senderName = snap.child("senderName").getValue(String::class.java).orEmpty(),
-            seat = snap.child("seat").getValue(Long::class.java)?.toInt() ?: 0,
+            senderUid = snap.child("senderUid").safeString(),
+            senderName = snap.child("senderName").safeString(),
+            seat = snap.child("seat").safeInt(0),
             text = text,
-            isQuickEmoji = snap.child("isQuickEmoji").getValue(Boolean::class.java) ?: false,
-            ts = snap.child("ts").getValue(Long::class.java) ?: 0L
+            isQuickEmoji = snap.child("isQuickEmoji").safeBoolean(false),
+            ts = snap.child("ts").safeLong(0L)
         )
     }
 
@@ -571,13 +762,13 @@ class AdminInspectorRepository(
         val nextDice = LinkedHashMap<Int, Int>()
         for (child in snap.child("nextDice").children) {
             val seat = child.key?.toIntOrNull() ?: continue
-            val value = child.getValue(Long::class.java)?.toInt() ?: continue
+            val value = child.safeInt(0)
             if (value in 1..6) nextDice[seat] = value
         }
         val shielded = LinkedHashSet<Int>()
         for (child in snap.child("shieldedSeats").children) {
             val seat = child.key?.toIntOrNull() ?: continue
-            if (child.getValue(Boolean::class.java) == true) shielded.add(seat)
+            if (child.safeBoolean(false)) shielded.add(seat)
         }
         return LudoAdminOverrides(nextDice = nextDice, shieldedSeats = shielded)
     }
@@ -585,18 +776,18 @@ class AdminInspectorRepository(
     private fun DocumentSnapshot.toActivityLogEntry(): ActivityLogEntry {
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
         @Suppress("UNCHECKED_CAST")
-        val deviceInfo = (get("deviceInfo") as? Map<String, Any>).orEmpty()
+        val deviceInfo = (runCatching { get("deviceInfo") }.getOrNull() as? Map<String, Any>).orEmpty()
         @Suppress("UNCHECKED_CAST")
-        val payload = (get("payload") as? Map<String, Any>).orEmpty()
+        val payload = (runCatching { get("payload") }.getOrNull() as? Map<String, Any>).orEmpty()
         return ActivityLogEntry(
-            logId = getString("logId") ?: id,
-            eventType = getString("eventType").orEmpty(),
-            uid = getString("uid") ?: "anonymous",
-            username = getString("username").orEmpty(),
-            screen = getString("screen").orEmpty(),
-            sessionId = getString("sessionId").orEmpty(),
-            timestamp = getTimestamp("timestamp", behavior),
-            clientTimeMs = (get("clientTimeMs") as? Number)?.toLong() ?: 0L,
+            logId = safeString("logId", id).ifBlank { id },
+            eventType = safeString("eventType"),
+            uid = safeString("uid", "anonymous").ifBlank { "anonymous" },
+            username = safeString("username"),
+            screen = safeString("screen"),
+            sessionId = safeString("sessionId"),
+            timestamp = safeTimestamp("timestamp", behavior),
+            clientTimeMs = safeLong("clientTimeMs"),
             deviceInfo = deviceInfo,
             payload = payload
         )
@@ -604,59 +795,68 @@ class AdminInspectorRepository(
 
     private fun DocumentSnapshot.toAdminUserProfile(): UserProfile {
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-        val rawInterests = get("interests") as? List<*>
+        val rawInterests = runCatching { get("interests") }.getOrNull() as? List<*>
         val interests = rawInterests?.mapNotNull { it as? String }.orEmpty()
         return UserProfile(
             id = id,
-            uid = getString("uid") ?: id,
-            username = getString("username").orEmpty(),
-            displayName = getString("displayName").orEmpty(),
-            email = getString("email").orEmpty(),
-            photoURL = getString("photoURL").orEmpty(),
-            bio = getString("bio").orEmpty(),
-            statusMessage = getString("statusMessage").orEmpty(),
-            city = getString("city").orEmpty(),
+            uid = safeString("uid", id).ifBlank { id },
+            username = safeString("username"),
+            displayName = safeString("displayName"),
+            email = safeString("email"),
+            authEmail = safeString("authEmail"),
+            contactEmail = safeString("contactEmail"),
+            phoneNumber = safeString("phoneNumber"),
+            dateOfBirth = safeString("dateOfBirth"),
+            gender = safeString("gender"),
+            accountSetupCompleted = safeBoolean("accountSetupCompleted"),
+            photoURL = safeString("photoURL"),
+            bio = safeString("bio"),
+            statusMessage = safeString("statusMessage"),
+            city = safeString("city"),
             interests = interests,
-            theme = getString("theme") ?: "noir",
-            lastSeen = getTimestamp("lastSeen", behavior),
-            lastActiveAt = getTimestamp("lastActiveAt", behavior),
-            lastScreen = getString("lastScreen").orEmpty(),
-            createdAt = getTimestamp("createdAt", behavior),
-            updatedAt = getTimestamp("updatedAt", behavior),
-            totalChats = (get("totalChats") as? Number)?.toInt() ?: 0,
-            totalChatsStarted = (get("totalChatsStarted") as? Number)?.toInt() ?: 0,
-            totalLogins = (get("totalLogins") as? Number)?.toInt() ?: 0,
-            totalMessagesSent = (get("totalMessagesSent") as? Number)?.toInt() ?: 0,
-            totalMediaUploaded = (get("totalMediaUploaded") as? Number)?.toInt() ?: 0,
-            ludoMatchesPlayed = (get("ludoMatchesPlayed") as? Number)?.toInt() ?: 0,
-            ludoWins = (get("ludoWins") as? Number)?.toInt() ?: 0,
-            isAdmin = getBoolean("isAdmin") ?: false,
-            isSuperAdmin = getBoolean("isSuperAdmin") ?: false
+            theme = safeString("theme", "noir").ifBlank { "noir" },
+            lastSeen = safeTimestamp("lastSeen", behavior),
+            lastActiveAt = safeTimestamp("lastActiveAt", behavior),
+            lastScreen = safeString("lastScreen"),
+            createdAt = safeTimestamp("createdAt", behavior),
+            updatedAt = safeTimestamp("updatedAt", behavior),
+            totalChats = safeInt("totalChats"),
+            totalChatsStarted = safeInt("totalChatsStarted"),
+            totalLogins = safeInt("totalLogins"),
+            totalMessagesSent = safeInt("totalMessagesSent"),
+            totalMediaUploaded = safeInt("totalMediaUploaded"),
+            ludoMatchesPlayed = safeInt("ludoMatchesPlayed"),
+            ludoWins = safeInt("ludoWins"),
+            role = safeString("role"),
+            isAdmin = safeBoolean("isAdmin"),
+            isSuperAdmin = safeBoolean("isSuperAdmin"),
+            hiddenFromWorld = safeBoolean("hiddenFromWorld"),
+            hasPasswordLinked = safeBoolean("hasPasswordLinked")
         )
     }
 
     private fun DocumentSnapshot.toPrivateDetails(): UserPrivateDetails {
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
         return UserPrivateDetails(
-            username = getString("username").orEmpty(),
-            phoneNumber = getString("phoneNumber").orEmpty(),
-            gmail = getString("gmail").orEmpty(),
-            emailVerified = getBoolean("emailVerified") ?: false,
-            dateOfBirth = getString("dateOfBirth").orEmpty(),
-            gender = getString("gender").orEmpty(),
-            city = getString("city").orEmpty(),
-            deviceManufacturer = getString("deviceManufacturer").orEmpty(),
-            deviceModel = getString("deviceModel").orEmpty(),
-            deviceBrand = getString("deviceBrand").orEmpty(),
-            androidVersion = getString("androidVersion").orEmpty(),
-            sdkInt = (get("sdkInt") as? Number)?.toInt() ?: 0,
-            locale = getString("locale").orEmpty(),
-            timeZone = getString("timeZone").orEmpty(),
-            appVersion = getString("appVersion").orEmpty(),
-            loginCount = (get("loginCount") as? Number)?.toInt() ?: 0,
-            lastLoginAt = getTimestamp("lastLoginAt", behavior),
-            accountCreatedAt = getTimestamp("accountCreatedAt", behavior),
-            updatedAt = getTimestamp("updatedAt", behavior)
+            username = safeString("username"),
+            phoneNumber = safeString("phoneNumber"),
+            gmail = safeString("gmail"),
+            emailVerified = safeBoolean("emailVerified"),
+            dateOfBirth = safeString("dateOfBirth"),
+            gender = safeString("gender"),
+            city = safeString("city"),
+            deviceManufacturer = safeString("deviceManufacturer"),
+            deviceModel = safeString("deviceModel"),
+            deviceBrand = safeString("deviceBrand"),
+            androidVersion = safeString("androidVersion"),
+            sdkInt = safeInt("sdkInt"),
+            locale = safeString("locale"),
+            timeZone = safeString("timeZone"),
+            appVersion = safeString("appVersion"),
+            loginCount = safeInt("loginCount"),
+            lastLoginAt = safeTimestamp("lastLoginAt", behavior),
+            accountCreatedAt = safeTimestamp("accountCreatedAt", behavior),
+            updatedAt = safeTimestamp("updatedAt", behavior)
         )
     }
 
@@ -664,21 +864,21 @@ class AdminInspectorRepository(
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
         return UserSessionLog(
             id = id,
-            loggedInAt = getTimestamp("loggedInAt", behavior),
-            deviceModel = getString("deviceModel").orEmpty(),
-            androidVersion = getString("androidVersion").orEmpty(),
-            timeZone = getString("timeZone").orEmpty(),
-            locale = getString("locale").orEmpty(),
-            loginMethod = getString("loginMethod") ?: "userid"
+            loggedInAt = safeTimestamp("loggedInAt", behavior),
+            deviceModel = safeString("deviceModel"),
+            androidVersion = safeString("androidVersion"),
+            timeZone = safeString("timeZone"),
+            locale = safeString("locale"),
+            loginMethod = safeString("loginMethod", "userid").ifBlank { "userid" }
         )
     }
 
     private fun DocumentSnapshot.toAdminChatRoom(): ChatRoom {
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-        val rawIds = get("participantIds") as? List<*>
+        val rawIds = runCatching { get("participantIds") }.getOrNull() as? List<*>
         val participantIds = rawIds?.mapNotNull { it as? String }.orEmpty()
 
-        val rawInfo = get("participantInfo") as? Map<*, *>
+        val rawInfo = runCatching { get("participantInfo") }.getOrNull() as? Map<*, *>
         val participantInfo = buildMap {
             rawInfo?.forEach { (k, v) ->
                 val uidKey = k as? String ?: return@forEach
@@ -694,7 +894,7 @@ class AdminInspectorRepository(
             }
         }
 
-        val rawLastRead = get("lastReadAt") as? Map<*, *>
+        val rawLastRead = runCatching { get("lastReadAt") }.getOrNull() as? Map<*, *>
         val lastReadAt = buildMap {
             rawLastRead?.forEach { (k, v) ->
                 val uidKey = k as? String ?: return@forEach
@@ -703,7 +903,7 @@ class AdminInspectorRepository(
             }
         }
 
-        val rawUnread = get("unreadCount") as? Map<*, *>
+        val rawUnread = runCatching { get("unreadCount") }.getOrNull() as? Map<*, *>
         val unreadCount = buildMap {
             rawUnread?.forEach { (k, v) ->
                 val uidKey = k as? String ?: return@forEach
@@ -712,26 +912,36 @@ class AdminInspectorRepository(
             }
         }
 
+        val deliveryCursors = safeLongMap("deliveryCursors")
+        val readCursors = safeLongMap("readCursors")
+        val serverLastMessageTsMs = safeTimestamp(
+            "lastMessageAt",
+            DocumentSnapshot.ServerTimestampBehavior.NONE
+        )?.toDate()?.time ?: 0L
+
         return ChatRoom(
             id = id,
-            isGroup = getBoolean("isGroup") ?: false,
-            groupName = getString("groupName"),
+            isGroup = safeBoolean("isGroup"),
+            groupName = safeNullableString("groupName"),
             participantIds = participantIds,
             participantInfo = participantInfo,
-            lastMessageText = getString("lastMessageText").orEmpty(),
-            lastMessageSenderId = getString("lastMessageSenderId").orEmpty(),
-            lastMessageAt = getTimestamp("lastMessageAt", behavior),
-            createdAt = getTimestamp("createdAt", behavior),
-            pinnedMessageId = getString("pinnedMessageId"),
-            pinnedMessageText = getString("pinnedMessageText"),
+            lastMessageText = safeString("lastMessageText"),
+            lastMessageSenderId = safeString("lastMessageSenderId"),
+            lastMessageAt = safeTimestamp("lastMessageAt", behavior),
+            createdAt = safeTimestamp("createdAt", behavior),
+            pinnedMessageId = safeNullableString("pinnedMessageId"),
+            pinnedMessageText = safeNullableString("pinnedMessageText"),
             lastReadAt = lastReadAt,
-            unreadCount = unreadCount
+            unreadCount = unreadCount,
+            deliveryCursors = deliveryCursors,
+            readCursors = readCursors,
+            lastMessageTimestampMs = serverLastMessageTsMs
         )
     }
 
     private fun DocumentSnapshot.toAdminChatMessage(): ChatMessage {
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-        val rawReply = get("replyTo") as? Map<*, *>
+        val rawReply = runCatching { get("replyTo") }.getOrNull() as? Map<*, *>
         val replyPreview = rawReply?.let { map ->
             val msgId = map["messageId"] as? String ?: ""
             val senderName = map["senderName"] as? String ?: ""
@@ -739,7 +949,7 @@ class AdminInspectorRepository(
             if (msgId.isNotBlank()) ReplyPreview(msgId, senderName, snippet) else null
         }
 
-        val rawPoll = get("poll") as? Map<*, *>
+        val rawPoll = runCatching { get("poll") }.getOrNull() as? Map<*, *>
         val pollData = rawPoll?.let { map ->
             val question = map["question"] as? String ?: ""
             val allowMultiple = map["allowMultiple"] as? Boolean ?: false
@@ -758,8 +968,10 @@ class AdminInspectorRepository(
             }
         }
 
-        val mediaUrls = (get("mediaUrls") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
-        val rawReactions = get("reactions") as? Map<*, *>
+        val mediaUrls = (runCatching { get("mediaUrls") }.getOrNull() as? List<*>)
+            ?.mapNotNull { it as? String }
+            .orEmpty()
+        val rawReactions = runCatching { get("reactions") }.getOrNull() as? Map<*, *>
         val reactions = buildMap {
             rawReactions?.forEach { (k, v) ->
                 val emoji = k as? String ?: return@forEach
@@ -768,26 +980,126 @@ class AdminInspectorRepository(
             }
         }
 
+        val exactServerTsMs = safeTimestamp(
+            "createdAt",
+            DocumentSnapshot.ServerTimestampBehavior.NONE
+        )?.toDate()?.time ?: 0L
+
         return ChatMessage(
             id = id,
-            senderId = getString("senderId").orEmpty(),
-            senderName = getString("senderName").orEmpty(),
-            type = getString("type") ?: MessageType.TEXT.wireValue,
-            text = getString("text").orEmpty(),
-            mediaUrl = getString("mediaUrl"),
+            senderId = safeString("senderId"),
+            senderName = safeString("senderName"),
+            type = safeString("type", MessageType.TEXT.wireValue).ifBlank { MessageType.TEXT.wireValue },
+            text = safeString("text"),
+            mediaUrl = safeNullableString("mediaUrl"),
             mediaUrls = mediaUrls,
-            thumbnailUrl = getString("thumbnailUrl"),
-            fileName = getString("fileName"),
-            fileSize = (get("fileSize") as? Number)?.toLong(),
-            durationSec = (get("durationSec") as? Number)?.toLong(),
+            thumbnailUrl = safeNullableString("thumbnailUrl"),
+            fileName = safeNullableString("fileName"),
+            fileSize = safeNullableLong("fileSize"),
+            durationSec = safeNullableLong("durationSec"),
             poll = pollData,
             reactions = reactions,
-            edited = getBoolean("edited") ?: false,
-            createdAt = getTimestamp("createdAt", behavior),
+            edited = safeBoolean("edited"),
+            createdAt = safeTimestamp("createdAt", behavior),
             replyTo = replyPreview,
-            deleted = getBoolean("deleted") ?: false,
-            isPendingLocal = false
+            deleted = safeBoolean("deleted"),
+            isPendingLocal = false,
+            serverTimestampMs = exactServerTsMs
         )
+    }
+
+    private fun DataSnapshot.safeString(default: String = ""): String =
+        when (val raw = value) {
+            is String -> raw
+            is Number -> raw.toString()
+            else -> default
+        }
+
+    private fun DataSnapshot.safeNullableString(): String? =
+        when (val raw = value) {
+            is String -> raw
+            else -> null
+        }
+
+    private fun DataSnapshot.safeInt(default: Int = 0): Int =
+        when (val raw = value) {
+            is Number -> raw.toInt()
+            is String -> raw.toIntOrNull() ?: default
+            else -> default
+        }
+
+    private fun DataSnapshot.safeLong(default: Long = 0L): Long =
+        when (val raw = value) {
+            is Number -> raw.toLong()
+            is String -> raw.toLongOrNull() ?: default
+            else -> default
+        }
+
+    private fun DataSnapshot.safeBoolean(default: Boolean = false): Boolean =
+        when (val raw = value) {
+            is Boolean -> raw
+            is String -> raw.equals("true", ignoreCase = true)
+            is Number -> raw.toInt() != 0
+            else -> default
+        }
+
+    private fun DocumentSnapshot.safeString(field: String, default: String = ""): String =
+        when (val raw = runCatching { get(field) }.getOrNull()) {
+            is String -> raw
+            else -> default
+        }
+
+    private fun DocumentSnapshot.safeNullableString(field: String): String? =
+        runCatching { get(field) as? String }.getOrNull()
+
+    private fun DocumentSnapshot.safeBoolean(field: String, default: Boolean = false): Boolean =
+        when (val raw = runCatching { get(field) }.getOrNull()) {
+            is Boolean -> raw
+            is String -> raw.equals("true", ignoreCase = true)
+            is Number -> raw.toInt() != 0
+            else -> default
+        }
+
+    private fun DocumentSnapshot.safeInt(field: String, default: Int = 0): Int =
+        when (val raw = runCatching { get(field) }.getOrNull()) {
+            is Number -> raw.toInt()
+            is String -> raw.toIntOrNull() ?: default
+            else -> default
+        }
+
+    private fun DocumentSnapshot.safeLong(field: String, default: Long = 0L): Long =
+        when (val raw = runCatching { get(field) }.getOrNull()) {
+            is Number -> raw.toLong()
+            is String -> raw.toLongOrNull() ?: default
+            else -> default
+        }
+
+    private fun DocumentSnapshot.safeNullableLong(field: String): Long? =
+        when (val raw = runCatching { get(field) }.getOrNull()) {
+            is Number -> raw.toLong()
+            is String -> raw.toLongOrNull()
+            else -> null
+        }
+
+    private fun DocumentSnapshot.safeTimestamp(
+        field: String,
+        behavior: DocumentSnapshot.ServerTimestampBehavior
+    ): Timestamp? = runCatching { getTimestamp(field, behavior) }.getOrNull()
+
+    private fun DocumentSnapshot.safeLongMap(field: String): Map<String, Long> {
+        val raw = runCatching { get(field) as? Map<*, *> }.getOrNull() ?: return emptyMap()
+        return buildMap {
+            raw.forEach { (k, v) ->
+                val key = k as? String ?: return@forEach
+                val value = when (v) {
+                    is Number -> v.toLong()
+                    is Timestamp -> v.toDate().time
+                    is String -> v.toLongOrNull()
+                    else -> null
+                } ?: return@forEach
+                put(key, value)
+            }
+        }
     }
 
     companion object {

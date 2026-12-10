@@ -97,8 +97,8 @@ fun MorganWorkspaceScreen(
     val isVerifyingGmail by viewModel.isVerifyingGmail.collectAsStateWithLifecycle()
     val showGmailReauthDialog by viewModel.showGmailReauthDialog.collectAsStateWithLifecycle()
     val gmailReauthError by viewModel.gmailReauthError.collectAsStateWithLifecycle()
-    val isSavingGoogleAccountSetup by viewModel.isSavingGoogleAccountSetup.collectAsStateWithLifecycle()
-    val googleAccountSetupError by viewModel.googleAccountSetupError.collectAsStateWithLifecycle()
+    val isSavingAccountSetup by viewModel.isSavingAccountSetup.collectAsStateWithLifecycle()
+    val accountSetupError by viewModel.accountSetupError.collectAsStateWithLifecycle()
     val worldState by viewModel.worldState.collectAsStateWithLifecycle()
     val onlineUserIds by viewModel.onlineUserIds.collectAsStateWithLifecycle()
     val activeErrorBanner by viewModel.activeErrorBanner.collectAsStateWithLifecycle()
@@ -337,10 +337,10 @@ fun MorganWorkspaceScreen(
                                     onSignOut = handleSignOut,
                                     isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
                                     onOpenAdminPanel = handleOpenAdminPanel,
-                                    isSavingGoogleAccountSetup = isSavingGoogleAccountSetup,
-                                    googleAccountSetupError = googleAccountSetupError,
-                                    onClearGoogleAccountSetupError = viewModel::clearGoogleAccountSetupError,
-                                    onUpdateGoogleAccountAndSetPassword = viewModel::updateGoogleAccountAndSetPassword,
+                                    isSavingAccountSetup = isSavingAccountSetup,
+                                    accountSetupError = accountSetupError,
+                                    onClearAccountSetupError = viewModel::clearAccountSetupError,
+                                    onSaveAccountSetupDetails = viewModel::saveAccountSetupDetails,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -542,10 +542,10 @@ fun MorganWorkspaceScreen(
                                     onSignOut = handleSignOut,
                                     isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
                                     onOpenAdminPanel = handleOpenAdminPanel,
-                                    isSavingGoogleAccountSetup = isSavingGoogleAccountSetup,
-                                    googleAccountSetupError = googleAccountSetupError,
-                                    onClearGoogleAccountSetupError = viewModel::clearGoogleAccountSetupError,
-                                    onUpdateGoogleAccountAndSetPassword = viewModel::updateGoogleAccountAndSetPassword,
+                                    isSavingAccountSetup = isSavingAccountSetup,
+                                    accountSetupError = accountSetupError,
+                                    onClearAccountSetupError = viewModel::clearAccountSetupError,
+                                    onSaveAccountSetupDetails = viewModel::saveAccountSetupDetails,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -624,6 +624,7 @@ fun MorganWorkspaceScreen(
                     onSendQuickReaction = { reaction ->
                         ludoViewModel.sendInGameChat(reaction, isQuickEmoji = true)
                     },
+                    onSendBoardReaction = ludoViewModel::sendBoardReaction,
                     onSendChatMessage = { text ->
                         ludoViewModel.sendInGameChat(text, isQuickEmoji = false)
                     },
@@ -653,14 +654,17 @@ fun MorganWorkspaceScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
+                val ludoTopChampions by ludoViewModel.topChampions.collectAsStateWithLifecycle()
                 LudoLobbyScreen(
                     currentUser = currentUser,
                     currentUserId = viewModel.currentUserId,
                     lobbyState = ludoLobbyState,
                     boardState = ludoBoardState,
                     availableChats = allChats,
+                    topChampions = ludoTopChampions,
                     onBack = { isLudoOverlayOpen = false },
                     onSelectMaxPlayers = ludoViewModel::selectMaxPlayers,
+                    onSelectGameMode = ludoViewModel::selectGameMode,
                     onToggleCustomDiceForAll = ludoViewModel::setAllowCustomDiceForAll,
                     onJoinCodeChanged = ludoViewModel::updateJoinCode,
                     onCreateRoom = {
@@ -726,6 +730,7 @@ fun MorganWorkspaceScreen(
                 onSendQuickReaction = { reaction ->
                     localLudoController.sendInGameChat(reaction, isQuickEmoji = true)
                 },
+                onSendBoardReaction = localLudoController::sendBoardReaction,
                 onSendChatMessage = { text ->
                     localLudoController.sendInGameChat(text, isQuickEmoji = false)
                 },
@@ -831,6 +836,7 @@ fun MorganWorkspaceScreen(
                         chatHubFilter = ChatHubFilter.ALL
                     }
                 },
+                onUserWorldVisibilityChanged = viewModel::applyUserWorldVisibility,
                 onLaunchLocalLudoTester = {
                     isAdminPanelOpen = false
                     showSoloLudoSetupSheet = true

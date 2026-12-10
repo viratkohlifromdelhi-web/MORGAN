@@ -219,6 +219,13 @@
     <string name="ludo_party_custom_dice_sub">Let all players in this room pick 1–6 or random dice (Party Mode)</string>
     <string name="ludo_party_custom_dice_badge">PARTY DICE ON</string>
     <string name="ludo_party_dice_tag">Dice:</string>
+    <string name="ludo_select_mode_label">Game mode</string>
+    <string name="ludo_mode_classic_title">Classic</string>
+    <string name="ludo_mode_classic_sub">Smart Dice • 4 to win</string>
+    <string name="ludo_mode_quick_title">Quick Ludo ⚡</string>
+    <string name="ludo_mode_quick_sub">1 out • 2 to win</string>
+    <string name="ludo_mode_classic_badge">CLASSIC • SMART DICE</string>
+    <string name="ludo_mode_quick_badge">QUICK LUDO • 2 TO WIN</string>
     <string name="profile_admin_card_title">Admin Panel</string>
     <string name="profile_admin_card_sub_on">Ludo Admin Mode is ON • Tap to configure</string>
     <string name="profile_admin_card_sub_off">Normal mode active • Tap to manage Ludo controls</string>

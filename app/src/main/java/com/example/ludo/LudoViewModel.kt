@@ -1,5 +1,6 @@
 package com.example.ludo
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -20,11 +21,13 @@ import com.example.admin.AdminSettings
 import com.example.data.ActivityLogEvent
 import com.example.data.ActivityLogger
 import com.example.data.DiagnosticErrorFormatter
+import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
 import kotlin.random.Random
 
 data class LudoLobbyUiState(
     val selectedMaxPlayers: Int = 4,
+    val selectedMode: LudoGameMode = LudoGameMode.CLASSIC,
     val allowCustomDiceForAll: Boolean = false,
     val joinCodeInput: String = "",
     val isBusy: Boolean = false,
@@ -37,6 +40,7 @@ data class LudoBoardUiState(
     val players: Map<String, LudoPlayer> = emptyMap(),
     val game: LudoGameState = LudoGameState(),
     val isDiceRollingOptimistic: Boolean = false,
+    val isAnimatingOrSubmitting: Boolean = false,
     val optimisticDiceFace: Int = 1,
     val turnRemainingFraction: Float = 1f,
     val turnRemainingSeconds: Int = LudoEngine.TURN_DURATION_SECONDS,
@@ -81,7 +85,7 @@ class LudoViewModel(
     private val _reactionBubbles = MutableStateFlow<Map<Int, LudoReactionBubble>>(emptyMap())
     val reactionBubbles: StateFlow<Map<Int, LudoReactionBubble>> = _reactionBubbles.asStateFlow()
 
-    private val _isMuted = MutableStateFlow(false)
+    private val _isMuted = MutableStateFlow(!FeedbackManager.soundEnabled.value)
     val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
 
     // Decoupled Admin / Party Custom Dice state — never causes board recomposition when toggled
@@ -100,9 +104,18 @@ class LudoViewModel(
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
+    private val _topChampions = MutableStateFlow<List<LudoChampionEntry>>(emptyList())
+    val topChampions: StateFlow<List<LudoChampionEntry>> = _topChampions.asStateFlow()
+
+    private var lastCelebratedMatchId: String = ""
+    private var lastCelebratedFinishCount: Int = 0
+    private var roomThemeSyncedCode: String? = null
+
     private var serverTimeOffsetMs: Long = 0L
     private var lastProcessedSeq: Long = -1L
     private var lastProcessedChatId: String? = null
+    private var lastProcessedReactionId: String? = null
+    private var initialGameReactionSeeded: Boolean = false
     private var seenChatIds: MutableSet<String> = mutableSetOf()
     private var initialChatLoaded = false
 
@@ -119,9 +132,14 @@ class LudoViewModel(
     private var offlineStartMs: Long? = null
     private var offlineTrackedSeat: Int = -1
     private var lastTimeoutAttemptSeq: Long = -1L
+    private var lastHandledTurnActionKey: String? = null
     private var lastSyncedShieldKey: String? = null
     private var lastLoggedFinishedKey: String? = null
     private var lastValidRoom: LudoRoomSnapshot? = null
+    private var estimatedAnimEndAtMs: Long = 0L
+
+    private fun buildTurnActionKey(game: LudoGameState, activeUid: String): String =
+        "${game.seq}_${game.diceValue}_${game.turnSeat}_${activeUid}"
 
     private fun effectiveUserId(): String =
         FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid?.takeIf { it.isNotBlank() }
@@ -157,7 +175,15 @@ class LudoViewModel(
      * Attaches the lightweight RTDB server time offset listener ONLY when the user opens Ludo
      * or joins a room — NEVER eagerly on app launch.
      */
+    fun refreshTopChampions() {
+        viewModelScope.launch {
+            val champs = repository.fetchTopChampions(limit = 3)
+            _topChampions.value = champs
+        }
+    }
+
     fun ensureRealtimeConnected() {
+        refreshTopChampions()
         if (serverOffsetJob?.isActive == true) return
         serverOffsetJob = viewModelScope.launch {
             repository.observeServerTimeOffset()
@@ -210,6 +236,10 @@ class LudoViewModel(
         _lobbyState.update { it.copy(selectedMaxPlayers = count.coerceIn(2, 4), errorMessage = null) }
     }
 
+    fun selectGameMode(mode: LudoGameMode) {
+        _lobbyState.update { it.copy(selectedMode = mode, errorMessage = null) }
+    }
+
     fun setAllowCustomDiceForAll(enabled: Boolean) {
         _lobbyState.update { it.copy(allowCustomDiceForAll = enabled) }
     }
@@ -225,9 +255,11 @@ class LudoViewModel(
     }
 
     fun toggleMute() {
-        val next = !_isMuted.value
-        _isMuted.value = next
-        soundEffects.isMuted = next
+        val enabled = FeedbackManager.toggleSound()
+        _isMuted.value = !enabled
+        if (enabled) {
+            FeedbackManager.playUiTap()
+        }
     }
 
     fun setChatExpanded(expanded: Boolean) {
@@ -252,25 +284,32 @@ class LudoViewModel(
         }
         ensureRealtimeConnected()
         val maxPlayers = _lobbyState.value.selectedMaxPlayers
+        val selectedMode = _lobbyState.value.selectedMode
         val allowCustomDice = _lobbyState.value.allowCustomDiceForAll
         viewModelScope.launch {
             _lobbyState.update { it.copy(isBusy = true, errorMessage = null) }
             try {
+                val chosenTheme = LudoBoardThemePrefs.selectedTheme.value
                 val result = repository.createRoom(
                     hostUid = activeUid,
                     username = username,
                     displayName = displayName,
                     photoUrl = photoUrl,
                     maxPlayers = maxPlayers,
-                    allowCustomDiceForAll = allowCustomDice
+                    allowCustomDiceForAll = allowCustomDice,
+                    mode = selectedMode,
+                    boardTheme = chosenTheme
                 )
                 result.onSuccess { code ->
+                    roomThemeSyncedCode = code
                     ActivityLogger.log(
                         eventType = ActivityLogEvent.LUDO_ROOM_CREATED,
                         screen = "LudoLobby",
                         payload = mapOf(
                             "roomCode" to code,
                             "maxPlayers" to maxPlayers,
+                            "mode" to selectedMode.wire,
+                            "boardTheme" to chosenTheme.wire,
                             "allowCustomDice" to allowCustomDice
                         ),
                         uidOverride = activeUid
@@ -471,6 +510,9 @@ class LudoViewModel(
         _isAdminDockExpanded.value = false
         _adminOverrides.value = LudoAdminOverrides()
         lastSyncedShieldKey = null
+        lastHandledTurnActionKey = null
+        lastProcessedReactionId = null
+        initialGameReactionSeeded = false
     }
 
     fun toggleAdminDockExpanded() {
@@ -582,27 +624,27 @@ class LudoViewModel(
         val game = state.game
         if (state.meta?.status != LudoRoomStatus.PLAYING) return
         if (game.phase != LudoGamePhase.ROLL || game.turnSeat != myPlayer.seat) return
-        if (state.isDiceRollingOptimistic) return
+        if (state.isDiceRollingOptimistic || state.isAnimatingOrSubmitting) return
 
         val manualChoice = directDiceOverride?.takeIf { it in 1..6 } ?: _queuedDice.value
         if (manualChoice != null) {
             _queuedDice.value = null
         }
 
-        val chosenDice = manualChoice ?: if (isAdminUser && currentAdminSettings.masterEnabled && currentAdminSettings.autoLuckyEnabled) {
+        val diceOverride: Int? = manualChoice ?: if (isAdminUser && currentAdminSettings.masterEnabled && currentAdminSettings.autoLuckyEnabled) {
             LudoEngine.pickSmartAdminDice(
                 game = game,
                 seat = myPlayer.seat,
                 shieldedSeats = _adminOverrides.value.shieldedSeats
             )
         } else {
-            Random.nextInt(1, 7)
+            null // Handled uniformly by LudoMathEngine inside repository.rollDice
         }
         val ignoreTripleSix = isAdminUser && currentAdminSettings.masterEnabled && currentAdminSettings.noTripleSixPenalty
         rollDice(
             roomCode = code,
             seat = myPlayer.seat,
-            dice = chosenDice,
+            diceOverride = diceOverride,
             actorUid = activeUid,
             ignoreTripleSixPenalty = ignoreTripleSix
         )
@@ -614,38 +656,53 @@ class LudoViewModel(
     private fun rollDice(
         roomCode: String,
         seat: Int,
-        dice: Int,
+        diceOverride: Int?,
         actorUid: String,
         ignoreTripleSixPenalty: Boolean
     ) {
-        soundEffects.playDiceRoll()
+        FeedbackManager.playDiceRoll()
         viewModelScope.launch {
-            _boardState.update { it.copy(isDiceRollingOptimistic = true, optimisticDiceFace = Random.nextInt(1, 7)) }
-
-            var committedFace: Int = dice
-            val commitJob = launch {
-                repository.rollDice(
-                    roomCode = roomCode,
-                    seat = seat,
-                    dice = dice,
-                    actorUid = actorUid,
-                    resetMissedTurns = true,
-                    ignoreTripleSixPenalty = ignoreTripleSixPenalty
-                ).onSuccess { resolved ->
-                    if (resolved != null && resolved in 1..6) {
-                        committedFace = resolved
+            _boardState.update {
+                it.copy(
+                    isDiceRollingOptimistic = true,
+                    isAnimatingOrSubmitting = true,
+                    optimisticDiceFace = Random.nextInt(1, 7)
+                )
+            }
+            try {
+                var committedFace: Int = diceOverride ?: Random.nextInt(1, 7)
+                val commitJob = launch {
+                    repository.rollDice(
+                        roomCode = roomCode,
+                        seat = seat,
+                        dice = diceOverride,
+                        actorUid = actorUid,
+                        resetMissedTurns = true,
+                        ignoreTripleSixPenalty = ignoreTripleSixPenalty
+                    ).onSuccess { resolved ->
+                        if (resolved != null && resolved in 1..6) {
+                            committedFace = resolved
+                        }
+                    }.onFailure { err ->
+                        reportDebugError("RollDice", err)
                     }
-                }.onFailure { err ->
-                    reportDebugError("RollDice", err)
+                }
+
+                // 480ms tumbling dice animation (8 x 60ms) synced with wooden rattle audio & haptics
+                repeat(8) {
+                    delay(60L)
+                    _boardState.update { it.copy(optimisticDiceFace = Random.nextInt(1, 7)) }
+                }
+                commitJob.join()
+                _boardState.update { it.copy(optimisticDiceFace = committedFace) }
+                if (committedFace == 6) {
+                    FeedbackManager.playRollSix()
+                }
+            } finally {
+                _boardState.update {
+                    it.copy(isDiceRollingOptimistic = false, isAnimatingOrSubmitting = false)
                 }
             }
-
-            repeat(4) {
-                delay(45L)
-                _boardState.update { it.copy(optimisticDiceFace = Random.nextInt(1, 7)) }
-            }
-            commitJob.join()
-            _boardState.update { it.copy(optimisticDiceFace = committedFace, isDiceRollingOptimistic = false) }
         }
     }
 
@@ -660,12 +717,16 @@ class LudoViewModel(
         val game = state.game
         if (state.meta?.status != LudoRoomStatus.PLAYING) return
         if (game.phase != LudoGamePhase.MOVE || game.turnSeat != myPlayer.seat) return
+        if (state.isAnimatingOrSubmitting || state.isDiceRollingOptimistic) return
 
         val valid = LudoEngine.getValidTokenIndices(game, myPlayer.seat, game.diceValue)
         if (tokenIdx !in valid) return
 
+        val turnActionKey = buildTurnActionKey(game, activeUid)
+        if (lastHandledTurnActionKey == turnActionKey) return
+        lastHandledTurnActionKey = turnActionKey
+
         autoActionJob?.cancel()
-        soundEffects.playTokenHop()
         moveToken(roomCode = code, seat = myPlayer.seat, tokenIdx = tokenIdx, actorUid = activeUid)
     }
 
@@ -674,14 +735,20 @@ class LudoViewModel(
      */
     private fun moveToken(roomCode: String, seat: Int, tokenIdx: Int, actorUid: String) {
         viewModelScope.launch {
-            repository.moveToken(
-                roomCode = roomCode,
-                seat = seat,
-                tokenIdx = tokenIdx,
-                actorUid = actorUid,
-                resetMissedTurns = true
-            ).onFailure { err ->
-                reportDebugError("MoveToken", err)
+            _boardState.update { it.copy(isAnimatingOrSubmitting = true) }
+            try {
+                repository.moveToken(
+                    roomCode = roomCode,
+                    seat = seat,
+                    tokenIdx = tokenIdx,
+                    actorUid = actorUid,
+                    resetMissedTurns = true
+                ).onFailure { err ->
+                    lastHandledTurnActionKey = null
+                    reportDebugError("MoveToken", err)
+                }
+            } finally {
+                _boardState.update { it.copy(isAnimatingOrSubmitting = false) }
             }
         }
     }
@@ -691,8 +758,14 @@ class LudoViewModel(
      */
     private fun passTurn(roomCode: String, expectedSeq: Long) {
         viewModelScope.launch {
-            repository.passTurn(roomCode, expectedSeq = expectedSeq).onFailure { err ->
-                reportDebugError("PassTurn", err)
+            _boardState.update { it.copy(isAnimatingOrSubmitting = true) }
+            try {
+                repository.passTurn(roomCode, expectedSeq = expectedSeq).onFailure { err ->
+                    lastHandledTurnActionKey = null
+                    reportDebugError("PassTurn", err)
+                }
+            } finally {
+                _boardState.update { it.copy(isAnimatingOrSubmitting = false) }
             }
         }
     }
@@ -716,6 +789,25 @@ class LudoViewModel(
         }
     }
 
+    fun sendBoardReaction(text: String) {
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
+        val activeUid = effectiveUserId()
+        val me = state.playerByUid(activeUid) ?: return
+        val localId = "local_${System.currentTimeMillis()}_${me.seat}"
+        showFloatingReactionBubble(me.seat, text, localId)
+        viewModelScope.launch {
+            repository.sendBoardReaction(
+                roomCode = code,
+                seat = me.seat,
+                senderUid = activeUid,
+                text = text
+            ).onFailure { err ->
+                reportDebugError("BoardReaction", err)
+            }
+        }
+    }
+
     private fun attachToRoom(roomCode: String, preserveExistingMatch: Boolean = false) {
         val code = roomCode.trim().uppercase()
         detachRoomListeners()
@@ -726,6 +818,8 @@ class LudoViewModel(
             lastProcessedSeq = -1L
             lastTimeoutAttemptSeq = -1L
             lastProcessedChatId = null
+            lastProcessedReactionId = null
+            initialGameReactionSeeded = false
             seenChatIds.clear()
             initialChatLoaded = false
             _chatMessages.value = emptyList()
@@ -865,6 +959,24 @@ class LudoViewModel(
                     }
                     // Ignore transient null game snapshots while preserving lastValidRoom.game
                     val incomingGame = gameResult.getOrNull() ?: return@collect
+
+                    // Handle floating board reaction via game/lastReaction even when turn seq didn't change
+                    val incomingReaction = incomingGame.lastReaction
+                    if (!initialGameReactionSeeded) {
+                        initialGameReactionSeeded = true
+                        lastProcessedReactionId = incomingReaction?.id
+                    } else if (incomingReaction != null &&
+                        incomingReaction.id.isNotBlank() &&
+                        incomingReaction.id != lastProcessedReactionId
+                    ) {
+                        lastProcessedReactionId = incomingReaction.id
+                        showFloatingReactionBubble(
+                            seat = incomingReaction.seat,
+                            text = incomingReaction.text,
+                            messageId = incomingReaction.id
+                        )
+                    }
+
                     // Ignore stale or out-of-order seq packets
                     if (incomingGame.seq < lastProcessedSeq) return@collect
                     val isNewSeq = incomingGame.seq > lastProcessedSeq
@@ -930,63 +1042,104 @@ class LudoViewModel(
     private fun handleGameActionEffects(roomCode: String, game: LudoGameState) {
         val action = game.lastAction
         val state = _boardState.value
-        val actorName = state.playerBySeat(action.seat)?.displayName
-            ?.ifBlank { LudoSeat.fromIndex(action.seat).label }
-            ?: LudoSeat.fromIndex(action.seat).label
 
+        if ((action.type == LudoActionType.MOVE || action.type == LudoActionType.CAPTURE) &&
+            action.fromStep != action.toStep
+        ) {
+            val isUnlock = action.fromStep == LudoEngine.BASE_STEP && action.toStep == LudoEngine.START_STEP
+            val hops = if (isUnlock) 1 else (action.toStep - action.fromStep).coerceAtLeast(1)
+            val animDurationMs = (if (isUnlock) 260L else hops * 210L) +
+                (if (action.type == LudoActionType.CAPTURE) 420L else 0L) + 250L
+            estimatedAnimEndAtMs = maxOf(
+                estimatedAnimEndAtMs,
+                SystemClock.elapsedRealtime() + animDurationMs
+            )
+        }
+
+        // Audio & haptics for hops, captures, safe stars, home, and win are synchronized inside LudoBoardCanvas
         when (action.type) {
             LudoActionType.TRIPLE_SIX -> {
-                showBanner("3× Sixes! Turn Passed")
+                showBanner("3 SIXES BURNED 💀")
             }
             LudoActionType.CAPTURE -> {
-                soundEffects.playCapture()
-                showBanner("$actorName captured a token! Bonus roll!")
+                showBanner("KNOCKOUT! +1 Roll 💥")
             }
             LudoActionType.MOVE -> {
                 if (action.toStep == LudoEngine.HOME_STEP) {
-                    soundEffects.playHomeArrival()
-                    showBanner("$actorName reached Home! Bonus roll!")
+                    showBanner("HOME! +1 Roll 🏆")
                 } else {
-                    soundEffects.playTokenHop()
+                    val landedGlobal = LudoEngine.toGlobalOuterIndex(action.seat, action.toStep)
+                    if (landedGlobal != null && landedGlobal in LudoEngine.STAR_GLOBAL_INDICES) {
+                        showBanner("SAFE! ⭐")
+                    }
                 }
             }
             LudoActionType.SKIP -> {
-                showBanner("No moves • Turn passed")
+                showBanner("No moves")
             }
             else -> Unit
         }
 
+        // Live On-Board Winner Sign celebration: fires the instant a player claims #1 (even in 3-4P!)
+        val effectiveMatchId = game.matchId.ifBlank { "${roomCode}_m${game.seq.coerceAtLeast(1L)}" }
+        if (lastCelebratedMatchId != effectiveMatchId && game.finishOrder.isEmpty()) {
+            lastCelebratedMatchId = effectiveMatchId
+            lastCelebratedFinishCount = 0
+        }
+        val currentFinishCount = game.finishOrder.size
+        if (currentFinishCount > lastCelebratedFinishCount) {
+            val newlyAddedSeat = game.finishOrder.getOrNull(lastCelebratedFinishCount)
+            val newRank = lastCelebratedFinishCount + 1
+            lastCelebratedMatchId = effectiveMatchId
+            lastCelebratedFinishCount = currentFinishCount
+            if (newlyAddedSeat != null) {
+                val winnerName = state.playerBySeat(newlyAddedSeat)?.let {
+                    it.displayName.ifBlank { it.handle }
+                } ?: LudoSeat.fromIndex(newlyAddedSeat).label
+                if (newRank == 1) {
+                    FeedbackManager.playVictory()
+                    showBanner("🏆 $winnerName TOPPED THE GAME!")
+                } else if (newRank == 2 && game.phase != LudoGamePhase.FINISHED) {
+                    FeedbackManager.playHomeReached()
+                    showBanner("🥈 $winnerName locked #2!")
+                }
+            }
+        }
+
         if (game.phase == LudoGamePhase.FINISHED) {
-            soundEffects.playWinFanfare()
             autoActionJob?.cancel()
-            val finishKey = "$roomCode:${game.seq}"
+            val matchKey = game.matchId.ifBlank { "$roomCode:${game.seq}" }
             val activeUid = effectiveUserId()
-            if (lastLoggedFinishedKey != finishKey) {
-                lastLoggedFinishedKey = finishKey
+            if (lastLoggedFinishedKey != matchKey) {
+                lastLoggedFinishedKey = matchKey
                 val mySeat = state.playerByUid(activeUid)?.seat
                 val winnerSeat = game.finishOrder.firstOrNull()
-                val didWin = mySeat != null && winnerSeat == mySeat
+                val didWin = (mySeat != null && winnerSeat == mySeat) ||
+                    (game.winners.firstOrNull() == activeUid)
                 ActivityLogger.log(
                     eventType = ActivityLogEvent.LUDO_MATCH_FINISHED,
                     screen = "LudoGame",
                     payload = mapOf(
                         "roomCode" to roomCode,
+                        "matchId" to matchKey,
                         "didWin" to didWin,
                         "finishOrder" to game.finishOrder
                     ),
                     uidOverride = activeUid
                 )
-                ActivityLogger.recordUserFootprint(
-                    uid = activeUid,
-                    lastScreen = "LudoGame",
-                    incrementLudoMatchesPlayed = true,
-                    incrementLudoWins = didWin
-                )
+                viewModelScope.launch {
+                    repository.recordOwnMatchStats(
+                        uid = activeUid,
+                        matchId = matchKey,
+                        didWin = didWin
+                    )
+                    refreshTopChampions()
+                }
             }
             return
         }
 
-        // Smart snappy Auto-Pass (550ms) and Auto-Move (250ms) for the active local player
+        // Animation-safe Auto-Pass (~650ms) when 0 moves and Auto-Move (~450ms) when 1 forced move
         autoActionJob?.cancel()
         val activeUid = effectiveUserId()
         val myPlayer = state.playerByUid(activeUid)
@@ -995,18 +1148,38 @@ class LudoViewModel(
             myPlayer != null &&
             game.turnSeat == myPlayer.seat
         ) {
+            val turnActionKey = buildTurnActionKey(game, activeUid)
+            if (lastHandledTurnActionKey == turnActionKey) return
+
+            val animWaitMs = (estimatedAnimEndAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
             val valid = LudoEngine.getValidTokenIndices(game, myPlayer.seat, game.diceValue)
             if (valid.isEmpty()) {
                 showBanner("No moves")
                 autoActionJob = viewModelScope.launch {
-                    delay(550L)
+                    delay(maxOf(650L, animWaitMs + 220L))
+                    val cur = _boardState.value
+                    if (cur.game.seq != game.seq || cur.game.phase != LudoGamePhase.MOVE || cur.game.turnSeat != myPlayer.seat) {
+                        return@launch
+                    }
+                    if (cur.isAnimatingOrSubmitting || cur.isDiceRollingOptimistic || lastHandledTurnActionKey == turnActionKey) {
+                        return@launch
+                    }
+                    lastHandledTurnActionKey = turnActionKey
                     passTurn(roomCode, expectedSeq = game.seq)
                 }
             } else {
                 val autoToken = LudoEngine.findAutoMoveTokenIndex(game, myPlayer.seat, game.diceValue)
                 if (autoToken != null) {
                     autoActionJob = viewModelScope.launch {
-                        delay(250L)
+                        delay(maxOf(450L, animWaitMs + 180L))
+                        val cur = _boardState.value
+                        if (cur.game.seq != game.seq || cur.game.phase != LudoGamePhase.MOVE || cur.game.turnSeat != myPlayer.seat) {
+                            return@launch
+                        }
+                        if (cur.isAnimatingOrSubmitting || cur.isDiceRollingOptimistic || lastHandledTurnActionKey == turnActionKey) {
+                            return@launch
+                        }
+                        lastHandledTurnActionKey = turnActionKey
                         moveToken(
                             roomCode = roomCode,
                             seat = myPlayer.seat,
@@ -1066,6 +1239,8 @@ class LudoViewModel(
 
         val timedOut = elapsedMs >= LudoEngine.TURN_DURATION_MS + 400L
         if (!timedOut && !activeOfflineLongEnough) return
+        if (state.isAnimatingOrSubmitting || state.isDiceRollingOptimistic) return
+        if (SystemClock.elapsedRealtime() < estimatedAnimEndAtMs) return
         if (lastTimeoutAttemptSeq == game.seq) return
 
         // Deterministic seat-based coordinator (identical for Host, Admin, and Client — zero isHost branching)

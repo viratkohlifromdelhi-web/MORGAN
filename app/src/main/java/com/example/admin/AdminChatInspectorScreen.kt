@@ -144,26 +144,25 @@ fun AdminChatInspectorScreen(
         if (chat.isGroup) {
             chat.groupName?.takeIf { it.isNotBlank() } ?: "Group Chat"
         } else {
-            val names = chat.participantInfo.values
-                .map { info ->
-                    when {
-                        info.username.isNotBlank() -> "@${info.username}"
-                        info.displayName.isNotBlank() -> info.displayName
-                        else -> "User"
-                    }
+            val names = chat.participantIds.map { pUid ->
+                val info = chat.participantInfo[pUid]
+                when {
+                    info != null && info.username.isNotBlank() -> "@${info.username}"
+                    info != null && info.displayName.isNotBlank() -> info.displayName
+                    else -> "Deleted User"
                 }
-                .distinct()
+            }.distinct()
             if (names.isNotEmpty()) names.joinToString(" ↔ ") else "Direct Message"
         }
     }
 
     val participantSubtitle = remember(chat) {
-        val handles = chat.participantIds.map { uid ->
-            val info = chat.participantInfo[uid]
+        val handles = chat.participantIds.map { pUid ->
+            val info = chat.participantInfo[pUid]
             when {
                 info != null && info.username.isNotBlank() -> "@${info.username}"
                 info != null && info.displayName.isNotBlank() -> info.displayName
-                else -> uid.take(10)
+                else -> "Deleted User"
             }
         }
         "${chat.participantIds.size} members • ${handles.joinToString(", ")}"
@@ -243,7 +242,7 @@ fun AdminChatInspectorScreen(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = "READ-ONLY",
+                                text = "Spectating (Read-Only)",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                                 color = AdminGoldAccent
                             )

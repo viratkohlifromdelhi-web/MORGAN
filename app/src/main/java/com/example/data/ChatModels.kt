@@ -53,6 +53,12 @@ data class UserProfile(
     val username: String = "",
     val displayName: String = "",
     val email: String = "",
+    val authEmail: String = "",
+    val contactEmail: String = "",
+    val phoneNumber: String = "",
+    val dateOfBirth: String = "",
+    val gender: String = "",
+    val accountSetupCompleted: Boolean = false,
     val photoURL: String = "",
     val bio: String = "",
     val statusMessage: String = "",
@@ -72,12 +78,15 @@ data class UserProfile(
     val totalMediaUploaded: Int = 0,
     val ludoMatchesPlayed: Int = 0,
     val ludoWins: Int = 0,
+    val role: String = "",
     @get:PropertyName("isAdmin")
     @PropertyName("isAdmin")
     val isAdmin: Boolean = false,
     @get:PropertyName("isSuperAdmin")
     @PropertyName("isSuperAdmin")
-    val isSuperAdmin: Boolean = false
+    val isSuperAdmin: Boolean = false,
+    val hiddenFromWorld: Boolean = false,
+    val hasPasswordLinked: Boolean = false
 ) {
     @get:Exclude
     val handleLabel: String
@@ -211,25 +220,30 @@ data class ChatRoom(
         return if (allDelivered) MessageDeliveryStatus.DELIVERED else MessageDeliveryStatus.SENT
     }
 
-    fun displayTitle(currentUserId: String): String {
+    fun displayTitle(currentUserId: String, deletedUserIds: Set<String> = emptySet()): String {
         if (isGroup) {
             return groupName?.takeIf { it.isNotBlank() } ?: "Group Chat"
         }
         val otherUid = participantIds.firstOrNull { it != currentUserId }
+        if (otherUid != null && otherUid in deletedUserIds) {
+            return "Deleted User"
+        }
         val other = otherUid?.let { participantInfo[it] }
-        return other?.displayName?.takeIf { it.isNotBlank() } ?: "Direct Message"
+        return other?.displayName?.takeIf { it.isNotBlank() } ?: "Deleted User"
     }
 
-    fun displayHandle(currentUserId: String): String {
+    fun displayHandle(currentUserId: String, deletedUserIds: Set<String> = emptySet()): String {
         if (isGroup) return ""
         val otherUid = participantIds.firstOrNull { it != currentUserId } ?: return ""
+        if (otherUid in deletedUserIds) return ""
         val username = participantInfo[otherUid]?.username.orEmpty()
         return if (username.isNotBlank()) "@$username" else ""
     }
 
-    fun displayPhotoUrl(currentUserId: String): String {
+    fun displayPhotoUrl(currentUserId: String, deletedUserIds: Set<String> = emptySet()): String {
         if (isGroup) return ""
         val otherUid = participantIds.firstOrNull { it != currentUserId }
+        if (otherUid != null && otherUid in deletedUserIds) return ""
         return otherUid?.let { participantInfo[it]?.photoURL }.orEmpty()
     }
 }
@@ -329,7 +343,7 @@ object ChatSchemaConstants {
     const val DEMO_ARIA_NAME = "Aria Chen (Demo)"
     const val DEMO_ARIA_USERNAME = "aria_demo"
     const val INTERNAL_AUTH_DOMAIN = AuthIdentityHelper.SYNTHETIC_DOMAIN
-    val USERNAME_REGEX = Regex("^[a-z0-9_]{3,20}$")
+    val USERNAME_REGEX = Regex("^[a-z0-9_]{3,24}$")
     const val MIN_PASSWORD_LENGTH = 6
     const val MAX_MESSAGE_LENGTH = 2000
     const val MAX_DISPLAY_NAME_LENGTH = 60

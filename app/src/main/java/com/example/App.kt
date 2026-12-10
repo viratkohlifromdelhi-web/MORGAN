@@ -7,13 +7,16 @@ import android.os.Process
 import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
+import com.example.ludo.LudoBoardThemePrefs
 import com.example.ui.components.MorganGifImageLoader
 
 /**
  * Lightweight Application entry point.
  * Does ZERO heavy work or Firebase calls on startup—only binds context, registers the
- * shared GIF-enabled Coil ImageLoader, and installs a MIUI-proof UncaughtExceptionHandler.
+ * shared GIF-enabled Coil ImageLoader, warms up SoundPool/VibratorManager feedback on IO,
+ * and installs a MIUI-proof UncaughtExceptionHandler.
  */
 class App : Application(), ImageLoaderFactory {
 
@@ -22,6 +25,8 @@ class App : Application(), ImageLoaderFactory {
         if (isCrashProcess()) return
 
         FirebaseProvider.bindContext(this)
+        FeedbackManager.init(this)
+        LudoBoardThemePrefs.init(this)
         installCrashHandler()
     }
 

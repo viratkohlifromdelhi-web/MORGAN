@@ -157,6 +157,37 @@ object LudoEngine {
     }
 
     /**
+     * Maps canonical seat index (`0=Red, 1=Green, 2=Yellow, 3=Blue`) to its canonical board corner:
+     * `0 = Bottom-Left (Blue)`, `1 = Top-Left (Red)`, `2 = Top-Right (Green)`, `3 = Bottom-Right (Yellow)`.
+     */
+    fun seatToCanonicalCorner(seat: Int): Int = (seat + 1).mod(4)
+
+    /**
+     * Maps a canonical seat onto its visual corner (`0=Bottom-Left, 1=Top-Left, 2=Top-Right, 3=Bottom-Right`)
+     * for a viewer whose own canonical corner is [mySeatCorner].
+     */
+    fun canonicalSeatToVisualCorner(seat: Int, mySeatCorner: Int): Int =
+        (seatToCanonicalCorner(seat) - mySeatCorner).mod(4)
+
+    /**
+     * Returns which canonical seat should be displayed in [visualCorner]
+     * (`0=Bottom-Left, 1=Top-Left, 2=Top-Right, 3=Bottom-Right`) for a viewer at [mySeatCorner].
+     */
+    fun visualCornerToCanonicalSeat(visualCorner: Int, mySeatCorner: Int): Int =
+        (visualCorner + mySeatCorner + 3).mod(4)
+
+    /**
+     * Local-only 15x15 grid coordinate transform (u = col 0..15, v = row 0..15) so every player
+     * sees their own yard, home column, and controls upright at Bottom-Left while RTDB stays canonical.
+     */
+    fun transformBoardPoint(u: Float, v: Float, steps: Int): Pair<Float, Float> = when (steps.mod(4)) {
+        1 -> v to (15f - u)
+        2 -> (15f - u) to (15f - v)
+        3 -> (15f - v) to u
+        else -> u to v
+    }
+
+    /**
      * Exact step sequence for tile-by-tile animation.
      */
     fun computeStepPath(fromStep: Int, toStep: Int): List<Int> {
@@ -184,9 +215,14 @@ object LudoEngine {
 
     fun isSafeGlobalTile(globalIndex: Int): Boolean = globalIndex in SAFE_GLOBAL_INDICES
 
-    fun isSeatFinished(tokens: Map<Int, List<Int>>, seat: Int): Boolean {
+    fun isSeatFinished(
+        tokens: Map<Int, List<Int>>,
+        seat: Int,
+        tokensToWin: Int = TOKENS_PER_SEAT
+    ): Boolean {
         val seatTokens = tokens[seat] ?: return false
-        return seatTokens.size == TOKENS_PER_SEAT && seatTokens.all { it == HOME_STEP }
+        val required = tokensToWin.coerceIn(1, TOKENS_PER_SEAT)
+        return seatTokens.count { it == HOME_STEP } >= required
     }
 
     fun nextActiveSeat(currentSeat: Int, activeSeats: List<Int>, finishOrder: List<Int>): Int {
@@ -338,25 +374,19 @@ object LudoEngine {
     }
 
     /**
-     * Deterministic smart move selection for timeout / offline autopilot:
-     * Priority: Home (56) > Capture > Unlock (-1 -> 0) > Furthest token along the track.
+     * PBRS + binomial threat-probability smart move selection for timeout / offline autopilot.
      */
-    fun chooseSmartAutoMove(game: LudoGameState, seat: Int, dice: Int): Int? {
-        val valid = getValidTokenIndices(game, seat, dice)
-        if (valid.isEmpty()) return null
-        val seatTokens = game.tokensForSeat(seat)
-
-        return valid.maxByOrNull { idx ->
-            val currentStep = seatTokens[idx]
-            val targetStep = if (currentStep == BASE_STEP) START_STEP else currentStep + dice
-            when {
-                targetStep == HOME_STEP -> 10_000
-                findCapturableOpponent(game.tokens, seat, targetStep) != null -> 5_000 + targetStep
-                currentStep == BASE_STEP -> 3_000
-                else -> 1_000 + targetStep
-            }
-        }
-    }
+    fun chooseSmartAutoMove(
+        game: LudoGameState,
+        seat: Int,
+        dice: Int,
+        shieldedSeats: Set<Int> = emptySet()
+    ): Int? = LudoMathEngine.chooseBestMove(
+        game = game,
+        seat = seat,
+        dice = dice,
+        shieldedSeats = shieldedSeats
+    )
 
     data class RollOutcome(
         val nextState: LudoGameState,
@@ -378,6 +408,11 @@ object LudoEngine {
 
         val nextSeq = game.seq + 1L
         val nextSixes = if (dice == 6) game.consecutiveSixes + 1 else 0
+        val updatedSixesMap = if (dice == 6) {
+            game.sixes + (seat to ((game.sixes[seat] ?: 0) + 1))
+        } else {
+            game.sixes
+        }
 
         // 3 consecutive sixes penalty: forfeit turn immediately unless Admin has No 3-Sixes Penalty enabled
         if (nextSixes >= 3 && !ignoreTripleSixPenalty) {
@@ -389,6 +424,7 @@ object LudoEngine {
                 diceValue = 0,
                 consecutiveSixes = 0,
                 turnStartedAt = nowMs,
+                sixes = updatedSixesMap,
                 lastAction = LudoLastAction(
                     seq = nextSeq,
                     type = LudoActionType.TRIPLE_SIX,
@@ -407,6 +443,7 @@ object LudoEngine {
             diceValue = dice,
             consecutiveSixes = nextSixes,
             turnStartedAt = nowMs,
+            sixes = updatedSixesMap,
             lastAction = LudoLastAction(
                 seq = nextSeq,
                 type = LudoActionType.ROLL,
@@ -459,7 +496,8 @@ object LudoEngine {
         activeSeats: List<Int>,
         nowMs: Long,
         shieldedSeats: Set<Int> = emptySet(),
-        grantExtraTurnOverride: Boolean = false
+        grantExtraTurnOverride: Boolean = false,
+        tokensToWin: Int = TOKENS_PER_SEAT
     ): MoveOutcome? {
         if (game.phase != LudoGamePhase.MOVE || game.turnSeat != seat) return null
         val dice = game.diceValue
@@ -494,7 +532,7 @@ object LudoEngine {
 
         val finalTokens = mutableTokens.mapValues { it.value.toList() }
         val updatedFinishOrder = game.finishOrder.toMutableList()
-        val seatFinishedNow = isSeatFinished(finalTokens, seat) && seat !in updatedFinishOrder
+        val seatFinishedNow = isSeatFinished(finalTokens, seat, tokensToWin) && seat !in updatedFinishOrder
         if (seatFinishedNow) {
             updatedFinishOrder.add(seat)
         }
@@ -522,6 +560,11 @@ object LudoEngine {
         val nextSeq = game.seq + 1L
         val nextConsecutiveSixes = if (grantExtraTurn && dice == 6) game.consecutiveSixes else 0
         val actionType = if (captured) LudoActionType.CAPTURE else LudoActionType.MOVE
+        val updatedCaptures = if (captured) {
+            game.captures + (seat to ((game.captures[seat] ?: 0) + 1))
+        } else {
+            game.captures
+        }
 
         val nextState = game.copy(
             seq = nextSeq,
@@ -531,6 +574,7 @@ object LudoEngine {
             consecutiveSixes = nextConsecutiveSixes,
             turnStartedAt = nowMs,
             tokens = finalTokens,
+            captures = updatedCaptures,
             lastAction = LudoLastAction(
                 seq = nextSeq,
                 type = actionType,
@@ -594,7 +638,8 @@ object LudoEngine {
         game: LudoGameState,
         seat: Int,
         activeSeats: List<Int>,
-        nowMs: Long
+        nowMs: Long,
+        tokensToWin: Int = TOKENS_PER_SEAT
     ): MoveOutcome? {
         if (game.phase == LudoGamePhase.FINISHED) return null
         val seatTokens = game.tokensForSeat(seat)
@@ -609,7 +654,7 @@ object LudoEngine {
 
         val finalTokens = mutableTokens.mapValues { it.value.toList() }
         val updatedFinishOrder = game.finishOrder.toMutableList()
-        val seatFinishedNow = isSeatFinished(finalTokens, seat) && seat !in updatedFinishOrder
+        val seatFinishedNow = isSeatFinished(finalTokens, seat, tokensToWin) && seat !in updatedFinishOrder
         if (seatFinishedNow) updatedFinishOrder.add(seat)
 
         val sortedActive = activeSeats.sorted()

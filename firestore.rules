@@ -21,7 +21,8 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
           (
             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true ||
-            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isSuperAdmin', false) == true
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isSuperAdmin', false) == true ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'super_admin'
           )
         )
       );
@@ -40,7 +41,7 @@ service cloud.firestore {
     }
 
     function isValidUsername(name) {
-      return name is string && name.matches('^[a-z0-9_]{3,20}$');
+      return name is string && name.matches('^[a-z0-9_]{3,24}$');
     }
 
     function isValidLowerEmail(email) {
@@ -64,9 +65,10 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidUsernameDoc(data) {
       return data.uid is string && isValidId(data.uid) &&
+             (!('email' in data) || data.email == null || isValidLowerEmail(data.email)) &&
              isValidLowerEmail(data.authEmail) &&
              (!('pendingEmail' in data) || data.pendingEmail == null || isValidLowerEmail(data.pendingEmail)) &&
-             data.createdAt is timestamp && data.createdAt <= request.time;
+             (!('createdAt' in data) || data.createdAt == null || (data.createdAt is timestamp && data.createdAt <= request.time));
     }
 
     function isValidUser(data) {
@@ -74,6 +76,15 @@ service cloud.firestore {
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
              (!('username' in data) || data.username == null || data.username == '' || isValidUsername(data.username)) &&
              (!('email' in data) || data.email == null || data.email == '' || isValidLowerEmail(data.email)) &&
+             (!('authEmail' in data) || data.authEmail == null || data.authEmail == '' || isValidLowerEmail(data.authEmail)) &&
+             (!('contactEmail' in data) || data.contactEmail == null || (data.contactEmail is string && data.contactEmail.size() <= 254)) &&
+             (!('phoneNumber' in data) || data.phoneNumber == null || (data.phoneNumber is string && data.phoneNumber.size() <= 30)) &&
+             (!('dateOfBirth' in data) || data.dateOfBirth == null || (data.dateOfBirth is string && data.dateOfBirth.size() <= 24)) &&
+             (!('gender' in data) || data.gender == null || (data.gender is string && data.gender.size() <= 40)) &&
+             (!('accountSetupCompleted' in data) || data.accountSetupCompleted is bool) &&
+             (!('hiddenFromWorld' in data) || data.hiddenFromWorld is bool) &&
+             (!('hasPasswordLinked' in data) || data.hasPasswordLinked is bool) &&
+             (!('role' in data) || data.role == null || (data.role is string && data.role.size() <= 32)) &&
              data.photoURL is string && data.photoURL.size() <= 1000 &&
              data.bio is string && data.bio.size() <= 200 &&
              (!('statusMessage' in data) || data.statusMessage == null || (data.statusMessage is string && data.statusMessage.size() <= 140)) &&
@@ -134,7 +145,7 @@ service cloud.firestore {
              data.androidVersion is string && data.androidVersion.size() <= 40 &&
              data.timeZone is string && data.timeZone.size() <= 80 &&
              data.locale is string && data.locale.size() <= 40 &&
-             data.loginMethod in ['userid', 'gmail', 'signup'];
+             data.loginMethod in ['userid', 'gmail', 'signup', 'username_password', 'email_password'];
     }
 
     function isValidActivityLog(data) {
@@ -221,40 +232,35 @@ service cloud.firestore {
              data.deleted is bool;
     }
 
+    // --- Collection: deletedAccounts/{uid} ---
+    match /deletedAccounts/{uid} {
+      allow read: if isSignedIn();
+      allow write: if isSuperAdmin();
+    }
+
     // --- Collection: usernames/{username} ---
     match /usernames/{username} {
-      allow get: if isValidUsername(username);
-      allow list: if isSuperAdmin();
-
-      allow create: if isSignedIn() &&
-                       isValidUsername(username) &&
-                       incoming().keys().hasAll(['uid', 'authEmail', 'createdAt']) &&
-                       incoming().keys().hasOnly(['uid', 'authEmail', 'pendingEmail', 'createdAt']) &&
-                       (incoming().uid == request.auth.uid || isSuperAdmin()) &&
-                       isValidUsernameDoc(incoming());
-
-      allow update: if isSignedIn() &&
-                       isValidUsername(username) &&
-                       (existing().uid == request.auth.uid || isSuperAdmin()) &&
-                       incoming().uid == existing().uid &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['authEmail', 'pendingEmail', 'createdAt']) &&
-                       isValidUsernameDoc(incoming());
-
-      allow delete: if isSuperAdmin();
+      allow read: if true;
+      allow create, update: if isSignedIn() &&
+                               isValidUsername(username) &&
+                               incoming().keys().hasOnly(['uid', 'email', 'authEmail', 'pendingEmail', 'createdAt']) &&
+                               (incoming().uid == request.auth.uid || isSuperAdmin()) &&
+                               isValidUsernameDoc(incoming());
+      allow delete: if isSuperAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
     }
 
     // --- Collection: users/{uid} ---
     match /users/{uid} {
-      // Public chat profile readable & paginated-listable by signed-in users for Connect with the World.
-      // Private contact info (phone, Gmail, DOB, device metadata) is stored strictly in users/{uid}/private/details.
       allow get, list: if isSignedIn();
 
       allow create: if isSignedIn() &&
                        isValidId(uid) &&
                        incoming().keys().hasAll(['uid', 'displayName', 'photoURL', 'bio', 'lastSeen']) &&
                        incoming().keys().hasOnly([
-                         'uid', 'username', 'displayName', 'email', 'photoURL', 'bio',
-                         'statusMessage', 'city', 'searchKeywords',
+                         'uid', 'username', 'displayName', 'email', 'authEmail',
+                         'contactEmail', 'phoneNumber', 'dateOfBirth', 'gender',
+                         'accountSetupCompleted', 'hiddenFromWorld', 'hasPasswordLinked', 'role',
+                         'photoURL', 'bio', 'statusMessage', 'city', 'searchKeywords',
                          'lastSeen', 'lastActiveAt', 'lastScreen', 'createdAt', 'updatedAt',
                          'interests', 'theme',
                          'totalChats', 'totalChatsStarted', 'totalLogins',
@@ -277,34 +283,18 @@ service cloud.firestore {
                        isValidUser(incoming()) &&
                        incoming().uid == existing().uid &&
                        (
-                         (
-                           isSuperAdmin() &&
-                           request.auth.uid == uid &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'username', 'displayName', 'email', 'photoURL', 'bio',
-                             'statusMessage', 'city', 'searchKeywords',
-                             'lastSeen', 'lastActiveAt', 'lastScreen', 'createdAt', 'updatedAt',
-                             'interests', 'theme',
-                             'totalChats', 'totalChatsStarted', 'totalLogins',
-                             'totalMessagesSent', 'totalMediaUploaded',
-                             'ludoMatchesPlayed', 'ludoWins', 'isAdmin', 'isSuperAdmin'
-                           ]) &&
-                           (
-                             ('email' in request.auth.token && request.auth.token.email == 'aditya@chatapp.local') ||
-                             request.auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' ||
-                             (
-                               incoming().get('isAdmin', false) == existing().get('isAdmin', false) &&
-                               incoming().get('isSuperAdmin', false) == existing().get('isSuperAdmin', false)
-                             )
-                           )
-                         ) ||
+                         isSuperAdmin() ||
                          (
                            request.auth.uid == uid &&
                            incoming().get('isAdmin', false) == existing().get('isAdmin', false) &&
                            incoming().get('isSuperAdmin', false) == existing().get('isSuperAdmin', false) &&
+                           incoming().get('role', '') == existing().get('role', '') &&
+                           incoming().get('hiddenFromWorld', false) == existing().get('hiddenFromWorld', false) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'username', 'displayName', 'email', 'photoURL', 'bio',
-                             'statusMessage', 'city', 'searchKeywords',
+                             'username', 'displayName', 'email', 'authEmail',
+                             'contactEmail', 'phoneNumber', 'dateOfBirth', 'gender',
+                             'accountSetupCompleted', 'hasPasswordLinked',
+                             'photoURL', 'bio', 'statusMessage', 'city', 'searchKeywords',
                              'lastSeen', 'lastActiveAt', 'lastScreen', 'createdAt', 'updatedAt',
                              'interests', 'theme',
                              'totalChats', 'totalChatsStarted', 'totalLogins',
@@ -314,21 +304,14 @@ service cloud.firestore {
                          )
                        );
 
-      allow delete: if false;
+      allow delete: if isSuperAdmin();
 
-      // --- Owner & Super Admin Only Personal & Device Details: users/{uid}/private/details ---
+      // --- Owner & Super Admin Only Private Records: users/{uid}/private/{docId} (details, credentials) ---
       match /private/{docId} {
-        allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isSuperAdmin()) && docId == 'details';
-        allow list: if isSignedIn() && isValidId(uid) && isSuperAdmin();
-        allow create, update: if isSignedIn() &&
-                                 isValidId(uid) &&
-                                 request.auth.uid == uid &&
-                                 docId == 'details' &&
-                                 isValidPrivateDetails(incoming());
-        allow delete: if false;
+        allow read, write, delete: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isSuperAdmin());
       }
 
-      // --- Owner & Super Admin Only Immutable Session Audit Log: users/{uid}/sessions/{sessionId} ---
+      // --- Owner & Super Admin Only Session Audit Log: users/{uid}/sessions/{sessionId} ---
       match /sessions/{sessionId} {
         allow get: if isSignedIn() && isValidId(uid) && isValidId(sessionId) && (request.auth.uid == uid || isSuperAdmin());
         allow list: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isSuperAdmin());
@@ -337,7 +320,8 @@ service cloud.firestore {
                          isValidId(sessionId) &&
                          request.auth.uid == uid &&
                          isValidSession(incoming());
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isSuperAdmin();
       }
     }
 

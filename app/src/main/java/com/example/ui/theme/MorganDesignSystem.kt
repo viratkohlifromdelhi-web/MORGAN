@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.FeedbackManager
 
 /**
  * Strict 8.dp design rhythm tokens for Morgan.
@@ -203,7 +204,6 @@ fun MorganFilterChip(
     leadingDotColor: Color? = null
 ) {
     val chatColors = MorganThemeDefaults.chatColors
-    val haptics = LocalHapticFeedback.current
     val bg = when {
         selected && chatColors.isNoirDark -> ObsidianChipActiveBg
         selected && !chatColors.isNoirDark -> CandyInk
@@ -219,7 +219,7 @@ fun MorganFilterChip(
 
     Surface(
         onClick = {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            FeedbackManager.playUiTap()
             onClick()
         },
         shape = CircleShape,

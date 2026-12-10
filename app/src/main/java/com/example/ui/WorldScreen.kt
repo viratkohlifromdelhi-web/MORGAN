@@ -141,6 +141,7 @@ fun WorldScreen(
             state.remoteSearchUsers.forEach { merged[it.uid] = it }
         }
         val filtered = merged.values.filter { user ->
+            if (user.hiddenFromWorld) return@filter false
             val matchesQuery = if (cleanedQuery.isEmpty()) {
                 true
             } else {
@@ -190,7 +191,7 @@ fun WorldScreen(
     }
 
     val onlineCount = remember(state.users, onlineUserIds) {
-        state.users.count { it.uid in onlineUserIds }
+        state.users.count { !it.hiddenFromWorld && it.uid in onlineUserIds }
     }
 
     Column(

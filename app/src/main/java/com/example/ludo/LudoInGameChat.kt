@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.SubcomposeAsyncImage
 import com.example.R
+import com.example.data.FeedbackManager
 import com.example.data.MediaStorageService
 import com.example.ui.GifPickerState
 import com.example.ui.GifStickerSheet
@@ -100,12 +101,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val LUDO_QUICK_REACTIONS = listOf(
-    "😂",
-    "🔥",
-    "😭",
-    "🎲 Roll 6!",
-    "⚡ Hurry!",
-    "👑 GG"
+    "6 pls 🙏",
+    "Cut incoming 💀",
+    "Lucky! 😭",
+    "Clutch 🔥",
+    "GG ⚡"
 )
 
 /**
@@ -120,6 +120,7 @@ fun LudoInGameChatBottomBar(
     unreadCountFlow: StateFlow<Int>,
     onToggleExpanded: () -> Unit,
     onSendQuickReaction: (String) -> Unit,
+    onSendBoardReaction: (String) -> Unit = onSendQuickReaction,
     modifier: Modifier = Modifier
 ) {
     val chatMessages by chatMessagesFlow.collectAsStateWithLifecycle()
@@ -176,6 +177,7 @@ fun LudoInGameChatBottomBar(
                             sticker = sticker,
                             modifier = Modifier
                                 .clickable {
+                                    FeedbackManager.playUiTap()
                                     onSendQuickReaction(sticker.stickerUrl)
                                     showStickerStrip = false
                                 }
@@ -208,7 +210,10 @@ fun LudoInGameChatBottomBar(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
-                        onClick = { showGifSheet = true },
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            showGifSheet = true
+                        },
                         shape = CircleShape,
                         color = if (showGifSheet) {
                             NoirGradientPurple.copy(alpha = 0.28f)
@@ -242,7 +247,10 @@ fun LudoInGameChatBottomBar(
 
                     LUDO_QUICK_REACTIONS.forEach { reaction ->
                         Surface(
-                            onClick = { onSendQuickReaction(reaction) },
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                onSendBoardReaction(reaction)
+                            },
                             shape = CircleShape,
                             color = if (chatColors.isNoirDark) {
                                 Color(0xFF1D1D2B)
@@ -683,6 +691,7 @@ fun LudoDockedChatPanel(
     chatMessagesFlow: StateFlow<List<LudoChatMessage>>,
     onSendQuickReaction: (String) -> Unit,
     onSendTextMessage: (String) -> Unit,
+    onSendBoardReaction: (String) -> Unit = onSendQuickReaction,
     modifier: Modifier = Modifier
 ) {
     val chatMessages by chatMessagesFlow.collectAsStateWithLifecycle()
@@ -839,7 +848,7 @@ fun LudoDockedChatPanel(
                 }
                 LUDO_QUICK_REACTIONS.forEach { reaction ->
                     Surface(
-                        onClick = { onSendQuickReaction(reaction) },
+                        onClick = { onSendBoardReaction(reaction) },
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

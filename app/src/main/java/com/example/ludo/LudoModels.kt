@@ -88,6 +88,16 @@ enum class LudoActionType(val wire: String) {
     }
 }
 
+enum class LudoGameMode(val wire: String, val tokensToWin: Int) {
+    CLASSIC("classic", 4),
+    QUICK("quick", 2);
+
+    companion object {
+        fun fromWire(raw: String?): LudoGameMode =
+            entries.firstOrNull { it.wire.equals(raw, ignoreCase = true) } ?: CLASSIC
+    }
+}
+
 @Immutable
 data class GridCoord(val row: Int, val col: Int)
 
@@ -101,7 +111,9 @@ data class LudoRoomMeta(
     val maxPlayers: Int = 4,
     val status: LudoRoomStatus = LudoRoomStatus.WAITING,
     val createdAt: Long = 0L,
-    val allowCustomDiceForAll: Boolean = false
+    val allowCustomDiceForAll: Boolean = false,
+    val mode: LudoGameMode = LudoGameMode.CLASSIC,
+    val boardTheme: LudoBoardTheme = LudoBoardTheme.ROYAL_CLASSIC
 )
 
 @Immutable
@@ -144,8 +156,18 @@ data class LudoLastAction(
 )
 
 @Immutable
+data class LudoLastReaction(
+    val id: String = "",
+    val seat: Int = 0,
+    val senderUid: String = "",
+    val text: String = "",
+    val ts: Long = 0L
+)
+
+@Immutable
 data class LudoGameState(
     val seq: Long = 0L,
+    val matchId: String = "",
     val turnSeat: Int = 0,
     val phase: LudoGamePhase = LudoGamePhase.ROLL,
     val diceValue: Int = 0,
@@ -154,7 +176,13 @@ data class LudoGameState(
     val tokens: Map<Int, List<Int>> = defaultTokenMap(),
     val lastAction: LudoLastAction = LudoLastAction(),
     val finishOrder: List<Int> = emptyList(),
-    val lastConsumedOverrideId: String = ""
+    val winners: List<String> = emptyList(),
+    val captures: Map<Int, Int> = emptyMap(),
+    val sixes: Map<Int, Int> = emptyMap(),
+    val lastConsumedOverrideId: String = "",
+    val pity: Map<String, Int> = emptyMap(),
+    val recentRolls: Map<String, List<Int>> = emptyMap(),
+    val lastReaction: LudoLastReaction? = null
 ) {
     fun tokensForSeat(seat: Int): List<Int> =
         tokens[seat] ?: List(4) { LudoEngine.BASE_STEP }
@@ -162,6 +190,21 @@ data class LudoGameState(
     companion object {
         fun defaultTokenMap(activeSeats: List<Int> = listOf(0, 1, 2, 3)): Map<Int, List<Int>> =
             activeSeats.associateWith { List(4) { LudoEngine.BASE_STEP } }
+
+        fun initialTokenMap(
+            activeSeats: List<Int> = listOf(0, 1, 2, 3),
+            mode: LudoGameMode = LudoGameMode.CLASSIC
+        ): Map<Int, List<Int>> = when (mode) {
+            LudoGameMode.CLASSIC -> defaultTokenMap(activeSeats)
+            LudoGameMode.QUICK -> activeSeats.associateWith {
+                listOf(
+                    LudoEngine.START_STEP,
+                    LudoEngine.BASE_STEP,
+                    LudoEngine.BASE_STEP,
+                    LudoEngine.BASE_STEP
+                )
+            }
+        }
     }
 }
 
@@ -203,6 +246,19 @@ data class LudoReactionBubble(
     val text: String,
     val messageId: String
 )
+
+@Immutable
+data class LudoChampionEntry(
+    val uid: String = "",
+    val displayName: String = "",
+    val username: String = "",
+    val photoUrl: String = "",
+    val ludoWins: Int = 0,
+    val ludoMatchesPlayed: Int = 0
+) {
+    val label: String
+        get() = displayName.ifBlank { username.ifBlank { "Player" } }
+}
 
 object LudoInviteCodec {
     private const val PREFIX = "🎲 Join my Ludo Room: "

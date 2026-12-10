@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ChatWallpaper
+import com.example.data.FeedbackManager
 import com.example.ui.theme.CandyAcidLime
 import com.example.ui.theme.CandyCanvas
 import com.example.ui.theme.CandyOrange
@@ -291,10 +292,9 @@ fun FloatingPillNavDock(
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
-    val haptic = LocalHapticFeedback.current
     val selectWithHaptic: (WorkspaceNavTab) -> Unit = { tab ->
         if (tab != activeTab) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            FeedbackManager.playUiTap()
         }
         onSelectTab(tab)
     }
@@ -376,10 +376,9 @@ fun MorganNavigationRail(
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
-    val haptic = LocalHapticFeedback.current
     val selectWithHaptic: (WorkspaceNavTab) -> Unit = { tab ->
         if (tab != activeTab) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            FeedbackManager.playUiTap()
         }
         onSelectTab(tab)
     }
@@ -407,7 +406,10 @@ fun MorganNavigationRail(
                     .size(52.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(chatColors.ctaGradientBrush)
-                    .clickable(onClick = onNewChat)
+                    .clickable {
+                        FeedbackManager.playUiTap()
+                        onNewChat()
+                    }
                     .testTag("rail_new_chat_fab"),
                 contentAlignment = Alignment.Center
             ) {
@@ -617,7 +619,10 @@ fun GradientActionButton(
                     colors = chatColors.ctaGradientColors.map { it.copy(alpha = alpha) }
                 )
             )
-            .clickable(enabled = enabled && !isLoading, onClick = onClick),
+            .clickable(enabled = enabled && !isLoading) {
+                FeedbackManager.playUiTap()
+                onClick()
+            },
         contentAlignment = Alignment.Center
     ) {
         Row(

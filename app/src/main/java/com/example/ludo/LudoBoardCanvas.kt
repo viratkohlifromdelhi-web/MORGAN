@@ -2,26 +2,35 @@ package com.example.ludo
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
@@ -33,50 +42,117 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.shape.RoundedCornerShape
-import com.example.ui.theme.MorganThemeDefaults
+import androidx.compose.ui.unit.sp
+import com.example.data.FeedbackManager
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private data class ActiveTokenAnim(
+private data class SingleStepHop(
     val seat: Int,
     val tokenIdx: Int,
-    val path: List<Int>
+    val fromStep: Int,
+    val toStep: Int,
+    val isUnlock: Boolean
 )
 
+private data class ActiveCaptureReturn(
+    val seat: Int,
+    val tokenIdx: Int,
+    val fromStep: Int
+)
+
+private data class CaptureImpactFx(
+    val canonicalPoint: BoardPoint,
+    val accentColor: Color
+)
+
+private data class TransformedRect(
+    val topLeft: Offset,
+    val size: Size
+)
+
+private fun transformGridRect(
+    u0: Float,
+    v0: Float,
+    u1: Float,
+    v1: Float,
+    rotationSteps: Int,
+    cell: Float
+): TransformedRect {
+    val (tx0, ty0) = LudoEngine.transformBoardPoint(u0, v0, rotationSteps)
+    val (tx1, ty1) = LudoEngine.transformBoardPoint(u1, v1, rotationSteps)
+    val minX = minOf(tx0, tx1) * cell
+    val minY = minOf(ty0, ty1) * cell
+    return TransformedRect(
+        topLeft = Offset(minX, minY),
+        size = Size(abs(tx1 - tx0) * cell, abs(ty1 - ty0) * cell)
+    )
+}
+
+private fun transformGridOffset(u: Float, v: Float, rotationSteps: Int, cell: Float): Offset {
+    val (tu, tv) = LudoEngine.transformBoardPoint(u, v, rotationSteps)
+    return Offset(tu * cell, tv * cell)
+}
+
+private fun snapshotTokensMap(game: LudoGameState): Map<Int, List<Int>> =
+    (0..3).associateWith { seat -> game.tokensForSeat(seat).toList() }
+
+private fun updateDisplayedTokenStep(
+    current: Map<Int, List<Int>>,
+    seat: Int,
+    tokenIdx: Int,
+    newStep: Int
+): Map<Int, List<Int>> {
+    val seatList = current[seat]?.toMutableList() ?: MutableList(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
+    if (tokenIdx in seatList.indices) {
+        seatList[tokenIdx] = newStep
+    }
+    return current + (seat to seatList)
+}
+
 /**
- * High-performance single-Canvas 15x15 Ludo board:
- * - Static board geometry is cached on GPU via Modifier.drawWithCache.
- * - All 16 tokens animate smoothly at 60/120fps in a single overlay Canvas with tile-by-tile
- *   hop arcs, capture reverse-return trails, pulsing movable rings, and automatic stack offsets.
+ * High-performance single-Canvas 15x15 Ludo board with per-player local perspective and
+ * decoupled tile-by-tile hop animation:
+ * - RTDB & game engine coordinates stay 100% canonical across all devices.
+ * - [displayedTokens] decouples rendered positions from raw RTDB updates so tokens visibly walk
+ *   one tile at a time (210ms per tile with a parabolic jump arc + wooden hop sound & haptic tick).
+ * - Captured opponent tokens remain frozen on their tile until the attacker lands, then flash a
+ *   red impact shockwave + KNOCKOUT! badge and slide smoothly back to base over 320ms.
  */
 @Composable
 fun LudoBoardCanvas(
     game: LudoGameState,
     activeSeats: List<Int>,
     mySeat: Int?,
+    mySeatCorner: Int = 0,
     isMyMovePhase: Boolean,
+    isInputLocked: Boolean = false,
     validTokenIndices: List<Int>,
     onTokenTapped: (Int) -> Unit,
+    shieldedSeats: Set<Int> = emptySet(),
+    boardTheme: LudoBoardTheme = LudoBoardTheme.ROYAL_CLASSIC,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
-    val isDark = chatColors.isNoirDark
-    val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val rotationSteps = mySeatCorner.mod(4)
 
-    // Pulse animation for movable token rings
+    // Gentle pulse animation ONLY for movable token rings
     val pulseTransition = rememberInfiniteTransition(label = "ludo_token_pulse")
     val pulseProgress by pulseTransition.animateFloat(
         initialValue = 0f,
@@ -88,276 +164,623 @@ fun LudoBoardCanvas(
         label = "movable_pulse"
     )
 
-    // Local hop animation state driven purely by game.lastAction.seq
+    // Decoupled visual token positions + per-step hop/capture animation states
+    var displayedTokens by remember { mutableStateOf(snapshotTokensMap(game)) }
     var lastAnimatedSeq by remember { mutableLongStateOf(game.lastAction.seq) }
-    var movingAnim by remember { mutableStateOf<ActiveTokenAnim?>(null) }
-    var captureAnim by remember { mutableStateOf<ActiveTokenAnim?>(null) }
-    val moveProgress = remember { Animatable(1f) }
-    val captureProgress = remember { Animatable(1f) }
+    var activeHop by remember { mutableStateOf<SingleStepHop?>(null) }
+    var activeCaptureReturn by remember { mutableStateOf<ActiveCaptureReturn?>(null) }
+    var captureImpact by remember { mutableStateOf<CaptureImpactFx?>(null) }
 
-    LaunchedEffect(game.lastAction.seq) {
-        val action = game.lastAction
-        if (action.seq <= lastAnimatedSeq) return@LaunchedEffect
-        lastAnimatedSeq = action.seq
+    val hopProgress = remember { Animatable(1f) }
+    val captureReturnProgress = remember { Animatable(1f) }
+    val impactProgress = remember { Animatable(1f) }
 
-        if ((action.type == LudoActionType.MOVE || action.type == LudoActionType.CAPTURE) &&
-            action.tokenIdx in 0..3 &&
-            action.fromStep != action.toStep
-        ) {
-            val path = LudoEngine.computeStepPath(action.fromStep, action.toStep)
-            movingAnim = ActiveTokenAnim(action.seat, action.tokenIdx, path)
-            moveProgress.snapTo(0f)
+    val latestGameState by rememberUpdatedState(game)
 
-            val hops = (path.size - 1).coerceAtLeast(1)
-            val totalMs = (hops * 90).coerceIn(130, 620)
-            moveProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = totalMs, easing = LinearEasing)
-            )
-            movingAnim = null
+    // Sequential animation collector: never cancels mid-hop when subsequent ROLL/timer updates arrive.
+    LaunchedEffect(Unit) {
+        var seeded = false
+        snapshotFlow {
+            val g = latestGameState
+            Triple(snapshotTokensMap(g), g.lastAction, g.phase)
+        }.collect { (targetTokens, action, phase) ->
+            if (!seeded) {
+                seeded = true
+                displayedTokens = targetTokens
+                lastAnimatedSeq = action.seq
+                return@collect
+            }
 
-            if (action.type == LudoActionType.CAPTURE &&
-                action.capturedSeat in 0..3 &&
-                action.capturedTokenIdx in 0..3
-            ) {
-                val captureGlobal = LudoEngine.toGlobalOuterIndex(action.seat, action.toStep)
-                val capturedFromStep = if (captureGlobal != null) {
-                    val oppOffset = LudoEngine.SEAT_START_OFFSETS[action.capturedSeat]
-                    (captureGlobal - oppOffset + LudoEngine.OUTER_LOOP.size) % LudoEngine.OUTER_LOOP.size
-                } else {
-                    LudoEngine.START_STEP
+            if (targetTokens == displayedTokens) {
+                if (action.seq > lastAnimatedSeq) {
+                    lastAnimatedSeq = action.seq
                 }
-                val capPath = LudoEngine.computeStepPath(capturedFromStep, LudoEngine.BASE_STEP)
-                captureAnim = ActiveTokenAnim(action.capturedSeat, action.capturedTokenIdx, capPath)
-                captureProgress.snapTo(0f)
-                captureProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+                return@collect
+            }
+
+            val isCanonicalMoveAction = action.seq > lastAnimatedSeq &&
+                (action.type == LudoActionType.MOVE || action.type == LudoActionType.CAPTURE) &&
+                action.seat in 0..3 &&
+                action.tokenIdx in 0..3 &&
+                action.fromStep != action.toStep
+
+            if (isCanonicalMoveAction) {
+                lastAnimatedSeq = action.seq
+                val isCapture = action.type == LudoActionType.CAPTURE &&
+                    action.capturedSeat in 0..3 &&
+                    action.capturedTokenIdx in 0..3
+
+                // Freeze victim at its pre-capture tile until attacker finishes hopping onto it
+                val capturedFromStep = if (isCapture) {
+                    val captureGlobal = LudoEngine.toGlobalOuterIndex(action.seat, action.toStep)
+                    if (captureGlobal != null) {
+                        val oppOffset = LudoEngine.SEAT_START_OFFSETS[action.capturedSeat]
+                        (captureGlobal - oppOffset + LudoEngine.OUTER_LOOP.size) % LudoEngine.OUTER_LOOP.size
+                    } else {
+                        LudoEngine.START_STEP
+                    }
+                } else {
+                    LudoEngine.BASE_STEP
+                }
+
+                // Start visual state from attacker's pre-move step and frozen victim tile
+                var workingTokens = updateDisplayedTokenStep(
+                    displayedTokens,
+                    action.seat,
+                    action.tokenIdx,
+                    action.fromStep
                 )
-                captureAnim = null
+                if (isCapture) {
+                    workingTokens = updateDisplayedTokenStep(
+                        workingTokens,
+                        action.capturedSeat,
+                        action.capturedTokenIdx,
+                        capturedFromStep
+                    )
+                }
+                displayedTokens = workingTokens
+
+                // 1. Animate attacker: unlock arc (-1 -> 0) OR step-by-step tile hops (210ms per tile)
+                if (action.fromStep == LudoEngine.BASE_STEP && action.toStep == LudoEngine.START_STEP) {
+                    activeHop = SingleStepHop(
+                        seat = action.seat,
+                        tokenIdx = action.tokenIdx,
+                        fromStep = LudoEngine.BASE_STEP,
+                        toStep = LudoEngine.START_STEP,
+                        isUnlock = true
+                    )
+                    hopProgress.snapTo(0f)
+                    FeedbackManager.playTokenUnlock()
+                    hopProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                    )
+                    workingTokens = updateDisplayedTokenStep(
+                        workingTokens,
+                        action.seat,
+                        action.tokenIdx,
+                        LudoEngine.START_STEP
+                    )
+                    displayedTokens = workingTokens
+                    activeHop = null
+                } else {
+                    val path = LudoEngine.computeStepPath(action.fromStep, action.toStep)
+                    val totalHops = (path.size - 1).coerceAtLeast(1)
+                    for (hopIdx in 0 until totalHops) {
+                        val stepFrom = path[hopIdx]
+                        val stepTo = path[hopIdx + 1]
+                        activeHop = SingleStepHop(
+                            seat = action.seat,
+                            tokenIdx = action.tokenIdx,
+                            fromStep = stepFrom,
+                            toStep = stepTo,
+                            isUnlock = false
+                        )
+                        hopProgress.snapTo(0f)
+                        hopProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing)
+                        )
+                        workingTokens = updateDisplayedTokenStep(
+                            workingTokens,
+                            action.seat,
+                            action.tokenIdx,
+                            stepTo
+                        )
+                        displayedTokens = workingTokens
+                        FeedbackManager.playTokenHop(pitchBoost = 1.0f + hopIdx * 0.025f)
+                    }
+                    activeHop = null
+                }
+
+                // 2. Synchronized post-landing feedback & capture knockout retreat
+                if (isCapture) {
+                    FeedbackManager.playCaptureCut()
+                    val impactPt = LudoEngine.tokenBoardCenter(action.seat, action.tokenIdx, action.toStep)
+                    captureImpact = CaptureImpactFx(
+                        canonicalPoint = impactPt,
+                        accentColor = Color(0xFFFF2442)
+                    )
+                    activeCaptureReturn = ActiveCaptureReturn(
+                        seat = action.capturedSeat,
+                        tokenIdx = action.capturedTokenIdx,
+                        fromStep = capturedFromStep
+                    )
+                    impactProgress.snapTo(0f)
+                    captureReturnProgress.snapTo(0f)
+
+                    coroutineScope {
+                        launch {
+                            impactProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing)
+                            )
+                        }
+                        launch {
+                            captureReturnProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                            )
+                            workingTokens = updateDisplayedTokenStep(
+                                workingTokens,
+                                action.capturedSeat,
+                                action.capturedTokenIdx,
+                                LudoEngine.BASE_STEP
+                            )
+                            displayedTokens = workingTokens
+                            activeCaptureReturn = null
+                        }
+                    }
+                    captureImpact = null
+                } else if (action.toStep == LudoEngine.HOME_STEP) {
+                    if (phase == LudoGamePhase.FINISHED) {
+                        FeedbackManager.playVictory()
+                    } else {
+                        FeedbackManager.playHomeReached()
+                    }
+                } else {
+                    val landedGlobal = LudoEngine.toGlobalOuterIndex(action.seat, action.toStep)
+                    if (landedGlobal != null && landedGlobal in LudoEngine.STAR_GLOBAL_INDICES) {
+                        FeedbackManager.playSafeStar()
+                    }
+                }
+
+                // Reconcile final visual map with RTDB target to ensure 100% parity
+                displayedTokens = targetTokens
+            } else {
+                // Check if exactly one token stepped forward cleanly without a fresh action.seq
+                val diffs = mutableListOf<Triple<Int, Int, Pair<Int, Int>>>()
+                for (seat in 0..3) {
+                    val oldList = displayedTokens[seat] ?: List(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
+                    val newList = targetTokens[seat] ?: List(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
+                    for (idx in 0 until LudoEngine.TOKENS_PER_SEAT) {
+                        val oldS = oldList.getOrElse(idx) { LudoEngine.BASE_STEP }
+                        val newS = newList.getOrElse(idx) { LudoEngine.BASE_STEP }
+                        if (oldS != newS) {
+                            diffs.add(Triple(seat, idx, oldS to newS))
+                        }
+                    }
+                }
+                if (diffs.size == 1) {
+                    val (seat, idx, range) = diffs[0]
+                    val (oldS, newS) = range
+                    if (oldS == LudoEngine.BASE_STEP && newS == LudoEngine.START_STEP) {
+                        activeHop = SingleStepHop(seat, idx, oldS, newS, isUnlock = true)
+                        hopProgress.snapTo(0f)
+                        FeedbackManager.playTokenUnlock()
+                        hopProgress.animateTo(1f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
+                        activeHop = null
+                    } else if (oldS >= LudoEngine.START_STEP && newS > oldS && (newS - oldS) <= 6) {
+                        var working = displayedTokens
+                        for (s in oldS until newS) {
+                            activeHop = SingleStepHop(seat, idx, s, s + 1, isUnlock = false)
+                            hopProgress.snapTo(0f)
+                            hopProgress.animateTo(1f, tween(durationMillis = 210, easing = FastOutSlowInEasing))
+                            working = updateDisplayedTokenStep(working, seat, idx, s + 1)
+                            displayedTokens = working
+                            FeedbackManager.playTokenHop()
+                        }
+                        activeHop = null
+                    }
+                }
+                displayedTokens = targetTokens
+                if (action.seq > lastAnimatedSeq) {
+                    lastAnimatedSeq = action.seq
+                }
             }
         }
     }
 
-    val boardShape = RoundedCornerShape(18.dp)
+    val outerFrameShape = RoundedCornerShape(18.dp)
+    val innerBoardShape = RoundedCornerShape(12.dp)
     val seatsToRender = remember(activeSeats) {
         if (activeSeats.isEmpty()) listOf(0, 1, 2, 3) else activeSeats.sorted()
     }
     val validSet = remember(validTokenIndices) { validTokenIndices.toSet() }
     val minTouchRadiusPx = with(density) { 26.dp.toPx() } // 52dp diameter >= 44dp touch target
+    var pressedPreviewTokenIdx by remember(game.seq, isMyMovePhase, rotationSteps) { mutableStateOf<Int?>(null) }
+    var boardWidthPx by remember { mutableFloatStateOf(0f) }
+    val isBoardAnimating = activeHop != null || activeCaptureReturn != null
 
+    // Elevated Tabletop Bezel Frame (walnut wood / obsidian noir / emerald velvet)
     Box(
         modifier = modifier
             .aspectRatio(1f)
-            .clip(boardShape)
-            .testTag("ludo_board_canvas")
-            .semantics { contentDescription = "Ludo 15 by 15 game board" }
-            // 1. GPU-cached static 15x15 board geometry
-            .drawWithCache {
-                val cell = size.width / 15f
-                val tileFill = if (isDark) Color(0xFF15161F) else Color(0xFFFFFFFF)
-                val gridLine = if (isDark) Color(0xFF2B2D3E) else Color(0xFFDAD4C8)
-                val yardInnerBg = if (isDark) Color(0xFF1B1D28) else Color(0xFFFFFFFF)
-                val starColor = if (isDark) Color(0xFFE2E4F0) else Color(0xFF525260)
-
-                // Pre-build center home triangles
-                val cx = 7.5f * cell
-                val cy = 7.5f * cell
-                val leftX = 6f * cell
-                val rightX = 9f * cell
-                val topY = 6f * cell
-                val bottomY = 9f * cell
-
-                val redTri = Path().apply {
-                    moveTo(leftX, topY); lineTo(cx, cy); lineTo(leftX, bottomY); close()
-                }
-                val greenTri = Path().apply {
-                    moveTo(leftX, topY); lineTo(rightX, topY); lineTo(cx, cy); close()
-                }
-                val yellowTri = Path().apply {
-                    moveTo(rightX, topY); lineTo(rightX, bottomY); lineTo(cx, cy); close()
-                }
-                val blueTri = Path().apply {
-                    moveTo(leftX, bottomY); lineTo(cx, cy); lineTo(rightX, bottomY); close()
-                }
-
-                // Pre-build 4 five-point star paths for safe squares {8, 21, 34, 47}
-                val starPaths = LudoEngine.STAR_GLOBAL_INDICES.map { globalIdx ->
-                    val coord = LudoEngine.OUTER_LOOP[globalIdx]
-                    buildStarPath(
-                        centerX = (coord.col + 0.5f) * cell,
-                        centerY = (coord.row + 0.5f) * cell,
-                        outerR = cell * 0.34f,
-                        innerR = cell * 0.15f
+            .clip(outerFrameShape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        boardTheme.frameOuterStart,
+                        boardTheme.frameOuterEnd
                     )
-                }
-
-                // Pre-build 4 start directional arrow paths for {0, 13, 26, 39}
-                val startArrows = listOf(
-                    0 to 0f,     // Red: pointing right
-                    13 to 90f,   // Green: pointing down
-                    26 to 180f,  // Yellow: pointing left
-                    39 to 270f   // Blue: pointing up
-                ).map { (globalIdx, deg) ->
-                    val coord = LudoEngine.OUTER_LOOP[globalIdx]
-                    buildArrowPath(
-                        centerX = (coord.col + 0.5f) * cell,
-                        centerY = (coord.row + 0.5f) * cell,
-                        radius = cell * 0.27f,
-                        angleDeg = deg
+                )
+            )
+            .border(
+                width = 1.5.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        boardTheme.innerBezel.copy(alpha = 0.88f),
+                        boardTheme.innerBezel.copy(alpha = 0.38f),
+                        boardTheme.innerBezel.copy(alpha = 0.78f)
                     )
-                }
+                ),
+                shape = outerFrameShape
+            )
+            .padding(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(innerBoardShape)
+                .onSizeChanged { boardWidthPx = it.width.toFloat() }
+                .testTag("ludo_board_canvas")
+                .semantics { contentDescription = "Ludo 15 by 15 game board (${boardTheme.displayName})" }
+                // 1. GPU-cached static 15x15 board geometry transformed locally for this player's perspective
+                .drawWithCache {
+                    val cell = size.width / 15f
+                    val steps = rotationSteps
+                    val theme = boardTheme
+                    val tileFill = theme.tileFill
+                    val starTileFill = theme.starTileFill
+                    val gridLine = theme.gridStroke
+                    val yardInnerBg = theme.yardInnerBg
+                    val starColor = theme.starTint
 
-                onDrawBehind {
-                    // Board base fill
-                    drawRect(color = tileFill)
-
-                    // Outer track cells (52 tiles)
-                    LudoEngine.OUTER_LOOP.forEachIndexed { globalIdx, coord ->
-                        val topLeft = Offset(coord.col * cell, coord.row * cell)
-                        val startSeatIdx = LudoEngine.SEAT_START_OFFSETS.indexOf(globalIdx)
-                        val cellBg = when {
-                            startSeatIdx >= 0 -> LudoSeat.fromIndex(startSeatIdx).color
-                            globalIdx in LudoEngine.STAR_GLOBAL_INDICES ->
-                                if (isDark) Color(0xFF222436) else Color(0xFFF3EFE6)
-                            else -> tileFill
+                    // Center home triangles transformed vertex-by-vertex
+                    fun transformedTriangle(p1: Pair<Float, Float>, p2: Pair<Float, Float>, p3: Pair<Float, Float>): Path {
+                        val o1 = transformGridOffset(p1.first, p1.second, steps, cell)
+                        val o2 = transformGridOffset(p2.first, p2.second, steps, cell)
+                        val o3 = transformGridOffset(p3.first, p3.second, steps, cell)
+                        return Path().apply {
+                            moveTo(o1.x, o1.y)
+                            lineTo(o2.x, o2.y)
+                            lineTo(o3.x, o3.y)
+                            close()
                         }
-                        drawRect(color = cellBg, topLeft = topLeft, size = Size(cell, cell))
-                        drawRect(
-                            color = gridLine,
-                            topLeft = topLeft,
-                            size = Size(cell, cell),
-                            style = Stroke(width = 1.1f)
+                    }
+
+                    val redTri = transformedTriangle(6f to 6f, 7.5f to 7.5f, 6f to 9f)
+                    val greenTri = transformedTriangle(6f to 6f, 9f to 6f, 7.5f to 7.5f)
+                    val yellowTri = transformedTriangle(9f to 6f, 9f to 9f, 7.5f to 7.5f)
+                    val blueTri = transformedTriangle(6f to 9f, 7.5f to 7.5f, 9f to 9f)
+
+                    // 4 five-point stars drawn UPRIGHT at transformed Safe Star centers {8, 21, 34, 47}
+                    val starData = LudoEngine.STAR_GLOBAL_INDICES.map { globalIdx ->
+                        val coord = LudoEngine.OUTER_LOOP[globalIdx]
+                        val center = transformGridOffset(coord.col + 0.5f, coord.row + 0.5f, steps, cell)
+                        center to buildStarPath(
+                            centerX = center.x,
+                            centerY = center.y,
+                            outerR = cell * 0.35f,
+                            innerR = cell * 0.155f
                         )
                     }
 
-                    // 4 Colored Home Lanes (5 tiles each)
-                    LudoEngine.HOME_LANES.forEach { (seatIdx, coords) ->
-                        val seat = LudoSeat.fromIndex(seatIdx)
-                        val laneColor = seat.color.copy(alpha = if (isDark) 0.85f else 0.90f)
-                        coords.forEach { coord ->
-                            val topLeft = Offset(coord.col * cell, coord.row * cell)
-                            drawRect(color = laneColor, topLeft = topLeft, size = Size(cell, cell))
+                    // 4 directional start arrows rotated strictly by -90f * rotationSteps
+                    val startArrows = listOf(
+                        0 to 0f,     // Red: canonical right
+                        13 to 90f,   // Green: canonical down
+                        26 to 180f,  // Yellow: canonical left
+                        39 to 270f   // Blue: canonical up
+                    ).map { (globalIdx, canonicalDeg) ->
+                        val coord = LudoEngine.OUTER_LOOP[globalIdx]
+                        val center = transformGridOffset(coord.col + 0.5f, coord.row + 0.5f, steps, cell)
+                        center to buildArrowPath(
+                            centerX = center.x,
+                            centerY = center.y,
+                            radius = cell * 0.26f,
+                            angleDeg = canonicalDeg - 90f * steps
+                        )
+                    }
+
+                    val cx = 7.5f * cell
+                    val cy = 7.5f * cell
+                    val leftX = 6f * cell
+                    val rightX = 9f * cell
+                    val topY = 6f * cell
+                    val bottomY = 9f * cell
+                    val crownPath = buildCrownPath(cx, cy, cell * 0.42f)
+
+                    val canonicalYards = listOf(
+                        0 to (0f to 0f),   // Red: canonical top-left
+                        1 to (9f to 0f),   // Green: canonical top-right
+                        2 to (9f to 9f),   // Yellow: canonical bottom-right
+                        3 to (0f to 9f)    // Blue: canonical bottom-left
+                    )
+
+                    onDrawBehind {
+                        // Board base fill
+                        drawRect(color = tileFill)
+
+                        // Outer track cells (52 tiles)
+                        LudoEngine.OUTER_LOOP.forEachIndexed { globalIdx, coord ->
+                            val rect = transformGridRect(
+                                u0 = coord.col.toFloat(),
+                                v0 = coord.row.toFloat(),
+                                u1 = (coord.col + 1).toFloat(),
+                                v1 = (coord.row + 1).toFloat(),
+                                rotationSteps = steps,
+                                cell = cell
+                            )
+                            val startSeatIdx = LudoEngine.SEAT_START_OFFSETS.indexOf(globalIdx)
+                            val cellBg = when {
+                                startSeatIdx >= 0 -> theme.seatPalette(startSeatIdx).primary
+                                globalIdx in LudoEngine.STAR_GLOBAL_INDICES -> starTileFill
+                                else -> tileFill
+                            }
+                            drawRect(color = cellBg, topLeft = rect.topLeft, size = rect.size)
+                            if (startSeatIdx >= 0) {
+                                // Subtle bevel highlight on safe start tile
+                                drawRect(
+                                    color = Color.White.copy(alpha = 0.22f),
+                                    topLeft = rect.topLeft,
+                                    size = rect.size,
+                                    style = Stroke(width = 1.6f)
+                                )
+                            }
                             drawRect(
                                 color = gridLine,
-                                topLeft = topLeft,
-                                size = Size(cell, cell),
-                                style = Stroke(width = 1.1f)
+                                topLeft = rect.topLeft,
+                                size = rect.size,
+                                style = Stroke(width = 1.15f)
                             )
                         }
-                    }
 
-                    // 4 Corner Yards (6x6 each)
-                    val yardOrigins = listOf(
-                        0 to Offset(0f, 0f),
-                        1 to Offset(9f * cell, 0f),
-                        2 to Offset(9f * cell, 9f * cell),
-                        3 to Offset(0f, 9f * cell)
-                    )
-                    yardOrigins.forEach { (seatIdx, origin) ->
-                        val seat = LudoSeat.fromIndex(seatIdx)
-                        val yardSize = 6f * cell
+                        // 4 Colored Home Lanes (5 tiles each)
+                        LudoEngine.HOME_LANES.forEach { (seatIdx, coords) ->
+                            val pal = theme.seatPalette(seatIdx)
+                            val laneColor = pal.primary.copy(alpha = if (theme.isDarkBoard) 0.82f else 0.90f)
+                            coords.forEach { coord ->
+                                val rect = transformGridRect(
+                                    u0 = coord.col.toFloat(),
+                                    v0 = coord.row.toFloat(),
+                                    u1 = (coord.col + 1).toFloat(),
+                                    v1 = (coord.row + 1).toFloat(),
+                                    rotationSteps = steps,
+                                    cell = cell
+                                )
+                                drawRect(color = laneColor, topLeft = rect.topLeft, size = rect.size)
+                                drawRect(
+                                    color = Color.White.copy(alpha = if (theme.isDarkBoard) 0.14f else 0.24f),
+                                    topLeft = Offset(rect.topLeft.x + 1.5f, rect.topLeft.y + 1.5f),
+                                    size = Size(rect.size.width - 3f, rect.size.height - 3f),
+                                    style = Stroke(width = 1f)
+                                )
+                                drawRect(
+                                    color = gridLine,
+                                    topLeft = rect.topLeft,
+                                    size = rect.size,
+                                    style = Stroke(width = 1.15f)
+                                )
+                            }
+                        }
+
+                        // 4 Corner Yards (6x6 each) transformed locally
+                        canonicalYards.forEach { (seatIdx, originGrid) ->
+                            val pal = theme.seatPalette(seatIdx)
+                            val yardRect = transformGridRect(
+                                u0 = originGrid.first,
+                                v0 = originGrid.second,
+                                u1 = originGrid.first + 6f,
+                                v1 = originGrid.second + 6f,
+                                rotationSteps = steps,
+                                cell = cell
+                            )
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(pal.yardOuter, pal.dark),
+                                    start = yardRect.topLeft,
+                                    end = Offset(
+                                        yardRect.topLeft.x + yardRect.size.width,
+                                        yardRect.topLeft.y + yardRect.size.height
+                                    )
+                                ),
+                                topLeft = yardRect.topLeft,
+                                size = yardRect.size
+                            )
+                            // Subtle luminous/brass border on each yard
+                            drawRect(
+                                color = if (theme.isDarkBoard) pal.primary.copy(alpha = 0.85f) else theme.innerBezel.copy(alpha = 0.55f),
+                                topLeft = yardRect.topLeft,
+                                size = yardRect.size,
+                                style = Stroke(width = if (theme.isDarkBoard) 2.2f else 1.5f)
+                            )
+
+                            // Recessed inner rounded yard panel with soft ambient drop shadow
+                            val inset = cell * 0.72f
+                            val innerSize = Size(yardRect.size.width - inset * 2f, yardRect.size.height - inset * 2f)
+                            val cornerR = CornerRadius(cell * 0.58f, cell * 0.58f)
+                            drawRoundRect(
+                                color = Color.Black.copy(alpha = if (theme.isDarkBoard) 0.42f else 0.16f),
+                                topLeft = Offset(yardRect.topLeft.x + inset, yardRect.topLeft.y + inset + cell * 0.08f),
+                                size = innerSize,
+                                cornerRadius = cornerR
+                            )
+                            drawRoundRect(
+                                color = yardInnerBg,
+                                topLeft = Offset(yardRect.topLeft.x + inset, yardRect.topLeft.y + inset),
+                                size = innerSize,
+                                cornerRadius = cornerR
+                            )
+                            drawRoundRect(
+                                color = if (theme.isDarkBoard) pal.primary.copy(alpha = 0.55f) else pal.primary.copy(alpha = 0.25f),
+                                topLeft = Offset(yardRect.topLeft.x + inset, yardRect.topLeft.y + inset),
+                                size = innerSize,
+                                cornerRadius = cornerR,
+                                style = Stroke(width = 1.6f)
+                            )
+
+                            // 4 recessed circular base nests transformed locally
+                            LudoEngine.BASE_SLOT_CENTERS[seatIdx]?.forEach { pt ->
+                                val slotCenter = transformGridOffset(pt.colF, pt.rowF, steps, cell)
+                                // Outer soft halo
+                                drawCircle(
+                                    color = pal.primary.copy(alpha = if (theme.isDarkBoard) 0.22f else 0.14f),
+                                    radius = cell * 0.58f,
+                                    center = slotCenter
+                                )
+                                // Recessed cup fill
+                                drawCircle(
+                                    color = theme.nestFill,
+                                    radius = cell * 0.50f,
+                                    center = slotCenter
+                                )
+                                // Colored seat ring
+                                drawCircle(
+                                    color = pal.primary.copy(alpha = if (theme.isDarkBoard) 0.92f else 0.84f),
+                                    radius = cell * 0.50f,
+                                    center = slotCenter,
+                                    style = Stroke(width = cell * 0.095f)
+                                )
+                                // Crisp inner inset ring
+                                drawCircle(
+                                    color = Color.White.copy(alpha = if (theme.isDarkBoard) 0.14f else 0.55f),
+                                    radius = cell * 0.37f,
+                                    center = slotCenter,
+                                    style = Stroke(width = 1.2f)
+                                )
+                            }
+                        }
+
+                        // Safe Stars drawn upright on transformed {8, 21, 34, 47}
+                        starData.forEach { (center, path) ->
+                            // Subtle glowing ring behind safe star
+                            drawCircle(
+                                color = starColor.copy(alpha = if (theme.isDarkBoard) 0.20f else 0.16f),
+                                radius = cell * 0.38f,
+                                center = center
+                            )
+                            if (theme.isDarkBoard) {
+                                drawCircle(
+                                    color = starColor.copy(alpha = 0.55f),
+                                    radius = cell * 0.38f,
+                                    center = center,
+                                    style = Stroke(width = 1.3f)
+                                )
+                            }
+                            drawPath(path = path, color = starColor)
+                            drawPath(
+                                path = path,
+                                color = Color.White.copy(alpha = if (theme.isDarkBoard) 0.55f else 0.35f),
+                                style = Stroke(width = 1f)
+                            )
+                        }
+
+                        // Directional Start Arrows on transformed {0, 13, 26, 39}
+                        startArrows.forEach { (_, path) ->
+                            drawPath(
+                                path = path,
+                                color = Color.White,
+                                style = Stroke(
+                                    width = cell * 0.115f,
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round
+                                )
+                            )
+                        }
+
+                        // Center 3x3 Home Sanctuary Triangles transformed locally
+                        drawPath(redTri, color = theme.redSeat.primary)
+                        drawPath(greenTri, color = theme.greenSeat.primary)
+                        drawPath(yellowTri, color = theme.yellowSeat.primary)
+                        drawPath(blueTri, color = theme.blueSeat.primary)
+
+                        // Crisp sanctuary dividers + brass/obsidian frame
+                        val dividerColor = if (theme.isDarkBoard) Color(0xFF0A0D16) else Color.White.copy(alpha = 0.92f)
+                        drawLine(dividerColor, Offset(leftX, topY), Offset(rightX, bottomY), strokeWidth = 2.2f)
+                        drawLine(dividerColor, Offset(rightX, topY), Offset(leftX, bottomY), strokeWidth = 2.2f)
                         drawRect(
-                            brush = Brush.linearGradient(
-                                colors = listOf(seat.color, seat.darkColor),
-                                start = origin,
-                                end = Offset(origin.x + yardSize, origin.y + yardSize)
-                            ),
-                            topLeft = origin,
-                            size = Size(yardSize, yardSize)
+                            color = theme.innerBezel.copy(alpha = 0.9f),
+                            topLeft = Offset(leftX, topY),
+                            size = Size(3f * cell, 3f * cell),
+                            style = Stroke(width = 2.6f)
                         )
-                        // Inner rounded yard panel
-                        val inset = cell * 0.72f
-                        drawRoundRect(
-                            color = yardInnerBg,
-                            topLeft = Offset(origin.x + inset, origin.y + inset),
-                            size = Size(yardSize - inset * 2f, yardSize - inset * 2f),
-                            cornerRadius = CornerRadius(cell * 0.55f, cell * 0.55f)
+
+                        // Center Sanctuary Medallion + Golden Crown Emblem
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.38f),
+                            radius = cell * 0.72f,
+                            center = Offset(cx, cy + cell * 0.06f)
                         )
-                        // 4 circular base slots
-                        LudoEngine.BASE_SLOT_CENTERS[seatIdx]?.forEach { pt ->
-                            val slotCenter = Offset(pt.colF * cell, pt.rowF * cell)
-                            drawCircle(
-                                color = seat.color.copy(alpha = if (isDark) 0.22f else 0.16f),
-                                radius = cell * 0.52f,
-                                center = slotCenter
-                            )
-                            drawCircle(
-                                color = seat.color.copy(alpha = 0.85f),
-                                radius = cell * 0.52f,
-                                center = slotCenter,
-                                style = Stroke(width = cell * 0.09f)
-                            )
-                        }
-                    }
-
-                    // Safe Stars on {8, 21, 34, 47}
-                    starPaths.forEach { path ->
-                        drawPath(path = path, color = starColor.copy(alpha = 0.85f))
-                    }
-
-                    // Colored Start Directional Arrows on {0, 13, 26, 39}
-                    startArrows.forEach { path ->
+                        drawCircle(
+                            color = theme.centerBg,
+                            radius = cell * 0.68f,
+                            center = Offset(cx, cy)
+                        )
+                        drawCircle(
+                            color = theme.innerBezel,
+                            radius = cell * 0.68f,
+                            center = Offset(cx, cy),
+                            style = Stroke(width = cell * 0.09f)
+                        )
                         drawPath(
-                            path = path,
-                            color = Color.White,
-                            style = Stroke(
-                                width = cell * 0.11f,
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round
-                            )
+                            path = crownPath,
+                            color = theme.centerCrownColor
+                        )
+                        drawPath(
+                            path = crownPath,
+                            color = Color.White.copy(alpha = 0.45f),
+                            style = Stroke(width = 1f)
+                        )
+
+                        // Inner crisp trim border around 15x15 field
+                        drawRoundRect(
+                            color = theme.innerBezel.copy(alpha = 0.75f),
+                            size = size,
+                            cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                            style = Stroke(width = 1.6.dp.toPx())
                         )
                     }
-
-                    // Center 3x3 Home Triangles
-                    drawPath(redTri, color = LudoSeat.RED.color)
-                    drawPath(greenTri, color = LudoSeat.GREEN.color)
-                    drawPath(yellowTri, color = LudoSeat.YELLOW.color)
-                    drawPath(blueTri, color = LudoSeat.BLUE.color)
-
-                    // Crisp dividers around center home
-                    val dividerColor = if (isDark) Color(0xFF0E0E14) else Color.White
-                    drawLine(dividerColor, Offset(leftX, topY), Offset(rightX, bottomY), strokeWidth = 2.2f)
-                    drawLine(dividerColor, Offset(rightX, topY), Offset(leftX, bottomY), strokeWidth = 2.2f)
-                    drawRect(
-                        color = dividerColor,
-                        topLeft = Offset(leftX, topY),
-                        size = Size(3f * cell, 3f * cell),
-                        style = Stroke(width = 2.4f)
-                    )
-                    // Center medallion
-                    drawCircle(color = dividerColor, radius = cell * 0.34f, center = Offset(cx, cy))
-                    drawCircle(
-                        color = Color(0xFFFACC15),
-                        radius = cell * 0.22f,
-                        center = Offset(cx, cy)
-                    )
-
-                    // Outer board border
-                    drawRoundRect(
-                        color = gridLine,
-                        size = size,
-                        cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
-                        style = Stroke(width = 2.dp.toPx())
-                    )
                 }
-            }
-    ) {
-        // 2. Lightweight Dynamic Token Overlay Canvas + Touch Hit-Testing
+        ) {
+        // 2. Lightweight Dynamic Token Overlay Canvas + Transformed Touch Hit-Testing
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(game.seq, mySeat, isMyMovePhase, validSet, seatsToRender) {
-                    detectTapGestures { tapOffset ->
-                        if (!isMyMovePhase || mySeat == null || validSet.isEmpty()) return@detectTapGestures
+                .pointerInput(
+                    game.seq,
+                    mySeat,
+                    rotationSteps,
+                    isMyMovePhase,
+                    isInputLocked,
+                    isBoardAnimating,
+                    validSet,
+                    seatsToRender,
+                    displayedTokens
+                ) {
+                    fun hitTestToken(tapOffset: Offset): Int? {
+                        if (!isMyMovePhase || isInputLocked || isBoardAnimating || mySeat == null || validSet.isEmpty()) {
+                            return null
+                        }
                         val cell = size.width / 15f
                         val placements = computeTokenVisualPlacements(
-                            game = game,
+                            displayedTokens = displayedTokens,
                             seatsToRender = seatsToRender,
-                            movingAnim = null,
-                            moveProgress = 1f,
-                            captureAnim = null,
-                            captureProgress = 1f,
+                            rotationSteps = rotationSteps,
+                            activeHop = null,
+                            hopProgress = 1f,
+                            activeCaptureReturn = null,
+                            captureReturnProgress = 1f,
                             cellPx = cell
                         )
                         val bestHit = placements
@@ -366,28 +789,108 @@ fun LudoBoardCanvas(
                             .filter { (_, dist) -> dist <= maxOf(minTouchRadiusPx, cell * 0.95f) }
                             .minByOrNull { (_, dist) -> dist }
                             ?.first
+                        if (bestHit != null) return bestHit.tokenIdx
 
-                        if (bestHit != null) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onTokenTapped(bestHit.tokenIdx)
+                        val dice = game.diceValue
+                        if (dice in 1..6) {
+                            val seatTokens = game.tokensForSeat(mySeat)
+                            return validSet.mapNotNull { tokenIdx ->
+                                val fromStep = seatTokens.getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
+                                val targetStep = if (fromStep == LudoEngine.BASE_STEP) LudoEngine.START_STEP else fromStep + dice
+                                val pt = LudoEngine.tokenBoardCenter(mySeat, tokenIdx, targetStep)
+                                val targetOffset = transformGridOffset(pt.colF, pt.rowF, rotationSteps, cell)
+                                val dist = hypot(tapOffset.x - targetOffset.x, tapOffset.y - targetOffset.y)
+                                if (dist <= maxOf(minTouchRadiusPx * 0.85f, cell * 0.72f)) tokenIdx to dist else null
+                            }.minByOrNull { it.second }?.first
                         }
+                        return null
                     }
+
+                    detectTapGestures(
+                        onPress = { pressOffset ->
+                            val hitIdx = hitTestToken(pressOffset)
+                            if (hitIdx != null) {
+                                pressedPreviewTokenIdx = hitIdx
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    pressedPreviewTokenIdx = null
+                                }
+                            }
+                        },
+                        onTap = { tapOffset ->
+                            val hitIdx = hitTestToken(tapOffset)
+                            if (hitIdx != null) {
+                                FeedbackManager.playUiTap()
+                                onTokenTapped(hitIdx)
+                            }
+                        }
+                    )
                 }
         ) {
             val cell = size.width / 15f
             val placements = computeTokenVisualPlacements(
-                game = game,
+                displayedTokens = displayedTokens,
                 seatsToRender = seatsToRender,
-                movingAnim = movingAnim,
-                moveProgress = moveProgress.value,
-                captureAnim = captureAnim,
-                captureProgress = captureProgress.value,
+                rotationSteps = rotationSteps,
+                activeHop = activeHop,
+                hopProgress = hopProgress.value,
+                activeCaptureReturn = activeCaptureReturn,
+                captureReturnProgress = captureReturnProgress.value,
                 cellPx = cell
             )
 
+            // Draw crisp subtle landing preview dots (highlighted on tap/press) & red capture target rings
+            val capturePreviewCenters = mutableListOf<Pair<Offset, Boolean>>()
+            if (isMyMovePhase && !isInputLocked && mySeat != null && validSet.isNotEmpty() && game.diceValue in 1..6 && !isBoardAnimating) {
+                val seatEnum = LudoSeat.fromIndex(mySeat)
+                val seatTokens = game.tokensForSeat(mySeat)
+                val focusedIdx = pressedPreviewTokenIdx
+                val drawnTargetSteps = HashSet<Int>()
+                val orderedValid = validSet.sortedBy { if (it == focusedIdx) 1 else 0 }
+                for (tokenIdx in orderedValid) {
+                    val fromStep = seatTokens.getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
+                    val targetStep = if (fromStep == LudoEngine.BASE_STEP) LudoEngine.START_STEP else fromStep + game.diceValue
+                    val isFocused = focusedIdx == tokenIdx
+                    if (!isFocused && !drawnTargetSteps.add(targetStep)) continue
+                    drawnTargetSteps.add(targetStep)
+
+                    val targetPt = LudoEngine.tokenBoardCenter(mySeat, tokenIdx, targetStep)
+                    val targetCenter = transformGridOffset(targetPt.colF, targetPt.rowF, rotationSteps, cell)
+                    val willCapture = LudoEngine.findCapturableOpponent(
+                        tokens = game.tokens,
+                        movingSeat = mySeat,
+                        targetStep = targetStep,
+                        shieldedSeats = shieldedSeats
+                    ) != null
+                    if (willCapture) {
+                        capturePreviewCenters.add(targetCenter to isFocused)
+                    } else {
+                        val dotAlpha = if (isFocused) 1f else if (focusedIdx != null) 0.35f else 0.78f
+                        val haloR = cell * (if (isFocused) 0.34f else 0.24f + 0.05f * pulseProgress)
+                        drawCircle(
+                            color = seatEnum.color.copy(alpha = (if (isFocused) 0.34f else 0.16f) * dotAlpha),
+                            radius = haloR,
+                            center = targetCenter
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.92f * dotAlpha),
+                            radius = cell * (if (isFocused) 0.17f else 0.135f),
+                            center = targetCenter
+                        )
+                        drawCircle(
+                            color = seatEnum.color.copy(alpha = dotAlpha),
+                            radius = cell * (if (isFocused) 0.125f else 0.095f),
+                            center = targetCenter
+                        )
+                    }
+                }
+            }
+
             // Draw non-movable tokens first, then movable tokens & animating tokens on top
             val sortedPlacements = placements.sortedBy { p ->
-                val isMovable = isMyMovePhase && p.seat == mySeat && p.tokenIdx in validSet
+                val isMovable = isMyMovePhase && !isInputLocked && !isBoardAnimating &&
+                    p.seat == mySeat && p.tokenIdx in validSet
                 when {
                     p.isAnimating -> 2
                     isMovable -> 1
@@ -396,69 +899,287 @@ fun LudoBoardCanvas(
             }
 
             sortedPlacements.forEach { placement ->
-                val seat = LudoSeat.fromIndex(placement.seat)
-                val isMovable = isMyMovePhase && placement.seat == mySeat && placement.tokenIdx in validSet
-                val radius = cell * 0.36f * placement.scale
+                val pal = boardTheme.seatPalette(placement.seat)
+                val isMovable = isMyMovePhase && !isInputLocked && !isBoardAnimating &&
+                    placement.seat == mySeat && placement.tokenIdx in validSet
+                val isFocused = isMovable && pressedPreviewTokenIdx == placement.tokenIdx
+                val movableLiftScale = if (isFocused) 1.12f else if (isMovable) 1.06f + 0.03f * pulseProgress else 1f
+                val radius = cell * 0.37f * placement.scale * movableLiftScale
 
-                // Pulsing golden/white halo for tappable movable tokens
+                // Gentle breathing pulse halo ONLY on movable tokens
                 if (isMovable) {
-                    val haloRadius = radius * (1.35f + 0.35f * pulseProgress)
+                    val haloRadius = radius * (if (isFocused) 1.44f else 1.24f + 0.22f * pulseProgress)
                     drawCircle(
-                        color = Color.White.copy(alpha = 0.72f - 0.42f * pulseProgress),
+                        color = Color.White.copy(alpha = if (isFocused) 0.90f else 0.65f - 0.32f * pulseProgress),
                         radius = haloRadius,
                         center = placement.center,
-                        style = Stroke(width = cell * 0.11f)
+                        style = Stroke(width = cell * (if (isFocused) 0.105f else 0.085f))
                     )
                     drawCircle(
-                        color = seat.color.copy(alpha = 0.30f),
-                        radius = haloRadius * 0.92f,
+                        color = pal.primary.copy(alpha = if (isFocused) 0.34f else 0.22f + 0.08f * (1f - pulseProgress)),
+                        radius = haloRadius * 0.94f,
                         center = placement.center
                     )
                 }
 
-                // Soft elevation drop shadow (shrinks slightly when bouncing higher)
-                val shadowScale = (1f - placement.liftFraction * 0.25f).coerceIn(0.65f, 1f)
+                // 3D Layered Pawn: Soft ambient drop shadow + tighter contact shadow
+                val shadowScale = (1f - placement.liftFraction * 0.28f).coerceIn(0.60f, 1f)
                 drawCircle(
-                    color = Color.Black.copy(alpha = 0.35f),
-                    radius = radius * 1.02f * shadowScale,
+                    color = Color.Black.copy(alpha = 0.26f),
+                    radius = radius * 1.14f * shadowScale,
                     center = Offset(
                         placement.center.x,
-                        placement.center.y + cell * 0.10f + placement.liftPx * 0.3f
+                        placement.center.y + cell * 0.13f + placement.liftPx * 0.28f
+                    )
+                )
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.42f),
+                    radius = radius * 0.94f * shadowScale,
+                    center = Offset(
+                        placement.center.x,
+                        placement.center.y + cell * 0.08f + placement.liftPx * 0.18f
                     )
                 )
 
                 val liftedCenter = Offset(
                     x = placement.center.x,
-                    y = placement.center.y - placement.liftPx
+                    y = placement.center.y - placement.liftPx - (if (isMovable) cell * 0.04f else 0f)
                 )
 
-                // Outer crisp ring
+                // Layer 1: Metallic/ivory outer base rim
                 drawCircle(
-                    color = Color.White,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color(0xFFFFFFFF), Color(0xFFDCD6C8)),
+                        startY = liftedCenter.y - radius,
+                        endY = liftedCenter.y + radius
+                    ),
                     radius = radius,
                     center = liftedCenter
                 )
-                // Glossy seat color pawn body
+                // Layer 2: Recessed dark seat bevel ring for sculpted depth
+                drawCircle(
+                    color = pal.dark,
+                    radius = radius * 0.87f,
+                    center = liftedCenter
+                )
+                // Layer 3: Rich radial-gradient jewel/neon pawn dome
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            seat.color.copy(alpha = 1f),
-                            seat.darkColor
+                            pal.highlight,
+                            pal.primary,
+                            pal.dark
                         ),
-                        center = Offset(liftedCenter.x - radius * 0.28f, liftedCenter.y - radius * 0.28f),
-                        radius = radius * 1.15f
+                        center = Offset(liftedCenter.x - radius * 0.26f, liftedCenter.y - radius * 0.28f),
+                        radius = radius * 1.12f
                     ),
-                    radius = radius * 0.80f,
+                    radius = radius * 0.78f,
                     center = liftedCenter
                 )
-                // Inner specular highlight dot
+                // Layer 4: Subtle elevated inner cap ring
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.65f),
-                    radius = radius * 0.24f,
-                    center = Offset(liftedCenter.x - radius * 0.24f, liftedCenter.y - radius * 0.24f)
+                    color = Color.White.copy(alpha = 0.34f),
+                    radius = radius * 0.56f,
+                    center = Offset(liftedCenter.x, liftedCenter.y - radius * 0.04f),
+                    style = Stroke(width = radius * 0.09f)
+                )
+                // Layer 5: Crisp top-left specular gleam dot + secondary micro sparkle
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.78f),
+                    radius = radius * 0.22f,
+                    center = Offset(liftedCenter.x - radius * 0.25f, liftedCenter.y - radius * 0.26f)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.45f),
+                    radius = radius * 0.09f,
+                    center = Offset(liftedCenter.x - radius * 0.04f, liftedCenter.y - radius * 0.38f)
+                )
+            }
+
+            // Draw pulsing RED TARGET RING on top of opponent tokens that will be captured
+            capturePreviewCenters.forEach { (targetCenter, isFocused) ->
+                val targetRed = Color(0xFFFF2442)
+                val ringRadius = cell * (if (isFocused) 0.50f else 0.42f + 0.06f * pulseProgress)
+                drawCircle(
+                    color = targetRed.copy(alpha = if (isFocused) 0.32f else 0.20f),
+                    radius = ringRadius,
+                    center = targetCenter
+                )
+                drawCircle(
+                    color = targetRed,
+                    radius = ringRadius,
+                    center = targetCenter,
+                    style = Stroke(width = cell * (if (isFocused) 0.12f else 0.095f))
+                )
+                val tickInner = ringRadius * 0.74f
+                val tickOuter = ringRadius * 1.22f
+                val strokeW = cell * 0.08f
+                drawLine(targetRed, Offset(targetCenter.x, targetCenter.y - tickOuter), Offset(targetCenter.x, targetCenter.y - tickInner), strokeWidth = strokeW, cap = StrokeCap.Round)
+                drawLine(targetRed, Offset(targetCenter.x, targetCenter.y + tickInner), Offset(targetCenter.x, targetCenter.y + tickOuter), strokeWidth = strokeW, cap = StrokeCap.Round)
+                drawLine(targetRed, Offset(targetCenter.x - tickOuter, targetCenter.y), Offset(targetCenter.x - tickInner, targetCenter.y), strokeWidth = strokeW, cap = StrokeCap.Round)
+                drawLine(targetRed, Offset(targetCenter.x + tickInner, targetCenter.y), Offset(targetCenter.x + tickOuter, targetCenter.y), strokeWidth = strokeW, cap = StrokeCap.Round)
+            }
+
+            // Draw dramatic RED IMPACT FLASH + shockwave ring right at the transformed capture tile
+            captureImpact?.let { fx ->
+                val p = impactProgress.value.coerceIn(0f, 1f)
+                val impactCenter = transformGridOffset(
+                    fx.canonicalPoint.colF,
+                    fx.canonicalPoint.rowF,
+                    rotationSteps,
+                    cell
+                )
+                val flashAlpha = (1f - p).coerceIn(0f, 1f)
+                // Core flash fill
+                drawCircle(
+                    color = fx.accentColor.copy(alpha = 0.45f * flashAlpha),
+                    radius = cell * (0.45f + 0.95f * p),
+                    center = impactCenter
+                )
+                // Expanding crisp shockwave ring
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.85f * flashAlpha),
+                    radius = cell * (0.38f + 1.15f * p),
+                    center = impactCenter,
+                    style = Stroke(width = cell * (0.16f * (1f - p * 0.65f)))
+                )
+                drawCircle(
+                    color = fx.accentColor.copy(alpha = 0.95f * flashAlpha),
+                    radius = cell * (0.30f + 0.88f * p),
+                    center = impactCenter,
+                    style = Stroke(width = cell * (0.12f * (1f - p * 0.5f)))
                 )
             }
         }
+
+        // Upright floating "KNOCKOUT!" badge anchored at transformed capture tile coordinates
+        captureImpact?.let { fx ->
+            if (boardWidthPx > 0f) {
+                val cell = boardWidthPx / 15f
+                val p = impactProgress.value.coerceIn(0f, 1f)
+                val center = transformGridOffset(
+                    fx.canonicalPoint.colF,
+                    fx.canonicalPoint.rowF,
+                    rotationSteps,
+                    cell
+                )
+                val badgeAlpha = when {
+                    p < 0.15f -> p / 0.15f
+                    p < 0.72f -> 1f
+                    else -> ((1f - p) / 0.28f).coerceIn(0f, 1f)
+                }
+                val floatUpPx = cell * (0.55f + 0.75f * p)
+                val estHalfWidthPx = with(density) { 46.dp.toPx() }
+                val clampedX = (center.x - estHalfWidthPx).coerceIn(
+                    8f,
+                    (boardWidthPx - estHalfWidthPx * 2f - 8f).coerceAtLeast(8f)
+                )
+                val clampedY = (center.y - floatUpPx).coerceIn(8f, (boardWidthPx - 48f).coerceAtLeast(8f))
+
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) }
+                        .alpha(badgeAlpha)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xFFE11D48))
+                        .border(1.5.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "KNOCKOUT!",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.6.sp
+                    )
+                }
+            }
+        }
+
+        // Upright Live On-Board Winning Signs locked onto finished players' color yards
+        if (boardWidthPx > 0f && game.finishOrder.isNotEmpty()) {
+            val cell = boardWidthPx / 15f
+            val yardCenters = mapOf(
+                0 to (3f to 3f),
+                1 to (12f to 3f),
+                2 to (12f to 12f),
+                3 to (3f to 12f)
+            )
+            val estHalfWidthPx = with(density) { 52.dp.toPx() }
+            val estHalfHeightPx = with(density) { 18.dp.toPx() }
+
+            game.finishOrder.forEachIndexed { rankIdx, finishedSeat ->
+                if (rankIdx > 2) return@forEachIndexed
+                val gridCenter = yardCenters[finishedSeat] ?: return@forEachIndexed
+                val screenCenter = transformGridOffset(
+                    u = gridCenter.first,
+                    v = gridCenter.second,
+                    rotationSteps = rotationSteps,
+                    cell = cell
+                )
+                val badgeBg = when (rankIdx) {
+                    0 -> Brush.horizontalGradient(listOf(Color(0xFFFFD54F), Color(0xFFF59E0B)))
+                    1 -> Brush.horizontalGradient(listOf(Color(0xFFE2E8F0), Color(0xFF94A3B8)))
+                    else -> Brush.horizontalGradient(listOf(Color(0xFFFDBA74), Color(0xFFB45309)))
+                }
+                val badgeText = when (rankIdx) {
+                    0 -> "👑 #1 WINNER"
+                    1 -> "🥈 #2 PLACE"
+                    else -> "🥉 #3 PLACE"
+                }
+                val textColor = if (rankIdx <= 1) Color(0xFF1A1205) else Color.White
+                val x = (screenCenter.x - estHalfWidthPx).coerceIn(
+                    4f,
+                    (boardWidthPx - estHalfWidthPx * 2f - 4f).coerceAtLeast(4f)
+                )
+                val y = (screenCenter.y - estHalfHeightPx).coerceIn(
+                    4f,
+                    (boardWidthPx - estHalfHeightPx * 2f - 4f).coerceAtLeast(4f)
+                )
+
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(badgeBg)
+                        .border(
+                            width = if (rankIdx == 0) 2.dp else 1.4.dp,
+                            color = Color.White.copy(alpha = 0.94f),
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        color = textColor,
+                        fontSize = if (rankIdx == 0) 11.sp else 10.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.5.sp
+                    )
+                }
+            }
+        }
+        }
+    }
+}
+
+private fun buildCrownPath(centerX: Float, centerY: Float, radius: Float): Path {
+    val w = radius * 1.15f
+    val h = radius * 0.85f
+    val left = centerX - w
+    val right = centerX + w
+    val bottom = centerY + h * 0.58f
+    val top = centerY - h * 0.72f
+    val midY = centerY + h * 0.04f
+    return Path().apply {
+        moveTo(left + w * 0.14f, bottom)
+        lineTo(left, top + h * 0.25f)
+        lineTo(centerX - w * 0.42f, midY)
+        lineTo(centerX, top)
+        lineTo(centerX + w * 0.42f, midY)
+        lineTo(right, top + h * 0.25f)
+        lineTo(right - w * 0.14f, bottom)
+        close()
     }
 }
 
@@ -473,25 +1194,26 @@ private data class TokenVisualPlacement(
 )
 
 private fun computeTokenVisualPlacements(
-    game: LudoGameState,
+    displayedTokens: Map<Int, List<Int>>,
     seatsToRender: List<Int>,
-    movingAnim: ActiveTokenAnim?,
-    moveProgress: Float,
-    captureAnim: ActiveTokenAnim?,
-    captureProgress: Float,
+    rotationSteps: Int,
+    activeHop: SingleStepHop?,
+    hopProgress: Float,
+    activeCaptureReturn: ActiveCaptureReturn?,
+    captureReturnProgress: Float,
     cellPx: Float
 ): List<TokenVisualPlacement> {
     val result = ArrayList<TokenVisualPlacement>(16)
 
-    // Group stationary tokens by board key so co-located tokens micro-cluster neatly
+    // Group stationary tokens by canonical tile so co-located tokens arrange in an upright mini-cluster
     data class StationaryRef(val seat: Int, val tokenIdx: Int, val step: Int, val basePoint: BoardPoint)
     val groups = LinkedHashMap<String, MutableList<StationaryRef>>()
 
     for (seat in seatsToRender) {
-        val steps = game.tokensForSeat(seat)
+        val steps = displayedTokens[seat] ?: List(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
         for (tokenIdx in 0 until LudoEngine.TOKENS_PER_SEAT) {
-            val isMoving = movingAnim?.seat == seat && movingAnim.tokenIdx == tokenIdx
-            val isCaptured = captureAnim?.seat == seat && captureAnim.tokenIdx == tokenIdx
+            val isMoving = activeHop?.seat == seat && activeHop.tokenIdx == tokenIdx
+            val isCaptured = activeCaptureReturn?.seat == seat && activeCaptureReturn.tokenIdx == tokenIdx
             if (isMoving || isCaptured) continue
 
             val step = steps.getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
@@ -512,31 +1234,36 @@ private fun computeTokenVisualPlacements(
         val scale = when {
             count <= 1 -> 1.0f
             count == 2 -> 0.78f
-            count <= 4 -> 0.70f
-            else -> 0.60f
-        }
-        val clusterRadius = when {
-            count <= 1 -> 0f
-            count == 2 -> cellPx * 0.21f
-            else -> cellPx * 0.24f
+            count <= 4 -> 0.68f
+            else -> 0.58f
         }
         bucket.forEachIndexed { idx, ref ->
-            val cx = ref.basePoint.colF * cellPx
-            val cy = ref.basePoint.rowF * cellPx
-            val offset = if (count <= 1) {
-                Offset.Zero
-            } else {
-                val angle = (2.0 * PI * idx / count) - PI / 4.0
-                Offset(
-                    x = (cos(angle) * clusterRadius).toFloat(),
-                    y = (sin(angle) * clusterRadius).toFloat()
-                )
+            val tileCenter = transformGridOffset(ref.basePoint.colF, ref.basePoint.rowF, rotationSteps, cellPx)
+            val offset = when {
+                count <= 1 -> Offset.Zero
+                count == 2 -> {
+                    val dx = if (idx == 0) -cellPx * 0.22f else cellPx * 0.22f
+                    Offset(dx, 0f)
+                }
+                count <= 4 -> {
+                    val dx = if (idx % 2 == 0) -cellPx * 0.20f else cellPx * 0.20f
+                    val dy = if (idx < 2) -cellPx * 0.20f else cellPx * 0.20f
+                    Offset(dx, dy)
+                }
+                else -> {
+                    val clusterRadius = cellPx * 0.25f
+                    val angle = (2.0 * PI * idx / count) - PI / 4.0
+                    Offset(
+                        x = (cos(angle) * clusterRadius).toFloat(),
+                        y = (sin(angle) * clusterRadius).toFloat()
+                    )
+                }
             }
             result.add(
                 TokenVisualPlacement(
                     seat = ref.seat,
                     tokenIdx = ref.tokenIdx,
-                    center = Offset(cx + offset.x, cy + offset.y),
+                    center = Offset(tileCenter.x + offset.x, tileCenter.y + offset.y),
                     scale = scale,
                     liftPx = 0f,
                     liftFraction = 0f,
@@ -546,61 +1273,54 @@ private fun computeTokenVisualPlacements(
         }
     }
 
-    // Add actively hopping token with smooth per-tile sinusoidal bounce arc
-    movingAnim?.let { anim ->
-        val sample = interpolateAnimPath(anim, moveProgress, cellPx, bounceHeight = cellPx * 0.42f)
-        result.add(sample)
+    // Add actively hopping single-tile token with parabolic vertical jump arc: sin(t * PI) * 0.35f * cellPx
+    activeHop?.let { hop ->
+        val t = hopProgress.coerceIn(0f, 1f)
+        val fromPt = LudoEngine.tokenBoardCenter(hop.seat, hop.tokenIdx, hop.fromStep)
+        val toPt = LudoEngine.tokenBoardCenter(hop.seat, hop.tokenIdx, hop.toStep)
+        val fromOffset = transformGridOffset(fromPt.colF, fromPt.rowF, rotationSteps, cellPx)
+        val toOffset = transformGridOffset(toPt.colF, toPt.rowF, rotationSteps, cellPx)
+        val x = fromOffset.x + (toOffset.x - fromOffset.x) * t
+        val y = fromOffset.y + (toOffset.y - fromOffset.y) * t
+        val bounce = sin(t * PI).toFloat()
+        val arcHeight = if (hop.isUnlock) cellPx * 0.44f else cellPx * 0.35f
+        result.add(
+            TokenVisualPlacement(
+                seat = hop.seat,
+                tokenIdx = hop.tokenIdx,
+                center = Offset(x, y),
+                scale = 1.06f + 0.10f * bounce,
+                liftPx = bounce * arcHeight,
+                liftFraction = bounce,
+                isAnimating = true
+            )
+        )
     }
 
-    // Add actively returning captured token
-    captureAnim?.let { anim ->
-        val sample = interpolateAnimPath(anim, captureProgress, cellPx, bounceHeight = cellPx * 0.30f)
-        result.add(sample)
+    // Add captured opponent token smoothly sliding back to base over 320ms
+    activeCaptureReturn?.let { ret ->
+        val t = captureReturnProgress.coerceIn(0f, 1f)
+        val fromPt = LudoEngine.tokenBoardCenter(ret.seat, ret.tokenIdx, ret.fromStep)
+        val toPt = LudoEngine.tokenBoardCenter(ret.seat, ret.tokenIdx, LudoEngine.BASE_STEP)
+        val fromOffset = transformGridOffset(fromPt.colF, fromPt.rowF, rotationSteps, cellPx)
+        val toOffset = transformGridOffset(toPt.colF, toPt.rowF, rotationSteps, cellPx)
+        val x = fromOffset.x + (toOffset.x - fromOffset.x) * t
+        val y = fromOffset.y + (toOffset.y - fromOffset.y) * t
+        val arc = sin(t * PI).toFloat()
+        result.add(
+            TokenVisualPlacement(
+                seat = ret.seat,
+                tokenIdx = ret.tokenIdx,
+                center = Offset(x, y),
+                scale = (1.0f - 0.14f * arc).coerceAtLeast(0.84f),
+                liftPx = arc * cellPx * 0.40f,
+                liftFraction = arc,
+                isAnimating = true
+            )
+        )
     }
 
     return result
-}
-
-private fun interpolateAnimPath(
-    anim: ActiveTokenAnim,
-    progress: Float,
-    cellPx: Float,
-    bounceHeight: Float
-): TokenVisualPlacement {
-    val path = anim.path
-    if (path.size <= 1) {
-        val pt = LudoEngine.tokenBoardCenter(anim.seat, anim.tokenIdx, path.firstOrNull() ?: LudoEngine.BASE_STEP)
-        return TokenVisualPlacement(
-            seat = anim.seat,
-            tokenIdx = anim.tokenIdx,
-            center = Offset(pt.colF * cellPx, pt.rowF * cellPx),
-            scale = 1.05f,
-            liftPx = 0f,
-            liftFraction = 0f,
-            isAnimating = true
-        )
-    }
-    val segments = path.size - 1
-    val scaled = (progress.coerceIn(0f, 1f)) * segments
-    val segIndex = scaled.toInt().coerceIn(0, segments - 1)
-    val localT = (scaled - segIndex).coerceIn(0f, 1f)
-
-    val fromPt = LudoEngine.tokenBoardCenter(anim.seat, anim.tokenIdx, path[segIndex])
-    val toPt = LudoEngine.tokenBoardCenter(anim.seat, anim.tokenIdx, path[segIndex + 1])
-
-    val col = fromPt.colF + (toPt.colF - fromPt.colF) * localT
-    val row = fromPt.rowF + (toPt.rowF - fromPt.rowF) * localT
-    val bounce = sin(localT * PI).toFloat()
-
-    return TokenVisualPlacement(
-        seat = anim.seat,
-        tokenIdx = anim.tokenIdx,
-        center = Offset(col * cellPx, row * cellPx),
-        scale = 1.08f + 0.08f * bounce,
-        liftPx = bounce * bounceHeight,
-        liftFraction = bounce,
-        isAnimating = true
-    )
 }
 
 private fun buildStarPath(centerX: Float, centerY: Float, outerR: Float, innerR: Float): Path {

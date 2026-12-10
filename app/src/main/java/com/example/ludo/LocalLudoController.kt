@@ -1,6 +1,8 @@
 package com.example.ludo
 
+import android.os.SystemClock
 import com.example.admin.AdminSettings
+import com.example.data.FeedbackManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -19,7 +21,8 @@ enum class LocalLudoMode {
 data class LocalLudoConfig(
     val maxPlayers: Int = 4,
     val humanSeat: Int = 2, // Default Yellow (bottom-right)
-    val mode: LocalLudoMode = LocalLudoMode.SOLO_VS_BOTS
+    val mode: LocalLudoMode = LocalLudoMode.SOLO_VS_BOTS,
+    val gameMode: LudoGameMode = LudoGameMode.CLASSIC
 ) {
     fun normalized(): LocalLudoConfig {
         val clampedCount = maxPlayers.coerceIn(2, 4)
@@ -63,7 +66,7 @@ class LocalLudoController(
     private val _reactionBubbles = MutableStateFlow<Map<Int, LudoReactionBubble>>(emptyMap())
     val reactionBubbles: StateFlow<Map<Int, LudoReactionBubble>> = _reactionBubbles.asStateFlow()
 
-    private val _isMuted = MutableStateFlow(false)
+    private val _isMuted = MutableStateFlow(!FeedbackManager.soundEnabled.value)
     val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
 
     private val _queuedDice = MutableStateFlow<Int?>(null)
@@ -83,8 +86,15 @@ class LocalLudoController(
     private var adminSettings: AdminSettings = AdminSettings()
 
     private var botTurnJob: Job? = null
+    private var rollJob: Job? = null
+    private var autoActionJob: Job? = null
     private var bannerJob: Job? = null
+    private var lastHandledTurnActionKey: String? = null
+    private var estimatedAnimEndAtMs: Long = 0L
     private var msgCounter: Int = 0
+
+    private fun buildTurnActionKey(game: LudoGameState, seat: Int): String =
+        "${game.seq}_${game.diceValue}_$seat"
 
     fun updateAdminConfig(isAdmin: Boolean, settings: AdminSettings) {
         isAdminUser = isAdmin
@@ -110,7 +120,9 @@ class LocalLudoController(
         photoUrl: String
     ) {
         botTurnJob?.cancel()
+        autoActionJob?.cancel()
         bannerJob?.cancel()
+        lastHandledTurnActionKey = null
 
         val normalized = config.normalized()
         this.humanUid = humanUid.ifBlank { "local_human" }
@@ -160,14 +172,19 @@ class LocalLudoController(
         val roomLabel = if (normalized.mode == LocalLudoMode.FULL_SANDBOX) "SANDBOX" else "SOLO"
         val initialGame = LudoGameState(
             seq = 1L,
+            matchId = "${roomLabel}_$now",
             turnSeat = normalized.humanSeat, // Start on the player's own seat for instant action!
             phase = LudoGamePhase.ROLL,
             diceValue = 0,
             consecutiveSixes = 0,
             turnStartedAt = now,
-            tokens = LudoGameState.defaultTokenMap(seats),
+            tokens = LudoGameState.initialTokenMap(seats, normalized.gameMode),
             lastAction = LudoLastAction(),
-            finishOrder = emptyList()
+            finishOrder = emptyList(),
+            winners = emptyList(),
+            captures = emptyMap(),
+            sixes = emptyMap(),
+            pity = emptyMap()
         )
 
         _queuedDice.value = null
@@ -187,7 +204,7 @@ class LocalLudoController(
                 text = if (normalized.mode == LocalLudoMode.FULL_SANDBOX) {
                     "Full Sandbox ready — control all ${normalized.maxPlayers} seats & pick any dice 1–6!"
                 } else {
-                    "Solo vs Smart Bots ready! Zero network calls. Roll to start."
+                    "Solo vs Smart Bots (${if (normalized.gameMode == LudoGameMode.QUICK) "Quick" else "Classic"}) ready! Roll to start."
                 },
                 isQuickEmoji = false,
                 ts = now
@@ -203,7 +220,8 @@ class LocalLudoController(
                 maxPlayers = normalized.maxPlayers,
                 status = LudoRoomStatus.PLAYING,
                 createdAt = now,
-                allowCustomDiceForAll = normalized.mode == LocalLudoMode.FULL_SANDBOX
+                allowCustomDiceForAll = normalized.mode == LocalLudoMode.FULL_SANDBOX,
+                mode = normalized.gameMode
             ),
             players = players,
             game = initialGame,
@@ -225,16 +243,22 @@ class LocalLudoController(
 
     fun stopMatch() {
         botTurnJob?.cancel()
+        rollJob?.cancel()
+        autoActionJob?.cancel()
         bannerJob?.cancel()
+        lastHandledTurnActionKey = null
+        estimatedAnimEndAtMs = 0L
         _isActive.value = false
         _isChatExpanded.value = false
         _isAdminDockExpanded.value = false
     }
 
     fun toggleMute() {
-        val next = !_isMuted.value
-        _isMuted.value = next
-        soundEffects?.isMuted = next
+        val enabled = FeedbackManager.toggleSound()
+        _isMuted.value = !enabled
+        if (enabled) {
+            FeedbackManager.playUiTap()
+        }
     }
 
     fun toggleChatExpanded() {
@@ -292,11 +316,25 @@ class LocalLudoController(
         showReactionBubble(activeSeat, clean, msg.id)
     }
 
+    fun sendBoardReaction(text: String) {
+        val clean = text.trim().take(40)
+        if (clean.isEmpty()) return
+        val cfg = _config.value
+        val activeSeat = if (cfg.mode == LocalLudoMode.FULL_SANDBOX) {
+            _boardState.value.game.turnSeat
+        } else {
+            cfg.humanSeat
+        }
+        val reactionId = "local_react_${++msgCounter}"
+        showReactionBubble(activeSeat, clean, reactionId)
+    }
+
     fun onRollDiceTapped(directDiceOverride: Int? = null) {
         val state = _boardState.value
         val cfg = _config.value
         val game = state.game
         if (game.phase != LudoGamePhase.ROLL) return
+        if (state.isDiceRollingOptimistic || state.isAnimatingOrSubmitting) return
 
         val seat = game.turnSeat
         if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat != cfg.humanSeat) return
@@ -307,7 +345,14 @@ class LocalLudoController(
             adminSettings.noTripleSixPenalty &&
             seat == cfg.humanSeat
 
-        performRoll(seat = seat, dice = dice, ignoreTripleSix = ignoreTripleSix)
+        if (botDelayMs <= 0L) {
+            commitRollImmediate(seat = seat, dice = dice, ignoreTripleSix = ignoreTripleSix)
+        } else {
+            rollJob?.cancel()
+            rollJob = scope.launch {
+                performAnimatedRoll(seat = seat, dice = dice, ignoreTripleSix = ignoreTripleSix)
+            }
+        }
     }
 
     fun onTokenTapped(tokenIdx: Int) {
@@ -315,9 +360,15 @@ class LocalLudoController(
         val cfg = _config.value
         val game = state.game
         if (game.phase != LudoGamePhase.MOVE) return
+        if (state.isDiceRollingOptimistic || state.isAnimatingOrSubmitting) return
 
         val seat = game.turnSeat
         if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat != cfg.humanSeat) return
+
+        val key = buildTurnActionKey(game, seat)
+        if (lastHandledTurnActionKey == key) return
+        lastHandledTurnActionKey = key
+        autoActionJob?.cancel()
 
         performMove(seat = seat, tokenIdx = tokenIdx)
     }
@@ -342,7 +393,8 @@ class LocalLudoController(
             game = state.game,
             seat = cfg.humanSeat,
             activeSeats = state.activeSeats,
-            nowMs = System.currentTimeMillis()
+            nowMs = System.currentTimeMillis(),
+            tokensToWin = cfg.gameMode.tokensToWin
         ) ?: return
         applyMoveOutcome(outcome)
     }
@@ -391,10 +443,48 @@ class LocalLudoController(
                 )
             }
         }
-        return random.nextInt(1, 7)
+        val state = _boardState.value
+        val pityKey = state.playerBySeat(seat)?.uid ?: "seat_$seat"
+        return LudoMathEngine.rollSoftmaxDice(
+            game = game,
+            seat = seat,
+            rollsWithoutSix = game.pity[pityKey] ?: 0,
+            recentRolls = game.recentRolls[pityKey].orEmpty(),
+            shieldedSeats = overrides.shieldedSeats,
+            random = random
+        )
     }
 
-    private fun performRoll(seat: Int, dice: Int, ignoreTripleSix: Boolean) {
+    private suspend fun performAnimatedRoll(seat: Int, dice: Int, ignoreTripleSix: Boolean) {
+        if (enableSound) {
+            FeedbackManager.playDiceRoll()
+        }
+        _boardState.update {
+            it.copy(
+                isDiceRollingOptimistic = true,
+                isAnimatingOrSubmitting = true,
+                optimisticDiceFace = random.nextInt(1, 7)
+            )
+        }
+        try {
+            // 480ms tumbling dice animation (8 x 60ms) synced with wooden rattle
+            repeat(8) {
+                delay(60L)
+                _boardState.update { it.copy(optimisticDiceFace = random.nextInt(1, 7)) }
+            }
+            _boardState.update { it.copy(optimisticDiceFace = dice) }
+            commitRollImmediate(seat = seat, dice = dice, ignoreTripleSix = ignoreTripleSix)
+            if (enableSound && dice == 6) {
+                FeedbackManager.playRollSix()
+            }
+        } finally {
+            _boardState.update {
+                it.copy(isDiceRollingOptimistic = false, isAnimatingOrSubmitting = false)
+            }
+        }
+    }
+
+    private fun commitRollImmediate(seat: Int, dice: Int, ignoreTripleSix: Boolean) {
         val state = _boardState.value
         val now = System.currentTimeMillis()
         val outcome = LudoEngine.applyRoll(
@@ -406,20 +496,37 @@ class LocalLudoController(
             ignoreTripleSixPenalty = ignoreTripleSix
         ) ?: return
 
-        soundEffects?.playDiceRoll()
-        _boardState.update { it.copy(game = outcome.nextState, isDiceRollingOptimistic = false) }
+        val pityKey = state.playerBySeat(seat)?.uid ?: "seat_$seat"
+        val prevPity = state.game.pity[pityKey] ?: 0
+        val prevRecent = state.game.recentRolls[pityKey].orEmpty()
+        val nextGame = outcome.nextState.copy(
+            pity = state.game.pity + (pityKey to LudoMathEngine.nextPityCount(prevPity, dice)),
+            recentRolls = state.game.recentRolls + (pityKey to LudoMathEngine.nextRecentRolls(prevRecent, dice))
+        )
+
+        _boardState.update {
+            it.copy(
+                game = nextGame,
+                isDiceRollingOptimistic = false,
+                isAnimatingOrSubmitting = false
+            )
+        }
 
         if (outcome.wasTripleSix) {
-            showBanner("${LudoSeat.fromIndex(seat).label}: 3× Sixes! Turn Passed")
+            showBanner("3 SIXES BURNED 💀")
             scheduleBotIfNeeded()
             return
         }
 
         if (outcome.validTokenIndices.isEmpty()) {
-            showBanner("${LudoSeat.fromIndex(seat).label} rolled $dice — No Moves")
-            scope.launch {
-                if (botDelayMs > 0L) delay((botDelayMs * 0.7f).toLong().coerceAtLeast(180L))
+            showBanner("No moves")
+            val turnKey = buildTurnActionKey(nextGame, seat)
+            autoActionJob?.cancel()
+            autoActionJob = scope.launch {
+                if (botDelayMs > 0L) delay(700L)
                 val latest = _boardState.value
+                if (latest.game.seq != nextGame.seq || lastHandledTurnActionKey == turnKey) return@launch
+                lastHandledTurnActionKey = turnKey
                 val skipped = LudoEngine.applySkipNoMoves(
                     game = latest.game,
                     activeSeats = latest.activeSeats,
@@ -436,12 +543,19 @@ class LocalLudoController(
         // Auto-move when human has only 1 distinct valid move in Solo mode
         val cfg = _config.value
         if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat == cfg.humanSeat) {
-            val singleChoice = LudoEngine.findAutoMoveTokenIndex(outcome.nextState, seat, dice)
+            val singleChoice = LudoEngine.findAutoMoveTokenIndex(nextGame, seat, dice)
             if (singleChoice != null) {
-                scope.launch {
-                    if (botDelayMs > 0L) delay(260L)
+                val turnKey = buildTurnActionKey(nextGame, seat)
+                autoActionJob?.cancel()
+                autoActionJob = scope.launch {
+                    if (botDelayMs > 0L) delay(450L)
                     val cur = _boardState.value.game
-                    if (cur.seq == outcome.nextState.seq && cur.phase == LudoGamePhase.MOVE && cur.turnSeat == seat) {
+                    if (cur.seq == nextGame.seq &&
+                        cur.phase == LudoGamePhase.MOVE &&
+                        cur.turnSeat == seat &&
+                        lastHandledTurnActionKey != turnKey
+                    ) {
+                        lastHandledTurnActionKey = turnKey
                         performMove(seat, singleChoice)
                     }
                 }
@@ -457,33 +571,49 @@ class LocalLudoController(
             tokenIdx = tokenIdx,
             activeSeats = state.activeSeats,
             nowMs = System.currentTimeMillis(),
-            shieldedSeats = _adminOverrides.value.shieldedSeats
+            shieldedSeats = _adminOverrides.value.shieldedSeats,
+            tokensToWin = _config.value.gameMode.tokensToWin
         ) ?: return
 
         applyMoveOutcome(outcome)
     }
 
     private fun applyMoveOutcome(outcome: LudoEngine.MoveOutcome) {
-        when {
-            outcome.matchFinished -> soundEffects?.playWinFanfare()
-            outcome.reachedHome -> soundEffects?.playHomeArrival()
-            outcome.captured -> soundEffects?.playCapture()
-            else -> soundEffects?.playTokenHop()
+        val landedAction = outcome.nextState.lastAction
+        val isUnlock = landedAction.fromStep == LudoEngine.BASE_STEP && landedAction.toStep == LudoEngine.START_STEP
+        val hops = if (isUnlock) 1 else (landedAction.toStep - landedAction.fromStep).coerceAtLeast(1)
+        val moveAnimMs = (if (isUnlock) 260L else hops * 210L) +
+            (if (outcome.captured) 420L else 0L) + 250L
+        estimatedAnimEndAtMs = SystemClock.elapsedRealtime() + moveAnimMs
+
+        val playersSnapshot = _boardState.value.players
+        val resolvedWinners = outcome.nextState.finishOrder.mapNotNull { s ->
+            playersSnapshot.values.firstOrNull { it.seat == s }?.uid
         }
+        val nextGameWithWinners = outcome.nextState.copy(winners = resolvedWinners)
 
         _boardState.update { current ->
             current.copy(
                 meta = current.meta?.copy(
                     status = if (outcome.matchFinished) LudoRoomStatus.FINISHED else LudoRoomStatus.PLAYING
                 ),
-                game = outcome.nextState
+                game = nextGameWithWinners
             )
         }
 
+        val landedGlobal = LudoEngine.toGlobalOuterIndex(landedAction.seat, landedAction.toStep)
         when {
-            outcome.matchFinished -> showBanner("Match Finished!")
-            outcome.captured -> showBanner("${LudoSeat.fromIndex(outcome.nextState.lastAction.seat).label} Captured!")
-            outcome.reachedHome -> showBanner("${LudoSeat.fromIndex(outcome.nextState.lastAction.seat).label} Reached Home!")
+            outcome.seatFinishedNow && nextGameWithWinners.finishOrder.firstOrNull() == landedAction.seat -> {
+                val winnerName = _boardState.value.playerBySeat(landedAction.seat)?.let {
+                    it.displayName.ifBlank { it.handle }
+                } ?: LudoSeat.fromIndex(landedAction.seat).label
+                if (enableSound) FeedbackManager.playVictory()
+                showBanner("🏆 $winnerName TOPPED THE GAME!")
+            }
+            outcome.matchFinished -> showBanner("Match Finished! 🏆")
+            outcome.captured -> showBanner("KNOCKOUT! +1 Roll 💥")
+            outcome.reachedHome -> showBanner("HOME! +1 Roll 🏆")
+            landedGlobal != null && landedGlobal in LudoEngine.STAR_GLOBAL_INDICES -> showBanner("SAFE! ⭐")
         }
 
         scheduleBotIfNeeded()
@@ -499,14 +629,21 @@ class LocalLudoController(
         if (seat == cfg.humanSeat) return
 
         botTurnJob = scope.launch {
-            if (botDelayMs > 0L) delay(botDelayMs)
+            if (botDelayMs > 0L) {
+                val animRemaining = (estimatedAnimEndAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                delay(maxOf(botDelayMs, animRemaining))
+            }
             val current = _boardState.value
             if (!_isActive.value || current.game.phase != LudoGamePhase.ROLL || current.game.turnSeat != seat) return@launch
 
             val dice = resolveDiceForSeat(seat = seat, game = current.game, directOverride = null)
-            performRoll(seat = seat, dice = dice, ignoreTripleSix = false)
+            if (botDelayMs <= 0L) {
+                commitRollImmediate(seat = seat, dice = dice, ignoreTripleSix = false)
+            } else {
+                performAnimatedRoll(seat = seat, dice = dice, ignoreTripleSix = false)
+            }
 
-            if (botDelayMs > 0L) delay(botDelayMs)
+            if (botDelayMs > 0L) delay(480L)
             val afterRoll = _boardState.value
             if (!_isActive.value || afterRoll.game.phase != LudoGamePhase.MOVE || afterRoll.game.turnSeat != seat) return@launch
 
@@ -548,39 +685,18 @@ class LocalLudoController(
 
     companion object {
         /**
-         * Smart local bot move selector:
-         * Priority: Home (56) > Capture > Unlock (-1 -> 0) > Safe Tile (Star/Start/Home Lane) > Furthest along track.
+         * Smart local bot move selector powered by PBRS + exact binomial threat probability.
          */
         fun chooseSmartBotToken(
             game: LudoGameState,
             seat: Int,
             dice: Int,
             shieldedSeats: Set<Int> = emptySet()
-        ): Int? {
-            val valid = LudoEngine.getValidTokenIndices(game, seat, dice)
-            if (valid.isEmpty()) return null
-            val seatTokens = game.tokensForSeat(seat)
-
-            return valid.maxByOrNull { idx ->
-                val currentStep = seatTokens[idx]
-                val targetStep = if (currentStep == LudoEngine.BASE_STEP) LudoEngine.START_STEP else currentStep + dice
-                val targetGlobal = LudoEngine.toGlobalOuterIndex(seat, targetStep)
-                val landsSafe = targetStep >= LudoEngine.HOME_LANE_START_STEP ||
-                    (targetGlobal != null && LudoEngine.isSafeGlobalTile(targetGlobal))
-                val captures = LudoEngine.findCapturableOpponent(
-                    tokens = game.tokens,
-                    movingSeat = seat,
-                    targetStep = targetStep,
-                    shieldedSeats = shieldedSeats
-                ) != null
-                when {
-                    targetStep == LudoEngine.HOME_STEP -> 10_000 + currentStep
-                    captures -> 7_000 + targetStep
-                    currentStep == LudoEngine.BASE_STEP -> 5_000
-                    landsSafe -> 3_000 + targetStep
-                    else -> 1_000 + targetStep
-                }
-            }
-        }
+        ): Int? = LudoMathEngine.chooseBestMove(
+            game = game,
+            seat = seat,
+            dice = dice,
+            shieldedSeats = shieldedSeats
+        )
     }
 }

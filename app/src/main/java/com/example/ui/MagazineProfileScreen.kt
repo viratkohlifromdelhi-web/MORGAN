@@ -31,13 +31,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Cake
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Devices
@@ -51,6 +55,7 @@ import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -64,6 +69,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -91,12 +97,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.admin.SuperAdminIdentity
 import com.example.data.AuthIdentityHelper
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
+import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
 import com.example.data.ThemeMode
 import com.example.data.ThemeSettings
@@ -112,8 +120,10 @@ import com.example.ui.theme.MorganThemeDefaults
 import com.example.ui.theme.NoirCard
 import com.example.ui.theme.NoirGradientAmber
 import com.example.ui.theme.NoirGradientPurple
-import com.google.firebase.auth.EmailAuthProvider
-import com.google.firebase.auth.GoogleAuthProvider
+import android.app.DatePickerDialog
+import androidx.compose.ui.platform.LocalContext
+import java.util.Calendar
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -133,31 +143,43 @@ fun MagazineProfileScreen(
     onSignOut: () -> Unit,
     isAdminModeActive: Boolean = false,
     onOpenAdminPanel: () -> Unit = {},
-    isSavingGoogleAccountSetup: Boolean = false,
-    googleAccountSetupError: String? = null,
-    onClearGoogleAccountSetupError: () -> Unit = {},
-    onUpdateGoogleAccountAndSetPassword: (
-        newPassword: String,
-        confirmPassword: String,
-        username: String,
+    isSavingAccountSetup: Boolean = false,
+    accountSetupError: String? = null,
+    onClearAccountSetupError: () -> Unit = {},
+    onSaveAccountSetupDetails: (
+        displayName: String,
+        contactEmail: String,
+        phoneNumber: String,
         dateOfBirth: String,
+        gender: String,
+        city: String,
+        bio: String,
         onSuccess: () -> Unit
-    ) -> Unit = { _, _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
     val bgColor = MaterialTheme.colorScheme.background
     var showDiagnostics by remember { mutableStateOf(false) }
-    var showGoogleAccountSetupDialog by remember { mutableStateOf(false) }
-    var passwordLinkedThisSession by remember(userProfile?.uid) { mutableStateOf(false) }
+    var showAccountSetupDialog by remember { mutableStateOf(false) }
 
-    val authUser = FirebaseProvider.getAuth().getOrNull()?.currentUser
-    val isGoogleSignedIn = authUser?.providerData?.any {
-        it.providerId == GoogleAuthProvider.PROVIDER_ID
-    } == true
-    val hasPasswordProvider = passwordLinkedThisSession || (authUser?.providerData?.any {
-        it.providerId == EmailAuthProvider.PROVIDER_ID
-    } == true)
+    val resolvedContactEmail = userProfile?.contactEmail?.takeIf { it.isNotBlank() }
+        ?: privateDetails?.gmail?.takeIf { it.isNotBlank() }
+        ?: ""
+    val resolvedPhone = userProfile?.phoneNumber?.takeIf { it.isNotBlank() }
+        ?: privateDetails?.phoneNumber?.takeIf { it.isNotBlank() }
+        ?: ""
+    val resolvedDob = userProfile?.dateOfBirth?.takeIf { it.isNotBlank() }
+        ?: privateDetails?.dateOfBirth?.takeIf { it.isNotBlank() }
+        ?: ""
+    val resolvedGender = userProfile?.gender?.takeIf { it.isNotBlank() }
+        ?: privateDetails?.gender?.takeIf { it.isNotBlank() }
+        ?: ""
+    val resolvedCity = userProfile?.city?.takeIf { it.isNotBlank() }
+        ?: privateDetails?.city?.takeIf { it.isNotBlank() }
+        ?: ""
+    val accountSetupCompleted = userProfile?.accountSetupCompleted == true ||
+        (resolvedContactEmail.isNotBlank() && resolvedPhone.isNotBlank() && resolvedDob.isNotBlank())
 
     val displayName = userProfile?.displayName?.ifBlank { "Morgan User" } ?: "Morgan User"
     val handle = userProfile?.handleLabel ?: "@morgan"
@@ -500,159 +522,35 @@ fun MagazineProfileScreen(
                     }
 
                     PrivateDetailRow(
+                        icon = Icons.Rounded.Email,
+                        label = "Email Address",
+                        value = resolvedContactEmail.ifBlank { "Not added" }
+                    )
+
+                    PrivateDetailRow(
                         icon = Icons.Rounded.Phone,
                         label = stringResource(R.string.profile_phone_label),
-                        value = privateDetails?.phoneNumber?.ifBlank { "Not added" } ?: "Not added"
+                        value = resolvedPhone.ifBlank { "Not added" }
                     )
-
-                    // Gmail row with subtle Verified / Unverified pill
-                    val savedGmail = privateDetails?.gmail.orEmpty()
-                    val isGmailVerified = privateDetails?.emailVerified == true
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Email,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.profile_gmail_label),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = savedGmail.ifBlank { "Not added" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (savedGmail.isNotBlank()) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isGmailVerified) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                },
-                                modifier = Modifier.testTag("profile_gmail_status_pill")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    if (isGmailVerified) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Verified,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = if (isGmailVerified) {
-                                            stringResource(R.string.profile_gmail_verified)
-                                        } else {
-                                            stringResource(R.string.profile_gmail_unverified)
-                                        },
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = if (isGmailVerified) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Optional Gmail Verification controls (shown only when Gmail is saved and not yet verified)
-                    if (savedGmail.isNotBlank() && !isGmailVerified) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = stringResource(R.string.profile_verify_gmail_note),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FilledTonalButton(
-                                    onClick = onVerifyGmail,
-                                    enabled = !isVerifyingGmail,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("profile_verify_gmail_button")
-                                ) {
-                                    if (isVerifyingGmail) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.MarkEmailRead,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = stringResource(R.string.profile_verify_gmail_cta),
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
-                                    }
-                                }
-                                OutlinedButton(
-                                    onClick = onCheckGmailStatus,
-                                    enabled = !isVerifyingGmail,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("profile_check_gmail_status_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = stringResource(R.string.profile_check_status_cta),
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                }
-                            }
-                        }
-                    }
 
                     val personalExtras = listOfNotNull(
-                        privateDetails?.city?.takeIf { it.isNotBlank() }?.let { Icons.Rounded.LocationCity to it },
-                        privateDetails?.dateOfBirth?.takeIf { it.isNotBlank() }?.let { Icons.Rounded.Cake to it }
+                        resolvedCity.takeIf { it.isNotBlank() }?.let { Icons.Rounded.LocationCity to it },
+                        resolvedDob.takeIf { it.isNotBlank() }?.let { Icons.Rounded.Cake to it }
                     )
-                    if (personalExtras.isNotEmpty() || !privateDetails?.gender.isNullOrBlank()) {
+                    if (personalExtras.isNotEmpty() || resolvedGender.isNotBlank()) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         personalExtras.forEach { (icon, value) ->
                             PrivateDetailRow(
                                 icon = icon,
-                                label = if (icon == Icons.Rounded.LocationCity) "City" else "Birthday",
+                                label = if (icon == Icons.Rounded.LocationCity) "City" else "Date of Birth",
                                 value = value
                             )
                         }
-                        if (!privateDetails?.gender.isNullOrBlank()) {
+                        if (resolvedGender.isNotBlank()) {
                             PrivateDetailRow(
                                 icon = Icons.Rounded.AutoAwesome,
                                 label = "Gender",
-                                value = privateDetails?.gender.orEmpty()
+                                value = resolvedGender
                             )
                         }
                     }
@@ -671,111 +569,101 @@ fun MagazineProfileScreen(
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            // 5a. Google Sign-In: Update Account & Set Login Password Card
-            if (isGoogleSignedIn) {
-                Surface(
-                    onClick = {
-                        onClearGoogleAccountSetupError()
-                        showGoogleAccountSetupDialog = true
-                    },
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(
-                        width = 1.2.dp,
-                        color = if (hasPasswordProvider) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                        } else {
-                            chatColors.displayAccent.copy(alpha = 0.6f)
-                        }
-                    ),
+            // 5a. Prominent "Set Up Account" Card (shown to all signed-in users, no OTP or Google auth)
+            Surface(
+                onClick = {
+                    onClearAccountSetupError()
+                    showAccountSetupDialog = true
+                },
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(
+                    width = 1.2.dp,
+                    color = if (accountSetupCompleted) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    } else {
+                        chatColors.displayAccent.copy(alpha = 0.65f)
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_account_setup_card")
+            ) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("profile_google_account_setup_card")
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = chatColors.displayAccent.copy(alpha = 0.16f),
+                        modifier = Modifier.size(42.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = chatColors.displayAccent.copy(alpha = 0.16f),
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Key,
-                                    contentDescription = null,
-                                    tint = chatColors.displayAccent,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.profile_google_setup_title),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (hasPasswordProvider) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        chatColors.displayAccent.copy(alpha = 0.2f)
-                                    }
-                                ) {
-                                    Text(
-                                        text = stringResource(
-                                            if (hasPasswordProvider) {
-                                                R.string.profile_google_setup_badge_set
-                                            } else {
-                                                R.string.profile_google_setup_badge_unset
-                                            }
-                                        ),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = if (hasPasswordProvider) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            chatColors.displayAccent
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = stringResource(
-                                    if (hasPasswordProvider) {
-                                        R.string.profile_google_setup_sub_set
-                                    } else {
-                                        R.string.profile_google_setup_sub_unset
-                                    }
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Badge,
+                                contentDescription = null,
+                                tint = chatColors.displayAccent,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = if (accountSetupCompleted) "Edit Account Details" else "Set Up Account",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = if (accountSetupCompleted) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    chatColors.displayAccent.copy(alpha = 0.22f)
+                                }
+                            ) {
+                                Text(
+                                    text = if (accountSetupCompleted) "Completed" else "Incomplete",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (accountSetupCompleted) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        chatColors.displayAccent
+                                    },
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (accountSetupCompleted) {
+                                "Update your email, phone number, birthday, gender, city, and bio."
+                            } else {
+                                "Add your email, phone number, date of birth, gender, city, and bio."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
-
-                Spacer(modifier = Modifier.height(22.dp))
             }
+
+            Spacer(modifier = Modifier.height(22.dp))
 
             // 5b. Admin Panel Entry Card — strictly rendered ONLY for Super Admin / admins
             if (SuperAdminIdentity.isSuperAdmin(userProfile)) {
@@ -889,7 +777,10 @@ fun MagazineProfileScreen(
                     titleColor = Color.White,
                     accentColor = NoirGradientAmber,
                     icon = Icons.Outlined.DarkMode,
-                    onClick = { onSelectThemeMode(ThemeMode.DARK) },
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        onSelectThemeMode(ThemeMode.DARK)
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("profile_theme_noir_card")
@@ -903,11 +794,110 @@ fun MagazineProfileScreen(
                     titleColor = CandyInk,
                     accentColor = CandyOrange,
                     icon = Icons.Outlined.LightMode,
-                    onClick = { onSelectThemeMode(ThemeMode.LIGHT) },
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        onSelectThemeMode(ThemeMode.LIGHT)
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("profile_theme_candy_card")
                 )
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // 6b. Sound Effects & Haptic Feedback Preferences
+            val soundEnabled by FeedbackManager.soundEnabled.collectAsStateWithLifecycle()
+            val hapticsEnabled by FeedbackManager.hapticsEnabled.collectAsStateWithLifecycle()
+
+            Text(
+                text = "SOUND & HAPTICS",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_feedback_settings_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                            contentDescription = null,
+                            tint = chatColors.displayAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sound Effects",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Ludo dice, hops, captures & chat chimes",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = soundEnabled,
+                            onCheckedChange = { enabled ->
+                                FeedbackManager.setSoundEnabled(enabled)
+                                if (enabled) FeedbackManager.playUiTap()
+                            },
+                            modifier = Modifier.testTag("profile_sound_switch")
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Vibration,
+                            contentDescription = null,
+                            tint = chatColors.displayAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Haptic Feedback",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Tactile vibration pulses across game & UI",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = hapticsEnabled,
+                            onCheckedChange = { enabled ->
+                                FeedbackManager.setHapticsEnabled(enabled)
+                                if (enabled) FeedbackManager.playUiTap()
+                            },
+                            modifier = Modifier.testTag("profile_haptics_switch")
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -916,7 +906,10 @@ fun MagazineProfileScreen(
             GradientActionButton(
                 text = stringResource(R.string.profile_edit_cta),
                 icon = Icons.Outlined.Edit,
-                onClick = onEditProfile,
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    onEditProfile()
+                },
                 modifier = Modifier.testTag("magazine_edit_profile_button")
             )
 
@@ -973,30 +966,27 @@ fun MagazineProfileScreen(
     if (showDiagnostics) {
         ConnectionDiagnosticsDialog(onDismiss = { showDiagnostics = false })
     }
-    if (showGoogleAccountSetupDialog) {
-        GoogleAccountPasswordDialog(
-            currentUsername = userProfile?.username.orEmpty(),
-            currentDob = privateDetails?.dateOfBirth.orEmpty(),
-            googleEmail = authUser?.email.orEmpty(),
-            hasExistingPassword = hasPasswordProvider,
-            isSaving = isSavingGoogleAccountSetup,
-            serverError = googleAccountSetupError,
-            onClearError = onClearGoogleAccountSetupError,
+    if (showAccountSetupDialog) {
+        AccountSetupDialog(
+            initialDisplayName = userProfile?.displayName.orEmpty(),
+            initialContactEmail = resolvedContactEmail,
+            initialPhoneNumber = resolvedPhone,
+            initialDateOfBirth = resolvedDob,
+            initialGender = resolvedGender,
+            initialCity = resolvedCity,
+            initialBio = userProfile?.bio.orEmpty(),
+            isSaving = isSavingAccountSetup,
+            serverError = accountSetupError,
+            onClearError = onClearAccountSetupError,
             onDismiss = {
-                if (!isSavingGoogleAccountSetup) {
-                    onClearGoogleAccountSetupError()
-                    showGoogleAccountSetupDialog = false
+                if (!isSavingAccountSetup) {
+                    onClearAccountSetupError()
+                    showAccountSetupDialog = false
                 }
             },
-            onSave = { newPassword, confirmPassword, usernameInput, dobInput ->
-                onUpdateGoogleAccountAndSetPassword(
-                    newPassword,
-                    confirmPassword,
-                    usernameInput,
-                    dobInput
-                ) {
-                    passwordLinkedThisSession = true
-                    showGoogleAccountSetupDialog = false
+            onSave = { name, email, phone, dob, gender, city, bioText ->
+                onSaveAccountSetupDetails(name, email, phone, dob, gender, city, bioText) {
+                    showAccountSetupDialog = false
                 }
             }
         )
@@ -1004,28 +994,67 @@ fun MagazineProfileScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun GoogleAccountPasswordDialog(
-    currentUsername: String,
-    currentDob: String,
-    googleEmail: String,
-    hasExistingPassword: Boolean,
+private fun AccountSetupDialog(
+    initialDisplayName: String,
+    initialContactEmail: String,
+    initialPhoneNumber: String,
+    initialDateOfBirth: String,
+    initialGender: String,
+    initialCity: String,
+    initialBio: String,
     isSaving: Boolean,
     serverError: String?,
     onClearError: () -> Unit,
     onDismiss: () -> Unit,
-    onSave: (newPassword: String, confirmPassword: String, username: String, dateOfBirth: String) -> Unit
+    onSave: (
+        displayName: String,
+        contactEmail: String,
+        phoneNumber: String,
+        dateOfBirth: String,
+        gender: String,
+        city: String,
+        bio: String
+    ) -> Unit
 ) {
+    val context = LocalContext.current
     val chatColors = MorganThemeDefaults.chatColors
-    var newPassword by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
-    var showNewPassword by remember { mutableStateOf(false) }
-    var showConfirmPassword by remember { mutableStateOf(false) }
-    var usernameInput by remember { mutableStateOf("") }
-    var dobInput by remember { mutableStateOf("") }
+
+    var displayName by remember { mutableStateOf(initialDisplayName) }
+    var contactEmail by remember { mutableStateOf(initialContactEmail) }
+    var phoneNumber by remember { mutableStateOf(initialPhoneNumber) }
+    var dateOfBirth by remember { mutableStateOf(initialDateOfBirth) }
+    var gender by remember { mutableStateOf(initialGender) }
+    var city by remember { mutableStateOf(initialCity) }
+    var bio by remember { mutableStateOf(initialBio) }
     var localError by remember { mutableStateOf<String?>(null) }
 
+    val genderOptions = remember { listOf("Male", "Female", "Other", "Prefer not to say") }
     val displayedError = localError ?: serverError
+
+    fun openDatePicker() {
+        val cal = Calendar.getInstance()
+        val parts = dateOfBirth.split("/", "-")
+        val initYear = parts.getOrNull(2)?.toIntOrNull()
+            ?: parts.getOrNull(0)?.takeIf { it.length == 4 }?.toIntOrNull()
+            ?: 2000
+        val initMonth = ((parts.getOrNull(1)?.toIntOrNull() ?: 1) - 1).coerceIn(0, 11)
+        val initDay = (parts.getOrNull(0)?.takeIf { it.length <= 2 }?.toIntOrNull()
+            ?: parts.getOrNull(2)?.takeIf { it.length <= 2 }?.toIntOrNull()
+            ?: 1).coerceIn(1, 31)
+        DatePickerDialog(
+            context,
+            { _, year, month, dayOfMonth ->
+                dateOfBirth = String.format(Locale.US, "%02d/%02d/%04d", dayOfMonth, month + 1, year)
+                localError = null
+                onClearError()
+            },
+            initYear.coerceIn(1920, cal.get(Calendar.YEAR)),
+            initMonth,
+            initDay
+        ).show()
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1038,16 +1067,16 @@ private fun GoogleAccountPasswordDialog(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 24.dp)
+                .padding(horizontal = 18.dp, vertical = 20.dp)
                 .widthIn(max = 520.dp)
                 .imePadding()
-                .testTag("google_account_setup_dialog")
+                .testTag("account_setup_dialog")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(22.dp),
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -1067,7 +1096,7 @@ private fun GoogleAccountPasswordDialog(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Key,
+                                    imageVector = Icons.Rounded.Badge,
                                     contentDescription = null,
                                     tint = chatColors.displayAccent,
                                     modifier = Modifier.size(20.dp)
@@ -1076,25 +1105,21 @@ private fun GoogleAccountPasswordDialog(
                         }
                         Column {
                             Text(
-                                text = stringResource(R.string.profile_google_setup_title),
+                                text = "Set Up Account",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            if (googleEmail.isNotBlank()) {
-                                Text(
-                                    text = googleEmail,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = "Saved directly to your Morgan account — no OTP or verification needed.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                     IconButton(
                         onClick = onDismiss,
                         enabled = !isSaving,
-                        modifier = Modifier.testTag("google_setup_close_button")
+                        modifier = Modifier.testTag("account_setup_close_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -1104,147 +1129,168 @@ private fun GoogleAccountPasswordDialog(
                     }
                 }
 
-                Text(
-                    text = if (hasExistingPassword) {
-                        "Update your login password, and optionally change your User ID or date of birth. You can keep signing in with either Google or User ID + Password."
-                    } else {
-                        "Link a password to your Google account so you can log in with either Google Sign-In or User ID + Password on this same account."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                // 1. New Password (COMPULSORY, min 6 chars)
                 OutlinedTextField(
-                    value = newPassword,
+                    value = contactEmail,
                     onValueChange = {
-                        newPassword = it
+                        contactEmail = it.take(120)
                         localError = null
                         onClearError()
                     },
-                    label = { Text(stringResource(R.string.profile_google_setup_new_password)) },
-                    placeholder = { Text(stringResource(R.string.auth_password_min_hint)) },
+                    label = { Text("Email Address") },
+                    placeholder = { Text("you@example.com") },
+                    leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     singleLine = true,
                     enabled = !isSaving,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("account_setup_email_input")
+                )
+
+                OutlinedTextField(
+                    value = phoneNumber,
+                    onValueChange = {
+                        phoneNumber = it.take(30)
+                        localError = null
+                        onClearError()
                     },
+                    label = { Text("Phone Number") },
+                    placeholder = { Text("+91 98765 43210") },
+                    leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("account_setup_phone_input")
+                )
+
+                OutlinedTextField(
+                    value = dateOfBirth,
+                    onValueChange = {
+                        dateOfBirth = it.take(24)
+                        localError = null
+                        onClearError()
+                    },
+                    label = { Text("Date of Birth (DD/MM/YYYY)") },
+                    placeholder = { Text("15/08/2000") },
+                    leadingIcon = { Icon(Icons.Rounded.Cake, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     trailingIcon = {
-                        IconButton(onClick = { showNewPassword = !showNewPassword }) {
+                        IconButton(onClick = { openDatePicker() }, enabled = !isSaving) {
                             Icon(
-                                imageVector = if (showNewPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = stringResource(R.string.auth_toggle_password_desc)
+                                imageVector = Icons.Rounded.CalendarMonth,
+                                contentDescription = "Pick date of birth"
                             )
                         }
                     },
-                    visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    singleLine = true,
+                    enabled = !isSaving,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("google_setup_new_password_input")
+                        .testTag("account_setup_dob_input")
                 )
 
-                // 1b. Confirm Password (COMPULSORY)
                 OutlinedTextField(
-                    value = confirmPassword,
+                    value = displayName,
                     onValueChange = {
-                        confirmPassword = it
+                        displayName = it.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
                         localError = null
                         onClearError()
                     },
-                    label = { Text(stringResource(R.string.profile_google_setup_confirm_password)) },
-                    placeholder = { Text("Re-enter new password") },
+                    label = { Text("Display Name") },
+                    placeholder = { Text("How friends see your name") },
+                    leadingIcon = { Icon(Icons.Rounded.Badge, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     singleLine = true,
                     enabled = !isSaving,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    trailingIcon = {
-                        IconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
-                            Icon(
-                                imageVector = if (showConfirmPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = stringResource(R.string.auth_toggle_password_desc)
-                            )
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("account_setup_displayname_input")
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Gender",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        genderOptions.forEach { option ->
+                            val selected = gender.equals(option, ignoreCase = true)
+                            Surface(
+                                onClick = {
+                                    if (!isSaving) {
+                                        gender = if (selected) "" else option
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                )
+                            ) {
+                                Text(
+                                    text = option,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
                         }
-                    },
-                    visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("google_setup_confirm_password_input")
-                )
+                    }
+                }
 
-                // 2. Username / User ID (OPTIONAL)
                 OutlinedTextField(
-                    value = usernameInput,
+                    value = city,
                     onValueChange = {
-                        usernameInput = it.replace(" ", "").take(21)
+                        city = it.take(80)
                         localError = null
                         onClearError()
                     },
-                    label = { Text(stringResource(R.string.profile_google_setup_username_optional)) },
-                    placeholder = {
-                        Text(
-                            if (currentUsername.isNotBlank()) "Current: @$currentUsername (leave blank to keep)"
-                            else "e.g. rahul_07"
-                        )
-                    },
-                    supportingText = {
-                        Text("Leave blank to keep current User ID. 3–20 lowercase letters, numbers, or _.")
-                    },
+                    label = { Text("City / Location") },
+                    placeholder = { Text("e.g. Mumbai, Delhi, London") },
+                    leadingIcon = { Icon(Icons.Rounded.LocationCity, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     singleLine = true,
                     enabled = !isSaving,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.AlternateEmail,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("google_setup_username_input")
+                        .testTag("account_setup_city_input")
                 )
 
-                // 3. Date of Birth (OPTIONAL)
                 OutlinedTextField(
-                    value = dobInput,
+                    value = bio,
                     onValueChange = {
-                        dobInput = it.take(20)
+                        bio = it.take(ChatSchemaConstants.MAX_BIO_LENGTH)
                         localError = null
                         onClearError()
                     },
-                    label = { Text(stringResource(R.string.profile_google_setup_dob_optional)) },
-                    placeholder = {
-                        Text(
-                            if (currentDob.isNotBlank()) "Current: $currentDob (leave blank to keep)"
-                            else "YYYY-MM-DD (e.g. 1999-08-15)"
-                        )
-                    },
-                    singleLine = true,
+                    label = { Text("Short Bio") },
+                    placeholder = { Text("Tell people a bit about yourself") },
+                    minLines = 2,
+                    maxLines = 4,
                     enabled = !isSaving,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Cake,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("google_setup_dob_input")
+                        .testTag("account_setup_bio_input")
                 )
 
                 if (!displayedError.isNullOrBlank()) {
@@ -1262,8 +1308,6 @@ private fun GoogleAccountPasswordDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
@@ -1272,35 +1316,31 @@ private fun GoogleAccountPasswordDialog(
                     TextButton(
                         onClick = onDismiss,
                         enabled = !isSaving,
-                        modifier = Modifier.testTag("google_setup_cancel_button")
+                        modifier = Modifier.testTag("account_setup_cancel_button")
                     ) {
-                        Text(stringResource(R.string.profile_reauth_cancel))
+                        Text("Cancel")
                     }
                     Button(
                         onClick = {
-                            val trimmedUsername = usernameInput.trim()
-                            when {
-                                newPassword.length < ChatSchemaConstants.MIN_PASSWORD_LENGTH -> {
-                                    localError = "Password must be at least ${ChatSchemaConstants.MIN_PASSWORD_LENGTH} characters."
-                                }
-                                newPassword != confirmPassword -> {
-                                    localError = "Passwords do not match."
-                                }
-                                trimmedUsername.isNotEmpty() &&
-                                    !ChatSchemaConstants.USERNAME_REGEX.matches(
-                                        AuthIdentityHelper.normalizeUserId(trimmedUsername)
-                                    ) -> {
-                                    localError = "User ID must be 3–20 lowercase letters, numbers, or underscores."
-                                }
-                                else -> {
-                                    localError = null
-                                    onSave(newPassword, confirmPassword, trimmedUsername, dobInput.trim())
-                                }
+                            val cleanEmail = contactEmail.trim()
+                            if (cleanEmail.isNotBlank() && (!cleanEmail.contains("@") || !cleanEmail.contains("."))) {
+                                localError = "Enter a valid email address or leave it blank."
+                                return@Button
                             }
+                            localError = null
+                            onSave(
+                                displayName.trim(),
+                                cleanEmail,
+                                phoneNumber.trim(),
+                                dateOfBirth.trim(),
+                                gender.trim(),
+                                city.trim(),
+                                bio.trim()
+                            )
                         },
-                        enabled = !isSaving && newPassword.isNotEmpty() && confirmPassword.isNotEmpty(),
+                        enabled = !isSaving,
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.testTag("google_setup_save_button")
+                        modifier = Modifier.testTag("account_setup_save_button")
                     ) {
                         if (isSaving) {
                             CircularProgressIndicator(
@@ -1309,9 +1349,9 @@ private fun GoogleAccountPasswordDialog(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.profile_saving))
+                            Text("Saving...")
                         } else {
-                            Text(stringResource(R.string.profile_google_setup_save))
+                            Text("Save Account Details")
                         }
                     }
                 }

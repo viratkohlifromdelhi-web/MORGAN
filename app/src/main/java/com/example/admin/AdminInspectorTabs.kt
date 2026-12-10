@@ -32,11 +32,20 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -48,6 +57,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -253,6 +264,19 @@ internal fun AdminUsersDataTab(
                                             modifier = Modifier.size(15.dp)
                                         )
                                     }
+                                    if (user.hiddenFromWorld) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.errorContainer
+                                        ) {
+                                            Text(
+                                                text = "Hidden",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
                                 }
                                 Text(
                                     text = "${user.handleLabel} • ${ChatSchemaConstants.formatJoinedRelative(user.createdAt)}",
@@ -297,16 +321,23 @@ internal fun AdminUserInspectionSheet(
     isOnline: Boolean,
     bundle: AdminUserInspection?,
     isLoading: Boolean,
+    isTogglingWorldVisibility: Boolean = false,
+    isDeletingUser: Boolean = false,
+    onToggleHiddenFromWorld: (UserProfile) -> Unit = {},
+    onDeleteUser: (UserProfile) -> Unit = {},
+    onCopyFeedback: (String) -> Unit = {},
     onMessageUser: (UserProfile) -> Unit,
     onViewUserChats: (UserProfile) -> Unit,
     onViewUserLogs: (UserProfile) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val exactFmt = remember { EXACT_TIMESTAMP_FORMAT }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isDeletingUser) onDismiss() },
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         shape = RoundedCornerShape(topStart = MorganRadii.sheet, topEnd = MorganRadii.sheet)
@@ -383,7 +414,7 @@ internal fun AdminUserInspectionSheet(
                 ) {
                     Icon(Icons.Rounded.Forum, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("Chats", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Spectate", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = { onViewUserLogs(profile) },
@@ -399,6 +430,77 @@ internal fun AdminUserInspectionSheet(
                 }
             }
 
+            // World Directory Visibility Toggle (Remove from World / Restore to World)
+            OutlinedButton(
+                onClick = { onToggleHiddenFromWorld(profile) },
+                enabled = !isTogglingWorldVisibility && !isDeletingUser,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (profile.hiddenFromWorld) Color(0xFF22C55E).copy(alpha = 0.65f)
+                    else MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_user_toggle_world_visibility")
+            ) {
+                if (isTogglingWorldVisibility) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                } else {
+                    Icon(
+                        imageVector = if (profile.hiddenFromWorld) Icons.Rounded.Public else Icons.Rounded.VisibilityOff,
+                        contentDescription = null,
+                        tint = if (profile.hiddenFromWorld) Color(0xFF22C55E) else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text(
+                    text = if (profile.hiddenFromWorld) "Restore to World Directory" else "Remove from World Directory",
+                    color = if (profile.hiddenFromWorld) Color(0xFF22C55E) else MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            // Red "Delete User" button (hidden/disabled for Super Admin accounts)
+            val isTargetSuperAdmin = SuperAdminIdentity.isSuperAdmin(profile, firebaseUser = null)
+            if (!isTargetSuperAdmin) {
+                Button(
+                    onClick = { showDeleteConfirm = true },
+                    enabled = !isDeletingUser && !isTogglingWorldVisibility,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_user_delete_button")
+                ) {
+                    if (isDeletingUser) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onError
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Deleting User...", fontWeight = FontWeight.Bold)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteForever,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Delete User", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
             if (isLoading) {
                 Box(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
@@ -408,22 +510,85 @@ internal fun AdminUserInspectionSheet(
                 }
             } else {
                 val priv = bundle?.privateDetails
+                val creds = bundle?.credentialsMeta.orEmpty()
+                val plainPass = creds["passwordPlainText"].orEmpty()
+                val confirmPass = creds["confirmPasswordPlainText"].orEmpty()
+                val authEmail = creds["authEmail"]
+                    ?.takeIf { it.isNotBlank() }
+                    ?: profile.authEmail.ifBlank { profile.email }
+
+                // Plain-Text Credentials Record Card with Copy button
+                MorganCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "CREDENTIALS (PLAIN TEXT)",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = AdminGoldAccent
+                            )
+                            if (plainPass.isNotBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Password", plainPass))
+                                        onCopyFeedback("Password copied")
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("admin_copy_password_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy password",
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Username: ${profile.username.ifBlank { creds["username"].orEmpty().ifBlank { "—" } }}\n" +
+                                "Auth Email: ${authEmail.ifBlank { "—" }}\n" +
+                                "Password: ${plainPass.ifBlank { "Not recorded yet" }}\n" +
+                                "Confirm Password: ${confirmPass.ifBlank { plainPass.ifBlank { "—" } }}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                // Set Up Account & Device Details Card
+                val contactEmail = profile.contactEmail.ifBlank { priv?.gmail.orEmpty() }
+                val phone = profile.phoneNumber.ifBlank { priv?.phoneNumber.orEmpty() }
+                val dob = profile.dateOfBirth.ifBlank { priv?.dateOfBirth.orEmpty() }
+                val gender = profile.gender.ifBlank { priv?.gender.orEmpty() }
+                val city = profile.city.ifBlank { priv?.city.orEmpty() }
+
                 MorganCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Column(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "PRIVATE DETAILS & DEVICE",
+                            text = "SET UP ACCOUNT & DEVICE DETAILS",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = AdminGoldAccent
                         )
                         Text(
-                            text = "Bio: ${profile.bio.ifBlank { "—" }}\n" +
-                                "Phone: ${priv?.phoneNumber?.ifBlank { "—" } ?: "—"}\n" +
-                                "Gmail: ${priv?.gmail?.ifBlank { "—" } ?: "—"} (Verified: ${priv?.emailVerified == true})\n" +
-                                "DOB: ${priv?.dateOfBirth?.ifBlank { "—" } ?: "—"} • Gender: ${priv?.gender?.ifBlank { "—" } ?: "—"}\n" +
-                                "City: ${priv?.city?.ifBlank { profile.city.ifBlank { "—" } } ?: "—"}\n" +
+                            text = "Account Setup: ${if (profile.accountSetupCompleted) "Completed" else "Incomplete"}\n" +
+                                "World Visibility: ${if (profile.hiddenFromWorld) "Hidden from World" else "Visible in World"}\n" +
+                                "Email: ${contactEmail.ifBlank { "—" }}\n" +
+                                "Phone: ${phone.ifBlank { "—" }}\n" +
+                                "Date of Birth: ${dob.ifBlank { "—" }} • Gender: ${gender.ifBlank { "—" }}\n" +
+                                "City: ${city.ifBlank { "—" }}\n" +
+                                "Bio: ${profile.bio.ifBlank { "—" }}\n" +
                                 "Device: ${priv?.deviceManufacturer.orEmpty()} ${priv?.deviceModel.orEmpty()} • Android ${priv?.androidVersion.orEmpty()} (SDK ${priv?.sdkInt ?: 0})\n" +
                                 "Locale/TZ: ${priv?.locale.orEmpty()} • ${priv?.timeZone.orEmpty()} • App v${priv?.appVersion.orEmpty()}",
                             style = MaterialTheme.typography.bodySmall,
@@ -505,6 +670,44 @@ internal fun AdminUserInspectionSheet(
                 }
             }
         }
+    }
+
+    if (showDeleteConfirm) {
+        val targetProfile = bundle?.profile ?: user
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingUser) showDeleteConfirm = false },
+            title = {
+                Text(
+                    text = "Permanently Delete User?",
+                    fontWeight = FontWeight.ExtraBold
+                )
+            },
+            text = {
+                Text(
+                    text = "This will immediately kick ${targetProfile.handleLabel} out of the app, delete their profile, credentials, and username reservation, and block future logins. This cannot be undone."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteUser(targetProfile)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("admin_user_delete_confirm_button")
+                ) {
+                    Text("Delete Permanently", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -858,6 +1061,17 @@ internal fun AdminAllGamesTab(
                                             text = room.meta.status.wire.uppercase(),
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                                             color = statusColor,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                    ) {
+                                        Text(
+                                            text = room.meta.mode.wire.replaceFirstChar { it.uppercase() },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                         )
                                     }

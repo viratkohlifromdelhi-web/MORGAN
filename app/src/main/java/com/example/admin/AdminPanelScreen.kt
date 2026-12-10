@@ -132,6 +132,7 @@ fun AdminPanelScreen(
     onClearPin: () -> Unit,
     onPlayNormalReset: () -> Unit,
     onMessageUser: (UserProfile) -> Unit = {},
+    onUserWorldVisibilityChanged: (uid: String, hidden: Boolean) -> Unit = { _, _ -> },
     onLaunchLocalLudoTester: () -> Unit = {},
     onShowSnackbar: (String) -> Unit = {},
     modifier: Modifier = Modifier
@@ -164,6 +165,7 @@ fun AdminPanelScreen(
     var inspectingUser by remember { mutableStateOf<UserProfile?>(null) }
     var inspectionBundle by remember { mutableStateOf<AdminUserInspection?>(null) }
     var isLoadingInspection by remember { mutableStateOf(false) }
+    var togglingWorldUid by remember { mutableStateOf<String?>(null) }
 
     // Tab 2: All Chats Inspector state
     var allChats by remember { mutableStateOf<List<ChatRoom>>(emptyList()) }
@@ -211,6 +213,64 @@ fun AdminPanelScreen(
                     usersError = err.localizedMessage ?: "Couldn't load users list."
                 }
             isLoadingUsers = false
+        }
+    }
+
+    fun toggleUserHiddenFromWorld(target: UserProfile) {
+        val repo = inspectorRepo ?: return
+        if (togglingWorldUid != null) return
+        val nextHidden = !target.hiddenFromWorld
+        scope.launch {
+            togglingWorldUid = target.uid
+            repo.setUserHiddenFromWorld(target.uid, nextHidden)
+                .onSuccess {
+                    adminUsers = adminUsers.map { u ->
+                        if (u.uid == target.uid) u.copy(hiddenFromWorld = nextHidden) else u
+                    }
+                    if (inspectingUser?.uid == target.uid) {
+                        inspectingUser = inspectingUser?.copy(hiddenFromWorld = nextHidden)
+                    }
+                    inspectionBundle?.let { bundle ->
+                        if (bundle.profile.uid == target.uid) {
+                            inspectionBundle = bundle.copy(
+                                profile = bundle.profile.copy(hiddenFromWorld = nextHidden)
+                            )
+                        }
+                    }
+                    onUserWorldVisibilityChanged(target.uid, nextHidden)
+                    onShowSnackbar(
+                        if (nextHidden) "${target.handleLabel} removed from World directory."
+                        else "${target.handleLabel} restored to World directory."
+                    )
+                }
+                .onFailure { err ->
+                    onShowSnackbar(err.localizedMessage ?: "Couldn't update World visibility.")
+                }
+            togglingWorldUid = null
+        }
+    }
+
+    var deletingUserUid by remember { mutableStateOf<String?>(null) }
+
+    fun deleteUserCompletely(target: UserProfile) {
+        val repo = inspectorRepo ?: return
+        if (deletingUserUid != null) return
+        scope.launch {
+            deletingUserUid = target.uid
+            repo.deleteUserCompletely(context, target)
+                .onSuccess {
+                    adminUsers = adminUsers.filterNot { it.uid == target.uid }
+                    if (inspectingUser?.uid == target.uid) {
+                        inspectingUser = null
+                        inspectionBundle = null
+                    }
+                    onUserWorldVisibilityChanged(target.uid, true)
+                    onShowSnackbar("${target.handleLabel} permanently deleted.")
+                }
+                .onFailure { err ->
+                    onShowSnackbar(err.localizedMessage ?: "Couldn't delete user.")
+                }
+            deletingUserUid = null
         }
     }
 
@@ -606,6 +666,11 @@ fun AdminPanelScreen(
             isOnline = target.uid in onlineUserIds,
             bundle = inspectionBundle,
             isLoading = isLoadingInspection,
+            isTogglingWorldVisibility = togglingWorldUid == target.uid,
+            isDeletingUser = deletingUserUid == target.uid,
+            onToggleHiddenFromWorld = { selected -> toggleUserHiddenFromWorld(selected) },
+            onDeleteUser = { selected -> deleteUserCompletely(selected) },
+            onCopyFeedback = onShowSnackbar,
             onMessageUser = { selected ->
                 inspectingUser = null
                 inspectionBundle = null

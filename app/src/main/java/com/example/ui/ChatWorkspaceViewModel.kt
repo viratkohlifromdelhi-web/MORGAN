@@ -15,6 +15,7 @@ import com.example.data.ChatRepository
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.DiagnosticErrorFormatter
+import com.example.data.FeedbackManager
 import com.example.data.GifItem
 import com.example.data.GmailVerifyOutcome
 import com.example.data.MediaProcessor
@@ -22,6 +23,7 @@ import com.example.data.MediaStorageService
 import com.example.data.MessageDeliveryStatus
 import com.example.data.MessageType
 import com.example.data.OptimisticMessageMerger
+import com.example.data.ParticipantSummary
 import com.example.data.PollData
 import com.example.data.PollOption
 import com.example.data.ReplyPreview
@@ -192,17 +194,25 @@ class ChatWorkspaceViewModel(
     private val _gmailReauthError = MutableStateFlow<String?>(null)
     val gmailReauthError: StateFlow<String?> = _gmailReauthError.asStateFlow()
 
-    private val _isSavingGoogleAccountSetup = MutableStateFlow(false)
-    val isSavingGoogleAccountSetup: StateFlow<Boolean> = _isSavingGoogleAccountSetup.asStateFlow()
+    private val _isSavingAccountSetup = MutableStateFlow(false)
+    val isSavingAccountSetup: StateFlow<Boolean> = _isSavingAccountSetup.asStateFlow()
 
-    private val _googleAccountSetupError = MutableStateFlow<String?>(null)
-    val googleAccountSetupError: StateFlow<String?> = _googleAccountSetupError.asStateFlow()
+    private val _accountSetupError = MutableStateFlow<String?>(null)
+    val accountSetupError: StateFlow<String?> = _accountSetupError.asStateFlow()
 
     private val _worldState = MutableStateFlow(WorldDirectoryState())
     val worldState: StateFlow<WorldDirectoryState> = _worldState.asStateFlow()
     private var worldLastVisible: DocumentSnapshot? = null
     private var worldLoadedOnce: Boolean = false
     private var worldSearchJob: Job? = null
+
+    val deletedUserIds: StateFlow<Set<String>> = repository.observeDeletedUserIds()
+        .catch { emit(emptySet()) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptySet()
+        )
 
     val onlineUserIds: StateFlow<Set<String>> = repository.observeOnlineUserIds()
         .catch { emit(emptySet()) }
@@ -252,8 +262,32 @@ class ChatWorkspaceViewModel(
             initialValue = emptyList()
         )
 
-    val chatsState: StateFlow<UiState<List<ChatRoom>>> = repository.observeUserChats(currentUserId)
-        .map<List<ChatRoom>, UiState<List<ChatRoom>>> { UiState.Success(it) }
+    val chatsState: StateFlow<UiState<List<ChatRoom>>> = combine(
+        repository.observeUserChats(currentUserId),
+        deletedUserIds
+    ) { rooms, deletedIds ->
+        if (deletedIds.isEmpty()) {
+            UiState.Success(rooms) as UiState<List<ChatRoom>>
+        } else {
+            val sanitized = rooms.map { room ->
+                val hasDeletedParticipant = room.participantIds.any { it in deletedIds }
+                if (!hasDeletedParticipant) {
+                    room
+                } else {
+                    val patchedInfo = room.participantInfo.toMutableMap()
+                    room.participantIds.filter { it in deletedIds }.forEach { delUid ->
+                        patchedInfo[delUid] = ParticipantSummary(
+                            displayName = "Deleted User",
+                            photoURL = "",
+                            username = ""
+                        )
+                    }
+                    room.copy(participantInfo = patchedInfo)
+                }
+            }
+            UiState.Success(sanitized) as UiState<List<ChatRoom>>
+        }
+    }
         .catch { error ->
             val firestoreError = unwrapFirestoreException(error)
             if (firestoreError == null && error is CancellationException) throw error
@@ -624,6 +658,21 @@ class ChatWorkspaceViewModel(
         _worldState.update { it.copy(selectedPreviewUser = null) }
     }
 
+    fun applyUserWorldVisibility(uid: String, hidden: Boolean) {
+        if (uid.isBlank()) return
+        if (hidden) {
+            _worldState.update { state ->
+                state.copy(
+                    users = state.users.filterNot { it.uid == uid },
+                    remoteSearchUsers = state.remoteSearchUsers.filterNot { it.uid == uid },
+                    selectedPreviewUser = state.selectedPreviewUser?.takeUnless { it.uid == uid }
+                )
+            }
+        } else {
+            refreshWorldUsers()
+        }
+    }
+
     fun startDirectMessageWithUser(target: UserProfile, onOpened: () -> Unit = {}) {
         if (target.uid == currentUserId) return
         if (_worldState.value.startingDmUid != null) return
@@ -926,6 +975,7 @@ class ChatWorkspaceViewModel(
         _pendingMessages.update { it + optimisticMessage }
         _composerText.value = ""
         _replyTarget.value = null
+        FeedbackManager.playMessageSent()
 
         commitOptimisticMessage(
             chatId = chatId,
@@ -2107,43 +2157,48 @@ class ChatWorkspaceViewModel(
         }
     }
 
-    fun clearGoogleAccountSetupError() {
-        _googleAccountSetupError.value = null
+    fun clearAccountSetupError() {
+        _accountSetupError.value = null
     }
 
-    fun updateGoogleAccountAndSetPassword(
-        newPassword: String,
-        confirmPassword: String,
-        rawUsername: String,
-        rawDateOfBirth: String,
+    fun saveAccountSetupDetails(
+        displayName: String,
+        contactEmail: String,
+        phoneNumber: String,
+        dateOfBirth: String,
+        gender: String,
+        city: String,
+        bio: String,
         onSuccess: () -> Unit
     ) {
-        if (_isSavingGoogleAccountSetup.value) return
+        if (_isSavingAccountSetup.value) return
         val profile = currentUserProfile.value ?: fallbackCurrentUserProfile()
-        val priv = privateDetails.value
 
         viewModelScope.launch {
-            _isSavingGoogleAccountSetup.value = true
-            _googleAccountSetupError.value = null
-            val result = repository.updateGoogleAccountAndSetPassword(
-                newPassword = newPassword,
-                confirmPassword = confirmPassword,
-                rawUsername = rawUsername,
-                rawDateOfBirth = rawDateOfBirth,
-                currentDisplayName = profile.displayName.ifBlank { "Morgan User" },
-                existingUsername = profile.username.ifBlank { priv?.username.orEmpty() },
-                currentCity = priv?.city ?: profile.city,
-                currentInterests = profile.interests
+            _isSavingAccountSetup.value = true
+            _accountSetupError.value = null
+            val result = repository.saveAccountSetupDetails(
+                uid = currentUserId,
+                username = profile.username.ifBlank { privateDetails.value?.username.orEmpty() },
+                displayName = displayName,
+                contactEmail = contactEmail,
+                phoneNumber = phoneNumber,
+                dateOfBirth = dateOfBirth,
+                gender = gender,
+                city = city,
+                bio = bio,
+                photoURL = profile.photoURL,
+                interests = profile.interests
             )
-            result.onSuccess { message ->
-                _isSavingGoogleAccountSetup.value = false
-                _googleAccountSetupError.value = null
-                _snackbarEvents.tryEmit(message)
+            result.onSuccess {
+                _isSavingAccountSetup.value = false
+                _accountSetupError.value = null
+                _snackbarEvents.tryEmit("Account details saved.")
                 onSuccess()
             }.onFailure { err ->
-                _isSavingGoogleAccountSetup.value = false
-                _googleAccountSetupError.value = err.localizedMessage
-                    ?: "Couldn't update account credentials. Please try again."
+                _isSavingAccountSetup.value = false
+                _accountSetupError.value = err.localizedMessage
+                    ?: "Couldn't save account details. Please try again."
             }
         }
     }
@@ -2196,6 +2251,11 @@ class ChatWorkspaceViewModel(
         generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
+
+    override fun onCleared() {
+        clearTypingStatus()
+        super.onCleared()
+    }
 
     companion object {
         private const val TAG = "ChatWorkspaceVM"

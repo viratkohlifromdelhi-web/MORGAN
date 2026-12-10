@@ -31,10 +31,13 @@ object SuperAdminIdentity {
         if (userProfile == null) return false
         val profileUsername = userProfile.username.trim().lowercase(Locale.US)
         val profileEmail = userProfile.email.trim().lowercase(Locale.US)
+        val profileAuthEmail = userProfile.authEmail.trim().lowercase(Locale.US)
         return userProfile.isAdmin ||
             userProfile.isSuperAdmin ||
+            userProfile.role.equals("super_admin", ignoreCase = true) ||
             userProfile.uid == SUPER_ADMIN_UID ||
             profileEmail == SUPER_ADMIN_EMAIL ||
-            (profileUsername == SUPER_ADMIN_USERNAME && firebaseUser?.uid == userProfile.uid)
+            profileAuthEmail == SUPER_ADMIN_EMAIL ||
+            profileUsername == SUPER_ADMIN_USERNAME
     }
 }

@@ -58,6 +58,7 @@ fun SoloLudoSetupSheet(
     var maxPlayers by remember { mutableIntStateOf(initialConfig.maxPlayers.coerceIn(2, 4)) }
     var selectedSeat by remember { mutableIntStateOf(initialConfig.humanSeat) }
     var selectedMode by remember { mutableStateOf(initialConfig.mode) }
+    var selectedGameMode by remember { mutableStateOf(initialConfig.gameMode) }
 
     val availableSeats = remember(maxPlayers) { LudoEngine.seatOrderForMaxPlayers(maxPlayers) }
     val effectiveSeat = if (selectedSeat in availableSeats) selectedSeat else availableSeats.last()
@@ -245,6 +246,55 @@ fun SoloLudoSetupSheet(
                 }
             }
 
+            // 4. Ruleset: Classic vs Quick Ludo
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "GAME RULES",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    listOf(
+                        Triple(LudoGameMode.CLASSIC, "Classic", "Smart Dice • 4 to win"),
+                        Triple(LudoGameMode.QUICK, "Quick Ludo ⚡", "1 token out • 2 to win")
+                    ).forEach { (gMode, title, subtitle) ->
+                        val selected = selectedGameMode == gMode
+                        Surface(
+                            onClick = { selectedGameMode = gMode },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else chatColors.hairlineBorder
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("solo_ludo_ruleset_${gMode.wire}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(2.dp))
 
             GradientActionButton(
@@ -255,7 +305,8 @@ fun SoloLudoSetupSheet(
                         LocalLudoConfig(
                             maxPlayers = maxPlayers,
                             humanSeat = effectiveSeat,
-                            mode = selectedMode
+                            mode = selectedMode,
+                            gameMode = selectedGameMode
                         )
                     )
                 },

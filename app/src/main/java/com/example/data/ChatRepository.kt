@@ -543,10 +543,16 @@ class ChatRepository(
                 }
             }
 
+            val deletedUids = fetchDeletedUserIds()
             val primaryDocs = primarySnap.getOrNull()?.documents
             if (primaryDocs != null && (primaryDocs.isNotEmpty() || startAfter != null)) {
-                val users = primaryDocs.map { it.toUserProfile() }
-                    .filter { it.uid.isNotBlank() && it.uid != ChatSchemaConstants.DEMO_ARIA_UID }
+                val users = primaryDocs.mapNotNull { doc -> runCatching { doc.toUserProfile() }.getOrNull() }
+                    .filter {
+                        it.uid.isNotBlank() &&
+                            it.uid != ChatSchemaConstants.DEMO_ARIA_UID &&
+                            !it.hiddenFromWorld &&
+                            it.uid !in deletedUids
+                    }
                 return Result.success(
                     WorldUsersPage(
                         users = users,
@@ -567,8 +573,13 @@ class ChatRepository(
                 ?: db.collection("users").limit(pageSize).get().await()
 
             val fallbackDocs = fallbackSnap.documents
-            val users = fallbackDocs.map { it.toUserProfile() }
-                .filter { it.uid.isNotBlank() && it.uid != ChatSchemaConstants.DEMO_ARIA_UID }
+            val users = fallbackDocs.mapNotNull { doc -> runCatching { doc.toUserProfile() }.getOrNull() }
+                .filter {
+                    it.uid.isNotBlank() &&
+                        it.uid != ChatSchemaConstants.DEMO_ARIA_UID &&
+                        !it.hiddenFromWorld &&
+                        it.uid !in deletedUids
+                }
             Result.success(
                 WorldUsersPage(
                     users = users,
@@ -618,9 +629,15 @@ class ChatRepository(
                 .limit(limit)
                 .get()
                 .await()
+            val deletedUids = fetchDeletedUserIds()
             val results = snapshot.documents
-                .map { it.toUserProfile() }
-                .filter { it.uid.isNotBlank() && it.uid != ChatSchemaConstants.DEMO_ARIA_UID }
+                .mapNotNull { doc -> runCatching { doc.toUserProfile() }.getOrNull() }
+                .filter {
+                    it.uid.isNotBlank() &&
+                        it.uid != ChatSchemaConstants.DEMO_ARIA_UID &&
+                        !it.hiddenFromWorld &&
+                        it.uid !in deletedUids
+                }
             Result.success(results)
         } catch (e: CancellationException) {
             throw e
@@ -986,26 +1003,136 @@ class ChatRepository(
         savedGmail = savedGmail
     )
 
-    suspend fun updateGoogleAccountAndSetPassword(
-        newPassword: String,
-        confirmPassword: String,
-        rawUsername: String,
-        rawDateOfBirth: String,
-        currentDisplayName: String,
-        existingUsername: String,
-        currentCity: String = "",
-        currentInterests: List<String> = emptyList()
-    ): Result<String> = UserIdAuthService.updateGoogleAccountAndSetPassword(
-        db = db,
-        newPassword = newPassword,
-        confirmPassword = confirmPassword,
-        rawUsername = rawUsername,
-        rawDateOfBirth = rawDateOfBirth,
-        currentDisplayName = currentDisplayName,
-        existingUsername = existingUsername,
-        currentCity = currentCity,
-        currentInterests = currentInterests
-    )
+    suspend fun fetchDeletedUserIds(): Set<String> {
+        return runCatching {
+            db.collection("deletedAccounts")
+                .limit(500L)
+                .get()
+                .await()
+                .documents
+                .map { it.id }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    fun observeDeletedUserIds(): Flow<Set<String>> = callbackFlow {
+        val registration = db.collection("deletedAccounts")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    trySend(emptySet())
+                    return@addSnapshotListener
+                }
+                val ids = snapshot?.documents?.map { it.id }?.toSet().orEmpty()
+                trySend(ids)
+            }
+        awaitClose { registration.remove() }
+    }
+
+    suspend fun saveAccountSetupDetails(
+        uid: String,
+        username: String,
+        displayName: String,
+        contactEmail: String,
+        phoneNumber: String,
+        dateOfBirth: String,
+        gender: String,
+        city: String,
+        bio: String,
+        photoURL: String = "",
+        interests: List<String> = emptyList()
+    ): Result<Unit> {
+        val path = "users/$uid"
+        return try {
+            requireUserId()
+            val cleanDisplayName = displayName.trim().ifBlank { username.ifBlank { "Morgan User" } }
+                .take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
+            val cleanEmail = contactEmail.trim().lowercase(Locale.US).take(120)
+            val cleanPhone = phoneNumber.trim().take(30)
+            val cleanDob = dateOfBirth.trim().take(24)
+            val cleanGender = gender.trim().take(32)
+            val cleanCity = city.trim().take(80)
+            val cleanBio = bio.trim().take(ChatSchemaConstants.MAX_BIO_LENGTH)
+            val completed = cleanEmail.isNotBlank() && cleanPhone.isNotBlank() && cleanDob.isNotBlank()
+
+            val keywords = ChatSchemaConstants.buildSearchKeywords(
+                username = username,
+                displayName = cleanDisplayName,
+                city = cleanCity,
+                interests = interests
+            )
+
+            val userUpdates = mapOf(
+                "displayName" to cleanDisplayName,
+                "contactEmail" to cleanEmail,
+                "phoneNumber" to cleanPhone,
+                "dateOfBirth" to cleanDob,
+                "gender" to cleanGender,
+                "city" to cleanCity,
+                "bio" to cleanBio,
+                "accountSetupCompleted" to completed,
+                "searchKeywords" to keywords,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("users").document(uid).set(userUpdates, SetOptions.merge()).await()
+
+            runCatching {
+                db.collection("users").document(uid)
+                    .collection("private").document("details")
+                    .set(
+                        mapOf(
+                            "username" to username,
+                            "gmail" to cleanEmail,
+                            "phoneNumber" to cleanPhone,
+                            "dateOfBirth" to cleanDob,
+                            "gender" to cleanGender,
+                            "city" to cleanCity,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    ).await()
+            }
+
+            // Keep participantInfo displayName fresh in existing chats
+            runCatching {
+                val userChats = db.collection("chats")
+                    .whereArrayContains("participantIds", uid)
+                    .get()
+                    .await()
+                if (!userChats.isEmpty) {
+                    val batch = db.batch()
+                    val summary = mapOf(
+                        "displayName" to cleanDisplayName,
+                        "photoURL" to photoURL,
+                        "username" to username
+                    )
+                    userChats.documents.forEach { chatDoc ->
+                        batch.update(chatDoc.reference, "participantInfo.$uid", summary)
+                    }
+                    batch.commit().await()
+                }
+            }
+
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.PROFILE_UPDATED,
+                screen = "Profile",
+                payload = mapOf(
+                    "accountSetupCompleted" to completed,
+                    "hasEmail" to cleanEmail.isNotBlank(),
+                    "hasPhone" to cleanPhone.isNotBlank(),
+                    "hasDob" to cleanDob.isNotBlank()
+                ),
+                uidOverride = uid,
+                usernameOverride = username,
+                dbOverride = db
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
 
     fun observeUserChats(uid: String): Flow<List<ChatRoom>> = flow {
         require(uid.isNotBlank()) { "UID must not be blank" }
@@ -1016,7 +1143,7 @@ class ChatRepository(
                 .snapshots()
                 .map { snapshot ->
                     snapshot.documents
-                        .map { it.toChatRoom() }
+                        .mapNotNull { doc -> runCatching { doc.toChatRoom() }.getOrNull() }
                         .sortedByDescending { chat ->
                             (chat.lastMessageAt ?: chat.createdAt)?.toDate()?.time ?: 0L
                         }
@@ -1227,7 +1354,7 @@ class ChatRepository(
                 .snapshots()
                 .map { snapshot ->
                     val docs = snapshot.documents
-                    val chronological = docs.map { it.toChatMessage() }.reversed()
+                    val chronological = docs.mapNotNull { doc -> runCatching { doc.toChatMessage() }.getOrNull() }.reversed()
                     MessageWindowSnapshot(
                         messages = chronological,
                         oldestSnapshot = docs.lastOrNull(),
@@ -1262,7 +1389,7 @@ class ChatRepository(
                 .get()
                 .await()
             val docs = snapshot.documents
-            val chronological = docs.map { it.toChatMessage() }.reversed()
+            val chronological = docs.mapNotNull { doc -> runCatching { doc.toChatMessage() }.getOrNull() }.reversed()
             Result.success(
                 OlderMessagesPage(
                     messages = chronological,
@@ -1639,56 +1766,65 @@ class ChatRepository(
         val searchKeywords = rawKeywords?.mapNotNull { it as? String }.orEmpty()
         return UserProfile(
             id = id,
-            uid = getString("uid") ?: id,
-            username = getString("username").orEmpty(),
-            displayName = getString("displayName").orEmpty(),
-            email = getString("email").orEmpty(),
-            photoURL = getString("photoURL").orEmpty(),
-            bio = getString("bio").orEmpty(),
-            statusMessage = getString("statusMessage").orEmpty(),
-            city = getString("city").orEmpty(),
+            uid = safeString("uid", id).ifBlank { id },
+            username = safeString("username"),
+            displayName = safeString("displayName"),
+            email = safeString("email"),
+            authEmail = safeString("authEmail"),
+            contactEmail = safeString("contactEmail"),
+            phoneNumber = safeString("phoneNumber"),
+            dateOfBirth = safeString("dateOfBirth"),
+            gender = safeString("gender"),
+            accountSetupCompleted = safeBoolean("accountSetupCompleted"),
+            photoURL = safeString("photoURL"),
+            bio = safeString("bio"),
+            statusMessage = safeString("statusMessage"),
+            city = safeString("city"),
             interests = interests,
             searchKeywords = searchKeywords,
-            theme = getString("theme") ?: "noir",
-            lastSeen = getTimestamp("lastSeen", behavior),
-            lastActiveAt = getTimestamp("lastActiveAt", behavior),
-            lastScreen = getString("lastScreen").orEmpty(),
-            createdAt = getTimestamp("createdAt", behavior),
-            updatedAt = getTimestamp("updatedAt", behavior),
-            totalChats = (get("totalChats") as? Number)?.toInt() ?: 0,
-            totalChatsStarted = (get("totalChatsStarted") as? Number)?.toInt() ?: 0,
-            totalLogins = (get("totalLogins") as? Number)?.toInt() ?: 0,
-            totalMessagesSent = (get("totalMessagesSent") as? Number)?.toInt() ?: 0,
-            totalMediaUploaded = (get("totalMediaUploaded") as? Number)?.toInt() ?: 0,
-            ludoMatchesPlayed = (get("ludoMatchesPlayed") as? Number)?.toInt() ?: 0,
-            ludoWins = (get("ludoWins") as? Number)?.toInt() ?: 0,
-            isAdmin = getBoolean("isAdmin") ?: false,
-            isSuperAdmin = getBoolean("isSuperAdmin") ?: false
+            theme = safeString("theme", "noir").ifBlank { "noir" },
+            lastSeen = safeTimestamp("lastSeen", behavior),
+            lastActiveAt = safeTimestamp("lastActiveAt", behavior),
+            lastScreen = safeString("lastScreen"),
+            createdAt = safeTimestamp("createdAt", behavior),
+            updatedAt = safeTimestamp("updatedAt", behavior),
+            totalChats = safeInt("totalChats"),
+            totalChatsStarted = safeInt("totalChatsStarted"),
+            totalLogins = safeInt("totalLogins"),
+            totalMessagesSent = safeInt("totalMessagesSent"),
+            totalMediaUploaded = safeInt("totalMediaUploaded"),
+            ludoMatchesPlayed = safeInt("ludoMatchesPlayed"),
+            ludoWins = safeInt("ludoWins"),
+            role = safeString("role"),
+            isAdmin = safeBoolean("isAdmin"),
+            isSuperAdmin = safeBoolean("isSuperAdmin"),
+            hiddenFromWorld = safeBoolean("hiddenFromWorld"),
+            hasPasswordLinked = safeBoolean("hasPasswordLinked")
         )
     }
 
     private fun DocumentSnapshot.toPrivateDetails(): UserPrivateDetails {
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
         return UserPrivateDetails(
-            username = getString("username").orEmpty(),
-            phoneNumber = getString("phoneNumber").orEmpty(),
-            gmail = getString("gmail").orEmpty(),
-            emailVerified = getBoolean("emailVerified") ?: false,
-            dateOfBirth = getString("dateOfBirth").orEmpty(),
-            gender = getString("gender").orEmpty(),
-            city = getString("city").orEmpty(),
-            deviceManufacturer = getString("deviceManufacturer").orEmpty(),
-            deviceModel = getString("deviceModel").orEmpty(),
-            deviceBrand = getString("deviceBrand").orEmpty(),
-            androidVersion = getString("androidVersion").orEmpty(),
-            sdkInt = (get("sdkInt") as? Number)?.toInt() ?: 0,
-            locale = getString("locale").orEmpty(),
-            timeZone = getString("timeZone").orEmpty(),
-            appVersion = getString("appVersion").orEmpty(),
-            loginCount = (get("loginCount") as? Number)?.toInt() ?: 0,
-            lastLoginAt = getTimestamp("lastLoginAt", behavior),
-            accountCreatedAt = getTimestamp("accountCreatedAt", behavior),
-            updatedAt = getTimestamp("updatedAt", behavior)
+            username = safeString("username"),
+            phoneNumber = safeString("phoneNumber"),
+            gmail = safeString("gmail"),
+            emailVerified = safeBoolean("emailVerified"),
+            dateOfBirth = safeString("dateOfBirth"),
+            gender = safeString("gender"),
+            city = safeString("city"),
+            deviceManufacturer = safeString("deviceManufacturer"),
+            deviceModel = safeString("deviceModel"),
+            deviceBrand = safeString("deviceBrand"),
+            androidVersion = safeString("androidVersion"),
+            sdkInt = safeInt("sdkInt"),
+            locale = safeString("locale"),
+            timeZone = safeString("timeZone"),
+            appVersion = safeString("appVersion"),
+            loginCount = safeInt("loginCount"),
+            lastLoginAt = safeTimestamp("lastLoginAt", behavior),
+            accountCreatedAt = safeTimestamp("accountCreatedAt", behavior),
+            updatedAt = safeTimestamp("updatedAt", behavior)
         )
     }
 
@@ -1696,12 +1832,12 @@ class ChatRepository(
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
         return UserSessionLog(
             id = id,
-            loggedInAt = getTimestamp("loggedInAt", behavior),
-            deviceModel = getString("deviceModel").orEmpty(),
-            androidVersion = getString("androidVersion").orEmpty(),
-            timeZone = getString("timeZone").orEmpty(),
-            locale = getString("locale").orEmpty(),
-            loginMethod = getString("loginMethod") ?: "userid"
+            loggedInAt = safeTimestamp("loggedInAt", behavior),
+            deviceModel = safeString("deviceModel"),
+            androidVersion = safeString("androidVersion"),
+            timeZone = safeString("timeZone"),
+            locale = safeString("locale"),
+            loginMethod = safeString("loginMethod", "userid").ifBlank { "userid" }
         )
     }
 
@@ -1740,41 +1876,26 @@ class ChatRepository(
             }
         }
 
-        val rawDeliveryCursors = get("deliveryCursors") as? Map<*, *>
-        val deliveryCursors = buildMap {
-            rawDeliveryCursors?.forEach { (k, v) ->
-                val uidKey = k as? String ?: return@forEach
-                val ts = (v as? Number)?.toLong() ?: return@forEach
-                put(uidKey, ts)
-            }
-        }
+        val deliveryCursors = safeLongMap("deliveryCursors")
+        val readCursors = safeLongMap("readCursors")
 
-        val rawReadCursors = get("readCursors") as? Map<*, *>
-        val readCursors = buildMap {
-            rawReadCursors?.forEach { (k, v) ->
-                val uidKey = k as? String ?: return@forEach
-                val ts = (v as? Number)?.toLong() ?: return@forEach
-                put(uidKey, ts)
-            }
-        }
-
-        val serverLastMessageTsMs = getTimestamp(
+        val serverLastMessageTsMs = safeTimestamp(
             "lastMessageAt",
             DocumentSnapshot.ServerTimestampBehavior.NONE
         )?.toDate()?.time ?: 0L
 
         return ChatRoom(
             id = id,
-            isGroup = getBoolean("isGroup") ?: false,
-            groupName = getString("groupName"),
+            isGroup = safeBoolean("isGroup"),
+            groupName = safeNullableString("groupName"),
             participantIds = participantIds,
             participantInfo = participantInfo,
-            lastMessageText = getString("lastMessageText").orEmpty(),
-            lastMessageSenderId = getString("lastMessageSenderId").orEmpty(),
-            lastMessageAt = getTimestamp("lastMessageAt", behavior),
-            createdAt = getTimestamp("createdAt", behavior),
-            pinnedMessageId = getString("pinnedMessageId"),
-            pinnedMessageText = getString("pinnedMessageText"),
+            lastMessageText = safeString("lastMessageText"),
+            lastMessageSenderId = safeString("lastMessageSenderId"),
+            lastMessageAt = safeTimestamp("lastMessageAt", behavior),
+            createdAt = safeTimestamp("createdAt", behavior),
+            pinnedMessageId = safeNullableString("pinnedMessageId"),
+            pinnedMessageText = safeNullableString("pinnedMessageText"),
             lastReadAt = lastReadAt,
             unreadCount = unreadCount,
             deliveryCursors = deliveryCursors,
@@ -1828,31 +1949,83 @@ class ChatRepository(
             }
         }
 
-        val exactServerTsMs = getTimestamp(
+        val exactServerTsMs = safeTimestamp(
             "createdAt",
             DocumentSnapshot.ServerTimestampBehavior.NONE
         )?.toDate()?.time ?: 0L
 
         return ChatMessage(
             id = id,
-            senderId = getString("senderId").orEmpty(),
-            senderName = getString("senderName").orEmpty(),
-            type = getString("type") ?: MessageType.TEXT.wireValue,
-            text = getString("text").orEmpty(),
-            mediaUrl = getString("mediaUrl"),
+            senderId = safeString("senderId"),
+            senderName = safeString("senderName"),
+            type = safeString("type", MessageType.TEXT.wireValue).ifBlank { MessageType.TEXT.wireValue },
+            text = safeString("text"),
+            mediaUrl = safeNullableString("mediaUrl"),
             mediaUrls = mediaUrls,
-            thumbnailUrl = getString("thumbnailUrl"),
-            fileName = getString("fileName"),
-            fileSize = (get("fileSize") as? Number)?.toLong(),
-            durationSec = (get("durationSec") as? Number)?.toLong(),
+            thumbnailUrl = safeNullableString("thumbnailUrl"),
+            fileName = safeNullableString("fileName"),
+            fileSize = safeNullableLong("fileSize"),
+            durationSec = safeNullableLong("durationSec"),
             poll = pollData,
             reactions = reactions,
-            edited = getBoolean("edited") ?: false,
-            createdAt = getTimestamp("createdAt", behavior),
+            edited = safeBoolean("edited"),
+            createdAt = safeTimestamp("createdAt", behavior),
             replyTo = replyPreview,
-            deleted = getBoolean("deleted") ?: false,
+            deleted = safeBoolean("deleted"),
             isPendingLocal = false,
             serverTimestampMs = exactServerTsMs
         )
+    }
+
+    private fun DocumentSnapshot.safeString(field: String, default: String = ""): String =
+        when (val raw = runCatching { get(field) }.getOrNull()) {
+            is String -> raw
+            else -> default
+        }
+
+    private fun DocumentSnapshot.safeNullableString(field: String): String? =
+        runCatching { get(field) as? String }.getOrNull()
+
+    private fun DocumentSnapshot.safeBoolean(field: String, default: Boolean = false): Boolean =
+        when (val raw = runCatching { get(field) }.getOrNull()) {
+            is Boolean -> raw
+            is String -> raw.equals("true", ignoreCase = true)
+            is Number -> raw.toInt() != 0
+            else -> default
+        }
+
+    private fun DocumentSnapshot.safeInt(field: String, default: Int = 0): Int =
+        when (val raw = runCatching { get(field) }.getOrNull()) {
+            is Number -> raw.toInt()
+            is String -> raw.toIntOrNull() ?: default
+            else -> default
+        }
+
+    private fun DocumentSnapshot.safeNullableLong(field: String): Long? =
+        when (val raw = runCatching { get(field) }.getOrNull()) {
+            is Number -> raw.toLong()
+            is String -> raw.toLongOrNull()
+            else -> null
+        }
+
+    private fun DocumentSnapshot.safeTimestamp(
+        field: String,
+        behavior: DocumentSnapshot.ServerTimestampBehavior
+    ): Timestamp? = runCatching { getTimestamp(field, behavior) }.getOrNull()
+
+    private fun DocumentSnapshot.safeLongMap(field: String): Map<String, Long> {
+        val raw = runCatching { get(field) as? Map<*, *> }.getOrNull() ?: return emptyMap()
+        return buildMap {
+            raw.forEach { (k, v) ->
+                val key = k as? String ?: return@forEach
+                val value = when (v) {
+                    is Number -> v.toLong()
+                    is Timestamp -> v.toDate().time
+                    is String -> v.toLongOrNull()
+                    else -> null
+                } ?: return@forEach
+                put(key, value)
+            }
+        }
     }
 }

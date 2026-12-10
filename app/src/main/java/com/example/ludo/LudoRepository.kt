@@ -11,6 +11,9 @@ import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -143,7 +146,9 @@ class LudoRepository(
         displayName: String,
         photoUrl: String,
         maxPlayers: Int,
-        allowCustomDiceForAll: Boolean = false
+        allowCustomDiceForAll: Boolean = false,
+        mode: LudoGameMode = LudoGameMode.CLASSIC,
+        boardTheme: LudoBoardTheme = LudoBoardTheme.ROYAL_CLASSIC
     ): Result<String> {
         val clampedMax = maxPlayers.coerceIn(2, 4)
         val activeUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
@@ -167,16 +172,22 @@ class LudoRepository(
                     ?: throw IllegalStateException("Could not allocate a unique room code. Try again.")
 
                 val seats = LudoEngine.seatOrderForMaxPlayers(clampedMax)
+                val initialMatchId = "${allocated}_${System.currentTimeMillis()}"
                 val initialGame = LudoGameState(
                     seq = 0L,
+                    matchId = initialMatchId,
                     turnSeat = seats.first(),
                     phase = LudoGamePhase.ROLL,
                     diceValue = 0,
                     consecutiveSixes = 0,
                     turnStartedAt = 0L,
-                    tokens = LudoGameState.defaultTokenMap(seats),
+                    tokens = LudoGameState.initialTokenMap(seats, mode),
                     lastAction = LudoLastAction(),
-                    finishOrder = emptyList()
+                    finishOrder = emptyList(),
+                    winners = emptyList(),
+                    captures = emptyMap(),
+                    sixes = emptyMap(),
+                    pity = emptyMap()
                 )
 
                 val payload = mapOf(
@@ -185,6 +196,8 @@ class LudoRepository(
                         "hostUid" to hostUid,
                         "maxPlayers" to clampedMax,
                         "status" to LudoRoomStatus.WAITING.wire,
+                        "mode" to mode.wire,
+                        "boardTheme" to boardTheme.wire,
                         "allowCustomDiceForAll" to allowCustomDiceForAll,
                         "createdAt" to ServerValue.TIMESTAMP
                     ),
@@ -331,30 +344,37 @@ class LudoRepository(
 
             val activeSeats = currentPlayers.values.map { it.seat }.distinct().sorted()
             val firstActiveSeat = activeSeats.firstOrNull() ?: 0
-            val defaultTokens = LudoGameState.defaultTokenMap(activeSeats)
+            val initialTokens = LudoGameState.initialTokenMap(activeSeats, currentMeta.mode)
+            val newMatchId = "${code}_${System.currentTimeMillis()}"
             val freshGame = LudoGameState(
                 seq = 1L,
+                matchId = newMatchId,
                 turnSeat = firstActiveSeat,
                 phase = LudoGamePhase.ROLL,
                 diceValue = 0,
                 consecutiveSixes = 0,
                 turnStartedAt = System.currentTimeMillis(),
-                tokens = defaultTokens,
+                tokens = initialTokens,
                 lastAction = LudoLastAction(seq = 1L, type = LudoActionType.NONE, seat = firstActiveSeat),
-                finishOrder = emptyList()
+                finishOrder = emptyList(),
+                winners = emptyList(),
+                captures = emptyMap(),
+                sixes = emptyMap(),
+                pity = emptyMap()
             )
 
             // Strictly String keys for updateChildren so existing meta/players/hostUid are NEVER wiped
             val updates = LinkedHashMap<String, Any?>()
             updates["meta/status"] = LudoRoomStatus.PLAYING.wire
             updates["game/seq"] = 1L
+            updates["game/matchId"] = newMatchId
             updates["game/turnSeat"] = firstActiveSeat
             updates["game/phase"] = LudoGamePhase.ROLL.wire
             updates["game/diceValue"] = 0
             updates["game/consecutiveSixes"] = 0
             updates["game/turnStartedAt"] = ServerValue.TIMESTAMP
-            updates["game/tokens"] = activeSeats.associate { seat ->
-                seat.toString() to List(4) { LudoEngine.BASE_STEP }
+            updates["game/tokens"] = initialTokens.entries.associate { (seat, steps) ->
+                seat.toString() to steps
             }
             updates["game/lastAction"] = mapOf(
                 "seq" to 1L,
@@ -368,7 +388,13 @@ class LudoRepository(
                 "dice" to 0
             )
             updates["game/finishOrder"] = emptyList<Int>()
+            updates["game/winners"] = emptyList<String>()
+            updates["game/captures"] = emptyMap<String, Int>()
+            updates["game/sixes"] = emptyMap<String, Int>()
             updates["game/lastConsumedOverrideId"] = ""
+            updates["game/pity"] = emptyMap<String, Int>()
+            updates["game/recentRolls"] = emptyMap<String, List<Int>>()
+            updates["game/lastReaction"] = null
             currentPlayers.keys.forEach { pid ->
                 updates["players/$pid/missedTurns"] = 0
             }
@@ -441,28 +467,42 @@ class LudoRepository(
                 return Result.failure(IllegalStateException("At least 2 players are needed for a rematch."))
             }
             val activeSeats = players.values.map { it.seat }.sorted()
+            val modeWire = runCatching {
+                targetRef.child("meta").child("mode").get().await().value as? String
+            }.getOrNull()
+            val gameMode = LudoGameMode.fromWire(modeWire)
             val gameSnap = withTimeout(RTDB_OP_TIMEOUT_MS) {
                 targetRef.child("game").get().await()
             }
             val prevGame = if (gameSnap.exists()) parseGameFromSnapshot(gameSnap, activeSeats) else LudoGameState()
             val nextSeq = prevGame.seq + 1L
+            val rematchId = "${roomCode.trim().uppercase()}_${System.currentTimeMillis()}"
             val freshGame = LudoGameState(
                 seq = nextSeq,
+                matchId = rematchId,
                 turnSeat = activeSeats.first(),
                 phase = LudoGamePhase.ROLL,
                 diceValue = 0,
                 consecutiveSixes = 0,
                 turnStartedAt = 0L,
-                tokens = LudoGameState.defaultTokenMap(activeSeats),
+                tokens = LudoGameState.initialTokenMap(activeSeats, gameMode),
                 lastAction = LudoLastAction(seq = nextSeq, type = LudoActionType.NONE, seat = activeSeats.first()),
                 finishOrder = emptyList(),
-                lastConsumedOverrideId = prevGame.lastConsumedOverrideId
+                winners = emptyList(),
+                captures = emptyMap(),
+                sixes = emptyMap(),
+                lastConsumedOverrideId = prevGame.lastConsumedOverrideId,
+                pity = emptyMap(),
+                recentRolls = emptyMap()
             )
 
             // Targeted updateChildren on `game` first, then `meta/status` — NEVER writes `adminOverrides`
+            val gameUpdates = LinkedHashMap<String, Any?>()
+            gameUpdates.putAll(gameStateToWireMap(freshGame, useServerTurnTimestamp = true))
+            gameUpdates["lastReaction"] = null
             withTimeout(RTDB_OP_TIMEOUT_MS) {
                 targetRef.child("game")
-                    .updateChildren(gameStateToWireMap(freshGame, useServerTurnTimestamp = true))
+                    .updateChildren(gameUpdates)
                     .await()
             }
             val sideUpdates = LinkedHashMap<String, Any?>()
@@ -481,11 +521,12 @@ class LudoRepository(
      * Unified dice roll path executed identically by Admin, Host, and Guest.
      * Uses targeted `updateChildren` on `game` only, NEVER runs `runTransaction`,
      * and NEVER writes or deletes `adminOverrides` (consumed overrides are recorded in `game/lastConsumedOverrideId`).
+     * When no override or manual dice is supplied, computes a Softmax variance-damped roll via [LudoMathEngine].
      */
     suspend fun rollDice(
         roomCode: String,
         seat: Int,
-        dice: Int,
+        dice: Int? = null,
         actorUid: String,
         resetMissedTurns: Boolean,
         ignoreTripleSixPenalty: Boolean = false
@@ -503,7 +544,7 @@ class LudoRepository(
             }
             val game = parseGameFromSnapshot(gameSnap, activeSeats)
 
-            // Read-only lookup of any admin nextDice override for this seat (NEVER written/deleted during turns)
+            // Read-only lookup of any admin nextDice override and shielded seats (NEVER written/deleted during turns)
             val overrideDice = runCatching {
                 (targetRef.child("adminOverrides").child("nextDice").child(seat.toString()).get().await().value as? Number)
                     ?.toInt()?.takeIf { it in 1..6 }
@@ -516,12 +557,33 @@ class LudoRepository(
             } else {
                 null
             }
+            val shieldedSeats = runCatching {
+                parseShieldedSeatsFromAny(
+                    targetRef.child("adminOverrides").child("shieldedSeats").get().await().value
+                )
+            }.getOrDefault(emptySet())
 
             val shouldConsumeOverride = overrideDice != null &&
                 overrideId != null &&
                 overrideId != game.lastConsumedOverrideId
 
-            val effectiveDice = if (shouldConsumeOverride) overrideDice!! else dice.coerceIn(1, 6)
+            val pityKey = actorUid.ifBlank {
+                players.values.firstOrNull { it.seat == seat }?.uid ?: "seat_$seat"
+            }
+            val prevPity = game.pity[pityKey] ?: 0
+            val prevRecent = game.recentRolls[pityKey].orEmpty()
+
+            val effectiveDice = when {
+                shouldConsumeOverride -> overrideDice!!
+                dice != null && dice in 1..6 -> dice
+                else -> LudoMathEngine.rollSoftmaxDice(
+                    game = game,
+                    seat = seat,
+                    rollsWithoutSix = prevPity,
+                    recentRolls = prevRecent,
+                    shieldedSeats = shieldedSeats
+                )
+            }
             val outcome = LudoEngine.applyRoll(
                 game = game,
                 seat = seat,
@@ -531,11 +593,17 @@ class LudoRepository(
                 ignoreTripleSixPenalty = ignoreTripleSixPenalty
             ) ?: return Result.success(null)
 
-            val nextState = if (shouldConsumeOverride && overrideId != null) {
-                outcome.nextState.copy(lastConsumedOverrideId = overrideId)
-            } else {
-                outcome.nextState
-            }
+            val updatedPity = game.pity + (pityKey to LudoMathEngine.nextPityCount(prevPity, effectiveDice))
+            val updatedRecent = game.recentRolls + (pityKey to LudoMathEngine.nextRecentRolls(prevRecent, effectiveDice))
+            val nextState = outcome.nextState.copy(
+                lastConsumedOverrideId = if (shouldConsumeOverride && overrideId != null) {
+                    overrideId
+                } else {
+                    outcome.nextState.lastConsumedOverrideId
+                },
+                pity = updatedPity,
+                recentRolls = updatedRecent
+            )
 
             withTimeout(RTDB_OP_TIMEOUT_MS) {
                 targetRef.child("game")
@@ -612,12 +680,15 @@ class LudoRepository(
             }
             val game = parseGameFromSnapshot(gameSnap, activeSeats)
 
-            // Read-only lookup of shielded seats (NEVER written during turns)
+            // Read-only lookup of shielded seats & room mode (NEVER written during turns)
             val shieldedSeats = runCatching {
                 parseShieldedSeatsFromAny(
                     targetRef.child("adminOverrides").child("shieldedSeats").get().await().value
                 )
             }.getOrDefault(emptySet())
+            val gameMode = LudoGameMode.fromWire(
+                runCatching { targetRef.child("meta").child("mode").get().await().value as? String }.getOrNull()
+            )
 
             val outcome = LudoEngine.applyMove(
                 game = game,
@@ -625,12 +696,17 @@ class LudoRepository(
                 tokenIdx = tokenIdx,
                 activeSeats = activeSeats,
                 nowMs = System.currentTimeMillis(),
-                shieldedSeats = shieldedSeats
+                shieldedSeats = shieldedSeats,
+                tokensToWin = gameMode.tokensToWin
             ) ?: return Result.success(false)
+
+            val nextWithWinners = outcome.nextState.copy(
+                winners = resolveWinnerUids(outcome.nextState.finishOrder, players)
+            )
 
             withTimeout(RTDB_OP_TIMEOUT_MS) {
                 targetRef.child("game")
-                    .updateChildren(gameStateToWireMap(outcome.nextState, useServerTurnTimestamp = true))
+                    .updateChildren(gameStateToWireMap(nextWithWinners, useServerTurnTimestamp = true))
                     .await()
             }
 
@@ -691,13 +767,31 @@ class LudoRepository(
                 null
             }
 
+            val gameMode = LudoGameMode.fromWire(
+                runCatching { targetRef.child("meta").child("mode").get().await().value as? String }.getOrNull()
+            )
+            val activePlayer = players.values.firstOrNull { it.seat == activeSeat }
+            val pityKey = activePlayer?.uid?.takeIf { it.isNotBlank() } ?: "seat_$activeSeat"
+
             val nowMs = System.currentTimeMillis()
             var workingState = game
             var matchFinished = false
 
             if (workingState.phase == LudoGamePhase.ROLL) {
                 val useOverride = overrideDice != null && overrideId != null && overrideId != workingState.lastConsumedOverrideId
-                val rolledDice = if (useOverride) overrideDice!! else Random.nextInt(1, 7)
+                val prevPity = workingState.pity[pityKey] ?: 0
+                val prevRecent = workingState.recentRolls[pityKey].orEmpty()
+                val rolledDice = if (useOverride) {
+                    overrideDice!!
+                } else {
+                    LudoMathEngine.rollSoftmaxDice(
+                        game = workingState,
+                        seat = activeSeat,
+                        rollsWithoutSix = prevPity,
+                        recentRolls = prevRecent,
+                        shieldedSeats = shieldedSeats
+                    )
+                }
                 val rollOutcome = LudoEngine.applyRoll(
                     game = workingState,
                     seat = activeSeat,
@@ -706,13 +800,24 @@ class LudoRepository(
                     nowMs = nowMs
                 ) ?: return Result.success(false)
 
-                workingState = if (useOverride && overrideId != null) {
-                    rollOutcome.nextState.copy(lastConsumedOverrideId = overrideId)
-                } else {
-                    rollOutcome.nextState
-                }
+                val updatedPity = workingState.pity + (pityKey to LudoMathEngine.nextPityCount(prevPity, rolledDice))
+                val updatedRecent = workingState.recentRolls + (pityKey to LudoMathEngine.nextRecentRolls(prevRecent, rolledDice))
+                workingState = rollOutcome.nextState.copy(
+                    lastConsumedOverrideId = if (useOverride && overrideId != null) {
+                        overrideId
+                    } else {
+                        rollOutcome.nextState.lastConsumedOverrideId
+                    },
+                    pity = updatedPity,
+                    recentRolls = updatedRecent
+                )
                 if (!rollOutcome.wasTripleSix) {
-                    val bestToken = LudoEngine.chooseSmartAutoMove(workingState, activeSeat, rolledDice)
+                    val bestToken = LudoMathEngine.chooseBestMove(
+                        game = workingState,
+                        seat = activeSeat,
+                        dice = rolledDice,
+                        shieldedSeats = shieldedSeats
+                    )
                     if (bestToken != null) {
                         val moveOutcome = LudoEngine.applyMove(
                             game = workingState,
@@ -720,7 +825,8 @@ class LudoRepository(
                             tokenIdx = bestToken,
                             activeSeats = activeSeats,
                             nowMs = nowMs,
-                            shieldedSeats = shieldedSeats
+                            shieldedSeats = shieldedSeats,
+                            tokensToWin = gameMode.tokensToWin
                         )
                         if (moveOutcome != null) {
                             workingState = moveOutcome.nextState
@@ -732,7 +838,12 @@ class LudoRepository(
                     }
                 }
             } else if (workingState.phase == LudoGamePhase.MOVE) {
-                val bestToken = LudoEngine.chooseSmartAutoMove(workingState, activeSeat, workingState.diceValue)
+                val bestToken = LudoMathEngine.chooseBestMove(
+                    game = workingState,
+                    seat = activeSeat,
+                    dice = workingState.diceValue,
+                    shieldedSeats = shieldedSeats
+                )
                 if (bestToken != null) {
                     val moveOutcome = LudoEngine.applyMove(
                         game = workingState,
@@ -740,7 +851,8 @@ class LudoRepository(
                         tokenIdx = bestToken,
                         activeSeats = activeSeats,
                         nowMs = nowMs,
-                        shieldedSeats = shieldedSeats
+                        shieldedSeats = shieldedSeats,
+                        tokensToWin = gameMode.tokensToWin
                     )
                     if (moveOutcome != null) {
                         workingState = moveOutcome.nextState
@@ -751,6 +863,10 @@ class LudoRepository(
                         ?: workingState
                 }
             }
+
+            workingState = workingState.copy(
+                winners = resolveWinnerUids(workingState.finishOrder, players)
+            )
 
             withTimeout(RTDB_OP_TIMEOUT_MS) {
                 targetRef.child("game")
@@ -763,7 +879,6 @@ class LudoRepository(
                     targetRef.child("meta").child("status").setValue(LudoRoomStatus.FINISHED.wire).await()
                 }
             }
-            val activePlayer = players.values.firstOrNull { it.seat == activeSeat }
             if (activePlayer != null) {
                 val nextMissed = (activePlayer.missedTurns + 1).coerceAtMost(99)
                 runCatching {
@@ -985,6 +1100,36 @@ class LudoRepository(
         }
     }
 
+    /**
+     * Broadcasts a lightweight floating quick reaction above the sender's player corner
+     * via `game/lastReaction` without opening the keyboard or touching turn `seq`/`tokens`.
+     */
+    suspend fun sendBoardReaction(
+        roomCode: String,
+        seat: Int,
+        senderUid: String,
+        text: String
+    ): Result<Unit> {
+        val cleanText = text.trim().take(40)
+        if (cleanText.isEmpty()) return Result.success(Unit)
+        return try {
+            val reactionId = "${System.currentTimeMillis()}_${seat}_${Random.nextInt(1000, 9999)}"
+            val payload = mapOf(
+                "id" to reactionId,
+                "seat" to seat,
+                "senderUid" to senderUid,
+                "text" to cleanText,
+                "ts" to ServerValue.TIMESTAMP
+            )
+            withTimeout(RTDB_OP_TIMEOUT_MS) {
+                roomRef(roomCode).child("game").child("lastReaction").setValue(payload).await()
+            }
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            Result.failure(Exception(friendlyRtdbError(t)))
+        }
+    }
+
     // --- Admin Overrides & Instant Token Tools (RTDB) ---
 
     fun observeAdminOverrides(roomCode: String): Flow<LudoAdminOverrides> = callbackFlow {
@@ -1098,18 +1243,31 @@ class LudoRepository(
         return try {
             val targetRef = roomRef(roomCode)
             val playersSnap = withTimeout(RTDB_OP_TIMEOUT_MS) { targetRef.child("players").get().await() }
-            val activeSeats = parsePlayersFromSnapshot(playersSnap).values.map { it.seat }.sorted()
+            val players = parsePlayersFromSnapshot(playersSnap)
+            val activeSeats = players.values.map { it.seat }.sorted()
             if (activeSeats.isEmpty()) return Result.success(false)
 
             val gameSnap = withTimeout(RTDB_OP_TIMEOUT_MS) { targetRef.child("game").get().await() }
             if (!gameSnap.exists()) return Result.success(false)
             val game = parseGameFromSnapshot(gameSnap, activeSeats)
-            val outcome = LudoEngine.applyJumpTokenHome(game, seat, activeSeats, System.currentTimeMillis())
-                ?: return Result.success(false)
+            val gameMode = LudoGameMode.fromWire(
+                runCatching { targetRef.child("meta").child("mode").get().await().value as? String }.getOrNull()
+            )
+            val outcome = LudoEngine.applyJumpTokenHome(
+                game = game,
+                seat = seat,
+                activeSeats = activeSeats,
+                nowMs = System.currentTimeMillis(),
+                tokensToWin = gameMode.tokensToWin
+            ) ?: return Result.success(false)
+
+            val nextWithWinners = outcome.nextState.copy(
+                winners = resolveWinnerUids(outcome.nextState.finishOrder, players)
+            )
 
             withTimeout(RTDB_OP_TIMEOUT_MS) {
                 targetRef.child("game")
-                    .updateChildren(gameStateToWireMap(outcome.nextState, useServerTurnTimestamp = true))
+                    .updateChildren(gameStateToWireMap(nextWithWinners, useServerTurnTimestamp = true))
                     .await()
             }
             if (outcome.matchFinished) {
@@ -1177,6 +1335,107 @@ class LudoRepository(
         return out
     }
 
+    // --- Firestore Champions Leaderboard & Own Match Stats (Zero New Rules) ---
+
+    /**
+     * Updates ONLY the currently authenticated user's own `users/{uid}` document in Firestore.
+     * Guarded by `lastCountedLudoMatchId` so reconnects/restarts never double-count a match.
+     */
+    suspend fun recordOwnMatchStats(uid: String, matchId: String, didWin: Boolean): Result<Boolean> {
+        val cleanUid = uid.trim()
+        val cleanMatchId = matchId.trim()
+        if (cleanUid.isBlank() || cleanMatchId.isBlank()) return Result.success(false)
+        val authUid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+        if (authUid.isNullOrBlank() || authUid != cleanUid) return Result.success(false)
+
+        return runCatching {
+            val firestore = FirebaseProvider.getFirestore().getOrThrow()
+            val userRef = firestore.collection("users").document(cleanUid)
+            val snap = withTimeout(8_000L) { userRef.get().await() }
+            val alreadyCounted = snap.getString("lastCountedLudoMatchId")
+            if (alreadyCounted == cleanMatchId) {
+                return@runCatching false
+            }
+            val updates = hashMapOf<String, Any>(
+                "lastCountedLudoMatchId" to cleanMatchId,
+                "lastScreen" to "LudoGame",
+                "lastActiveAt" to FieldValue.serverTimestamp(),
+                "ludoMatchesPlayed" to FieldValue.increment(1L),
+                "ludoMatches" to FieldValue.increment(1L)
+            )
+            if (didWin) {
+                updates["ludoWins"] = FieldValue.increment(1L)
+            }
+            withTimeout(8_000L) {
+                userRef.set(updates, SetOptions.merge()).await()
+            }
+            true
+        }
+    }
+
+    /**
+     * Fetches the top Ludo champions from Firestore `users` ordered by `ludoWins` descending.
+     * Uses Firestore's single-field automatic index — no composite index or new security rules needed.
+     */
+    suspend fun fetchTopChampions(limit: Int = 3): List<LudoChampionEntry> {
+        val currentAuth = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull() ?: return emptyList()
+        if (currentAuth.uid.isBlank()) return emptyList()
+        return runCatching {
+            val firestore = FirebaseProvider.getFirestore().getOrThrow()
+            val deletedUids = runCatching {
+                withTimeout(4_000L) {
+                    firestore.collection("deletedAccounts")
+                        .limit(500L)
+                        .get()
+                        .await()
+                        .documents
+                        .map { it.id }
+                        .toSet()
+                }
+            }.getOrDefault(emptySet())
+            val querySnap = withTimeout(8_000L) {
+                firestore.collection("users")
+                    .orderBy("ludoWins", Query.Direction.DESCENDING)
+                    .limit((limit * 4).coerceAtLeast(12).toLong())
+                    .get()
+                    .await()
+            }
+            querySnap.documents.mapNotNull { doc ->
+                if (doc.id in deletedUids || doc.getBoolean("hiddenFromWorld") == true) return@mapNotNull null
+                val wins = (doc.getLong("ludoWins") ?: 0L).toInt()
+                if (wins <= 0) return@mapNotNull null
+                val matches = (doc.getLong("ludoMatchesPlayed")
+                    ?: doc.getLong("ludoMatches")
+                    ?: wins.toLong()).toInt()
+                val username = doc.getString("username").orEmpty()
+                val displayName = doc.getString("displayName")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: username.takeIf { it.isNotBlank() }
+                    ?: "Player"
+                LudoChampionEntry(
+                    uid = doc.id,
+                    displayName = displayName,
+                    username = username,
+                    photoUrl = doc.getString("photoURL")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: doc.getString("photoUrl").orEmpty(),
+                    ludoWins = wins,
+                    ludoMatchesPlayed = matches
+                )
+            }.take(limit)
+        }.getOrElse { err ->
+            Log.w(TAG, "fetchTopChampions skipped: ${err.message}")
+            emptyList()
+        }
+    }
+
+    private fun resolveWinnerUids(
+        finishOrder: List<Int>,
+        players: Map<String, LudoPlayer>
+    ): List<String> = finishOrder.mapNotNull { seat ->
+        players.values.firstOrNull { it.seat == seat }?.uid?.takeIf { it.isNotBlank() }
+    }
+
     // --- RTDB Wire Serialization & Parsing ---
 
     private fun gameStateToWireMap(
@@ -1185,6 +1444,12 @@ class LudoRepository(
     ): Map<String, Any> {
         val tokenWire = game.tokens.entries.associate { (seat, steps) ->
             seat.toString() to steps
+        }
+        val capturesWire = game.captures.entries.associate { (seat, count) ->
+            seat.toString() to count
+        }
+        val sixesWire = game.sixes.entries.associate { (seat, count) ->
+            seat.toString() to count
         }
         val lastActionWire = mapOf(
             "seq" to game.lastAction.seq,
@@ -1199,6 +1464,7 @@ class LudoRepository(
         )
         return mapOf(
             "seq" to game.seq,
+            "matchId" to game.matchId,
             "turnSeat" to game.turnSeat,
             "phase" to game.phase.wire,
             "diceValue" to game.diceValue,
@@ -1207,7 +1473,12 @@ class LudoRepository(
             "tokens" to tokenWire,
             "lastAction" to lastActionWire,
             "finishOrder" to game.finishOrder,
-            "lastConsumedOverrideId" to game.lastConsumedOverrideId
+            "winners" to game.winners,
+            "captures" to capturesWire,
+            "sixes" to sixesWire,
+            "lastConsumedOverrideId" to game.lastConsumedOverrideId,
+            "pity" to game.pity,
+            "recentRolls" to game.recentRolls
         )
     }
 
@@ -1243,7 +1514,9 @@ class LudoRepository(
             maxPlayers = snap.childInt("maxPlayers", 4).coerceIn(2, 4),
             status = LudoRoomStatus.fromWire(snap.childString("status", LudoRoomStatus.WAITING.wire)),
             createdAt = snap.childLong("createdAt", 0L),
-            allowCustomDiceForAll = snap.childBoolean("allowCustomDiceForAll", false)
+            allowCustomDiceForAll = snap.childBoolean("allowCustomDiceForAll", false),
+            mode = LudoGameMode.fromWire(snap.childString("mode", LudoGameMode.CLASSIC.wire)),
+            boardTheme = LudoBoardTheme.fromWire(snap.childString("boardTheme", LudoBoardTheme.ROYAL_CLASSIC.wire))
         )
     }
 
@@ -1281,8 +1554,32 @@ class LudoRepository(
             dice = lastSnap.childInt("dice", 0)
         )
         val finishOrder = parseIntListFromAny(snap.child("finishOrder").value)
+        val winners = parseStringListFromAny(snap.child("winners").value)
+        val captures = parseSeatIntMapFromAny(snap.child("captures").value)
+        val sixes = parseSeatIntMapFromAny(snap.child("sixes").value)
+        val pity = parsePityMapFromAny(snap.child("pity").value)
+        val recentRolls = parseRecentRollsMapFromAny(snap.child("recentRolls").value)
+        val reactionSnap = snap.child("lastReaction")
+        val lastReaction = if (reactionSnap.exists()) {
+            val text = reactionSnap.childString("text")
+            val id = reactionSnap.childString("id")
+            if (text.isNotBlank() && id.isNotBlank()) {
+                LudoLastReaction(
+                    id = id,
+                    seat = reactionSnap.childInt("seat", 0).coerceIn(0, 3),
+                    senderUid = reactionSnap.childString("senderUid"),
+                    text = text,
+                    ts = reactionSnap.childLong("ts", 0L)
+                )
+            } else {
+                null
+            }
+        } else {
+            null
+        }
         return LudoGameState(
             seq = snap.childLong("seq", 0L),
+            matchId = snap.childString("matchId", ""),
             turnSeat = snap.childInt("turnSeat", 0),
             phase = LudoGamePhase.fromWire(snap.childString("phase", LudoGamePhase.ROLL.wire)),
             diceValue = snap.childInt("diceValue", 0),
@@ -1291,8 +1588,66 @@ class LudoRepository(
             tokens = tokens,
             lastAction = lastAction,
             finishOrder = finishOrder,
-            lastConsumedOverrideId = snap.childString("lastConsumedOverrideId", "")
+            winners = winners,
+            captures = captures,
+            sixes = sixes,
+            lastConsumedOverrideId = snap.childString("lastConsumedOverrideId", ""),
+            pity = pity,
+            recentRolls = recentRolls,
+            lastReaction = lastReaction
         )
+    }
+
+    private fun parseStringListFromAny(raw: Any?): List<String> = when (raw) {
+        is List<*> -> raw.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }
+        is Map<*, *> -> raw.entries
+            .sortedBy { it.key?.toString()?.toIntOrNull() ?: Int.MAX_VALUE }
+            .mapNotNull { it.value?.toString()?.takeIf { s -> s.isNotBlank() } }
+        else -> emptyList()
+    }
+
+    private fun parseSeatIntMapFromAny(raw: Any?): Map<Int, Int> {
+        val out = LinkedHashMap<Int, Int>()
+        when (raw) {
+            is Map<*, *> -> raw.forEach { (k, v) ->
+                val seat = k?.toString()?.toIntOrNull() ?: return@forEach
+                val count = (v as? Number)?.toInt() ?: v?.toString()?.toIntOrNull() ?: return@forEach
+                out[seat] = count.coerceAtLeast(0)
+            }
+            is List<*> -> raw.forEachIndexed { idx, v ->
+                val count = (v as? Number)?.toInt() ?: v?.toString()?.toIntOrNull() ?: return@forEachIndexed
+                if (count > 0) out[idx] = count
+            }
+        }
+        return out
+    }
+
+    private fun parsePityMapFromAny(raw: Any?): Map<String, Int> {
+        val out = LinkedHashMap<String, Int>()
+        if (raw is Map<*, *>) {
+            raw.forEach { (k, v) ->
+                val uid = k?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                val count = (v as? Number)?.toInt() ?: v?.toString()?.toIntOrNull() ?: return@forEach
+                out[uid] = count.coerceAtLeast(0)
+            }
+        }
+        return out
+    }
+
+    private fun parseRecentRollsMapFromAny(raw: Any?): Map<String, List<Int>> {
+        val out = LinkedHashMap<String, List<Int>>()
+        if (raw is Map<*, *>) {
+            raw.forEach { (k, v) ->
+                val uid = k?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                val rolls = parseIntListFromAny(v)
+                    .filter { it in 1..6 }
+                    .takeLast(LudoMathEngine.RECENT_ROLL_WINDOW)
+                if (rolls.isNotEmpty()) {
+                    out[uid] = rolls
+                }
+            }
+        }
+        return out
     }
 
     /**

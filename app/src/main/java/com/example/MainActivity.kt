@@ -311,17 +311,17 @@ fun MorganAppRoot() {
                     } else {
                         val authFlow = remember(auth) { auth.authStateFlow() }
                         val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = auth.currentUser)
-                        var pendingOnboardingUid by rememberSaveable { mutableStateOf<String?>(null) }
+                        var forcedAuthBanner by rememberSaveable { mutableStateOf<String?>(null) }
 
                         val user = currentUser
                         if (user == null) {
                             AuthScreen(
                                 themeMode = themeSettings.themeMode,
                                 onCycleTheme = cycleThemeMode,
-                                onAuthSuccess = { uid, isNewSignup ->
-                                    if (isNewSignup) {
-                                        pendingOnboardingUid = uid
-                                    }
+                                forcedSignOutMessage = forcedAuthBanner,
+                                onDismissForcedMessage = { forcedAuthBanner = null },
+                                onAuthSuccess = { _, _ ->
+                                    forcedAuthBanner = null
                                 }
                             )
                         } else {
@@ -337,6 +337,33 @@ fun MorganAppRoot() {
                                             ?: "Cloud Firestore could not be initialized."
                                     )
                                 } else {
+                                    // Live Deleted-Account Watchdog: immediately kicks non-admin users if deleted by Super Admin.
+                                    androidx.compose.runtime.DisposableEffect(uid, firestore) {
+                                        if (com.example.admin.SuperAdminIdentity.isPrimarySuperAdminAuth(user)) {
+                                            onDispose { }
+                                        } else {
+                                            val reg = firestore.collection("deletedAccounts")
+                                                .document(uid)
+                                                .addSnapshotListener { snapshot, error ->
+                                                    if (error == null && snapshot != null && snapshot.exists()) {
+                                                        scope.launch {
+                                                            runCatching {
+                                                                FirebaseProvider.getRealtimeDatabase(context.applicationContext)
+                                                                    .getOrNull()
+                                                                    ?.getReference("status")
+                                                                    ?.child(uid)
+                                                                    ?.removeValue()
+                                                            }
+                                                            runCatching { user.delete() }
+                                                            forcedAuthBanner = "This account was removed by an administrator."
+                                                            runCatching { auth.signOut() }
+                                                        }
+                                                    }
+                                                }
+                                            onDispose { reg.remove() }
+                                        }
+                                    }
+
                                     LaunchedEffect(uid) {
                                         ActivityLogger.log(
                                             eventType = ActivityLogEvent.APP_OPEN,
@@ -361,22 +388,15 @@ fun MorganAppRoot() {
                                             }
                                         }
                                     )
-                                    if (pendingOnboardingUid == uid) {
-                                        CompleteProfileScreen(
-                                            viewModel = workspaceViewModel,
-                                            onDone = { pendingOnboardingUid = null }
-                                        )
-                                    } else {
-                                        MorganWorkspaceScreen(
-                                            viewModel = workspaceViewModel,
-                                            themeSettings = themeSettings,
-                                            onSelectThemeMode = setThemeMode,
-                                            onCycleTheme = cycleThemeMode,
-                                            onSelectAccentPalette = setAccentPalette,
-                                            onToggleOledPureBlack = setOledPureBlack,
-                                            onCycleChatWallpaper = cycleChatWallpaper
-                                        )
-                                    }
+                                    MorganWorkspaceScreen(
+                                        viewModel = workspaceViewModel,
+                                        themeSettings = themeSettings,
+                                        onSelectThemeMode = setThemeMode,
+                                        onCycleTheme = cycleThemeMode,
+                                        onSelectAccentPalette = setAccentPalette,
+                                        onToggleOledPureBlack = setOledPureBlack,
+                                        onCycleChatWallpaper = cycleChatWallpaper
+                                    )
                                 }
                             }
                         }
