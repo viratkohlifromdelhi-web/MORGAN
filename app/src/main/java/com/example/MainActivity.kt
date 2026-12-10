@@ -78,12 +78,88 @@ import com.example.ui.CompleteProfileScreen
 import com.example.ui.MorganWorkspaceScreen
 import com.example.ui.components.ScallopedStickerBadge
 import com.example.ui.theme.MorganTheme
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.core.content.ContextCompat
+import com.example.data.AppNotificationManager
+import com.example.data.AppPreloader
+import com.example.data.NotificationWatcher
+import com.example.ui.theme.NoirGradientAmber
+import com.example.ui.theme.NoirGradientPurple
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+sealed interface DeepLinkTarget {
+    data class OpenChat(val chatId: String) : DeepLinkTarget
+    data class OpenLudoRoom(val roomCode: String) : DeepLinkTarget
+}
+
 class MainActivity : ComponentActivity() {
+    private val _pendingDeepLink = MutableStateFlow<DeepLinkTarget?>(null)
+    private val pendingDeepLink: StateFlow<DeepLinkTarget?> = _pendingDeepLink.asStateFlow()
+
+    override fun onStart() {
+        super.onStart()
+        AppNotificationManager.setAppInForeground(true)
+    }
+
+    override fun onStop() {
+        AppNotificationManager.setAppInForeground(false)
+        super.onStop()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractDeepLink(intent)
+    }
+
+    private fun extractDeepLink(intent: Intent?) {
+        if (intent == null) return
+        val chatId = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_CHAT_ID)?.trim().orEmpty()
+        val ludoRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_LUDO_ROOM)?.trim()?.uppercase().orEmpty()
+        when {
+            ludoRoom.isNotBlank() -> {
+                _pendingDeepLink.value = DeepLinkTarget.OpenLudoRoom(ludoRoom)
+                intent.removeExtra(AppNotificationManager.EXTRA_OPEN_LUDO_ROOM)
+            }
+            chatId.isNotBlank() -> {
+                _pendingDeepLink.value = DeepLinkTarget.OpenChat(chatId)
+                intent.removeExtra(AppNotificationManager.EXTRA_OPEN_CHAT_ID)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ActivityLogger.bind(this)
+        AppNotificationManager.init(this)
+        extractDeepLink(intent)
 
         // 1. MIUI-proof Safe-Boot check BEFORE Compose or Firebase touches anything.
         val savedCrash = CrashStore.readCrash(this)
@@ -98,7 +174,11 @@ class MainActivity : ComponentActivity() {
         // 3. Wrap Compose startup in try/catch so even immediate onCreate errors display on-screen.
         try {
             setContent {
-                MorganAppRoot()
+                val deepLink by pendingDeepLink.collectAsStateWithLifecycle()
+                MorganAppRoot(
+                    pendingDeepLink = deepLink,
+                    onDeepLinkConsumed = { _pendingDeepLink.value = null }
+                )
             }
         } catch (t: Throwable) {
             CrashStore.saveCrash(this, Thread.currentThread().name, t)
@@ -265,7 +345,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun MorganAppRoot() {
+fun MorganAppRoot(
+    pendingDeepLink: DeepLinkTarget? = null,
+    onDeepLinkConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val themePreferences = remember(context) { ThemePreferences(context.applicationContext) }
@@ -293,116 +376,372 @@ fun MorganAppRoot() {
         scope.launch { themePreferences.setChatWallpaper(themeSettings.chatWallpaper.next()) }
     }
 
+    // One-time Obsidian Startup Permissions prompt (Notifications + Mic/Bluetooth; Photo Picker needs zero permissions)
+    val startupPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("morgan_startup_prefs", Context.MODE_PRIVATE)
+    }
+    val permissionsToRequest = remember {
+        buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+        }
+    }
+    var showStartupPermissionModal by rememberSaveable {
+        val alreadyPrompted = startupPrefs.getBoolean("startup_permissions_prompted", false)
+        val allGranted = permissionsToRequest.all { perm ->
+            ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+        }
+        mutableStateOf(!alreadyPrompted && !allGranted)
+    }
+    val startupPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        startupPrefs.edit().putBoolean("startup_permissions_prompted", true).apply()
+        showStartupPermissionModal = false
+    }
+
     MorganTheme(themeSettings = themeSettings) {
         Surface(modifier = Modifier.fillMaxSize()) {
-            when (firebaseState) {
-                is FirebaseStartupState.Unavailable -> {
-                    FirebaseConfigMissingScreen(detail = firebaseState.reason)
-                }
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (firebaseState) {
+                    is FirebaseStartupState.Unavailable -> {
+                        FirebaseConfigMissingScreen(detail = firebaseState.reason)
+                    }
 
-                FirebaseStartupState.Ready -> {
-                    val authResult = remember(context) { FirebaseProvider.getAuth(context.applicationContext) }
-                    val auth = authResult.getOrNull()
-                    if (auth == null) {
-                        FirebaseConfigMissingScreen(
-                            detail = authResult.exceptionOrNull()?.localizedMessage
-                                ?: "Firebase Authentication could not be initialized."
-                        )
-                    } else {
-                        val authFlow = remember(auth) { auth.authStateFlow() }
-                        val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = auth.currentUser)
-                        var forcedAuthBanner by rememberSaveable { mutableStateOf<String?>(null) }
-
-                        val user = currentUser
-                        if (user == null) {
-                            AuthScreen(
-                                themeMode = themeSettings.themeMode,
-                                onCycleTheme = cycleThemeMode,
-                                forcedSignOutMessage = forcedAuthBanner,
-                                onDismissForcedMessage = { forcedAuthBanner = null },
-                                onAuthSuccess = { _, _ ->
-                                    forcedAuthBanner = null
-                                }
+                    FirebaseStartupState.Ready -> {
+                        val authResult = remember(context) { FirebaseProvider.getAuth(context.applicationContext) }
+                        val auth = authResult.getOrNull()
+                        if (auth == null) {
+                            FirebaseConfigMissingScreen(
+                                detail = authResult.exceptionOrNull()?.localizedMessage
+                                    ?: "Firebase Authentication could not be initialized."
                             )
                         } else {
-                            val uid = user.uid
-                            key(uid) {
-                                val firestoreResult = remember(context, uid) {
-                                    FirebaseProvider.getFirestore(context.applicationContext)
+                            val authFlow = remember(auth) { auth.authStateFlow() }
+                            val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = auth.currentUser)
+                            var forcedAuthBanner by rememberSaveable { mutableStateOf<String?>(null) }
+
+                            val user = currentUser
+                            if (user == null) {
+                                LaunchedEffect(Unit) {
+                                    NotificationWatcher.stop()
+                                    AppPreloader.clearOnSignOut()
                                 }
-                                val firestore = firestoreResult.getOrNull()
-                                if (firestore == null) {
-                                    FirebaseConfigMissingScreen(
-                                        detail = firestoreResult.exceptionOrNull()?.localizedMessage
-                                            ?: "Cloud Firestore could not be initialized."
-                                    )
-                                } else {
-                                    // Live Deleted-Account Watchdog: immediately kicks non-admin users if deleted by Super Admin.
-                                    androidx.compose.runtime.DisposableEffect(uid, firestore) {
-                                        if (com.example.admin.SuperAdminIdentity.isPrimarySuperAdminAuth(user)) {
-                                            onDispose { }
-                                        } else {
-                                            val reg = firestore.collection("deletedAccounts")
-                                                .document(uid)
-                                                .addSnapshotListener { snapshot, error ->
-                                                    if (error == null && snapshot != null && snapshot.exists()) {
-                                                        scope.launch {
-                                                            runCatching {
-                                                                FirebaseProvider.getRealtimeDatabase(context.applicationContext)
-                                                                    .getOrNull()
-                                                                    ?.getReference("status")
-                                                                    ?.child(uid)
-                                                                    ?.removeValue()
+                                AuthScreen(
+                                    themeMode = themeSettings.themeMode,
+                                    onCycleTheme = cycleThemeMode,
+                                    forcedSignOutMessage = forcedAuthBanner,
+                                    onDismissForcedMessage = { forcedAuthBanner = null },
+                                    onAuthSuccess = { _, _ ->
+                                        forcedAuthBanner = null
+                                    }
+                                )
+                            } else {
+                                val uid = user.uid
+                                key(uid) {
+                                    val firestoreResult = remember(context, uid) {
+                                        FirebaseProvider.getFirestore(context.applicationContext)
+                                    }
+                                    val firestore = firestoreResult.getOrNull()
+                                    if (firestore == null) {
+                                        FirebaseConfigMissingScreen(
+                                            detail = firestoreResult.exceptionOrNull()?.localizedMessage
+                                                ?: "Cloud Firestore could not be initialized."
+                                        )
+                                    } else {
+                                        // Live Deleted-Account Watchdog: immediately kicks non-admin users if deleted by Super Admin.
+                                        androidx.compose.runtime.DisposableEffect(uid, firestore) {
+                                            if (com.example.admin.SuperAdminIdentity.isPrimarySuperAdminAuth(user)) {
+                                                onDispose { }
+                                            } else {
+                                                val reg = firestore.collection("deletedAccounts")
+                                                    .document(uid)
+                                                    .addSnapshotListener { snapshot, error ->
+                                                        if (error == null && snapshot != null && snapshot.exists()) {
+                                                            scope.launch {
+                                                                runCatching {
+                                                                    FirebaseProvider.getRealtimeDatabase(context.applicationContext)
+                                                                        .getOrNull()
+                                                                        ?.getReference("status")
+                                                                        ?.child(uid)
+                                                                        ?.removeValue()
+                                                                }
+                                                                runCatching { user.delete() }
+                                                                forcedAuthBanner = "This account was removed by an administrator."
+                                                                runCatching { auth.signOut() }
                                                             }
-                                                            runCatching { user.delete() }
-                                                            forcedAuthBanner = "This account was removed by an administrator."
-                                                            runCatching { auth.signOut() }
                                                         }
                                                     }
-                                                }
-                                            onDispose { reg.remove() }
-                                        }
-                                    }
-
-                                    LaunchedEffect(uid) {
-                                        ActivityLogger.log(
-                                            eventType = ActivityLogEvent.APP_OPEN,
-                                            screen = "Workspace",
-                                            uidOverride = uid,
-                                            dbOverride = firestore
-                                        )
-                                        ActivityLogger.recordUserFootprint(
-                                            uid = uid,
-                                            lastScreen = "Workspace",
-                                            dbOverride = firestore
-                                        )
-                                    }
-                                    val workspaceViewModel: ChatWorkspaceViewModel = viewModel(
-                                        key = uid,
-                                        factory = viewModelFactory {
-                                            initializer {
-                                                ChatWorkspaceViewModel(
-                                                    repository = ChatRepository(firestore, auth),
-                                                    currentUserId = uid
-                                                )
+                                                onDispose { reg.remove() }
                                             }
                                         }
-                                    )
-                                    MorganWorkspaceScreen(
-                                        viewModel = workspaceViewModel,
-                                        themeSettings = themeSettings,
-                                        onSelectThemeMode = setThemeMode,
-                                        onCycleTheme = cycleThemeMode,
-                                        onSelectAccentPalette = setAccentPalette,
-                                        onToggleOledPureBlack = setOledPureBlack,
-                                        onCycleChatWallpaper = cycleChatWallpaper
-                                    )
+
+                                        // Start background real-time notifications + aggressive disk preloading right on sign-in
+                                        LaunchedEffect(uid) {
+                                            NotificationWatcher.start(context.applicationContext, uid)
+                                            AppPreloader.startPreload(context.applicationContext, uid)
+                                            ActivityLogger.log(
+                                                eventType = ActivityLogEvent.APP_OPEN,
+                                                screen = "Workspace",
+                                                uidOverride = uid,
+                                                dbOverride = firestore
+                                            )
+                                            ActivityLogger.recordUserFootprint(
+                                                uid = uid,
+                                                lastScreen = "Workspace",
+                                                dbOverride = firestore
+                                            )
+                                        }
+
+                                        val preloadProgress by AppPreloader.preloadProgress.collectAsStateWithLifecycle()
+                                        val isInitialCacheReady by AppPreloader.isInitialCacheReady.collectAsStateWithLifecycle()
+                                        var coldStartVeilExpired by remember(uid) { mutableStateOf(isInitialCacheReady) }
+                                        LaunchedEffect(uid, isInitialCacheReady) {
+                                            if (isInitialCacheReady) {
+                                                coldStartVeilExpired = true
+                                            } else {
+                                                delay(1_200L)
+                                                coldStartVeilExpired = true
+                                            }
+                                        }
+
+                                        val workspaceViewModel: ChatWorkspaceViewModel = viewModel(
+                                            key = uid,
+                                            factory = viewModelFactory {
+                                                initializer {
+                                                    ChatWorkspaceViewModel(
+                                                        repository = ChatRepository(firestore, auth),
+                                                        currentUserId = uid
+                                                    )
+                                                }
+                                            }
+                                        )
+                                        Box(modifier = Modifier.fillMaxSize()) {
+                                            MorganWorkspaceScreen(
+                                                viewModel = workspaceViewModel,
+                                                themeSettings = themeSettings,
+                                                onSelectThemeMode = setThemeMode,
+                                                onCycleTheme = cycleThemeMode,
+                                                onSelectAccentPalette = setAccentPalette,
+                                                onToggleOledPureBlack = setOledPureBlack,
+                                                onCycleChatWallpaper = cycleChatWallpaper,
+                                                pendingDeepLink = pendingDeepLink,
+                                                onDeepLinkConsumed = onDeepLinkConsumed
+                                            )
+
+                                            // Brief cold-start Obsidian hydration veil (max 1.2s, skipped immediately when cache is warm)
+                                            AnimatedVisibility(
+                                                visible = !coldStartVeilExpired && !isInitialCacheReady,
+                                                enter = fadeIn(),
+                                                exit = fadeOut()
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(Color(0xF00B0B10)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Column(
+                                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                                        modifier = Modifier.padding(horizontal = 36.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "Morgan",
+                                                            style = MaterialTheme.typography.headlineMedium.copy(
+                                                                fontWeight = FontWeight.Black
+                                                            ),
+                                                            color = Color.White
+                                                        )
+                                                        LinearProgressIndicator(
+                                                            progress = { preloadProgress.coerceIn(0.15f, 1f) },
+                                                            color = NoirGradientAmber,
+                                                            trackColor = Color(0xFF232535),
+                                                            modifier = Modifier
+                                                                .width(180.dp)
+                                                                .height(4.dp)
+                                                                .clip(CircleShape)
+                                                        )
+                                                        Text(
+                                                            text = "Syncing your chats & arena…",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = Color(0xFFA6A9BD)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
+                // Sleek Obsidian Editorial Startup Permissions Overlay (shown once on first launch)
+                if (showStartupPermissionModal) {
+                    MorganStartupPermissionsModal(
+                        onAllowAll = {
+                            startupPermissionsLauncher.launch(permissionsToRequest.toTypedArray())
+                        },
+                        onContinueLater = {
+                            startupPrefs.edit().putBoolean("startup_permissions_prompted", true).apply()
+                            showStartupPermissionModal = false
+                        }
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun MorganStartupPermissionsModal(
+    onAllowAll: () -> Unit,
+    onContinueLater: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xD908090F))
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(20.dp)
+            .testTag("startup_permissions_modal"),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = Color(0xFF13141E),
+            border = BorderStroke(
+                width = 1.2.dp,
+                brush = Brush.linearGradient(listOf(NoirGradientPurple, NoirGradientAmber))
+            ),
+            shadowElevation = 16.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "Set Up Morgan",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Black),
+                    color = Color.White
+                )
+                Text(
+                    text = "Enable live alerts and voice chat once so messages, Ludo invites, and party audio work seamlessly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFB3B6CA)
+                )
+
+                StartupPermissionRow(
+                    icon = Icons.Rounded.NotificationsActive,
+                    tint = NoirGradientAmber,
+                    title = "Live Chat & Ludo Alerts",
+                    subtitle = "Instant notifications when friends message you or invite you to a Ludo room."
+                )
+                StartupPermissionRow(
+                    icon = Icons.Rounded.Mic,
+                    tint = NoirGradientPurple,
+                    title = "Low-Latency Voice Chat",
+                    subtitle = "Microphone & Bluetooth audio for live Chat and Ludo voice rooms."
+                )
+                StartupPermissionRow(
+                    icon = Icons.Rounded.PhotoLibrary,
+                    tint = Color(0xFF34D399),
+                    title = "Private Photo Sharing",
+                    subtitle = "Uses Android's built-in Photo Picker — no full gallery permission needed."
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Button(
+                    onClick = onAllowAll,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NoirGradientPurple,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("startup_permissions_allow_button")
+                ) {
+                    Text(
+                        text = "Allow Permissions",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+
+                TextButton(
+                    onClick = onContinueLater,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("startup_permissions_continue_button")
+                ) {
+                    Text(
+                        text = "Continue",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color(0xFFB3B6CA)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StartupPermissionRow(
+    icon: ImageVector,
+    tint: Color,
+    title: String,
+    subtitle: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF1B1D2B))
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(tint.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = Color.White
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFA2A6BA)
+            )
         }
     }
 }

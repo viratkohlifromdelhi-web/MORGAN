@@ -197,6 +197,8 @@ object FirebaseProvider {
                 }
             }
             val db = FirebaseDatabase.getInstance(RTDB_URL)
+            runCatching { db.setPersistenceEnabled(true) }
+                .onFailure { Log.d(TAG, "RTDB persistence already configured: ${it.message}") }
             cachedRealtimeDb = db
             lastRealtimeError = null
             db

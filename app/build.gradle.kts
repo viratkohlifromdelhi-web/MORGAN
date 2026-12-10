@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.morganchat.kmpzqx"
     minSdk = 26
     targetSdk = 36
-    versionCode = 22
-    versionName = "1.21"
+    versionCode = 27
+    versionName = "1.26"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -126,6 +126,7 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation("io.agora.rtc:voice-sdk:4.7.1")
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

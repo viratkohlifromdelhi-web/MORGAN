@@ -27,9 +27,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.animation.core.EaseInOutSine
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
@@ -70,6 +77,8 @@ import com.example.data.ThemeMode
 import com.example.data.TypingMemberInfo
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.data.VoiceCallManager
+import com.example.data.VoiceParticipant
 import com.example.ludo.LudoTopBarEmblem
 import com.example.ui.components.ChatListSkeleton
 import com.example.ui.components.MorganAvatar
@@ -86,6 +95,7 @@ import com.example.ui.theme.ObsidianGhostButtonBg
 import com.example.ui.theme.ObsidianIndigoEnd
 import com.example.ui.theme.ObsidianMutedTickTint
 import com.example.ui.theme.ObsidianSeenTickTint
+import com.example.ui.theme.OnlinePresenceGreen
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class ChatHubFilter {
@@ -114,6 +124,7 @@ fun ChatListPane(
     onOpenWorld: () -> Unit = {},
     onlineUserIds: Set<String> = emptySet(),
     typingByChatId: Map<String, List<TypingMemberInfo>> = emptyMap(),
+    activeVoiceByChannel: Map<String, List<VoiceParticipant>> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -358,7 +369,7 @@ fun ChatListPane(
                             verticalArrangement = Arrangement.spacedBy(0.dp)
                         ) {
                             if (filteredChats.isEmpty()) {
-                                item(key = "empty_filter_state") {
+                                item(key = "empty_filter_state", contentType = "empty_filter") {
                                     MorganEmptyState(
                                         icon = if (activeFilter == ChatHubFilter.GROUPS) Icons.Rounded.Groups else Icons.Rounded.Public,
                                         title = if (activeFilter == ChatHubFilter.GROUPS) {
@@ -385,7 +396,8 @@ fun ChatListPane(
                             } else {
                                 items(
                                     count = filteredChats.size,
-                                    key = { index -> "thread_${filteredChats[index].id}" }
+                                    key = { index -> "thread_${filteredChats[index].id}" },
+                                    contentType = { index -> if (filteredChats[index].isGroup) "group_thread" else "dm_thread" }
                                 ) { index ->
                                     val chat = filteredChats[index]
                                     val otherUid = if (!chat.isGroup) {
@@ -394,11 +406,17 @@ fun ChatListPane(
                                         null
                                     }
                                     val isOnline = otherUid != null && otherUid in onlineUserIds
+                                    val liveVoiceCount = if (chat.isDemoChat) {
+                                        0
+                                    } else {
+                                        activeVoiceByChannel[VoiceCallManager.chatChannelId(chat.id)].orEmpty().size
+                                    }
                                     MorganChatThreadRow(
                                         chat = chat,
                                         currentUserId = currentUserId,
                                         isSelected = chat.id == selectedChatId,
                                         isOnline = isOnline,
+                                        liveVoiceCount = liveVoiceCount,
                                         typingMembers = typingByChatId[chat.id].orEmpty(),
                                         showDivider = index < filteredChats.lastIndex,
                                         onClick = { onSelectChat(chat.id) }
@@ -419,6 +437,7 @@ private fun MorganChatThreadRow(
     currentUserId: String,
     isSelected: Boolean,
     isOnline: Boolean,
+    liveVoiceCount: Int = 0,
     typingMembers: List<TypingMemberInfo>,
     showDivider: Boolean,
     onClick: () -> Unit,
@@ -502,6 +521,46 @@ private fun MorganChatThreadRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    if (liveVoiceCount > 0) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val pulse = rememberInfiniteTransition(label = "chat_row_voice_pulse")
+                        val badgeAlpha by pulse.animateFloat(
+                            initialValue = 0.65f,
+                            targetValue = 1.0f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 820, easing = EaseInOutSine),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "voice_badge_alpha"
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = OnlinePresenceGreen.copy(alpha = 0.16f * badgeAlpha),
+                            border = BorderStroke(1.dp, OnlinePresenceGreen.copy(alpha = 0.72f * badgeAlpha)),
+                            modifier = Modifier.testTag("chat_live_voice_badge_${chat.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = "Live voice active",
+                                    tint = OnlinePresenceGreen,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = if (liveVoiceCount > 1) "LIVE $liveVoiceCount" else "LIVE",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    color = OnlinePresenceGreen
+                                )
+                            }
+                        }
+                    }
                     if (chat.isDemoChat) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Surface(

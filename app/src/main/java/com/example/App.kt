@@ -7,8 +7,10 @@ import android.os.Process
 import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import com.example.data.AppNotificationManager
 import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
+import com.example.data.VoiceCallManager
 import com.example.ludo.LudoBoardThemePrefs
 import com.example.ui.components.MorganGifImageLoader
 
@@ -26,6 +28,8 @@ class App : Application(), ImageLoaderFactory {
 
         FirebaseProvider.bindContext(this)
         FeedbackManager.init(this)
+        AppNotificationManager.init(this)
+        VoiceCallManager.init(this)
         LudoBoardThemePrefs.init(this)
         installCrashHandler()
     }

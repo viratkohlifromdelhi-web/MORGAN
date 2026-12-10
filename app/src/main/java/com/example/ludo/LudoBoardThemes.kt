@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -239,6 +240,56 @@ enum class LudoBoardTheme(
             softTint = Color(0xFFE0E7FF),
             yardOuter = Color(0xFF1D3A94)
         )
+    ),
+    CLASSIC_ARENA(
+        wire = "classic_arena",
+        displayName = "Classic Arena",
+        subtitle = "Center Dice",
+        isDarkBoard = false,
+        frameOuterStart = Color(0xFF143D7A),
+        frameOuterEnd = Color(0xFF0B234D),
+        innerBezel = Color(0xFFE5C158),
+        tileFill = Color(0xFFFFFFFF),
+        starTileFill = Color(0xFFFFFFFF),
+        gridStroke = Color(0xFF555555),
+        yardInnerBg = Color(0xFFFFFFFF),
+        nestFill = Color(0xFFFFFFFF),
+        starTint = Color(0xFF666666),
+        centerCrownColor = Color(0xFFFFD54F),
+        centerBg = Color(0xFFFFFFFF),
+        screenBgTop = Color(0xFF0F2B5B),
+        screenBgBottom = Color(0xFF104C64),
+        hudCardBg = Color(0xFF153B7A),
+        hudBorder = Color(0xFFE5C158),
+        accentGold = Color(0xFFE5C158),
+        redSeat = LudoSeatPalette(
+            primary = Color(0xFFD91E18),
+            dark = Color(0xFF8F110D),
+            highlight = Color(0xFFFF7A75),
+            softTint = Color(0xFFFDECEC),
+            yardOuter = Color(0xFFD91E18)
+        ),
+        greenSeat = LudoSeatPalette(
+            primary = Color(0xFF009944),
+            dark = Color(0xFF00642C),
+            highlight = Color(0xFF5AE896),
+            softTint = Color(0xFFE8FBF0),
+            yardOuter = Color(0xFF009944)
+        ),
+        yellowSeat = LudoSeatPalette(
+            primary = Color(0xFFC9A408),
+            dark = Color(0xFF856B00),
+            highlight = Color(0xFFFFE76B),
+            softTint = Color(0xFFFFFBE6),
+            yardOuter = Color(0xFFB59405)
+        ),
+        blueSeat = LudoSeatPalette(
+            primary = Color(0xFF22A7F0),
+            dark = Color(0xFF0E6FA6),
+            highlight = Color(0xFF8AD8FF),
+            softTint = Color(0xFFEBF7FF),
+            yardOuter = Color(0xFF22A7F0)
+        )
     );
 
     fun seatPalette(seat: Int): LudoSeatPalette = when (seat) {
@@ -287,7 +338,8 @@ object LudoBoardThemePrefs {
 }
 
 /**
- * 3 visual mini-board preview cards for choosing Royal Classic, Obsidian Neon, or Emerald Parlor.
+ * 4 visual mini-board preview cards arranged in a clean 2x2 grid for choosing
+ * Royal Classic, Obsidian Neon, Emerald Parlor, or Classic Arena (Center Dice).
  */
 @Composable
 fun LudoBoardThemeSelectorRow(
@@ -295,18 +347,29 @@ fun LudoBoardThemeSelectorRow(
     onSelectTheme: (LudoBoardTheme) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    val rows = remember { LudoBoardTheme.entries.chunked(2) }
+    Column(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        LudoBoardTheme.entries.forEach { theme ->
-            val selected = theme == selectedTheme
-            LudoBoardThemePreviewCard(
-                theme = theme,
-                selected = selected,
-                onClick = { onSelectTheme(theme) },
-                modifier = Modifier.weight(1f)
-            )
+        rows.forEach { rowThemes ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                rowThemes.forEach { theme ->
+                    val selected = theme == selectedTheme
+                    LudoBoardThemePreviewCard(
+                        theme = theme,
+                        selected = selected,
+                        onClick = { onSelectTheme(theme) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (rowThemes.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
         }
     }
 }
@@ -498,8 +561,41 @@ private fun MiniLudoBoardPreview(
         tri(tl, bl, theme.greenSeat.primary)
         tri(tl, tr, theme.yellowSeat.primary)
         tri(tr, br, theme.blueSeat.primary)
-        drawCircle(theme.centerBg, radius = cell * 0.72f, center = center)
-        drawCircle(theme.centerCrownColor, radius = cell * 0.42f, center = center)
+        if (theme != LudoBoardTheme.CLASSIC_ARENA) {
+            drawCircle(theme.centerBg, radius = cell * 0.72f, center = center)
+            drawCircle(theme.centerCrownColor, radius = cell * 0.42f, center = center)
+        } else {
+            // Subtle bottom center-dice dock hint on the Classic Arena mini preview
+            val dockH = cell * 1.9f
+            val dockW = innerSize * 0.62f
+            val dockLeft = pad + (innerSize - dockW) / 2f
+            val dockTop = pad + innerSize - dockH * 0.85f
+            drawRoundRect(
+                color = Color(0xFF153B7A),
+                topLeft = Offset(dockLeft, dockTop),
+                size = Size(dockW, dockH),
+                cornerRadius = CornerRadius(cell * 0.45f, cell * 0.45f)
+            )
+            drawRoundRect(
+                color = Color(0xFFE5C158),
+                topLeft = Offset(dockLeft, dockTop),
+                size = Size(dockW, dockH),
+                cornerRadius = CornerRadius(cell * 0.45f, cell * 0.45f),
+                style = Stroke(width = 1.4f)
+            )
+            val diceS = dockH * 0.92f
+            drawRoundRect(
+                color = Color(0xFFF6E9E4),
+                topLeft = Offset(cx - diceS / 2f, dockTop - cell * 0.15f),
+                size = Size(diceS, diceS),
+                cornerRadius = CornerRadius(cell * 0.35f, cell * 0.35f)
+            )
+            drawCircle(
+                color = Color(0xFFC9A408),
+                radius = diceS * 0.24f,
+                center = Offset(cx, dockTop - cell * 0.15f + diceS / 2f)
+            )
+        }
 
         // Inner gold/neon trim
         drawRoundRect(

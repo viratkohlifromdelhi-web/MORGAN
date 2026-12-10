@@ -212,7 +212,11 @@ class ChatWorkspaceViewModel(
     private val _profileRefreshTrigger = MutableStateFlow(0)
     private val _localProfilePatch = MutableStateFlow<UserProfile?>(null)
 
-    private val _worldState = MutableStateFlow(WorldDirectoryState())
+    private val _worldState = MutableStateFlow(
+        WorldDirectoryState(
+            users = com.example.data.AppPreloader.usersById.value.values.toList()
+        )
+    )
     val worldState: StateFlow<WorldDirectoryState> = _worldState.asStateFlow()
     private var worldLastVisible: DocumentSnapshot? = null
     private var worldLoadedOnce: Boolean = false
@@ -297,10 +301,10 @@ class ChatWorkspaceViewModel(
         repository.observeUserChats(currentUserId),
         deletedUserIds
     ) { rooms, deletedIds ->
-        if (deletedIds.isEmpty()) {
-            UiState.Success(rooms) as UiState<List<ChatRoom>>
+        val resolved = if (deletedIds.isEmpty()) {
+            rooms
         } else {
-            val sanitized = rooms.map { room ->
+            rooms.map { room ->
                 val hasDeletedParticipant = room.participantIds.any { it in deletedIds }
                 if (!hasDeletedParticipant) {
                     room
@@ -316,20 +320,29 @@ class ChatWorkspaceViewModel(
                     room.copy(participantInfo = patchedInfo)
                 }
             }
-            UiState.Success(sanitized) as UiState<List<ChatRoom>>
         }
+        com.example.data.AppPreloader.updateCachedChats(resolved)
+        UiState.Success(resolved) as UiState<List<ChatRoom>>
     }
         .catch { error ->
             val firestoreError = unwrapFirestoreException(error)
             if (firestoreError == null && error is CancellationException) throw error
             val root = firestoreError ?: error
             Log.w(TAG, "Error observing chats", root)
-            emit(UiState.Error(root.localizedMessage ?: "Unable to load conversations"))
+            val fallback = com.example.data.AppPreloader.cachedChats.value
+            if (fallback.isNotEmpty()) {
+                emit(UiState.Success(fallback))
+            } else {
+                emit(UiState.Error(root.localizedMessage ?: "Unable to load conversations"))
+            }
         }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = UiState.Loading
+            initialValue = com.example.data.AppPreloader.cachedChats.value
+                .takeIf { it.isNotEmpty() }
+                ?.let { UiState.Success(it) }
+                ?: UiState.Loading
         )
 
     val activeChat: StateFlow<ChatRoom?> = combine(chatsState, selectedChatId) { state, chatId ->
@@ -398,11 +411,13 @@ class ChatWorkspaceViewModel(
             if (chatId == null) {
                 flowOf(LiveMessagesStream.Idle)
             } else {
-                repository.observeLatestMessages(chatId, currentUserId)
+                val cachedForChat = com.example.data.AppPreloader.cachedMessagesByChatId.value[chatId]
+                val baseFlow = repository.observeLatestMessages(chatId, currentUserId)
                     .map<_, LiveMessagesStream> { window ->
                         if (oldestLoadedCursor == null) {
                             oldestLoadedCursor = window.oldestSnapshot
                         }
+                        com.example.data.AppPreloader.updateCachedMessages(chatId, window.messages)
                         LiveMessagesStream.Ready(
                             messages = window.messages,
                             oldestSnapshot = window.oldestSnapshot,
@@ -416,6 +431,20 @@ class ChatWorkspaceViewModel(
                         Log.w(TAG, "Error observing messages for $chatId", root)
                         emit(LiveMessagesStream.Failed(root.localizedMessage ?: "Unable to load messages"))
                     }
+                if (!cachedForChat.isNullOrEmpty()) {
+                    kotlinx.coroutines.flow.flow {
+                        emit(
+                            LiveMessagesStream.Ready(
+                                messages = cachedForChat,
+                                oldestSnapshot = null,
+                                mightHaveMore = false
+                            )
+                        )
+                        baseFlow.collect { emit(it) }
+                    }
+                } else {
+                    baseFlow
+                }
             }
         }
         .stateIn(
@@ -594,6 +623,7 @@ class ChatWorkspaceViewModel(
             result.onSuccess { page ->
                 worldLoadedOnce = true
                 worldLastVisible = page.lastVisible
+                com.example.data.AppPreloader.updateCachedUsers(page.users)
                 _worldState.update {
                     it.copy(
                         users = page.users,

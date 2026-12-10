@@ -326,6 +326,7 @@ class LocalLudoController(
             cfg.humanSeat
         }
         val reactionId = "local_react_${++msgCounter}"
+        if (enableSound) FeedbackManager.playEmojiPop()
         showReactionBubble(activeSeat, clean, reactionId)
     }
 
@@ -339,31 +340,53 @@ class LocalLudoController(
         val seat = game.turnSeat
         if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat != cfg.humanSeat) return
 
-        val dice = resolveDiceForSeat(seat = seat, game = game, directOverride = directDiceOverride)
+        val (dice, nextRngState, flavorTag) = resolveDiceForSeat(seat = seat, game = game, directOverride = directDiceOverride)
         val ignoreTripleSix = isAdminUser &&
             adminSettings.masterEnabled &&
             adminSettings.noTripleSixPenalty &&
             seat == cfg.humanSeat
 
-        if (botDelayMs <= 0L) {
-            commitRollImmediate(seat = seat, dice = dice, ignoreTripleSix = ignoreTripleSix)
-        } else {
-            rollJob?.cancel()
-            rollJob = scope.launch {
-                performAnimatedRoll(seat = seat, dice = dice, ignoreTripleSix = ignoreTripleSix)
-            }
-        }
+        commitRollImmediate(
+            seat = seat,
+            dice = dice,
+            ignoreTripleSix = ignoreTripleSix,
+            nextRngState = nextRngState,
+            flavorTag = flavorTag
+        )
     }
 
     fun onTokenTapped(tokenIdx: Int) {
         val state = _boardState.value
         val cfg = _config.value
         val game = state.game
-        if (game.phase != LudoGamePhase.MOVE) return
         if (state.isDiceRollingOptimistic || state.isAnimatingOrSubmitting) return
 
         val seat = game.turnSeat
-        if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat != cfg.humanSeat) return
+        if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat != cfg.humanSeat) {
+            if (enableSound) FeedbackManager.playInvalidAction()
+            showBanner("Not your turn yet", kind = LudoBannerKind.ERROR, durationMs = 2_200L)
+            return
+        }
+        if (game.phase != LudoGamePhase.MOVE) {
+            if (enableSound) FeedbackManager.playInvalidAction()
+            showBanner("Roll the dice first!", kind = LudoBannerKind.ERROR, durationMs = 2_200L)
+            return
+        }
+
+        val seatTokens = game.tokensForSeat(seat)
+        val pos = seatTokens.getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
+        val valid = LudoEngine.computeMovableTokens(seatTokens, game.diceValue)
+        if (tokenIdx !in valid) {
+            if (enableSound) FeedbackManager.playInvalidAction()
+            val reason = when {
+                pos == LudoEngine.BASE_STEP && game.diceValue != 6 -> "Need a 6 to unlock this piece"
+                pos == LudoEngine.HOME_STEP -> "This piece is already Home!"
+                pos + game.diceValue > LudoEngine.HOME_STEP -> "Need exact ${LudoEngine.HOME_STEP - pos} to enter Home"
+                else -> "Piece #${tokenIdx + 1} can't move with ${game.diceValue}"
+            }
+            showBanner(reason, kind = LudoBannerKind.ERROR, durationMs = 2_200L)
+            return
+        }
 
         val key = buildTurnActionKey(game, seat)
         if (lastHandledTurnActionKey == key) return
@@ -418,14 +441,18 @@ class LocalLudoController(
         _adminOverrides.value = LudoAdminOverrides()
     }
 
-    private fun resolveDiceForSeat(seat: Int, game: LudoGameState, directOverride: Int?): Int {
-        if (directOverride != null && directOverride in 1..6) return directOverride
+    private fun resolveDiceForSeat(
+        seat: Int,
+        game: LudoGameState,
+        directOverride: Int?
+    ): Triple<Int, LudoRngState?, String> {
+        if (directOverride != null && directOverride in 1..6) return Triple(directOverride, null, "")
 
         val overrides = _adminOverrides.value
         val seatQueuedOverride = overrides.nextDice[seat]
         if (seatQueuedOverride != null && seatQueuedOverride in 1..6) {
             setOpponentNextDice(seat, null)
-            return seatQueuedOverride
+            return Triple(seatQueuedOverride, null, "")
         }
 
         val cfg = _config.value
@@ -433,58 +460,37 @@ class LocalLudoController(
             val manualQueued = _queuedDice.value
             if (manualQueued != null && manualQueued in 1..6) {
                 _queuedDice.value = null
-                return manualQueued
+                return Triple(manualQueued, null, "")
             }
             if (isAdminUser && adminSettings.masterEnabled && adminSettings.autoLuckyEnabled) {
-                return LudoEngine.pickSmartAdminDice(
+                val smart = LudoEngine.pickSmartAdminDice(
                     game = game,
                     seat = seat,
                     shieldedSeats = overrides.shieldedSeats
                 )
+                return Triple(smart, null, "")
             }
         }
         val state = _boardState.value
         val pityKey = state.playerBySeat(seat)?.uid ?: "seat_$seat"
-        return LudoMathEngine.rollSoftmaxDice(
+        val res = DirectorLudoDiceEngine.rollDice(
             game = game,
             seat = seat,
-            rollsWithoutSix = game.pity[pityKey] ?: 0,
-            recentRolls = game.recentRolls[pityKey].orEmpty(),
-            shieldedSeats = overrides.shieldedSeats,
-            random = random
+            uid = pityKey,
+            activeSeats = state.activeSeats,
+            tokensToWin = cfg.gameMode.tokensToWin,
+            shieldedSeats = overrides.shieldedSeats
         )
+        return Triple(res.dice, res.nextRngState, res.flavorTag)
     }
 
-    private suspend fun performAnimatedRoll(seat: Int, dice: Int, ignoreTripleSix: Boolean) {
-        if (enableSound) {
-            FeedbackManager.playDiceRoll()
-        }
-        _boardState.update {
-            it.copy(
-                isDiceRollingOptimistic = true,
-                isAnimatingOrSubmitting = true,
-                optimisticDiceFace = random.nextInt(1, 7)
-            )
-        }
-        try {
-            // 480ms tumbling dice animation (8 x 60ms) synced with wooden rattle
-            repeat(8) {
-                delay(60L)
-                _boardState.update { it.copy(optimisticDiceFace = random.nextInt(1, 7)) }
-            }
-            _boardState.update { it.copy(optimisticDiceFace = dice) }
-            commitRollImmediate(seat = seat, dice = dice, ignoreTripleSix = ignoreTripleSix)
-            if (enableSound && dice == 6) {
-                FeedbackManager.playRollSix()
-            }
-        } finally {
-            _boardState.update {
-                it.copy(isDiceRollingOptimistic = false, isAnimatingOrSubmitting = false)
-            }
-        }
-    }
-
-    private fun commitRollImmediate(seat: Int, dice: Int, ignoreTripleSix: Boolean) {
+    private fun commitRollImmediate(
+        seat: Int,
+        dice: Int,
+        ignoreTripleSix: Boolean,
+        nextRngState: LudoRngState? = null,
+        flavorTag: String = ""
+    ) {
         val state = _boardState.value
         val now = System.currentTimeMillis()
         val outcome = LudoEngine.applyRoll(
@@ -499,7 +505,21 @@ class LocalLudoController(
         val pityKey = state.playerBySeat(seat)?.uid ?: "seat_$seat"
         val prevPity = state.game.pity[pityKey] ?: 0
         val prevRecent = state.game.recentRolls[pityKey].orEmpty()
+        val updatedRng = nextRngState ?: state.game.rngState.copy(
+            recentRolls = state.game.rngState.recentRolls + (pityKey to (state.game.rngState.recentRolls[pityKey].orEmpty() + dice).takeLast(4)),
+            rollsSinceSix = state.game.rngState.rollsSinceSix + (pityKey to if (dice == 6) 0 else ((state.game.rngState.rollsSinceSix[pityKey] ?: prevPity) + 1))
+        )
+        val nextLastRoll = LudoLastRoll(
+            rollId = state.game.lastRoll.rollId + 1L,
+            rollerUid = pityKey,
+            value = dice,
+            timestamp = now,
+            isTripleSixBurn = outcome.wasTripleSix,
+            flavorTag = if (outcome.wasTripleSix) "" else flavorTag.ifBlank { if (dice == 6) "SIX" else "" }
+        )
         val nextGame = outcome.nextState.copy(
+            lastRoll = nextLastRoll,
+            rngState = updatedRng,
             pity = state.game.pity + (pityKey to LudoMathEngine.nextPityCount(prevPity, dice)),
             recentRolls = state.game.recentRolls + (pityKey to LudoMathEngine.nextRecentRolls(prevRecent, dice))
         )
@@ -507,23 +527,26 @@ class LocalLudoController(
         _boardState.update {
             it.copy(
                 game = nextGame,
+                isSubmitting = false,
                 isDiceRollingOptimistic = false,
                 isAnimatingOrSubmitting = false
             )
         }
 
         if (outcome.wasTripleSix) {
-            showBanner("3 SIXES BURNED 💀")
+            val rollerName = state.playerBySeat(seat)?.let { it.displayName.ifBlank { it.handle } }
+                ?: LudoSeat.fromIndex(seat).label
+            showBanner("💀 $rollerName burned 3 SIXES!", kind = LudoBannerKind.ERROR, durationMs = 1_800L)
             scheduleBotIfNeeded()
             return
         }
 
         if (outcome.validTokenIndices.isEmpty()) {
-            showBanner("No moves")
+            showBanner("No valid moves • Turn passed", kind = LudoBannerKind.EVENT, durationMs = 1_800L)
             val turnKey = buildTurnActionKey(nextGame, seat)
             autoActionJob?.cancel()
             autoActionJob = scope.launch {
-                if (botDelayMs > 0L) delay(700L)
+                if (botDelayMs > 0L) delay(1_050L)
                 val latest = _boardState.value
                 if (latest.game.seq != nextGame.seq || lastHandledTurnActionKey == turnKey) return@launch
                 lastHandledTurnActionKey = turnKey
@@ -540,7 +563,7 @@ class LocalLudoController(
             return
         }
 
-        // Auto-move when human has only 1 distinct valid move in Solo mode
+        // Auto-move when human has only 1 distinct valid move in Solo mode (hold 950ms so dice tumble lands first)
         val cfg = _config.value
         if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat == cfg.humanSeat) {
             val singleChoice = LudoEngine.findAutoMoveTokenIndex(nextGame, seat, dice)
@@ -548,7 +571,7 @@ class LocalLudoController(
                 val turnKey = buildTurnActionKey(nextGame, seat)
                 autoActionJob?.cancel()
                 autoActionJob = scope.launch {
-                    if (botDelayMs > 0L) delay(450L)
+                    if (botDelayMs > 0L) delay(950L)
                     val cur = _boardState.value.game
                     if (cur.seq == nextGame.seq &&
                         cur.phase == LudoGamePhase.MOVE &&
@@ -575,7 +598,25 @@ class LocalLudoController(
             tokensToWin = _config.value.gameMode.tokensToWin
         ) ?: return
 
-        applyMoveOutcome(outcome)
+        val moveAct = outcome.nextState.lastAction
+        val moverUid = state.playerBySeat(seat)?.uid ?: "seat_$seat"
+        val landedGlobal = LudoEngine.toGlobalOuterIndex(seat, moveAct.toStep)
+        val updatedRng = DirectorLudoDiceEngine.onMoveResolved(
+            rngState = state.game.rngState,
+            uid = moverUid,
+            captured = outcome.captured,
+            landedSafeStar = landedGlobal != null && landedGlobal in LudoEngine.SAFE_GLOBAL_INDICES,
+            reachedHome = outcome.reachedHome,
+            unlockedTokenIdx = if (moveAct.fromStep == LudoEngine.BASE_STEP && moveAct.toStep == LudoEngine.START_STEP) tokenIdx else null
+        )
+        applyMoveOutcome(
+            outcome.copy(
+                nextState = outcome.nextState.copy(
+                    lastRoll = state.game.lastRoll,
+                    rngState = updatedRng
+                )
+            )
+        )
     }
 
     private fun applyMoveOutcome(outcome: LudoEngine.MoveOutcome) {
@@ -602,18 +643,19 @@ class LocalLudoController(
         }
 
         val landedGlobal = LudoEngine.toGlobalOuterIndex(landedAction.seat, landedAction.toStep)
+        val moverName = _boardState.value.playerBySeat(landedAction.seat)?.let {
+            it.displayName.ifBlank { it.handle }
+        } ?: LudoSeat.fromIndex(landedAction.seat).label
         when {
             outcome.seatFinishedNow && nextGameWithWinners.finishOrder.firstOrNull() == landedAction.seat -> {
-                val winnerName = _boardState.value.playerBySeat(landedAction.seat)?.let {
-                    it.displayName.ifBlank { it.handle }
-                } ?: LudoSeat.fromIndex(landedAction.seat).label
-                if (enableSound) FeedbackManager.playVictory()
-                showBanner("🏆 $winnerName TOPPED THE GAME!")
+                showBanner("🏆 $moverName TOPPED THE GAME!", kind = LudoBannerKind.HOME, durationMs = 2_400L)
             }
-            outcome.matchFinished -> showBanner("Match Finished! 🏆")
-            outcome.captured -> showBanner("KNOCKOUT! +1 Roll 💥")
-            outcome.reachedHome -> showBanner("HOME! +1 Roll 🏆")
-            landedGlobal != null && landedGlobal in LudoEngine.STAR_GLOBAL_INDICES -> showBanner("SAFE! ⭐")
+            outcome.matchFinished -> showBanner("Match Finished! 🏆", kind = LudoBannerKind.HOME, durationMs = 2_400L)
+            outcome.captured -> showBanner("💥 $moverName KNOCKOUT! +1 Roll", kind = LudoBannerKind.CAPTURE, durationMs = 1_800L)
+            outcome.reachedHome -> showBanner("✨ $moverName reached Home! +1 Roll", kind = LudoBannerKind.HOME, durationMs = 1_800L)
+            landedGlobal != null && landedGlobal in LudoEngine.STAR_GLOBAL_INDICES -> {
+                showBanner("⭐ $moverName landed on Safe Star!", kind = LudoBannerKind.EVENT, durationMs = 1_800L)
+            }
         }
 
         scheduleBotIfNeeded()
@@ -636,14 +678,17 @@ class LocalLudoController(
             val current = _boardState.value
             if (!_isActive.value || current.game.phase != LudoGamePhase.ROLL || current.game.turnSeat != seat) return@launch
 
-            val dice = resolveDiceForSeat(seat = seat, game = current.game, directOverride = null)
-            if (botDelayMs <= 0L) {
-                commitRollImmediate(seat = seat, dice = dice, ignoreTripleSix = false)
-            } else {
-                performAnimatedRoll(seat = seat, dice = dice, ignoreTripleSix = false)
-            }
+            val (dice, nextRngState, flavorTag) = resolveDiceForSeat(seat = seat, game = current.game, directOverride = null)
+            commitRollImmediate(
+                seat = seat,
+                dice = dice,
+                ignoreTripleSix = false,
+                nextRngState = nextRngState,
+                flavorTag = flavorTag
+            )
 
-            if (botDelayMs > 0L) delay(480L)
+            // Wait 950ms so 460ms bot dice tumble + ~490ms result pause completes before bot hops
+            if (botDelayMs > 0L) delay(950L)
             val afterRoll = _boardState.value
             if (!_isActive.value || afterRoll.game.phase != LudoGamePhase.MOVE || afterRoll.game.turnSeat != seat) return@launch
 
@@ -659,19 +704,23 @@ class LocalLudoController(
         }
     }
 
-    private fun showBanner(message: String) {
+    private fun showBanner(
+        message: String,
+        kind: LudoBannerKind = LudoBannerKind.EVENT,
+        durationMs: Long = if (kind == LudoBannerKind.ERROR) 2_200L else 1_800L
+    ) {
         bannerJob?.cancel()
-        _boardState.update { it.copy(bannerMessage = message) }
+        _boardState.update { it.copy(bannerMessage = message, bannerKind = kind) }
         bannerJob = scope.launch {
-            delay(1800L)
-            _boardState.update { it.copy(bannerMessage = null) }
+            delay(durationMs)
+            _boardState.update { it.copy(bannerMessage = null, bannerKind = LudoBannerKind.EVENT) }
         }
     }
 
     private fun showReactionBubble(seat: Int, text: String, msgId: String) {
         _reactionBubbles.update { it + (seat to LudoReactionBubble(seat, text, msgId)) }
         scope.launch {
-            delay(3500L)
+            delay(1_700L)
             _reactionBubbles.update { cur ->
                 if (cur[seat]?.messageId == msgId) cur - seat else cur
             }

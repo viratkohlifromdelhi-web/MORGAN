@@ -13,9 +13,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import com.example.admin.AdminSettings
 import com.example.data.ActivityLogEvent
@@ -34,17 +37,27 @@ data class LudoLobbyUiState(
     val errorMessage: String? = null
 )
 
+enum class LudoBannerKind {
+    EVENT,
+    ERROR,
+    HOME,
+    CAPTURE
+}
+
 data class LudoBoardUiState(
     val activeRoomCode: String? = null,
     val meta: LudoRoomMeta? = null,
     val players: Map<String, LudoPlayer> = emptyMap(),
     val game: LudoGameState = LudoGameState(),
+    val isSubmitting: Boolean = false,
+    val showRetryDicePill: Boolean = false,
     val isDiceRollingOptimistic: Boolean = false,
     val isAnimatingOrSubmitting: Boolean = false,
     val optimisticDiceFace: Int = 1,
     val turnRemainingFraction: Float = 1f,
     val turnRemainingSeconds: Int = LudoEngine.TURN_DURATION_SECONDS,
     val bannerMessage: String? = null,
+    val bannerKind: LudoBannerKind = LudoBannerKind.EVENT,
     val debugBanner: String? = null,
     val isLoadingRoom: Boolean = false,
     val isReconnecting: Boolean = false,
@@ -105,7 +118,7 @@ class LudoViewModel(
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
-    private val _topChampions = MutableStateFlow<List<LudoChampionEntry>>(emptyList())
+    private val _topChampions = MutableStateFlow(com.example.data.AppPreloader.cachedTopChampions.value)
     val topChampions: StateFlow<List<LudoChampionEntry>> = _topChampions.asStateFlow()
 
     private var lastCelebratedMatchId: String = ""
@@ -127,6 +140,7 @@ class LudoViewModel(
     private var chatJob: Job? = null
     private var adminOverridesJob: Job? = null
     private var timerJob: Job? = null
+    private var turnHealthJob: Job? = null
     private var autoActionJob: Job? = null
     private var bannerClearJob: Job? = null
     private var missingVerifyJob: Job? = null
@@ -135,6 +149,7 @@ class LudoViewModel(
     private var offlineStartMs: Long? = null
     private var offlineTrackedSeat: Int = -1
     private var lastTimeoutAttemptSeq: Long = -1L
+    private var lastRepairAttemptSeq: Long = -1L
     private var lastHandledTurnActionKey: String? = null
     private var lastSyncedShieldKey: String? = null
     private var lastLoggedFinishedKey: String? = null
@@ -163,25 +178,34 @@ class LudoViewModel(
         submittingSafetyJob = null
         _boardState.update { cur ->
             cur.copy(
+                isSubmitting = locked,
                 isAnimatingOrSubmitting = locked,
+                showRetryDicePill = if (locked) false else cur.showRetryDicePill,
                 isDiceRollingOptimistic = diceRolling ?: if (!locked) false else cur.isDiceRollingOptimistic
             )
         }
         if (locked) {
+            // 4-second failsafe watchdog: guarantees input NEVER deadlocks on slow/dropped RTDB writes
             submittingSafetyJob = viewModelScope.launch {
-                delay(5_000L)
+                delay(4_000L)
                 val cur = _boardState.value
-                if (cur.isAnimatingOrSubmitting || cur.isDiceRollingOptimistic) {
-                    Log.w(TAG, "Safety auto-reset unlocked stale Ludo input lock after 5s")
+                if (cur.isSubmitting || cur.isAnimatingOrSubmitting || cur.isDiceRollingOptimistic) {
+                    Log.w(TAG, "4s failsafe unlocked Ludo submission lock — showing retry pill")
                     _boardState.update {
                         it.copy(
+                            isSubmitting = false,
                             isAnimatingOrSubmitting = false,
-                            isDiceRollingOptimistic = false
+                            isDiceRollingOptimistic = false,
+                            showRetryDicePill = true
                         )
                     }
                 }
             }
         }
+    }
+
+    fun clearRetryDicePill() {
+        _boardState.update { it.copy(showRetryDicePill = false) }
     }
 
     private fun effectiveUserId(): String =
@@ -224,7 +248,36 @@ class LudoViewModel(
     fun refreshTopChampions() {
         viewModelScope.launch {
             val champs = repository.fetchTopChampions(limit = 3)
-            _topChampions.value = champs
+            if (champs.isNotEmpty()) {
+                _topChampions.value = champs
+                com.example.data.AppPreloader.updateTopChampions(champs)
+            }
+        }
+    }
+
+    fun sendDirectLudoInvites(
+        targetUids: List<String>,
+        roomCode: String,
+        fromName: String
+    ) {
+        val normalizedCode = roomCode.trim().uppercase()
+        if (normalizedCode.isBlank()) return
+        val myUid = effectiveUserId()
+        val mode = _boardState.value.meta?.mode ?: _lobbyState.value.selectedMode
+        val boardTheme = LudoBoardThemePrefs.selectedTheme.value
+        val recipients = targetUids.map { it.trim() }.filter { it.isNotBlank() && it != myUid }.distinct()
+        if (recipients.isEmpty()) return
+        viewModelScope.launch {
+            recipients.forEach { targetUid ->
+                repository.sendDirectLudoInvite(
+                    targetUid = targetUid,
+                    roomCode = normalizedCode,
+                    fromUid = myUid,
+                    fromName = fromName,
+                    mode = mode,
+                    boardTheme = boardTheme
+                )
+            }
         }
     }
 
@@ -683,7 +736,7 @@ class LudoViewModel(
         val game = state.game
         if (state.meta?.status != LudoRoomStatus.PLAYING) return
         if (game.phase != LudoGamePhase.ROLL || game.turnSeat != myPlayer.seat) return
-        if (state.isDiceRollingOptimistic || state.isAnimatingOrSubmitting) return
+        if (state.isSubmitting) return
 
         val manualChoice = directDiceOverride?.takeIf { it in 1..6 } ?: _queuedDice.value
         if (manualChoice != null) {
@@ -697,7 +750,7 @@ class LudoViewModel(
                 shieldedSeats = _adminOverrides.value.shieldedSeats
             )
         } else {
-            null // Handled uniformly by LudoMathEngine inside repository.rollDice
+            null // Handled uniformly by DirectorLudoDiceEngine inside repository.rollDice
         }
         val ignoreTripleSix = isAdminUser && currentAdminSettings.masterEnabled && currentAdminSettings.noTripleSixPenalty
         rollDice(
@@ -711,6 +764,8 @@ class LudoViewModel(
 
     /**
      * Single unified dice roll execution shared identically by Admin, Host, and Guest.
+     * Commits directly to RTDB under a strict 5s timeout; the 460ms synchronized dice tumble
+     * animation + sound/haptics on ALL devices (local & remote) is driven from `game.lastRoll.rollId`.
      */
     private fun rollDice(
         roomCode: String,
@@ -719,16 +774,13 @@ class LudoViewModel(
         actorUid: String,
         ignoreTripleSixPenalty: Boolean
     ) {
-        FeedbackManager.playDiceRoll()
         val snapshotAtRoll = currentSnapshotForCommit()
         val overridesSnapshot = _adminOverrides.value
         val rollNowMs = serverNowMs()
         viewModelScope.launch {
-            setSubmittingLocked(locked = true, diceRolling = true)
-            _boardState.update { it.copy(optimisticDiceFace = Random.nextInt(1, 7)) }
+            setSubmittingLocked(locked = true, diceRolling = false)
             try {
-                var committedFace: Int = diceOverride ?: Random.nextInt(1, 7)
-                val commitJob = launch {
+                val result = withTimeout(5_000L) {
                     repository.rollDice(
                         roomCode = roomCode,
                         seat = seat,
@@ -739,31 +791,25 @@ class LudoViewModel(
                         currentSnapshot = snapshotAtRoll,
                         serverNowMs = rollNowMs,
                         cachedAdminOverrides = overridesSnapshot
-                    ).onSuccess { resolved ->
-                        if (resolved != null && resolved in 1..6) {
-                            committedFace = resolved
-                        }
-                    }.onFailure { err ->
-                        val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
-                            ?: DiagnosticErrorFormatter.format(err)
-                        reportDebugError("RollDice", msg, emitToast = true)
+                    )
+                }
+                result.onSuccess { resolved ->
+                    if (resolved != null && resolved in 1..6) {
+                        _boardState.update { it.copy(optimisticDiceFace = resolved, showRetryDicePill = false) }
                     }
+                }.onFailure { err ->
+                    _boardState.update { it.copy(showRetryDicePill = true) }
+                    val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: DiagnosticErrorFormatter.format(err)
+                    reportDebugError("RollDice", msg, emitToast = true)
                 }
-
-                // 480ms tumbling dice animation (8 x 60ms) synced with wooden rattle audio & haptics
-                repeat(8) {
-                    delay(60L)
-                    _boardState.update { it.copy(optimisticDiceFace = Random.nextInt(1, 7)) }
-                }
-                commitJob.join()
-                _boardState.update { it.copy(optimisticDiceFace = committedFace) }
-                if (committedFace == 6) {
-                    FeedbackManager.playRollSix()
-                }
+            } catch (t: Throwable) {
+                _boardState.update { it.copy(showRetryDicePill = true) }
+                val msg = t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: DiagnosticErrorFormatter.format(t)
+                reportDebugError("RollDiceTimeout", msg, emitToast = true)
             } finally {
                 setSubmittingLocked(locked = false, diceRolling = false)
-                // Re-evaluate single-move auto-move / no-move auto-pass once the roll animation clears
-                scheduleAutoActionIfNeeded(roomCode, _boardState.value.game)
             }
         }
     }
@@ -776,46 +822,56 @@ class LudoViewModel(
         val state = _boardState.value
         val code = state.activeRoomCode
         if (code == null) {
-            _toastEvents.tryEmit("Wait: no active Ludo room")
+            FeedbackManager.playInvalidAction()
+            showBanner("No active match room", kind = LudoBannerKind.ERROR, durationMs = 2_200L)
             return
         }
         val activeUid = effectiveUserId()
         val myPlayer = state.playerByUid(activeUid)
         if (myPlayer == null) {
-            _toastEvents.tryEmit("Wait: player seat not synced yet")
+            FeedbackManager.playInvalidAction()
+            showBanner("Player seat syncing…", kind = LudoBannerKind.ERROR, durationMs = 2_200L)
             return
         }
         val game = state.game
         val seatTokens = game.tokensForSeat(myPlayer.seat)
         val pos = seatTokens.getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
         if (state.meta?.status != LudoRoomStatus.PLAYING) {
-            _toastEvents.tryEmit("Wait: match status=${state.meta?.status?.wire ?: "loading"}")
+            FeedbackManager.playInvalidAction()
+            showBanner("Match hasn't started yet", kind = LudoBannerKind.ERROR, durationMs = 2_200L)
             return
         }
         if (game.turnSeat != myPlayer.seat) {
-            _toastEvents.tryEmit("Wait: not your turn (active seat=${game.turnSeat}, yours=${myPlayer.seat})")
+            FeedbackManager.playInvalidAction()
+            showBanner("Not your turn yet", kind = LudoBannerKind.ERROR, durationMs = 2_200L)
             return
         }
         if (game.phase != LudoGamePhase.MOVE) {
-            _toastEvents.tryEmit("Wait: phase=${game.phase.wire}, roll the dice first")
+            FeedbackManager.playInvalidAction()
+            showBanner("Roll the dice first!", kind = LudoBannerKind.ERROR, durationMs = 2_200L)
             return
         }
-        if (state.isAnimatingOrSubmitting || state.isDiceRollingOptimistic) {
-            _toastEvents.tryEmit("Wait: syncing previous move…")
+        if (state.isSubmitting) {
+            FeedbackManager.playInvalidAction()
+            showBanner("Syncing previous move…", kind = LudoBannerKind.ERROR, durationMs = 2_200L)
             return
         }
 
         val valid = LudoEngine.computeMovableTokens(seatTokens, game.diceValue)
         if (tokenIdx !in valid) {
-            _toastEvents.tryEmit(
-                "Wait: piece #${tokenIdx + 1} cannot move (phase=${game.phase.wire}, dice=${game.diceValue}, pos=$pos)"
-            )
+            FeedbackManager.playInvalidAction()
+            val reason = when {
+                pos == LudoEngine.BASE_STEP && game.diceValue != 6 -> "Need a 6 to unlock this piece"
+                pos == LudoEngine.HOME_STEP -> "This piece is already Home!"
+                pos + game.diceValue > LudoEngine.HOME_STEP -> "Need exact ${LudoEngine.HOME_STEP - pos} to enter Home"
+                else -> "Piece #${tokenIdx + 1} can't move with ${game.diceValue}"
+            }
+            showBanner(reason, kind = LudoBannerKind.ERROR, durationMs = 2_200L)
             return
         }
 
         val turnActionKey = buildTurnActionKey(code, game)
         if (lastHandledTurnActionKey == turnActionKey) {
-            _toastEvents.tryEmit("Wait: move seq=${canonicalActionSeq(game)} already syncing…")
             return
         }
         lastHandledTurnActionKey = turnActionKey
@@ -834,16 +890,19 @@ class LudoViewModel(
         viewModelScope.launch {
             setSubmittingLocked(locked = true)
             try {
-                repository.moveToken(
-                    roomCode = roomCode,
-                    seat = seat,
-                    tokenIdx = tokenIdx,
-                    actorUid = actorUid,
-                    resetMissedTurns = true,
-                    currentSnapshot = snapshotAtMove,
-                    serverNowMs = moveNowMs,
-                    cachedAdminOverrides = overridesSnapshot
-                ).onSuccess { moved ->
+                val result = withTimeout(5_000L) {
+                    repository.moveToken(
+                        roomCode = roomCode,
+                        seat = seat,
+                        tokenIdx = tokenIdx,
+                        actorUid = actorUid,
+                        resetMissedTurns = true,
+                        currentSnapshot = snapshotAtMove,
+                        serverNowMs = moveNowMs,
+                        cachedAdminOverrides = overridesSnapshot
+                    )
+                }
+                result.onSuccess { moved ->
                     if (!moved) {
                         // Allow retry if server snapshot was briefly stale
                         lastHandledTurnActionKey = null
@@ -855,6 +914,11 @@ class LudoViewModel(
                         ?: DiagnosticErrorFormatter.format(err)
                     reportDebugError("MoveToken", msg, emitToast = true)
                 }
+            } catch (t: Throwable) {
+                lastHandledTurnActionKey = null
+                val msg = t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: DiagnosticErrorFormatter.format(t)
+                reportDebugError("MoveTokenTimeout", msg, emitToast = true)
             } finally {
                 setSubmittingLocked(locked = false)
             }
@@ -863,33 +927,42 @@ class LudoViewModel(
 
     /**
      * Single unified turn pass execution shared identically by Admin, Host, and Guest.
+     * Returns true if the pass committed cleanly, false so the self-healing collector can retry once.
      */
-    private fun passTurn(roomCode: String, expectedSeq: Long) {
+    private suspend fun passTurnSuspend(roomCode: String, expectedSeq: Long): Boolean {
         val snapshotAtPass = currentSnapshotForCommit()
         val passNowMs = serverNowMs()
-        viewModelScope.launch {
-            setSubmittingLocked(locked = true)
-            try {
+        setSubmittingLocked(locked = true)
+        return try {
+            val result = withTimeout(5_000L) {
                 repository.passTurn(
                     roomCode = roomCode,
                     expectedSeq = expectedSeq,
                     currentSnapshot = snapshotAtPass,
                     serverNowMs = passNowMs
                 )
-                    .onSuccess { passed ->
-                        if (!passed) {
-                            lastHandledTurnActionKey = null
-                        }
-                    }
-                    .onFailure { err ->
-                        lastHandledTurnActionKey = null
-                        val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
-                            ?: DiagnosticErrorFormatter.format(err)
-                        reportDebugError("PassTurn", msg, emitToast = true)
-                    }
-            } finally {
-                setSubmittingLocked(locked = false)
             }
+            var committed = false
+            result.onSuccess { passed ->
+                committed = passed
+                if (!passed) {
+                    lastHandledTurnActionKey = null
+                }
+            }.onFailure { err ->
+                lastHandledTurnActionKey = null
+                val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: DiagnosticErrorFormatter.format(err)
+                reportDebugError("PassTurn", msg, emitToast = true)
+            }
+            committed
+        } catch (t: Throwable) {
+            lastHandledTurnActionKey = null
+            val msg = t.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: DiagnosticErrorFormatter.format(t)
+            reportDebugError("PassTurnTimeout", msg, emitToast = true)
+            false
+        } finally {
+            setSubmittingLocked(locked = false)
         }
     }
 
@@ -898,13 +971,36 @@ class LudoViewModel(
         val code = state.activeRoomCode ?: return
         val activeUid = effectiveUserId()
         val me = state.playerByUid(activeUid) ?: return
+        val cleanText = text.trim().take(180)
+        if (cleanText.isBlank()) return
+        val senderName = me.displayName.ifBlank { me.username }
+
+        // Instant optimistic local append so typing/sending feels instantaneous with zero RTDB wait
+        val optimisticId = "opt_${System.currentTimeMillis()}_${me.seat}"
+        val optimisticMsg = LudoChatMessage(
+            id = optimisticId,
+            senderUid = activeUid,
+            senderName = senderName,
+            seat = me.seat,
+            text = cleanText,
+            isQuickEmoji = isQuickEmoji,
+            ts = System.currentTimeMillis()
+        )
+        _chatMessages.update { cur -> (cur + optimisticMsg).takeLast(40) }
+        showFloatingReactionBubble(
+            seat = me.seat,
+            text = cleanText,
+            messageId = optimisticId,
+            durationMs = if (isQuickEmoji) 1_700L else 3_000L
+        )
+
         viewModelScope.launch {
             repository.sendChatMessage(
                 roomCode = code,
                 senderUid = activeUid,
-                senderName = me.displayName.ifBlank { me.username },
+                senderName = senderName,
                 seat = me.seat,
-                rawText = text,
+                rawText = cleanText,
                 isQuickEmoji = isQuickEmoji
             ).onFailure { err ->
                 reportDebugError("InGameChat", err)
@@ -918,6 +1014,7 @@ class LudoViewModel(
         val activeUid = effectiveUserId()
         val me = state.playerByUid(activeUid) ?: return
         val localId = "local_${System.currentTimeMillis()}_${me.seat}"
+        FeedbackManager.playEmojiPop()
         showFloatingReactionBubble(me.seat, text, localId)
         viewModelScope.launch {
             repository.sendBoardReaction(
@@ -1125,6 +1222,9 @@ class LudoViewModel(
                     seenReactionIds.add(reaction.id)
                     // Skip stale reactions that existed before joining
                     if (reaction.ts > 0L && reaction.ts < reactionsAttachedAtMs - 5_000L) return@collect
+                    if (reaction.senderUid != effectiveUserId()) {
+                        FeedbackManager.playEmojiPop()
+                    }
                     showFloatingReactionBubble(
                         seat = reaction.seat,
                         text = reaction.text,
@@ -1150,7 +1250,14 @@ class LudoViewModel(
                     val newMessages = messages.filter { it.id !in seenChatIds }
                     newMessages.forEach { msg ->
                         seenChatIds.add(msg.id)
-                        showFloatingReactionBubble(msg.seat, msg.text, msg.id)
+                        if (msg.senderUid != activeUid) {
+                            showFloatingReactionBubble(
+                                seat = msg.seat,
+                                text = msg.text,
+                                messageId = msg.id,
+                                durationMs = if (msg.isQuickEmoji) 1_700L else 3_000L
+                            )
+                        }
                         if (!_isChatExpanded.value && msg.senderUid != activeUid) {
                             _unreadChatCount.update { it + 1 }
                         }
@@ -1165,6 +1272,111 @@ class LudoViewModel(
                 delay(250L)
                 tickTurnTimer(code)
             }
+        }
+
+        // 5. Dedicated self-healing turn-state collector (NEVER triggered by 250ms timer ticks!)
+        startSelfHealingTurnCollector(code)
+    }
+
+    private data class TurnHealthSignature(
+        val status: LudoRoomStatus?,
+        val actionSeq: Long,
+        val phase: LudoGamePhase,
+        val turnSeat: Int,
+        val currentTurnUid: String,
+        val diceValue: Int,
+        val finishOrder: List<Int>,
+        val winners: List<String>,
+        val playersCount: Int
+    )
+
+    private fun startSelfHealingTurnCollector(roomCode: String) {
+        turnHealthJob?.cancel()
+        turnHealthJob = viewModelScope.launch {
+            _boardState
+                .map { state ->
+                    TurnHealthSignature(
+                        status = state.meta?.status,
+                        actionSeq = canonicalActionSeq(state.game),
+                        phase = state.game.phase,
+                        turnSeat = state.game.turnSeat,
+                        currentTurnUid = state.game.currentTurnUid,
+                        diceValue = state.game.diceValue,
+                        finishOrder = state.game.finishOrder,
+                        winners = state.game.winners,
+                        playersCount = state.players.size
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { sig ->
+                    if (sig.status != LudoRoomStatus.PLAYING || sig.playersCount == 0) return@collect
+                    val state = _boardState.value
+                    val game = state.game
+                    val activeUid = effectiveUserId()
+                    val myPlayer = state.playerByUid(activeUid)
+
+                    // Guard A: Turn parked on a finished player -> advance cleanly to next unfinished seat
+                    val turnOnFinishedSeat = game.turnSeat in game.finishOrder ||
+                        (game.currentTurnUid.isNotBlank() && game.currentTurnUid in game.winners)
+                    if (turnOnFinishedSeat && game.phase != LudoGamePhase.FINISHED && lastRepairAttemptSeq != sig.actionSeq) {
+                        val onlinePlayers = state.orderedPlayers.filter { it.online }
+                        val coordinatorUid = onlinePlayers.minByOrNull { it.seat }?.uid
+                        if (coordinatorUid == activeUid || myPlayer?.seat == game.turnSeat) {
+                            lastRepairAttemptSeq = sig.actionSeq
+                            val snap = currentSnapshotForCommit()
+                            val nowMs = serverNowMs()
+                            viewModelScope.launch {
+                                runCatching {
+                                    withTimeout(5_000L) {
+                                        repository.advanceFinishedTurnSeat(
+                                            roomCode = roomCode,
+                                            expectedSeq = sig.actionSeq,
+                                            currentSnapshot = snap,
+                                            serverNowMs = nowMs
+                                        )
+                                    }
+                                }.onFailure { err ->
+                                    lastRepairAttemptSeq = -1L
+                                    reportDebugError("AdvanceFinishedSeat", err)
+                                }
+                            }
+                        }
+                        return@collect
+                    }
+
+                    // Guard B: Active local player stuck in MOVE phase with invalid diceValue !in 1..6
+                    val isMyTurn = myPlayer != null &&
+                        game.turnSeat == myPlayer.seat &&
+                        (game.currentTurnUid.isBlank() || game.currentTurnUid == activeUid)
+                    if (isMyTurn && game.phase == LudoGamePhase.MOVE && game.diceValue !in 1..6) {
+                        if (lastRepairAttemptSeq != sig.actionSeq) {
+                            lastRepairAttemptSeq = sig.actionSeq
+                            val snap = currentSnapshotForCommit()
+                            val nowMs = serverNowMs()
+                            viewModelScope.launch {
+                                runCatching {
+                                    withTimeout(5_000L) {
+                                        repository.repairInvalidMoveState(
+                                            roomCode = roomCode,
+                                            expectedSeq = sig.actionSeq,
+                                            currentSnapshot = snap,
+                                            serverNowMs = nowMs
+                                        )
+                                    }
+                                }.onFailure { err ->
+                                    lastRepairAttemptSeq = -1L
+                                    reportDebugError("RepairInvalidMove", err)
+                                }
+                            }
+                        }
+                        return@collect
+                    }
+
+                    // Guard C: Valid MOVE phase for local player -> zero-move auto-pass (with 1 retry) or single-move pacing hold
+                    if (isMyTurn && game.phase == LudoGamePhase.MOVE) {
+                        scheduleAutoActionIfNeeded(roomCode, game)
+                    }
+                }
         }
     }
 
@@ -1185,31 +1397,34 @@ class LudoViewModel(
             )
         }
 
-        // Audio & haptics for hops, captures, safe stars, home, and win are synchronized inside LudoBoardCanvas
+        // Audio & haptics for hops, captures, safe stars, home, and win are synchronized inside LudoBoardCanvas & LudoGameScreen
+        val moverName = state.playerBySeat(action.seat)?.let {
+            it.displayName.ifBlank { it.handle }
+        } ?: LudoSeat.fromIndex(action.seat).label
         when (action.type) {
             LudoActionType.TRIPLE_SIX -> {
-                showBanner("3 SIXES BURNED 💀")
+                showBanner("💀 $moverName burned 3 SIXES!", kind = LudoBannerKind.ERROR, durationMs = 1_800L)
             }
             LudoActionType.CAPTURE -> {
-                showBanner("KNOCKOUT! +1 Roll 💥")
+                showBanner("💥 $moverName KNOCKOUT! +1 Roll", kind = LudoBannerKind.CAPTURE, durationMs = 1_800L)
             }
             LudoActionType.MOVE -> {
                 if (action.toStep == LudoEngine.HOME_STEP) {
-                    showBanner("HOME! +1 Roll 🏆")
+                    showBanner("✨ $moverName reached Home! +1 Roll", kind = LudoBannerKind.HOME, durationMs = 1_800L)
                 } else {
                     val landedGlobal = LudoEngine.toGlobalOuterIndex(action.seat, action.toStep)
                     if (landedGlobal != null && landedGlobal in LudoEngine.STAR_GLOBAL_INDICES) {
-                        showBanner("SAFE! ⭐")
+                        showBanner("⭐ $moverName landed on Safe Star!", kind = LudoBannerKind.EVENT, durationMs = 1_800L)
                     }
                 }
             }
             LudoActionType.SKIP -> {
-                showBanner("No moves")
+                showBanner("No valid moves • Turn passed", kind = LudoBannerKind.EVENT, durationMs = 1_800L)
             }
             else -> Unit
         }
 
-        // Live On-Board Winner Sign celebration: fires the instant a player claims #1 (even in 3-4P!)
+        // Live Winner ticker announcement (Victory Fanfare + 2-wave confetti + encore orchestrated in LudoGameScreen)
         val effectiveMatchId = game.matchId.ifBlank { "${roomCode}_m${game.seq.coerceAtLeast(1L)}" }
         if (lastCelebratedMatchId != effectiveMatchId && game.finishOrder.isEmpty()) {
             lastCelebratedMatchId = effectiveMatchId
@@ -1226,11 +1441,10 @@ class LudoViewModel(
                     it.displayName.ifBlank { it.handle }
                 } ?: LudoSeat.fromIndex(newlyAddedSeat).label
                 if (newRank == 1) {
-                    FeedbackManager.playVictory()
-                    showBanner("🏆 $winnerName TOPPED THE GAME!")
+                    showBanner("🏆 $winnerName TOPPED THE GAME!", kind = LudoBannerKind.HOME, durationMs = 2_400L)
                 } else if (newRank == 2 && game.phase != LudoGamePhase.FINISHED) {
                     FeedbackManager.playHomeReached()
-                    showBanner("🥈 $winnerName locked #2!")
+                    showBanner("🥈 $winnerName locked #2!", kind = LudoBannerKind.HOME, durationMs = 1_800L)
                 }
             }
         }
@@ -1268,11 +1482,13 @@ class LudoViewModel(
             return
         }
 
-        scheduleAutoActionIfNeeded(roomCode, game)
+        // Auto-pass / single-move auto-move is handled cleanly by startSelfHealingTurnCollector
     }
 
     /**
-     * Single-owner Auto-Pass (700ms when 0 moves) and Auto-Move (450ms ONLY when valid.size == 1).
+     * Single-owner Auto-Pass (1_050ms when 0 moves, with 1 automatic retry on failure) and
+     * Auto-Move (950ms pacing hold ONLY when valid.size == 1 so every device visibly watches:
+     * Dice Tumbles 460ms -> Lands on Exact Result ~490ms -> Token Hops Tile-by-Tile).
      * Runs strictly on the active player's device and keys strictly on `${roomCode}_${actionSeq}`
      * so repeated bonus rolls with the same dice face NEVER collide or deadlock.
      */
@@ -1282,6 +1498,7 @@ class LudoViewModel(
         val myPlayer = state.playerByUid(activeUid)
         if (state.meta?.status != LudoRoomStatus.PLAYING ||
             game.phase != LudoGamePhase.MOVE ||
+            game.diceValue !in 1..6 ||
             myPlayer == null ||
             game.turnSeat != myPlayer.seat
         ) {
@@ -1302,9 +1519,10 @@ class LudoViewModel(
         if (valid.isEmpty()) {
             showBanner("No valid moves")
             autoActionJob = viewModelScope.launch {
-                delay(maxOf(700L, animWaitMs + 180L))
+                // Hold 1_050ms so 460ms dice tumble + ~590ms result pause completes on all devices
+                delay(maxOf(1_050L, animWaitMs + 180L))
                 var waited = 0
-                while ((_boardState.value.isAnimatingOrSubmitting || _boardState.value.isDiceRollingOptimistic) && waited < 25) {
+                while (_boardState.value.isSubmitting && waited < 30) {
                     delay(40L)
                     waited++
                 }
@@ -1315,19 +1533,31 @@ class LudoViewModel(
                 ) {
                     return@launch
                 }
-                if (cur.isAnimatingOrSubmitting || cur.isDiceRollingOptimistic || lastHandledTurnActionKey == turnActionKey) {
-                    return@launch
-                }
+                if (lastHandledTurnActionKey == turnActionKey) return@launch
                 lastHandledTurnActionKey = turnActionKey
-                passTurn(roomCode, expectedSeq = actionSeq)
+
+                val firstOk = passTurnSuspend(roomCode, expectedSeq = actionSeq)
+                if (!firstOk) {
+                    // Self-healing retry once after 1_000ms if first pass dropped
+                    delay(1_000L)
+                    val retryCur = _boardState.value
+                    if (canonicalActionSeq(retryCur.game) == actionSeq &&
+                        retryCur.game.phase == LudoGamePhase.MOVE &&
+                        retryCur.game.turnSeat == myPlayer.seat
+                    ) {
+                        lastHandledTurnActionKey = turnActionKey
+                        passTurnSuspend(roomCode, expectedSeq = actionSeq)
+                    }
+                }
             }
         } else {
             val autoToken = LudoEngine.findAutoMoveTokenIndex(game, myPlayer.seat, game.diceValue)
             if (autoToken != null) {
                 autoActionJob = viewModelScope.launch {
-                    delay(maxOf(450L, animWaitMs + 160L))
+                    // Hold 950ms so ALL devices finish 460ms dice tumble + ~490ms landing pause before hopping
+                    delay(maxOf(950L, animWaitMs + 160L))
                     var waited = 0
-                    while ((_boardState.value.isAnimatingOrSubmitting || _boardState.value.isDiceRollingOptimistic) && waited < 25) {
+                    while (_boardState.value.isSubmitting && waited < 30) {
                         delay(40L)
                         waited++
                     }
@@ -1338,7 +1568,7 @@ class LudoViewModel(
                     ) {
                         return@launch
                     }
-                    if (cur.isAnimatingOrSubmitting || cur.isDiceRollingOptimistic || lastHandledTurnActionKey == turnActionKey) {
+                    if (cur.isSubmitting || lastHandledTurnActionKey == turnActionKey) {
                         return@launch
                     }
                     lastHandledTurnActionKey = turnActionKey
@@ -1434,20 +1664,29 @@ class LudoViewModel(
         }
     }
 
-    private fun showBanner(message: String) {
+    private fun showBanner(
+        message: String,
+        kind: LudoBannerKind = LudoBannerKind.EVENT,
+        durationMs: Long = if (kind == LudoBannerKind.ERROR) 2_200L else 1_800L
+    ) {
         bannerClearJob?.cancel()
-        _boardState.update { it.copy(bannerMessage = message) }
+        _boardState.update { it.copy(bannerMessage = message, bannerKind = kind) }
         bannerClearJob = viewModelScope.launch {
-            delay(2000L)
-            _boardState.update { it.copy(bannerMessage = null) }
+            delay(durationMs)
+            _boardState.update { it.copy(bannerMessage = null, bannerKind = LudoBannerKind.EVENT) }
         }
     }
 
-    private fun showFloatingReactionBubble(seat: Int, text: String, messageId: String) {
+    private fun showFloatingReactionBubble(
+        seat: Int,
+        text: String,
+        messageId: String,
+        durationMs: Long = 1_700L
+    ) {
         val bubble = LudoReactionBubble(seat = seat, text = text, messageId = messageId)
         _reactionBubbles.update { it + (seat to bubble) }
         viewModelScope.launch {
-            delay(3500L)
+            delay(durationMs)
             _reactionBubbles.update { map ->
                 if (map[seat]?.messageId == messageId) map - seat else map
             }
@@ -1472,6 +1711,7 @@ class LudoViewModel(
         chatJob?.cancel()
         adminOverridesJob?.cancel()
         timerJob?.cancel()
+        turnHealthJob?.cancel()
         autoActionJob?.cancel()
         bannerClearJob?.cancel()
         missingVerifyJob?.cancel()
@@ -1482,10 +1722,12 @@ class LudoViewModel(
         chatJob = null
         adminOverridesJob = null
         timerJob = null
+        turnHealthJob = null
         autoActionJob = null
         bannerClearJob = null
         missingVerifyJob = null
         submittingSafetyJob = null
+        lastRepairAttemptSeq = -1L
         lastSyncedShieldKey = null
         repository.detachPresence()
     }

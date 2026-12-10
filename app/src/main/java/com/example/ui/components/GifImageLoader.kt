@@ -8,13 +8,19 @@ import androidx.compose.ui.platform.LocalContext
 import coil.ImageLoader
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 
 /**
- * Shared Coil ImageLoader configured with native animated GIF decoding
- * (ImageDecoderDecoder on API 28+, GifDecoder on API 26-27) so animated `.gif`
- * messages and custom uploads play smoothly with zero manual frame loops.
+ * Shared Coil ImageLoader configured with:
+ * - 25% of available app RAM for instant memory-cached avatars & photos
+ * - 200 MB persistent disk cache (`morgan_img_cache`) with `respectCacheHeaders(false)`
+ *   so avatars, chat photos, and GIFs never re-download across restarts or tab switches
+ * - Native animated GIF decoding (ImageDecoderDecoder on API 28+, GifDecoder on API 26-27)
  */
 object MorganGifImageLoader {
+    private const val DISK_CACHE_MAX_BYTES = 200L * 1024L * 1024L
+
     @Volatile
     private var cachedLoader: ImageLoader? = null
 
@@ -24,6 +30,18 @@ object MorganGifImageLoader {
             cachedLoader?.let { return@synchronized it }
             val appCtx = context.applicationContext
             ImageLoader.Builder(appCtx)
+                .memoryCache {
+                    MemoryCache.Builder(appCtx)
+                        .maxSizePercent(0.25)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(appCtx.cacheDir.resolve("morgan_img_cache"))
+                        .maxSizeBytes(DISK_CACHE_MAX_BYTES)
+                        .build()
+                }
+                .respectCacheHeaders(false)
                 .components {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         add(ImageDecoderDecoder.Factory())
@@ -31,7 +49,7 @@ object MorganGifImageLoader {
                         add(GifDecoder.Factory())
                     }
                 }
-                .crossfade(true)
+                .crossfade(150)
                 .build()
                 .also { cachedLoader = it }
         }

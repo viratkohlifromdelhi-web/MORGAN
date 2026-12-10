@@ -63,6 +63,22 @@
           }
         }
       }
+    },
+    "voicePresence": {
+      ".read": "auth != null",
+      "$channelId": {
+        "$uid": {
+          ".write": "auth != null && auth.uid == $uid"
+        }
+      }
+    },
+    "ludoInvites": {
+      "$targetUid": {
+        ".read": "auth != null && auth.uid == $targetUid",
+        "$inviteId": {
+          ".write": "auth != null && (auth.uid == $targetUid || !data.exists())"
+        }
+      }
     }
   }
 }

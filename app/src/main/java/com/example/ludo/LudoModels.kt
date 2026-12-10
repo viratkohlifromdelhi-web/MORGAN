@@ -166,6 +166,27 @@ data class LudoLastReaction(
 )
 
 @Immutable
+data class LudoLastRoll(
+    val rollId: Long = 0L,
+    val rollerUid: String = "",
+    val value: Int = 0,
+    val timestamp: Long = 0L,
+    val isTripleSixBurn: Boolean = false,
+    val flavorTag: String = ""
+)
+
+@Immutable
+data class LudoRngState(
+    val bags: Map<String, List<Int>> = emptyMap(),
+    val recentRolls: Map<String, List<Int>> = emptyMap(),
+    val rollsSinceSix: Map<String, Int> = emptyMap(),
+    val stuckNeedExactTurns: Map<String, Int> = emptyMap(),
+    val directorCooldown: Map<String, Int> = emptyMap(),
+    val quietBoardTurns: Int = 0,
+    val lastUnlockedToken: Map<String, Int> = emptyMap()
+)
+
+@Immutable
 data class LudoGameState(
     val seq: Long = 0L,
     val actionSeq: Long = seq,
@@ -179,6 +200,8 @@ data class LudoGameState(
     val turnExpiresAt: Long = 0L,
     val tokens: Map<Int, List<Int>> = defaultTokenMap(),
     val lastAction: LudoLastAction = LudoLastAction(),
+    val lastRoll: LudoLastRoll = LudoLastRoll(),
+    val rngState: LudoRngState = LudoRngState(),
     val finishOrder: List<Int> = emptyList(),
     val winners: List<String> = emptyList(),
     val captures: Map<Int, Int> = emptyMap(),

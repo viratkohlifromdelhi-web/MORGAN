@@ -61,13 +61,20 @@ import androidx.compose.material.icons.outlined.DoNotDisturb
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HeadsetMic
+import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -136,8 +143,13 @@ import com.example.data.MessageType
 import com.example.data.ReplyPreview
 import com.example.data.TypingMemberInfo
 import com.example.data.UserPresenceInfo
+import com.example.data.VoiceCallManager
+import com.example.data.VoiceCallUiState
+import com.example.data.VoiceConnectionState
 import com.example.data.VoiceNoteRecorder
+import com.example.data.VoiceParticipant
 import com.example.data.VoicePlaybackManager
+import kotlinx.coroutines.flow.flowOf
 import com.example.ludo.LudoInviteCodec
 import com.example.ludo.LudoTopBarEmblem
 import com.example.ui.components.AudioMessageBlock
@@ -213,6 +225,8 @@ fun ConversationPane(
     onClearTypingOnLeave: () -> Unit = {},
     onRetryFailedMessage: (String) -> Unit = {},
     onInviteToLudo: () -> Unit = {},
+    currentUserDisplayName: String = "",
+    isAdminSpectating: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -458,6 +472,63 @@ fun ConversationPane(
             .take(8)
     }
 
+    val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val chatVoiceChannelId = remember(chat.id) { VoiceCallManager.chatChannelId(chat.id) }
+    val canUseLiveVoice = !isAdminSpectating && !chat.isDemoChat
+    val voicePresenceFlow = remember(chatVoiceChannelId, canUseLiveVoice) {
+        if (canUseLiveVoice) VoiceCallManager.observeChannelPresence(chatVoiceChannelId)
+        else flowOf(emptyList())
+    }
+    val channelVoiceParticipants by voicePresenceFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val isInThisChatVoice = canUseLiveVoice && voiceState.isInChannel(chatVoiceChannelId)
+    val otherVoiceParticipants = remember(channelVoiceParticipants, currentUserId) {
+        channelVoiceParticipants.filter { it.uid != currentUserId }
+    }
+
+    LaunchedEffect(voiceState.errorMessage) {
+        val err = voiceState.errorMessage ?: return@LaunchedEffect
+        onShowSnackbar(err)
+        VoiceCallManager.clearError()
+    }
+
+    val startJoinChatVoice: () -> Unit = {
+        val resolvedName = currentUserDisplayName.ifBlank {
+            chat.participantInfo[currentUserId]?.displayName?.ifBlank {
+                chat.participantInfo[currentUserId]?.username
+            } ?: "You"
+        }
+        VoiceCallManager.joinChannel(
+            channelId = chatVoiceChannelId,
+            contextLabel = title,
+            firebaseUid = currentUserId,
+            displayName = resolvedName,
+            defaultSpeaker = true
+        )
+    }
+
+    val chatVoicePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startJoinChatVoice()
+        } else {
+            onShowSnackbar("Microphone permission is needed to join live voice.")
+        }
+    }
+
+    val requestJoinChatVoice: () -> Unit = {
+        FeedbackManager.playUiTap()
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            startJoinChatVoice()
+        } else {
+            chatVoicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -615,6 +686,37 @@ fun ConversationPane(
                         )
                     }
 
+                    if (canUseLiveVoice) {
+                        IconButton(
+                            onClick = {
+                                if (isInThisChatVoice) {
+                                    FeedbackManager.playUiTap()
+                                    VoiceCallManager.toggleMute()
+                                } else {
+                                    requestJoinChatVoice()
+                                }
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("header_pill_voice_call")
+                        ) {
+                            Icon(
+                                imageVector = if (isInThisChatVoice || otherVoiceParticipants.isNotEmpty()) {
+                                    Icons.Rounded.GraphicEq
+                                } else {
+                                    Icons.Rounded.HeadsetMic
+                                },
+                                contentDescription = if (isInThisChatVoice) "Live voice active" else "Start or join live voice",
+                                tint = when {
+                                    isInThisChatVoice -> OnlinePresenceGreen
+                                    otherVoiceParticipants.isNotEmpty() -> OnlinePresenceGreen
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+
                     // Single crisp Ludo icon button
                     IconButton(
                         onClick = onInviteToLudo,
@@ -743,6 +845,49 @@ fun ConversationPane(
                             )
                         }
                     }
+                }
+
+                // Live Voice Banner (Joinable) or Slim Floating Active Voice Bar
+                AnimatedVisibility(
+                    visible = canUseLiveVoice && !isInThisChatVoice && otherVoiceParticipants.isNotEmpty(),
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    LiveVoiceJoinBanner(
+                        participants = otherVoiceParticipants,
+                        onJoinClick = requestJoinChatVoice,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = isInThisChatVoice,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    ActiveChatVoiceBar(
+                        voiceState = voiceState,
+                        participants = channelVoiceParticipants,
+                        chat = chat,
+                        currentUserId = currentUserId,
+                        onToggleMute = {
+                            FeedbackManager.playUiTap()
+                            VoiceCallManager.toggleMute()
+                        },
+                        onToggleSpeaker = {
+                            FeedbackManager.playUiTap()
+                            VoiceCallManager.toggleSpeaker()
+                        },
+                        onLeaveVoice = {
+                            FeedbackManager.playUiTap()
+                            VoiceCallManager.leaveChannel()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
                 }
 
                 // Collapsible Inline Search Bar
@@ -925,7 +1070,7 @@ fun ConversationPane(
                         ) {
                             // Index 0 (bottom): Instagram-style 3-dot animated incoming typing bubble
                             if (typingMembers.isNotEmpty() && searchQuery.isBlank()) {
-                                item(key = "typing_indicator_bubble") {
+                                item(key = "typing_indicator_bubble", contentType = "typing_indicator") {
                                     IncomingTypingBubble(
                                         groupTypingLabel = if (chat.isGroup) typingLabel else null,
                                         modifier = Modifier.padding(top = 8.dp)
@@ -935,7 +1080,7 @@ fun ConversationPane(
 
                             // Blurry Media Preview Bubble while uploading
                             if (uploadState.isUploading) {
-                                item(key = "uploading_media_preview") {
+                                item(key = "uploading_media_preview", contentType = "uploading_media") {
                                     UploadingMediaBubble(
                                         previewUri = uploadState.previewUri,
                                         progress = uploadState.progress,
@@ -949,7 +1094,11 @@ fun ConversationPane(
                             // Reversed items: index 0 = newest message at bottom
                             items(
                                 count = reversedMessages.size,
-                                key = { revIdx -> reversedMessages[revIdx].id }
+                                key = { revIdx -> reversedMessages[revIdx].id },
+                                contentType = { revIdx ->
+                                    val m = reversedMessages[revIdx]
+                                    "${m.type}_${m.senderId == currentUserId}"
+                                }
                             ) { revIdx ->
                                 val chronoIndex = filteredMessages.size - 1 - revIdx
                                 val msg = reversedMessages[revIdx]
@@ -2227,4 +2376,231 @@ private fun formatRelativeLastSeen(lastSeenMs: Long): String {
         else -> "Last seen ${mins / (24L * 60L)}d ago"
     }
 }
+
+@Composable
+private fun LiveVoiceJoinBanner(
+    participants: List<VoiceParticipant>,
+    onJoinClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val firstName = participants.firstOrNull()?.displayName?.ifBlank { "Someone" } ?: "Someone"
+    val extraCount = (participants.size - 1).coerceAtLeast(0)
+    val bannerLabel = if (extraCount > 0) {
+        "🔊 $firstName +$extraCount in live voice • Tap to Join"
+    } else {
+        "🔊 $firstName is in live voice • Tap to Join"
+    }
+    val pulse = rememberInfiniteTransition(label = "chat_voice_join_banner_pulse")
+    val borderAlpha by pulse.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = EaseInOutSine),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "banner_border_alpha"
+    )
+
+    Surface(
+        onClick = onJoinClick,
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF0E291F),
+        border = BorderStroke(1.2.dp, OnlinePresenceGreen.copy(alpha = borderAlpha)),
+        modifier = modifier.testTag("chat_voice_join_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(OnlinePresenceGreen.copy(alpha = borderAlpha))
+            )
+            Text(
+                text = bannerLabel,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.5.sp
+                ),
+                color = Color(0xFFD1FAE5),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = CircleShape,
+                color = OnlinePresenceGreen
+            ) {
+                Text(
+                    text = "Join",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = Color(0xFF062116),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveChatVoiceBar(
+    voiceState: VoiceCallUiState,
+    participants: List<VoiceParticipant>,
+    chat: ChatRoom,
+    currentUserId: String,
+    onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit,
+    onLeaveVoice: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val displayParticipants = remember(participants, currentUserId, voiceState.localAgoraUid) {
+        if (participants.isNotEmpty()) {
+            participants
+        } else {
+            val localName = chat.participantInfo[currentUserId]?.displayName?.ifBlank {
+                chat.participantInfo[currentUserId]?.username
+            } ?: "You"
+            listOf(
+                VoiceParticipant(
+                    uid = currentUserId,
+                    displayName = localName,
+                    agoraUid = voiceState.localAgoraUid
+                )
+            )
+        }
+    }
+    val statusText = when (voiceState.connectionState) {
+        VoiceConnectionState.JOINING -> "Joining voice…"
+        VoiceConnectionState.RECONNECTING -> "Reconnecting…"
+        else -> {
+            val count = displayParticipants.size
+            if (count > 1) "Live Voice • $count" else "Live Voice"
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF0E241C),
+        border = BorderStroke(
+            1.2.dp,
+            if (voiceState.isMuted) Color(0xFFF59E0B).copy(alpha = 0.72f) else OnlinePresenceGreen.copy(alpha = 0.80f)
+        ),
+        shadowElevation = 4.dp,
+        modifier = modifier.testTag("chat_active_voice_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Live speaker avatars with pulsing green rings
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                displayParticipants.take(4).forEach { p ->
+                    val isSpeaking = p.agoraUid in voiceState.speakingAgoraUids
+                    val photoUrl = chat.participantInfo[p.uid]?.photoURL
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .border(
+                                width = if (isSpeaking) 2.2.dp else 1.dp,
+                                color = if (isSpeaking) OnlinePresenceGreen else Color.White.copy(alpha = 0.25f),
+                                shape = CircleShape
+                            )
+                            .padding(2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        UserAvatar(
+                            name = p.displayName,
+                            photoUrl = photoUrl.orEmpty(),
+                            size = 24.dp
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color(0xFFD1FAE5),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (voiceState.isMuted) "Mic muted" else if (voiceState.isSpeakerOn) "Speaker on" else "Earpiece",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = if (voiceState.isMuted) Color(0xFFFBBF24) else Color(0xFFA7F3D0).copy(alpha = 0.85f),
+                    maxLines = 1
+                )
+            }
+
+            IconButton(
+                onClick = onToggleMute,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(if (voiceState.isMuted) Color(0xFF3A280A) else Color(0xFF15382B))
+                    .testTag("chat_voice_mute_button")
+            ) {
+                Icon(
+                    imageVector = if (voiceState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                    contentDescription = if (voiceState.isMuted) "Unmute mic" else "Mute mic",
+                    tint = if (voiceState.isMuted) Color(0xFFFBBF24) else OnlinePresenceGreen,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onToggleSpeaker,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF15382B))
+                    .testTag("chat_voice_speaker_button")
+            ) {
+                Icon(
+                    imageVector = if (voiceState.isSpeakerOn) {
+                        Icons.AutoMirrored.Rounded.VolumeUp
+                    } else {
+                        Icons.Rounded.Hearing
+                    },
+                    contentDescription = if (voiceState.isSpeakerOn) "Switch to earpiece" else "Switch to speaker",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onLeaveVoice,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF4A1520))
+                    .testTag("chat_voice_end_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CallEnd,
+                    contentDescription = "End live voice",
+                    tint = Color(0xFFFF4D6D),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
 

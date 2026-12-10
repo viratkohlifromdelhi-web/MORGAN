@@ -2044,4 +2044,8 @@ class ChatRepository(
             }
         }
     }
+
+    internal fun parseUserProfileSnapshot(doc: DocumentSnapshot): UserProfile = doc.toUserProfile()
+    internal fun parseChatRoomSnapshot(doc: DocumentSnapshot): ChatRoom = doc.toChatRoom()
+    internal fun parseChatMessageSnapshot(doc: DocumentSnapshot): ChatMessage = doc.toChatMessage()
 }

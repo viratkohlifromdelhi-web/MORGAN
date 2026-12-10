@@ -47,6 +47,7 @@ import com.example.data.UserProfile
 import com.example.data.signOutUser
 import com.example.ludo.LocalLudoConfig
 import com.example.ludo.LocalLudoController
+import com.example.data.VoiceCallManager
 import com.example.ludo.LocalLudoMode
 import com.example.ludo.LudoGameScreen
 import com.example.ludo.LudoLobbyScreen
@@ -69,6 +70,8 @@ fun MorganWorkspaceScreen(
     onSelectAccentPalette: (AccentPalette) -> Unit,
     onToggleOledPureBlack: (Boolean) -> Unit,
     onCycleChatWallpaper: () -> Unit,
+    pendingDeepLink: com.example.DeepLinkTarget? = null,
+    onDeepLinkConsumed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -107,6 +110,11 @@ fun MorganWorkspaceScreen(
     val activeChatTypingMembers by viewModel.activeChatTypingMembers.collectAsStateWithLifecycle()
     val homeTypingByChatId by viewModel.homeTypingByChatId.collectAsStateWithLifecycle()
     val activeDmPresence by viewModel.activeDmPresence.collectAsStateWithLifecycle()
+    val allVoicePresenceFlow = remember(viewModel.currentUserId) {
+        VoiceCallManager.observeAllVoicePresence()
+    }
+    val activeVoiceByChannel by allVoicePresenceFlow.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val currentUserDisplayName = currentUser?.displayName?.ifBlank { currentUser?.username.orEmpty() }.orEmpty()
 
     var activeTab by remember { mutableStateOf(WorkspaceNavTab.CHATS) }
     var chatHubFilter by remember { mutableStateOf(ChatHubFilter.ALL) }
@@ -149,6 +157,60 @@ fun MorganWorkspaceScreen(
     val ludoCodeCopiedMsg = stringResource(R.string.ludo_code_copied)
     val hasOngoingLudoRoom = ludoBoardState.activeRoomCode != null || isLocalLudoActive
 
+    // Sync active chat / active Ludo room into AppNotificationManager so open screens suppress redundant alerts
+    LaunchedEffect(selectedChatId, isLudoOverlayOpen, activeTab) {
+        val visibleChatId = if (!isLudoOverlayOpen && (activeTab == WorkspaceNavTab.CHATS || activeTab == WorkspaceNavTab.GROUPS)) {
+            selectedChatId
+        } else {
+            null
+        }
+        com.example.data.AppNotificationManager.setCurrentlyOpenChat(visibleChatId)
+    }
+
+    LaunchedEffect(isLudoOverlayOpen, ludoBoardState.activeRoomCode) {
+        com.example.data.AppNotificationManager.setCurrentlyOpenLudoRoom(
+            if (isLudoOverlayOpen) ludoBoardState.activeRoomCode else null
+        )
+    }
+
+    LaunchedEffect(ludoBoardState.activeRoomCode, ludoBoardState.meta?.hostUid, ludoBoardState.meta?.status) {
+        val isMyHostedWaitingRoom = ludoBoardState.meta?.hostUid == viewModel.currentUserId &&
+            ludoBoardState.meta?.status == LudoRoomStatus.WAITING
+        com.example.data.NotificationWatcher.watchHostedLudoRoom(
+            if (isMyHostedWaitingRoom) ludoBoardState.activeRoomCode else null
+        )
+    }
+
+    // Consume deep-link intents from tapped Android notifications
+    LaunchedEffect(pendingDeepLink) {
+        when (val target = pendingDeepLink) {
+            is com.example.DeepLinkTarget.OpenChat -> {
+                isLudoOverlayOpen = false
+                isAdminPanelOpen = false
+                activeTab = WorkspaceNavTab.CHATS
+                chatHubFilter = ChatHubFilter.ALL
+                viewModel.selectChat(target.chatId)
+                onDeepLinkConsumed()
+            }
+            is com.example.DeepLinkTarget.OpenLudoRoom -> {
+                isAdminPanelOpen = false
+                isLudoOverlayOpen = true
+                val normalized = target.roomCode.trim().uppercase()
+                if (normalized.isNotBlank() && ludoBoardState.activeRoomCode != normalized) {
+                    val profile = currentUser
+                    ludoViewModel.joinRoom(
+                        rawCode = normalized,
+                        username = profile?.username.orEmpty(),
+                        displayName = profile?.displayName.orEmpty(),
+                        photoUrl = profile?.photoURL.orEmpty()
+                    )
+                }
+                onDeepLinkConsumed()
+            }
+            null -> Unit
+        }
+    }
+
     LaunchedEffect(isCurrentUserAdmin, adminSettings) {
         if (!isCurrentUserAdmin) {
             isAdminPanelOpen = false
@@ -183,15 +245,23 @@ fun MorganWorkspaceScreen(
 
     val handleInviteWorldUserToLudo: (UserProfile) -> Unit = { target ->
         val profile = currentUser
+        val existingCode = ludoBoardState.activeRoomCode
         isLudoOverlayOpen = true
-        if (ludoBoardState.activeRoomCode == null) {
+        if (existingCode == null) {
             ludoViewModel.createRoom(
                 username = profile?.username.orEmpty(),
                 displayName = profile?.displayName.orEmpty(),
                 photoUrl = profile?.photoURL.orEmpty()
             )
+            viewModel.emitSnackbar("Ludo lobby opened — tap Invite to notify @${target.username.ifBlank { target.displayName }}!")
+        } else {
+            ludoViewModel.sendDirectLudoInvites(
+                targetUids = listOf(target.uid.ifBlank { target.id }),
+                roomCode = existingCode,
+                fromName = currentUserDisplayName.ifBlank { "Friend" }
+            )
+            viewModel.emitSnackbar("Sent live Ludo invite ($existingCode) to @${target.username.ifBlank { target.displayName }}!")
         }
-        viewModel.emitSnackbar("Ludo lobby opened — share your room code with @${target.username.ifBlank { target.displayName }}!")
     }
 
     val handlePanicPlayNormal: () -> Unit = {
@@ -214,9 +284,14 @@ fun MorganWorkspaceScreen(
 
     val handleInviteActiveChatToLudo: () -> Unit = {
         val currentRoomCode = ludoBoardState.activeRoomCode?.trim()?.uppercase()
-        val chatId = activeChat?.id
-        if (currentRoomCode != null && chatId != null) {
-            viewModel.sendLudoInviteToChat(chatId, currentRoomCode)
+        val chat = activeChat
+        if (currentRoomCode != null && chat != null) {
+            viewModel.sendLudoInviteToChat(chat.id, currentRoomCode)
+            ludoViewModel.sendDirectLudoInvites(
+                targetUids = chat.participantIds,
+                roomCode = currentRoomCode,
+                fromName = currentUserDisplayName.ifBlank { "Friend" }
+            )
         } else {
             isLudoOverlayOpen = true
         }
@@ -242,6 +317,9 @@ fun MorganWorkspaceScreen(
     }
 
     val handleSignOut: () -> Unit = {
+        VoiceCallManager.leaveChannel()
+        com.example.data.NotificationWatcher.stop()
+        com.example.data.AppPreloader.clearOnSignOut()
         localLudoController.stopMatch()
         isLudoOverlayOpen = false
         isAdminPanelOpen = false
@@ -376,6 +454,7 @@ fun MorganWorkspaceScreen(
                                     onOpenWorld = { handleSelectTab(WorkspaceNavTab.WORLD) },
                                     onlineUserIds = onlineUserIds,
                                     typingByChatId = homeTypingByChatId,
+                                    activeVoiceByChannel = activeVoiceByChannel,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -433,6 +512,7 @@ fun MorganWorkspaceScreen(
                             onClearTypingOnLeave = { viewModel.clearTypingStatus(selectedRoom.id) },
                             onRetryFailedMessage = viewModel::retryFailedMessage,
                             onInviteToLudo = handleInviteActiveChatToLudo,
+                            currentUserDisplayName = currentUserDisplayName,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -503,6 +583,7 @@ fun MorganWorkspaceScreen(
                         onClearTypingOnLeave = { viewModel.clearTypingStatus(selectedRoom.id) },
                         onRetryFailedMessage = viewModel::retryFailedMessage,
                         onInviteToLudo = handleInviteActiveChatToLudo,
+                        currentUserDisplayName = currentUserDisplayName,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -587,6 +668,7 @@ fun MorganWorkspaceScreen(
                                     onOpenWorld = { handleSelectTab(WorkspaceNavTab.WORLD) },
                                     onlineUserIds = onlineUserIds,
                                     typingByChatId = homeTypingByChatId,
+                                    activeVoiceByChannel = activeVoiceByChannel,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -697,7 +779,16 @@ fun MorganWorkspaceScreen(
                     onStartMatch = ludoViewModel::startMatch,
                     onLeaveRoom = ludoViewModel::leaveRoom,
                     onSendInviteToChat = { chatId, roomCode ->
-                        viewModel.sendLudoInviteToChat(chatId, roomCode.trim().uppercase())
+                        val normalized = roomCode.trim().uppercase()
+                        viewModel.sendLudoInviteToChat(chatId, normalized)
+                        val targetChat = allChats.firstOrNull { it.id == chatId }
+                        if (targetChat != null) {
+                            ludoViewModel.sendDirectLudoInvites(
+                                targetUids = targetChat.participantIds,
+                                roomCode = normalized,
+                                fromName = currentUserDisplayName.ifBlank { "Friend" }
+                            )
+                        }
                     },
                     onCopyCodeFeedback = {
                         viewModel.emitSnackbar(ludoCodeCopiedMsg)

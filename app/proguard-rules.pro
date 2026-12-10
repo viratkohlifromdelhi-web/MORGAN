@@ -28,3 +28,8 @@
     @com.google.firebase.database.PropertyName <fields>;
     @com.google.firebase.database.PropertyName <methods>;
 }
+
+# Keep Agora Voice SDK native/JNI bindings
+-keep class io.agora.** { *; }
+-dontwarn io.agora.**
+
