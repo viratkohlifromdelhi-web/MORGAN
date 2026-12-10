@@ -113,7 +113,8 @@ data class LudoRoomMeta(
     val createdAt: Long = 0L,
     val allowCustomDiceForAll: Boolean = false,
     val mode: LudoGameMode = LudoGameMode.CLASSIC,
-    val boardTheme: LudoBoardTheme = LudoBoardTheme.ROYAL_CLASSIC
+    val boardTheme: LudoBoardTheme = LudoBoardTheme.ROYAL_CLASSIC,
+    val turnOrder: List<String> = emptyList()
 )
 
 @Immutable
@@ -167,12 +168,15 @@ data class LudoLastReaction(
 @Immutable
 data class LudoGameState(
     val seq: Long = 0L,
+    val actionSeq: Long = seq,
     val matchId: String = "",
     val turnSeat: Int = 0,
+    val currentTurnUid: String = "",
     val phase: LudoGamePhase = LudoGamePhase.ROLL,
     val diceValue: Int = 0,
     val consecutiveSixes: Int = 0,
     val turnStartedAt: Long = 0L,
+    val turnExpiresAt: Long = 0L,
     val tokens: Map<Int, List<Int>> = defaultTokenMap(),
     val lastAction: LudoLastAction = LudoLastAction(),
     val finishOrder: List<Int> = emptyList(),

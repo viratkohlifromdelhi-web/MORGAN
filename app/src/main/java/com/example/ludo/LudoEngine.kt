@@ -188,6 +188,21 @@ object LudoEngine {
     }
 
     /**
+     * Single unified helper used by BOTH pawn drawing and board tap hit-testing.
+     * Returns transformed (u, v) coordinates in 0..15 board grid space for any token,
+     * including the 4 base yard circles when [progress] == -1.
+     */
+    fun getTokenBoardGridPosition(
+        seat: Int,
+        tokenIndex: Int,
+        progress: Int,
+        mySeatCorner: Int
+    ): Pair<Float, Float> {
+        val canonical = tokenBoardCenter(seat, tokenIndex, progress)
+        return transformBoardPoint(canonical.colF, canonical.rowF, mySeatCorner.mod(4))
+    }
+
+    /**
      * Exact step sequence for tile-by-tile animation.
      */
     fun computeStepPath(fromStep: Int, toStep: Int): List<Int> {
@@ -234,27 +249,30 @@ object LudoEngine {
     fun canTokenMove(step: Int, dice: Int): Boolean {
         if (dice !in 1..6) return false
         if (step == BASE_STEP) return dice == 6
-        if (step >= HOME_STEP) return false
-        return step + dice <= HOME_STEP
+        if (step in START_STEP..HOME_LANE_END_STEP) return step + dice <= HOME_STEP
+        return false
     }
 
-    fun getValidTokenIndices(game: LudoGameState, seat: Int, dice: Int): List<Int> {
+    fun computeMovableTokens(tokens: List<Int>, dice: Int): List<Int> {
         if (dice !in 1..6) return emptyList()
-        val seatTokens = game.tokensForSeat(seat)
-        return seatTokens.indices.filter { idx -> canTokenMove(seatTokens[idx], dice) }
+        return tokens.indices.filter { idx ->
+            val pos = tokens[idx]
+            (pos == BASE_STEP && dice == 6) ||
+                (pos in START_STEP..HOME_LANE_END_STEP && pos + dice <= HOME_STEP)
+        }
     }
+
+    fun getValidTokenIndices(game: LudoGameState, seat: Int, dice: Int): List<Int> =
+        computeMovableTokens(game.tokensForSeat(seat), dice)
 
     /**
-     * Returns a single token index when the player has effectively only one distinct choice:
-     * either exactly 1 valid token, or multiple valid tokens currently sitting at the exact same step.
+     * Returns a token index ONLY when the player has strictly 1 legal movable token.
+     * When multiple base tokens can unlock on a 6, leaves the choice interactive so the player
+     * can tap any glowing piece (or the Quick Unlock button) without racing an auto-mover.
      */
     fun findAutoMoveTokenIndex(game: LudoGameState, seat: Int, dice: Int): Int? {
         val valid = getValidTokenIndices(game, seat, dice)
-        if (valid.isEmpty()) return null
-        if (valid.size == 1) return valid.first()
-        val seatTokens = game.tokensForSeat(seat)
-        val distinctSteps = valid.map { seatTokens[it] }.toSet()
-        return if (distinctSteps.size == 1) valid.first() else null
+        return if (valid.size == 1) valid.first() else null
     }
 
     /**
@@ -406,7 +424,7 @@ object LudoEngine {
             return null
         }
 
-        val nextSeq = game.seq + 1L
+        val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
         val nextSixes = if (dice == 6) game.consecutiveSixes + 1 else 0
         val updatedSixesMap = if (dice == 6) {
             game.sixes + (seat to ((game.sixes[seat] ?: 0) + 1))
@@ -419,11 +437,13 @@ object LudoEngine {
             val nextTurn = nextActiveSeat(seat, activeSeats, game.finishOrder)
             val updated = game.copy(
                 seq = nextSeq,
+                actionSeq = nextSeq,
                 turnSeat = nextTurn,
                 phase = LudoGamePhase.ROLL,
                 diceValue = 0,
                 consecutiveSixes = 0,
                 turnStartedAt = nowMs,
+                turnExpiresAt = nowMs + TURN_DURATION_MS,
                 sixes = updatedSixesMap,
                 lastAction = LudoLastAction(
                     seq = nextSeq,
@@ -438,11 +458,13 @@ object LudoEngine {
         val valid = getValidTokenIndices(game, seat, dice)
         val updated = game.copy(
             seq = nextSeq,
+            actionSeq = nextSeq,
             turnSeat = seat,
             phase = LudoGamePhase.MOVE,
             diceValue = dice,
             consecutiveSixes = nextSixes,
             turnStartedAt = nowMs,
+            turnExpiresAt = nowMs + TURN_DURATION_MS,
             sixes = updatedSixesMap,
             lastAction = LudoLastAction(
                 seq = nextSeq,
@@ -463,15 +485,17 @@ object LudoEngine {
         val seat = game.turnSeat
         if (getValidTokenIndices(game, seat, game.diceValue).isNotEmpty()) return null
 
-        val nextSeq = game.seq + 1L
+        val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
         val nextTurn = nextActiveSeat(seat, activeSeats, game.finishOrder)
         return game.copy(
             seq = nextSeq,
+            actionSeq = nextSeq,
             turnSeat = nextTurn,
             phase = LudoGamePhase.ROLL,
             diceValue = 0,
             consecutiveSixes = 0,
             turnStartedAt = nowMs,
+            turnExpiresAt = nowMs + TURN_DURATION_MS,
             lastAction = LudoLastAction(
                 seq = nextSeq,
                 type = LudoActionType.SKIP,
@@ -557,7 +581,7 @@ object LudoEngine {
             nextActiveSeat(seat, sortedActive, updatedFinishOrder)
         }
 
-        val nextSeq = game.seq + 1L
+        val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
         val nextConsecutiveSixes = if (grantExtraTurn && dice == 6) game.consecutiveSixes else 0
         val actionType = if (captured) LudoActionType.CAPTURE else LudoActionType.MOVE
         val updatedCaptures = if (captured) {
@@ -568,11 +592,13 @@ object LudoEngine {
 
         val nextState = game.copy(
             seq = nextSeq,
+            actionSeq = nextSeq,
             turnSeat = nextTurnSeat,
             phase = if (matchFinished) LudoGamePhase.FINISHED else LudoGamePhase.ROLL,
             diceValue = 0,
             consecutiveSixes = nextConsecutiveSixes,
             turnStartedAt = nowMs,
+            turnExpiresAt = nowMs + TURN_DURATION_MS,
             tokens = finalTokens,
             captures = updatedCaptures,
             lastAction = LudoLastAction(
@@ -614,10 +640,12 @@ object LudoEngine {
         val mutableTokens = game.tokens.mapValues { it.value.toMutableList() }.toMutableMap()
         val updated = mutableTokens.getOrPut(seat) { MutableList(4) { BASE_STEP } }
         updated[baseIdx] = START_STEP
-        val nextSeq = game.seq + 1L
+        val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
         return game.copy(
             seq = nextSeq,
+            actionSeq = nextSeq,
             turnStartedAt = nowMs,
+            turnExpiresAt = nowMs + TURN_DURATION_MS,
             tokens = mutableTokens.mapValues { it.value.toList() },
             lastAction = LudoLastAction(
                 seq = nextSeq,
@@ -664,7 +692,7 @@ object LudoEngine {
             remainingUnfinished.forEach { if (it !in updatedFinishOrder) updatedFinishOrder.add(it) }
         }
 
-        val nextSeq = game.seq + 1L
+        val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
         val nextTurn = when {
             matchFinished -> seat
             seatFinishedNow -> nextActiveSeat(seat, sortedActive, updatedFinishOrder)
@@ -672,9 +700,11 @@ object LudoEngine {
         }
         val nextState = game.copy(
             seq = nextSeq,
+            actionSeq = nextSeq,
             turnSeat = nextTurn,
             phase = if (matchFinished) LudoGamePhase.FINISHED else game.phase,
             turnStartedAt = nowMs,
+            turnExpiresAt = nowMs + TURN_DURATION_MS,
             tokens = finalTokens,
             lastAction = LudoLastAction(
                 seq = nextSeq,
@@ -705,14 +735,16 @@ object LudoEngine {
         nowMs: Long
     ): LudoGameState? {
         if (game.phase == LudoGamePhase.FINISHED || seat in game.finishOrder) return null
-        val nextSeq = game.seq + 1L
+        val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
         return game.copy(
             seq = nextSeq,
+            actionSeq = nextSeq,
             turnSeat = seat,
             phase = LudoGamePhase.ROLL,
             diceValue = 0,
             consecutiveSixes = 0,
             turnStartedAt = nowMs,
+            turnExpiresAt = nowMs + TURN_DURATION_MS,
             lastAction = LudoLastAction(
                 seq = nextSeq,
                 type = LudoActionType.NONE,

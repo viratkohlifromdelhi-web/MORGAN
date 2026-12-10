@@ -22,19 +22,34 @@
       ".read": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
       "$roomCode": {
         ".read": "auth != null",
-        ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || !data.exists() || data.child('meta/status').val() == 'waiting' || data.child('players').hasChild(auth.uid))",
-        ".validate": "!newData.exists() || newData.hasChild('meta')",
+        ".write": "auth != null",
         "meta": {
-          ".validate": "newData.hasChildren(['roomCode', 'hostUid', 'maxPlayers', 'status']) && newData.child('roomCode').isString() && newData.child('hostUid').isString() && newData.child('maxPlayers').isNumber() && newData.child('maxPlayers').val() >= 2 && newData.child('maxPlayers').val() <= 4 && (newData.child('status').val() == 'waiting' || newData.child('status').val() == 'playing' || newData.child('status').val() == 'finished')"
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
+        "players": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
+        "game": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
+        "tokens": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
+        "reactions": {
+          ".read": "auth != null",
+          ".write": "auth != null"
         },
         "chat": {
           ".indexOn": ["ts"],
-          "$msgId": {
-            ".write": "auth != null && root.child('ludoRooms').child($roomCode).child('players').hasChild(auth.uid)",
-            ".validate": "newData.hasChildren(['senderUid', 'text', 'ts']) && newData.child('text').isString() && newData.child('text').val().length > 0 && newData.child('text').val().length <= 600 && newData.child('ts').isNumber() && ((!data.exists() && newData.child('senderUid').val() == auth.uid) || (data.exists() && newData.child('senderUid').val() == data.child('senderUid').val() && newData.child('text').val() == data.child('text').val()))"
-          }
+          ".read": "auth != null",
+          ".write": "auth != null"
         },
         "adminOverrides": {
+          ".read": "auth != null",
           ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
           "nextDice": {
             "$seat": {

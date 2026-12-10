@@ -206,6 +206,7 @@ fun LudoGameScreen(
     // Recompute legal moves whenever turn phase, dice, tokens, or input lock changes (never stale emptyList!)
     val validTokenIndices = remember(
         game.seq,
+        game.actionSeq,
         game.tokens,
         effectiveSeat,
         game.phase,
@@ -234,18 +235,8 @@ fun LudoGameScreen(
                 )
             )
     ) {
-        // Stay on board during transient nulls/errors; only show missing card after confirmed 2s retry get()
-        if (!isLocalTestMode && boardState.roomMissingConfirmed) {
-            LudoRoomStatusPlaceholder(
-                roomCode = boardState.activeRoomCode.orEmpty(),
-                isLoading = false,
-                errorMessage = boardState.roomError,
-                onMinimizeToChats = onMinimizeToChats,
-                onRetry = onRetryRoom,
-                onBackToLobby = onBackToLobby
-            )
-            return@BoxWithConstraints
-        }
+        // ZERO FALLBACKS: Only show initial loading spinner before the very first room snapshot arrives.
+        // Once a room is loaded, transient nulls/reconnects keep the live board rendered with a slim Reconnecting pill.
         if (!isLocalTestMode && boardState.isLoadingRoom && meta == null) {
             LudoRoomStatusPlaceholder(
                 roomCode = boardState.activeRoomCode.orEmpty(),
@@ -464,6 +455,39 @@ fun LudoGameScreen(
                 onSendQuickReaction = onSendQuickReaction,
                 onSendTextMessage = onSendChatMessage
             )
+        }
+
+        // Non-blocking slim Reconnecting pill on transient RTDB blips (keeps live board intact)
+        if (!isLocalTestMode && boardState.isReconnecting && boardState.debugBanner == null) {
+            Surface(
+                onClick = onRetryRoom,
+                shape = CircleShape,
+                color = Color(0xEE1A1A26),
+                border = BorderStroke(1.2.dp, NoirGradientAmber.copy(alpha = 0.85f)),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp)
+                    .testTag("ludo_reconnecting_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = NoirGradientAmber,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Reconnecting… Tap to refresh",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
+                }
+            }
         }
 
         // Non-destructive top debug banner on any RTDB read/write error (keeps player inside match)
@@ -1104,6 +1128,60 @@ private fun LudoArenaContent(
                         color = if (isWinnerCallout) Color(0xFFFFE58F) else Color.White,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
                     )
+                }
+            }
+        }
+
+        // 2b. Slim Quick Unlock Action Pill right under the board when it's the local player's MOVE phase
+        if (isMyMovePhase && validTokenIndices.isNotEmpty() && !isMatchFinished && mySeat != null) {
+            val seatTokens = game.tokensForSeat(mySeat)
+            val firstBaseUnlockIdx = if (game.diceValue == 6) {
+                validTokenIndices.firstOrNull { idx ->
+                    seatTokens.getOrElse(idx) { LudoEngine.BASE_STEP } == LudoEngine.BASE_STEP
+                }
+            } else {
+                null
+            }
+            val seatAccent = boardTheme.seatPalette(mySeat).primary
+            Surface(
+                shape = CircleShape,
+                color = boardTheme.hudCardBg.copy(alpha = 0.94f),
+                border = BorderStroke(1.2.dp, seatAccent.copy(alpha = 0.85f)),
+                modifier = Modifier
+                    .widthIn(max = maxHudWidth)
+                    .padding(vertical = 2.dp)
+                    .testTag("ludo_move_action_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Rolled ${game.diceValue} • Tap a glowing piece",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (firstBaseUnlockIdx != null) {
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                onTokenTapped(firstBaseUnlockIdx)
+                            },
+                            shape = CircleShape,
+                            color = seatAccent,
+                            modifier = Modifier.testTag("ludo_quick_unlock_button")
+                        ) {
+                            Text(
+                                text = "Unlock Piece",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
