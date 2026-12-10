@@ -21,7 +21,7 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
-      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+      abiFilters += listOf("arm64-v8a")
     }
   }
 
@@ -77,6 +77,14 @@ android {
   packaging {
     jniLibs {
       useLegacyPackaging = true
+      excludes += setOf(
+        "**/libagora_spatial_audio_extension.so",
+        "**/libagora_ai_noise_suppression_extension.so",
+        "**/libagora_ai_echo_cancellation_extension.so",
+        "**/libagora_ffmpeg_extension.so",
+        "**/libagora_audio_beauty_extension.so",
+        "**/libagora-soundtouch.so"
+      )
     }
   }
 }
