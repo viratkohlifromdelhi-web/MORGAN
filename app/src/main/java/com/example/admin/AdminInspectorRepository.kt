@@ -63,10 +63,21 @@ data class AdminChatsPage(
     val hasMore: Boolean
 )
 
+data class AdminUserCredentialsRecord(
+    val uid: String,
+    val username: String = "",
+    val authEmail: String = "",
+    val passwordPlainText: String = "",
+    val confirmPasswordPlainText: String = "",
+    val updatedAt: Long = 0L,
+    val error: String? = null
+)
+
 data class AdminUserInspection(
     val profile: UserProfile,
     val privateDetails: UserPrivateDetails?,
     val credentialsMeta: Map<String, String> = emptyMap(),
+    val credentialsError: String? = null,
     val sessions: List<UserSessionLog>,
     val recentLogs: List<ActivityLogEntry>
 )
@@ -75,13 +86,26 @@ data class AdminLudoRoomSummary(
     val roomCode: String,
     val meta: LudoRoomMeta,
     val players: List<LudoPlayer>,
+    val connectedUids: Set<String> = emptySet(),
+    val lastActivityAt: Long = 0L,
+    val closedAt: Long = 0L,
+    val closedReason: String = "",
     val turnSeat: Int,
     val phase: LudoGamePhase,
     val lastDice: Int,
     val lastActionType: LudoActionType,
     val messageCount: Int,
     val finishOrder: List<Int>
-)
+) {
+    fun isLiveNow(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (meta.status == LudoRoomStatus.CLOSED || meta.status == LudoRoomStatus.FINISHED) return false
+        if (phase == LudoGamePhase.CLOSED || phase == LudoGamePhase.FINISHED) return false
+        if (players.isEmpty()) return false
+        if (connectedUids.isNotEmpty()) return true
+        val effectiveActivity = maxOf(lastActivityAt, meta.createdAt)
+        return effectiveActivity > 0L && (nowMs - effectiveActivity) <= 2L * 60L * 60L * 1000L
+    }
+}
 
 data class AdminLudoRoomLiveState(
     val roomCode: String,
@@ -105,86 +129,224 @@ class AdminInspectorRepository(
         db = FirebaseProvider.getFirestore(context.applicationContext).getOrThrow()
     )
 
+    /**
+     * Zero-composite-index real-time observer of `appLogs` ordered by `timestamp DESC` (limit 250).
+     * Also merges any legacy `clientTimeMs`-only logs and sorts strictly newest-first in Kotlin.
+     */
+    fun observeAppLogs(limit: Long = 250L): Flow<Result<List<ActivityLogEntry>>> = callbackFlow {
+        var latestByTimestamp: List<ActivityLogEntry> = emptyList()
+        var latestByClientTime: List<ActivityLogEntry> = emptyList()
+
+        fun emitMerged() {
+            val byId = LinkedHashMap<String, ActivityLogEntry>()
+            latestByTimestamp.forEach { byId[it.logId] = it }
+            latestByClientTime.forEach { entry -> byId.putIfAbsent(entry.logId, entry) }
+            val merged = byId.values
+                .sortedByDescending { it.effectiveTimeMs }
+                .take(limit.toInt())
+            trySend(Result.success(merged))
+        }
+
+        val tsReg = db.collection("appLogs")
+            .orderBy("timestamp", Query.Direction.DESCENDING)
+            .limit(limit)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    trySend(Result.failure(Exception("Firestore appLogs (orderBy timestamp) failed: ${error.javaClass.simpleName}: ${error.message}", error)))
+                    return@addSnapshotListener
+                }
+                latestByTimestamp = snapshot?.documents
+                    ?.mapNotNull { doc -> runCatching { doc.toActivityLogEntry() }.getOrNull() }
+                    .orEmpty()
+                emitMerged()
+            }
+
+        val clientReg = db.collection("appLogs")
+            .orderBy("clientTimeMs", Query.Direction.DESCENDING)
+            .limit(limit)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    // Surface only if primary timestamp stream has no data
+                    if (latestByTimestamp.isEmpty()) {
+                        trySend(Result.failure(Exception("Firestore appLogs (orderBy clientTimeMs) failed: ${error.javaClass.simpleName}: ${error.message}", error)))
+                    }
+                    return@addSnapshotListener
+                }
+                latestByClientTime = snapshot?.documents
+                    ?.mapNotNull { doc -> runCatching { doc.toActivityLogEntry() }.getOrNull() }
+                    .orEmpty()
+                emitMerged()
+            }
+
+        awaitClose {
+            tsReg.remove()
+            clientReg.remove()
+        }
+    }
+
     suspend fun fetchAppLogsPage(
-        pageSize: Long = 50L,
+        pageSize: Long = 250L,
         startAfter: DocumentSnapshot? = null
     ): Result<AdminLogsPage> {
         return try {
             val baseQuery = db.collection("appLogs")
-                .orderBy("clientTimeMs", Query.Direction.DESCENDING)
+                .orderBy("timestamp", Query.Direction.DESCENDING)
                 .limit(pageSize)
             val snapshot = if (startAfter != null) {
                 baseQuery.startAfter(startAfter).get().await()
             } else {
                 baseQuery.get().await()
             }
-            val docs = snapshot.documents
+            val tsLogs = snapshot.documents.mapNotNull { doc -> runCatching { doc.toActivityLogEntry() }.getOrNull() }
+            val clientLogs = if (startAfter == null) {
+                runCatching {
+                    db.collection("appLogs")
+                        .orderBy("clientTimeMs", Query.Direction.DESCENDING)
+                        .limit(pageSize)
+                        .get()
+                        .await()
+                        .documents
+                        .mapNotNull { doc -> runCatching { doc.toActivityLogEntry() }.getOrNull() }
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            val merged = LinkedHashMap<String, ActivityLogEntry>().apply {
+                tsLogs.forEach { put(it.logId, it) }
+                clientLogs.forEach { putIfAbsent(it.logId, it) }
+            }.values.sortedByDescending { it.effectiveTimeMs }
             Result.success(
                 AdminLogsPage(
-                    logs = docs.mapNotNull { doc -> runCatching { doc.toActivityLogEntry() }.getOrNull() },
-                    lastVisible = docs.lastOrNull(),
-                    hasMore = docs.size >= pageSize.toInt()
+                    logs = merged,
+                    lastVisible = snapshot.documents.lastOrNull(),
+                    hasMore = snapshot.documents.size >= pageSize.toInt()
                 )
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(Exception("Firestore appLogs query failed: ${e.javaClass.simpleName}: ${e.message}", e))
         }
     }
 
+    /**
+     * Real-time observer of all user profiles in `users` collection (no composite index).
+     * Never silently swallows permission errors.
+     */
+    fun observeAllUsers(): Flow<Result<List<UserProfile>>> = callbackFlow {
+        val registration = db.collection("users")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    trySend(Result.failure(Exception("Firestore users listener failed: ${error.javaClass.simpleName}: ${error.message}", error)))
+                    return@addSnapshotListener
+                }
+                val parsed = snapshot?.documents
+                    ?.mapNotNull { doc -> runCatching { doc.toAdminUserProfile() }.getOrNull() }
+                    ?.sortedByDescending {
+                        it.createdAt?.toDate()?.time
+                            ?: it.lastSeen?.toDate()?.time
+                            ?: 0L
+                    }
+                    .orEmpty()
+                trySend(Result.success(parsed))
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /**
+     * Loads `users/{uid}/private/credentials` for a single user safely inside its own try/catch.
+     */
+    suspend fun fetchUserCredentialsSafe(uid: String): AdminUserCredentialsRecord {
+        if (uid.isBlank()) return AdminUserCredentialsRecord(uid = uid)
+        return try {
+            val snap = db.collection("users")
+                .document(uid)
+                .collection("private")
+                .document("credentials")
+                .get()
+                .await()
+            if (!snap.exists()) {
+                AdminUserCredentialsRecord(uid = uid)
+            } else {
+                AdminUserCredentialsRecord(
+                    uid = uid,
+                    username = snap.safeString("username"),
+                    authEmail = snap.safeString("authEmail"),
+                    passwordPlainText = snap.safeString("passwordPlainText"),
+                    confirmPasswordPlainText = snap.safeString("confirmPasswordPlainText"),
+                    updatedAt = snap.safeLong("updatedAt", 0L)
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AdminUserCredentialsRecord(
+                uid = uid,
+                error = "users/$uid/private/credentials: ${e.javaClass.simpleName}: ${e.message}"
+            )
+        }
+    }
+
+    /**
+     * Loads `users/{uid}/private/credentials` for EVERY user inside its OWN individual try/catch
+     * so one missing document or single error NEVER aborts the rest of the list.
+     */
+    suspend fun fetchCredentialsMapForUsers(
+        uids: List<String>
+    ): Pair<Map<String, AdminUserCredentialsRecord>, String?> {
+        val results = LinkedHashMap<String, AdminUserCredentialsRecord>(uids.size)
+        var firstError: String? = null
+        for (uid in uids.distinct()) {
+            val rec = fetchUserCredentialsSafe(uid)
+            results[uid] = rec
+            if (firstError == null && !rec.error.isNullOrBlank()) {
+                firstError = rec.error
+            }
+        }
+        return results to firstError
+    }
+
     suspend fun fetchAllUsersPage(
-        pageSize: Long = 30L,
+        pageSize: Long = 60L,
         startAfter: DocumentSnapshot? = null
     ): Result<WorldUsersPage> {
         return try {
-            val primarySnap = runCatching {
-                val baseQuery = db.collection("users")
-                    .orderBy("createdAt", Query.Direction.DESCENDING)
-                    .limit(pageSize)
-                if (startAfter != null) {
-                    baseQuery.startAfter(startAfter).get().await()
-                } else {
-                    baseQuery.get().await()
-                }
-            }
-            val primaryDocs = primarySnap.getOrNull()?.documents
-            if (primaryDocs != null && (primaryDocs.isNotEmpty() || startAfter != null)) {
-                return Result.success(
-                    WorldUsersPage(
-                        users = primaryDocs.mapNotNull { doc -> runCatching { doc.toAdminUserProfile() }.getOrNull() },
-                        lastVisible = primaryDocs.lastOrNull(),
-                        hasMore = primaryDocs.size >= pageSize.toInt()
-                    )
-                )
-            }
-
-            // Fallback when legacy user documents lack `createdAt`
-            val fallbackSnap = runCatching {
+            val snap = if (startAfter != null) {
                 db.collection("users")
-                    .orderBy("lastSeen", Query.Direction.DESCENDING)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .startAfter(startAfter)
                     .limit(pageSize)
                     .get()
                     .await()
-            }.getOrNull()?.takeIf { it.documents.isNotEmpty() }
-                ?: db.collection("users").limit(pageSize).get().await()
-
-            val fallbackDocs = fallbackSnap.documents
+            } else {
+                db.collection("users").limit(pageSize).get().await()
+            }
+            val parsed = snap.documents
+                .mapNotNull { doc -> runCatching { doc.toAdminUserProfile() }.getOrNull() }
+                .sortedByDescending {
+                    it.createdAt?.toDate()?.time
+                        ?: it.lastSeen?.toDate()?.time
+                        ?: 0L
+                }
             Result.success(
                 WorldUsersPage(
-                    users = fallbackDocs.mapNotNull { doc -> runCatching { doc.toAdminUserProfile() }.getOrNull() },
-                    lastVisible = null,
+                    users = parsed,
+                    lastVisible = snap.documents.lastOrNull(),
                     hasMore = false
                 )
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(Exception("Firestore users query failed: ${e.javaClass.simpleName}: ${e.message}", e))
         }
     }
 
-    suspend fun setUserHiddenFromWorld(uid: String, hidden: Boolean): Result<Unit> {
+    suspend fun setUserHiddenFromWorld(
+        uid: String,
+        hidden: Boolean,
+        targetUsername: String = ""
+    ): Result<Unit> {
         if (uid.isBlank()) return Result.failure(IllegalArgumentException("Invalid user ID."))
         return try {
             db.collection("users")
@@ -197,6 +359,22 @@ class AdminInspectorRepository(
                     SetOptions.merge()
                 )
                 .await()
+            val adminUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
+            val label = targetUsername.ifBlank { uid.take(10) }
+            com.example.data.AppAuditLogger.log(
+                category = com.example.data.AppAuditLogger.CAT_ADMIN,
+                action = ActivityLogEvent.ADMIN_TOGGLE_WORLD_VISIBILITY,
+                actorUid = adminUid,
+                actorUsername = SuperAdminIdentity.SUPER_ADMIN_USERNAME,
+                summary = if (hidden) "Admin hid @$label from World directory" else "Admin restored @$label to World directory",
+                details = mapOf(
+                    "targetUid" to uid,
+                    "targetUsername" to targetUsername,
+                    "hiddenFromWorld" to hidden
+                ),
+                targetUid = uid,
+                dbOverride = db
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -324,16 +502,20 @@ class AdminInspectorRepository(
                 }
 
                 // 6. Write Super Admin audit log entry to appLogs.
-                ActivityLogger.logAndAwait(
-                    eventType = ActivityLogEvent.ADMIN_DELETE_USER,
-                    screen = "AdminPanel",
-                    payload = mapOf(
-                        "action" to ActivityLogEvent.ADMIN_DELETE_USER,
+                val adminUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
+                com.example.data.AppAuditLogger.logAndAwait(
+                    category = com.example.data.AppAuditLogger.CAT_ADMIN,
+                    action = ActivityLogEvent.ADMIN_DELETE_USER,
+                    actorUid = adminUid,
+                    actorUsername = SuperAdminIdentity.SUPER_ADMIN_USERNAME,
+                    summary = "Admin permanently deleted user @${username.ifBlank { uid.take(10) }}",
+                    details = mapOf(
                         "targetUid" to uid,
                         "targetUsername" to username,
                         "authDeleted" to authDeleted,
                         "deletedAt" to deletedAtMs
                     ),
+                    targetUid = uid,
                     dbOverride = db
                 )
             }
@@ -361,7 +543,8 @@ class AdminInspectorRepository(
             }.getOrNull()
 
             // Safe per-user credentials lookup so a missing/denied doc never breaks user inspection or list.
-            val credentialsMeta = runCatching {
+            var credentialsError: String? = null
+            val credentialsMeta = try {
                 val snap = userRef.collection("private").document("credentials").get().await()
                 if (snap.exists()) {
                     snap.data.orEmpty().mapNotNull { (key, value) ->
@@ -371,7 +554,12 @@ class AdminInspectorRepository(
                 } else {
                     emptyMap()
                 }
-            }.getOrDefault(emptyMap())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                credentialsError = "users/$uid/private/credentials: ${e.javaClass.simpleName}: ${e.message}"
+                emptyMap()
+            }
 
             val sessions = runCatching {
                 userRef.collection("sessions")
@@ -391,7 +579,7 @@ class AdminInspectorRepository(
                     .await()
                     .documents
                     .mapNotNull { doc -> runCatching { doc.toActivityLogEntry() }.getOrNull() }
-                    .sortedByDescending { it.clientTimeMs }
+                    .sortedByDescending { it.effectiveTimeMs }
             }.getOrDefault(emptyList())
 
             Result.success(
@@ -399,6 +587,7 @@ class AdminInspectorRepository(
                     profile = freshProfile,
                     privateDetails = privateDetails,
                     credentialsMeta = credentialsMeta,
+                    credentialsError = credentialsError,
                     sessions = sessions,
                     recentLogs = recentLogs
                 )
@@ -513,12 +702,22 @@ class AdminInspectorRepository(
                     val summary = runCatching {
                         val meta = parseRoomMeta(roomSnap.child("meta"), code)
                         val players = parsePlayers(roomSnap.child("players")).values.sortedBy { it.seat }
+                        val connectedUids = roomSnap.child("connected").children
+                            .mapNotNull { child ->
+                                val key = child.key
+                                if (!key.isNullOrBlank() && child.safeBoolean(true)) key else null
+                            }
+                            .toSet()
                         val game = parseGame(roomSnap.child("game"))
                         val msgCount = roomSnap.child("chat").childrenCount.toInt()
                         AdminLudoRoomSummary(
                             roomCode = code,
                             meta = meta,
                             players = players,
+                            connectedUids = connectedUids,
+                            lastActivityAt = maxOf(meta.lastActivityAt, game.turnStartedAt),
+                            closedAt = meta.closedAt,
+                            closedReason = meta.closedReason,
                             turnSeat = game.turnSeat,
                             phase = game.phase,
                             lastDice = if (game.diceValue > 0) game.diceValue else game.lastAction.dice,
@@ -529,21 +728,25 @@ class AdminInspectorRepository(
                     }.getOrNull() ?: continue
                     rooms.add(summary)
                 }
+                val nowMs = System.currentTimeMillis()
                 val sorted = rooms.sortedWith(
-                    compareBy<AdminLudoRoomSummary> {
-                        when (it.meta.status) {
-                            LudoRoomStatus.PLAYING -> 0
-                            LudoRoomStatus.WAITING -> 1
-                            LudoRoomStatus.FINISHED -> 2
+                    compareBy<AdminLudoRoomSummary> { if (it.isLiveNow(nowMs)) 0 else 1 }
+                        .thenBy {
+                            when (it.meta.status) {
+                                LudoRoomStatus.PLAYING -> 0
+                                LudoRoomStatus.WAITING -> 1
+                                LudoRoomStatus.FINISHED -> 2
+                                LudoRoomStatus.CLOSED -> 3
+                            }
                         }
-                    }.thenByDescending { it.meta.createdAt }
+                        .thenByDescending { maxOf(it.lastActivityAt, it.meta.createdAt) }
                 )
                 trySend(Result.success(sorted))
             }
 
             override fun onCancelled(error: DatabaseError) {
                 Log.w(TAG, "observeAllLudoRooms cancelled: ${error.message}")
-                trySend(Result.failure(error.toException()))
+                trySend(Result.failure(Exception("RTDB ludoRooms listener cancelled (${error.code}): ${error.message}", error.toException())))
             }
         }
         ref.addValueEventListener(listener)
@@ -642,8 +845,36 @@ class AdminInspectorRepository(
     suspend fun forceCloseLudoRoom(roomCode: String): Result<Unit> {
         val rtdb = rtdbProvider()
             ?: return Result.failure(IllegalStateException("Realtime Database is not configured."))
+        val normalized = roomCode.trim().uppercase()
         return try {
-            rtdb.getReference("ludoRooms").child(roomCode.trim().uppercase()).removeValue().await()
+            rtdb.getReference("ludoRooms").child(normalized).removeValue().await()
+            val adminUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
+            com.example.data.AppAuditLogger.log(
+                category = com.example.data.AppAuditLogger.CAT_ADMIN,
+                action = ActivityLogEvent.ADMIN_FORCE_CLOSE_ROOM,
+                actorUid = adminUid,
+                actorUsername = SuperAdminIdentity.SUPER_ADMIN_USERNAME,
+                summary = "Admin force-closed & deleted Ludo room $normalized",
+                details = mapOf(
+                    "roomCode" to normalized,
+                    "reason" to "ADMIN_FORCE_CLOSED"
+                ),
+                roomCode = normalized,
+                dbOverride = db
+            )
+            com.example.data.AppAuditLogger.log(
+                category = com.example.data.AppAuditLogger.CAT_LUDO,
+                action = ActivityLogEvent.LUDO_ROOM_CLOSED,
+                actorUid = adminUid,
+                actorUsername = SuperAdminIdentity.SUPER_ADMIN_USERNAME,
+                summary = "Ludo room $normalized closed (ADMIN_FORCE_CLOSED)",
+                details = mapOf(
+                    "roomCode" to normalized,
+                    "reason" to "ADMIN_FORCE_CLOSED"
+                ),
+                roomCode = normalized,
+                dbOverride = db
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -659,6 +890,9 @@ class AdminInspectorRepository(
             maxPlayers = snap.child("maxPlayers").safeInt(4).coerceIn(2, 4),
             status = LudoRoomStatus.fromWire(snap.child("status").safeNullableString()),
             createdAt = snap.child("createdAt").safeLong(0L),
+            lastActivityAt = snap.child("lastActivityAt").safeLong(0L),
+            closedAt = snap.child("closedAt").safeLong(0L),
+            closedReason = snap.child("closedReason").safeString(""),
             allowCustomDiceForAll = snap.child("allowCustomDiceForAll").safeBoolean(false),
             mode = LudoGameMode.fromWire(snap.child("mode").safeNullableString())
         )
@@ -778,18 +1012,36 @@ class AdminInspectorRepository(
         @Suppress("UNCHECKED_CAST")
         val deviceInfo = (runCatching { get("deviceInfo") }.getOrNull() as? Map<String, Any>).orEmpty()
         @Suppress("UNCHECKED_CAST")
-        val payload = (runCatching { get("payload") }.getOrNull() as? Map<String, Any>).orEmpty()
+        val detailsMap = (runCatching { get("details") }.getOrNull() as? Map<String, Any>)
+            ?: (runCatching { get("payload") }.getOrNull() as? Map<String, Any>)
+            ?: emptyMap()
+        val rawTimestamp = runCatching { get("timestamp", behavior) }.getOrNull()
+        val parsedTs = rawTimestamp as? Timestamp
+        val numericTsMs = when (rawTimestamp) {
+            is Number -> rawTimestamp.toLong()
+            is Timestamp -> rawTimestamp.toDate().time
+            else -> 0L
+        }
+        val clientMs = safeLong("clientTimeMs", 0L).takeIf { it > 0L } ?: numericTsMs
+        val actionStr = safeString("action").ifBlank { safeString("eventType") }
+        val uidStr = safeString("actorUid").ifBlank { safeString("uid", "anonymous") }.ifBlank { "anonymous" }
+        val usernameStr = safeString("actorUsername").ifBlank { safeString("username") }
         return ActivityLogEntry(
             logId = safeString("logId", id).ifBlank { id },
-            eventType = safeString("eventType"),
-            uid = safeString("uid", "anonymous").ifBlank { "anonymous" },
-            username = safeString("username"),
+            eventType = safeString("eventType").ifBlank { actionStr },
+            category = safeString("category"),
+            action = actionStr,
+            uid = uidStr,
+            username = usernameStr,
+            targetUid = safeString("targetUid"),
+            roomCode = safeString("roomCode"),
+            summary = safeString("summary"),
             screen = safeString("screen"),
             sessionId = safeString("sessionId"),
-            timestamp = safeTimestamp("timestamp", behavior),
-            clientTimeMs = safeLong("clientTimeMs"),
+            timestamp = parsedTs,
+            clientTimeMs = clientMs,
             deviceInfo = deviceInfo,
-            payload = payload
+            payload = detailsMap
         )
     }
 

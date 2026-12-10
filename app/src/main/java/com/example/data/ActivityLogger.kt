@@ -58,11 +58,20 @@ object ActivityLogEvent {
     const val POLL_VOTED = "POLL_VOTED"
     const val CHAT_EXPORTED = "CHAT_EXPORTED"
 
+    // Password & Account
+    const val PASSWORD_SET = "PASSWORD_SET"
+    const val PASSWORD_UPDATED = "PASSWORD_UPDATED"
+    const val ACCOUNT_DETAILS_UPDATED = "ACCOUNT_DETAILS_UPDATED"
+
     // Ludo Multiplayer
     const val LUDO_ROOM_CREATED = "LUDO_ROOM_CREATED"
     const val LUDO_ROOM_JOINED = "LUDO_ROOM_JOINED"
     const val LUDO_MATCH_STARTED = "LUDO_MATCH_STARTED"
+    const val LUDO_CAPTURE = "LUDO_CAPTURE"
+    const val LUDO_HOME_ENTRY = "LUDO_HOME_ENTRY"
     const val LUDO_MATCH_FINISHED = "LUDO_MATCH_FINISHED"
+    const val LUDO_PLAYER_QUIT = "LUDO_PLAYER_QUIT"
+    const val LUDO_ROOM_CLOSED = "LUDO_ROOM_CLOSED"
 
     // Admin & Diagnostics
     const val ADMIN_PANEL_OPENED = "ADMIN_PANEL_OPENED"
@@ -72,6 +81,8 @@ object ActivityLogEvent {
     const val ADMIN_CHAT_INSPECTED = "ADMIN_CHAT_INSPECTED"
     const val ADMIN_GAME_INSPECTED = "ADMIN_GAME_INSPECTED"
     const val ADMIN_ROOM_CLOSED = "ADMIN_ROOM_CLOSED"
+    const val ADMIN_FORCE_CLOSE_ROOM = "ADMIN_FORCE_CLOSE_ROOM"
+    const val ADMIN_TOGGLE_WORLD_VISIBILITY = "ADMIN_TOGGLE_WORLD_VISIBILITY"
     const val ADMIN_DELETE_USER = "ADMIN_DELETE_USER"
     const val LUDO_LOCAL_TEST_STARTED = "LUDO_LOCAL_TEST_STARTED"
     const val DB_ERROR = "DB_ERROR"
@@ -82,15 +93,47 @@ object ActivityLogEvent {
 data class ActivityLogEntry(
     val logId: String = "",
     val eventType: String = "",
+    val category: String = "",
+    val action: String = "",
     val uid: String = "anonymous",
     val username: String = "",
+    val targetUid: String = "",
+    val roomCode: String = "",
+    val summary: String = "",
     val screen: String = "",
     val sessionId: String = "",
     val timestamp: Timestamp? = null,
     val clientTimeMs: Long = 0L,
     val deviceInfo: Map<String, Any> = emptyMap(),
     val payload: Map<String, Any> = emptyMap()
-)
+) {
+    val effectiveAction: String
+        get() = action.ifBlank { eventType }
+
+    val effectiveTimeMs: Long
+        get() = when {
+            clientTimeMs > 0L -> clientTimeMs
+            timestamp != null -> timestamp.toDate().time
+            else -> 0L
+        }
+
+    val effectiveCategory: String
+        get() {
+            val raw = category.trim().uppercase()
+            if (raw.isNotBlank()) return raw
+            val act = effectiveAction.uppercase()
+            return when {
+                act.contains("PASSWORD") -> AppAuditLogger.CAT_PASSWORD
+                act.startsWith("LUDO_") -> AppAuditLogger.CAT_LUDO
+                act.startsWith("ADMIN_") -> AppAuditLogger.CAT_ADMIN
+                act.startsWith("MESSAGE_") || act in setOf(
+                    "MEDIA_UPLOADED", "POLL_CREATED", "POLL_VOTED",
+                    "DM_CREATED", "GROUP_CREATED", "GROUP_JOINED", "CHAT_EXPORTED"
+                ) -> AppAuditLogger.CAT_CHAT
+                else -> AppAuditLogger.CAT_AUTH
+            }
+        }
+}
 
 /**
  * Append-only Cloud Firestore logger that records meaningful user, Ludo, Admin, and error events

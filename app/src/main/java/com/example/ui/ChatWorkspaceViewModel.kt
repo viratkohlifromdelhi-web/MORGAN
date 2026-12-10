@@ -2332,6 +2332,23 @@ class ChatWorkspaceViewModel(
                 _profileRefreshTrigger.value += 1
                 _isSavingAccountSetup.value = false
                 _accountSetupError.value = null
+                com.example.data.AppAuditLogger.log(
+                    category = com.example.data.AppAuditLogger.CAT_AUTH,
+                    action = ActivityLogEvent.ACCOUNT_DETAILS_UPDATED,
+                    actorUid = currentUserId,
+                    actorUsername = resolvedUsername.ifBlank { profile.username },
+                    summary = "@${resolvedUsername.ifBlank { profile.username }.ifBlank { currentUserId.take(8) }} updated account setup details",
+                    details = mapOf(
+                        "displayName" to cleanDisplayName,
+                        "contactEmail" to cleanEmail,
+                        "phoneNumber" to cleanPhone,
+                        "dateOfBirth" to cleanDob,
+                        "gender" to cleanGender,
+                        "city" to cleanCity,
+                        "bio" to cleanBio,
+                        "accountSetupCompleted" to completed
+                    )
+                )
                 _snackbarEvents.tryEmit("Account details saved.")
                 onSuccess()
             }.onFailure { err ->

@@ -31,6 +31,10 @@
           ".read": "auth != null",
           ".write": "auth != null"
         },
+        "connected": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
         "game": {
           ".read": "auth != null",
           ".write": "auth != null"

@@ -77,7 +77,7 @@ service cloud.firestore {
 
     match /appLogs/{logId} {
       allow create: if isSignedIn();
-      allow read, delete: if isSuperAdmin();
+      allow read, update, delete: if isSuperAdmin();
     }
   }
 }

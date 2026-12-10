@@ -79,6 +79,7 @@ class LudoRepository(
     private var activePresenceRef: DatabaseReference? = null
     private var activeConnectedListener: ValueEventListener? = null
     private var activePresencePlayerRef: DatabaseReference? = null
+    private var activePresenceConnectedNodeRef: DatabaseReference? = null
 
     fun observeServerTimeOffset(): Flow<Long> = callbackFlow {
         val db = runCatching { requireDatabase() }.getOrNull()
@@ -107,14 +108,17 @@ class LudoRepository(
         if (code.isBlank() || uid.isBlank()) return
         val db = runCatching { requireDatabase() }.getOrNull() ?: return
         val connectedRef = db.getReference(".info/connected")
-        // Only mark players/{uid}/online = false on disconnect; NEVER delete the room node automatically.
+        // Track players/{uid}/online AND connected/{uid} with automatic onDisconnect cleanup.
         val onlineRef = roomRef(code).child("players").child(uid).child("online")
+        val connectedNodeRef = roomRef(code).child("connected").child(uid)
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 val connected = (snapshot.value as? Boolean) == true
                 if (connected) {
                     onlineRef.onDisconnect().setValue(false)
                     onlineRef.setValue(true)
+                    connectedNodeRef.onDisconnect().removeValue()
+                    connectedNodeRef.setValue(true)
                 }
             }
 
@@ -126,6 +130,7 @@ class LudoRepository(
         activePresenceRef = connectedRef
         activeConnectedListener = listener
         activePresencePlayerRef = onlineRef
+        activePresenceConnectedNodeRef = connectedNodeRef
     }
 
     fun detachPresence() {
@@ -135,9 +140,11 @@ class LudoRepository(
             ref.removeEventListener(listener)
         }
         runCatching { activePresencePlayerRef?.onDisconnect()?.cancel() }
+        runCatching { activePresenceConnectedNodeRef?.onDisconnect()?.cancel() }
         activePresenceRef = null
         activeConnectedListener = null
         activePresencePlayerRef = null
+        activePresenceConnectedNodeRef = null
     }
 
     suspend fun createRoom(
@@ -195,6 +202,7 @@ class LudoRepository(
                 )
                 val hostInitialSteps = initialTokens[0] ?: List(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
 
+                val nowCreatedMs = System.currentTimeMillis()
                 val payload = mapOf(
                     "meta" to mapOf(
                         "roomCode" to allocated,
@@ -205,7 +213,11 @@ class LudoRepository(
                         "boardTheme" to boardTheme.wire,
                         "allowCustomDiceForAll" to allowCustomDiceForAll,
                         "turnOrder" to listOf(hostUid),
-                        "createdAt" to ServerValue.TIMESTAMP
+                        "createdAt" to ServerValue.TIMESTAMP,
+                        "lastActivityAt" to nowCreatedMs
+                    ),
+                    "connected" to mapOf(
+                        hostUid to true
                     ),
                     "players" to mapOf(
                         hostUid to mapOf(
@@ -268,6 +280,10 @@ class LudoRepository(
             val meta = parseMetaFromSnapshot(initialSnap.child("meta"), fallbackCode = roomCode)
             val maxPlayers = meta.maxPlayers.coerceIn(2, 4)
 
+            if (meta.status == LudoRoomStatus.CLOSED) {
+                return Result.failure(IllegalStateException("Room $roomCode has closed."))
+            }
+
             // Fast non-destructive rejoin path for players already seated in this room
             val existingPlayersSnap = parsePlayersFromSnapshot(initialSnap.child("players"))
             val alreadySeated = existingPlayersSnap[uid] ?: existingPlayersSnap.values.firstOrNull { it.uid == uid }
@@ -276,11 +292,13 @@ class LudoRepository(
                     .firstOrNull { it.key == uid || (it.child("uid").value as? String) == uid }
                     ?.key ?: uid
                 withTimeout(RTDB_OP_TIMEOUT_MS) {
-                    targetRef.child("players").child(playerKey).updateChildren(
+                    targetRef.updateChildren(
                         mapOf(
-                            "online" to true,
-                            "displayName" to displayName.ifBlank { alreadySeated.displayName },
-                            "photoUrl" to photoUrl.ifBlank { alreadySeated.photoUrl }
+                            "players/$playerKey/online" to true,
+                            "players/$playerKey/displayName" to displayName.ifBlank { alreadySeated.displayName },
+                            "players/$playerKey/photoUrl" to photoUrl.ifBlank { alreadySeated.photoUrl },
+                            "connected/$uid" to true,
+                            "meta/lastActivityAt" to System.currentTimeMillis()
                         )
                     ).await()
                 }
@@ -300,18 +318,22 @@ class LudoRepository(
             val assignedSeat = LudoEngine.nextAvailableSeat(maxPlayers, occupiedSeats)
                 ?: return Result.failure(IllegalStateException("No available seats left in room $roomCode."))
 
-            // Targeted leaf write on `players/$uid` — never runs a transaction on root `ludoRooms/{code}`
+            // Targeted leaf write on `players/$uid` + activity timestamp — never runs a transaction on root `ludoRooms/{code}`
             withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.child("players").child(uid).setValue(
+                targetRef.updateChildren(
                     mapOf(
-                        "uid" to uid,
-                        "username" to username,
-                        "displayName" to displayName.ifBlank { username.ifBlank { "Player" } },
-                        "photoUrl" to photoUrl,
-                        "seat" to assignedSeat,
-                        "ready" to true,
-                        "online" to true,
-                        "missedTurns" to 0
+                        "players/$uid" to mapOf(
+                            "uid" to uid,
+                            "username" to username,
+                            "displayName" to displayName.ifBlank { username.ifBlank { "Player" } },
+                            "photoUrl" to photoUrl,
+                            "seat" to assignedSeat,
+                            "ready" to true,
+                            "online" to true,
+                            "missedTurns" to 0
+                        ),
+                        "connected/$uid" to true,
+                        "meta/lastActivityAt" to System.currentTimeMillis()
                     )
                 ).await()
             }
@@ -383,6 +405,7 @@ class LudoRepository(
             val updates = LinkedHashMap<String, Any?>()
             updates["meta/status"] = LudoRoomStatus.PLAYING.wire
             updates["meta/turnOrder"] = turnOrder
+            updates["meta/lastActivityAt"] = nowMs
             gameStateToWireMap(freshGame, useServerTurnTimestamp = true).forEach { (k, v) ->
                 updates["game/$k"] = v
             }
@@ -634,6 +657,7 @@ class LudoRepository(
 
             // ONE atomic multi-path updateChildren call
             val roomUpdates = LinkedHashMap<String, Any?>()
+            roomUpdates["meta/lastActivityAt"] = System.currentTimeMillis()
             gameStateToWireMap(nextState, useServerTurnTimestamp = true).forEach { (k, v) ->
                 roomUpdates["game/$k"] = v
             }
@@ -683,6 +707,7 @@ class LudoRepository(
             )
 
             val roomUpdates = LinkedHashMap<String, Any?>()
+            roomUpdates["meta/lastActivityAt"] = System.currentTimeMillis()
             gameStateToWireMap(nextWithUid, useServerTurnTimestamp = true).forEach { (k, v) ->
                 roomUpdates["game/$k"] = v
             }
@@ -768,6 +793,7 @@ class LudoRepository(
 
             // ONE single atomic multi-path updateChildren call: game + UID-keyed tokens + finish + missedTurns
             val roomUpdates = LinkedHashMap<String, Any?>()
+            roomUpdates["meta/lastActivityAt"] = System.currentTimeMillis()
             gameStateToWireMap(nextWithWinners, useServerTurnTimestamp = true).forEach { (k, v) ->
                 roomUpdates["game/$k"] = v
             }
@@ -789,6 +815,48 @@ class LudoRepository(
 
             withTimeout(RTDB_OP_TIMEOUT_MS) {
                 targetRef.updateChildren(roomUpdates).await()
+            }
+
+            val attackerPlayer = players[movingUid] ?: players.values.firstOrNull { it.seat == seat }
+            val attackerUsername = attackerPlayer?.username?.ifBlank { attackerPlayer.displayName }.orEmpty()
+            if (outcome.captured && moveAction.capturedSeat in 0..3) {
+                val victimPlayer = players.values.firstOrNull { it.seat == moveAction.capturedSeat }
+                val victimUsername = victimPlayer?.username?.ifBlank { victimPlayer.displayName }
+                    ?: LudoSeat.fromIndex(moveAction.capturedSeat).label
+                com.example.data.AppAuditLogger.log(
+                    category = com.example.data.AppAuditLogger.CAT_LUDO,
+                    action = com.example.data.ActivityLogEvent.LUDO_CAPTURE,
+                    actorUid = movingUid,
+                    actorUsername = attackerUsername,
+                    summary = "@${attackerUsername.ifBlank { "player" }} captured @$victimUsername on tile ${landedGlobal ?: moveAction.toStep} ($roomCode)",
+                    details = mapOf(
+                        "roomCode" to roomCode,
+                        "attacker" to attackerUsername,
+                        "victim" to victimUsername,
+                        "tileIndex" to (landedGlobal ?: moveAction.toStep),
+                        "tokenIdx" to tokenIdx
+                    ),
+                    targetUid = victimPlayer?.uid.orEmpty(),
+                    roomCode = roomCode
+                )
+            }
+            if (outcome.reachedHome) {
+                val homeCount = nextWithWinners.tokensForSeat(seat).count { it == LudoEngine.HOME_STEP }
+                com.example.data.AppAuditLogger.log(
+                    category = com.example.data.AppAuditLogger.CAT_LUDO,
+                    action = com.example.data.ActivityLogEvent.LUDO_HOME_ENTRY,
+                    actorUid = movingUid,
+                    actorUsername = attackerUsername,
+                    summary = "@${attackerUsername.ifBlank { "player" }} reached Home ($homeCount/${gameMode.tokensToWin}) in $roomCode",
+                    details = mapOf(
+                        "roomCode" to roomCode,
+                        "player" to attackerUsername,
+                        "tokensHome" to homeCount,
+                        "tokensToWin" to gameMode.tokensToWin,
+                        "tokenIdx" to tokenIdx
+                    ),
+                    roomCode = roomCode
+                )
             }
             Result.success(true)
         } catch (t: Throwable) {
@@ -1166,7 +1234,11 @@ class LudoRepository(
             idx.toString() to steps.getOrElse(idx) { LudoEngine.BASE_STEP }
         }
 
-    suspend fun leaveRoom(roomCode: String, uid: String) {
+    suspend fun leaveRoom(
+        roomCode: String,
+        uid: String,
+        username: String = ""
+    ) {
         val code = roomCode.trim().uppercase()
         detachPresence()
         setRoomKeepSynced(code, false)
@@ -1174,30 +1246,113 @@ class LudoRepository(
             val targetRef = roomRef(code)
             val snap = targetRef.get().await()
             if (!snap.exists()) return
-            val status = LudoRoomStatus.fromWire(snap.child("meta").child("status").value as? String)
-            val hostUid = (snap.child("meta").child("hostUid").value as? String).orEmpty()
+            val meta = parseMetaFromSnapshot(snap.child("meta"), fallbackCode = code)
+            val status = meta.status
+            val hostUid = meta.hostUid
             val players = parsePlayersFromSnapshot(snap.child("players"))
+            val leavingPlayer = players[uid]
+            val actorHandle = username.trim().ifBlank {
+                leavingPlayer?.username?.ifBlank { leavingPlayer.displayName }.orEmpty()
+            }
+            val nowMs = System.currentTimeMillis()
+            val remaining = players.filterKeys { it != uid }
+            val remainingNames = remaining.values.sortedBy { it.seat }.map {
+                it.username.ifBlank { it.displayName.ifBlank { it.uid.take(8) } }
+            }
 
-            if (status == LudoRoomStatus.WAITING) {
-                val remaining = players.filterKeys { it != uid }
-                if (remaining.isEmpty() || remaining.values.none { it.online }) {
-                    targetRef.removeValue().await()
-                } else {
-                    targetRef.child("players").child(uid).removeValue().await()
-                    if (hostUid == uid) {
-                        val nextHost = remaining.values.sortedBy { it.seat }.firstOrNull { it.online }
-                            ?: remaining.values.sortedBy { it.seat }.first()
-                        targetRef.child("meta").child("hostUid").setValue(nextHost.uid).await()
-                    }
+            // Always log the player quit event
+            com.example.data.AppAuditLogger.log(
+                category = com.example.data.AppAuditLogger.CAT_LUDO,
+                action = com.example.data.ActivityLogEvent.LUDO_PLAYER_QUIT,
+                actorUid = uid,
+                actorUsername = actorHandle,
+                summary = "@${actorHandle.ifBlank { uid.take(8) }} left room $code (${remaining.size} remaining)",
+                details = mapOf(
+                    "roomCode" to code,
+                    "quittingPlayer" to actorHandle,
+                    "remainingCount" to remaining.size,
+                    "remainingPlayers" to remainingNames,
+                    "previousStatus" to status.wire
+                ),
+                roomCode = code
+            )
+
+            val shouldCloseRoom = remaining.isEmpty() ||
+                (status == LudoRoomStatus.WAITING && hostUid == uid) ||
+                (status == LudoRoomStatus.PLAYING && remaining.size < 2) ||
+                status == LudoRoomStatus.CLOSED
+
+            val updates = LinkedHashMap<String, Any?>()
+            updates["connected/$uid"] = null
+            updates["players/$uid"] = null
+            updates["meta/lastActivityAt"] = nowMs
+
+            if (shouldCloseRoom) {
+                val closeReason = when {
+                    remaining.isEmpty() -> "ALL_PLAYERS_LEFT"
+                    status == LudoRoomStatus.WAITING && hostUid == uid -> "HOST_CLOSED"
+                    status == LudoRoomStatus.FINISHED -> "MATCH_FINISHED"
+                    else -> "ALL_PLAYERS_LEFT"
                 }
+                updates["meta/status"] = LudoRoomStatus.CLOSED.wire
+                updates["meta/closedAt"] = nowMs
+                updates["meta/closedReason"] = closeReason
+                updates["game/phase"] = LudoGamePhase.CLOSED.wire
+
+                targetRef.updateChildren(updates).await()
+
+                com.example.data.AppAuditLogger.log(
+                    category = com.example.data.AppAuditLogger.CAT_LUDO,
+                    action = com.example.data.ActivityLogEvent.LUDO_ROOM_CLOSED,
+                    actorUid = uid,
+                    actorUsername = actorHandle,
+                    summary = "Ludo room $code closed ($closeReason)",
+                    details = mapOf(
+                        "roomCode" to code,
+                        "reason" to closeReason,
+                        "triggeredBy" to actorHandle,
+                        "remainingCount" to remaining.size
+                    ),
+                    roomCode = code
+                )
             } else {
-                // Playing or finished: mark offline and clean up room if nobody else is online
-                val othersOnline = players.filterKeys { it != uid }.values.any { it.online }
-                if (!othersOnline) {
-                    targetRef.removeValue().await()
-                } else {
-                    targetRef.child("players").child(uid).child("online").setValue(false).await()
+                // 3-4 player match with 2+ players still active, or waiting room where a non-host left
+                if (hostUid == uid) {
+                    val nextHost = remaining.values.sortedBy { it.seat }.firstOrNull { it.online }
+                        ?: remaining.values.sortedBy { it.seat }.first()
+                    updates["meta/hostUid"] = nextHost.uid
                 }
+
+                if (status == LudoRoomStatus.PLAYING && snap.child("game").exists()) {
+                    val remainingOrdered = remaining.values.sortedBy { it.seat }
+                    val remainingSeats = remainingOrdered.map { it.seat }.distinct()
+                    val game = parseGameFromSnapshot(snap.child("game"), remainingSeats)
+                    val quittingSeat = leavingPlayer?.seat
+                    val heldTurn = game.currentTurnUid == uid || (quittingSeat != null && game.turnSeat == quittingSeat)
+                    if (heldTurn && game.phase != LudoGamePhase.FINISHED && remainingSeats.isNotEmpty()) {
+                        val finishedSeats = game.finishOrder.toSet()
+                        val nextSeat = LudoEngine.nextActiveSeat(game.turnSeat, remainingSeats, finishedSeats.toList())
+                        val nextTurnUid = resolveSeatUid(nextSeat, remaining)
+                        val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
+                        val advanced = game.copy(
+                            seq = nextSeq,
+                            actionSeq = nextSeq,
+                            turnSeat = nextSeat,
+                            currentTurnUid = nextTurnUid,
+                            phase = LudoGamePhase.ROLL,
+                            diceValue = 0,
+                            consecutiveSixes = 0,
+                            turnStartedAt = nowMs,
+                            turnExpiresAt = nowMs + LudoEngine.TURN_DURATION_MS
+                        )
+                        gameStateToWireMap(advanced, useServerTurnTimestamp = true).forEach { (k, v) ->
+                            updates["game/$k"] = v
+                        }
+                    }
+                    updates["meta/turnOrder"] = remainingOrdered.map { it.uid }
+                }
+
+                targetRef.updateChildren(updates).await()
             }
         }.onFailure {
             Log.w(TAG, "leaveRoom cleanup warning: ${it.message}")
@@ -1877,6 +2032,9 @@ class LudoRepository(
             maxPlayers = snap.childInt("maxPlayers", 4).coerceIn(2, 4),
             status = LudoRoomStatus.fromWire(snap.childString("status", LudoRoomStatus.WAITING.wire)),
             createdAt = snap.childLong("createdAt", 0L),
+            lastActivityAt = snap.childLong("lastActivityAt", 0L),
+            closedAt = snap.childLong("closedAt", 0L),
+            closedReason = snap.childString("closedReason", ""),
             allowCustomDiceForAll = snap.childBoolean("allowCustomDiceForAll", false),
             mode = LudoGameMode.fromWire(snap.childString("mode", LudoGameMode.CLASSIC.wire)),
             boardTheme = LudoBoardTheme.fromWire(snap.childString("boardTheme", LudoBoardTheme.ROYAL_CLASSIC.wire)),

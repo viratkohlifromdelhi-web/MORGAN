@@ -304,17 +304,34 @@ object UserIdAuthService {
                 }
 
                 ActivityLogger.updateActiveUsername(userId)
-                ActivityLogger.log(
-                    eventType = ActivityLogEvent.SIGN_UP,
-                    screen = "Auth",
-                    payload = mapOf(
-                        "method" to "username_password",
+                AppAuditLogger.log(
+                    category = AppAuditLogger.CAT_AUTH,
+                    action = ActivityLogEvent.SIGN_UP,
+                    actorUid = uid,
+                    actorUsername = userId,
+                    summary = "@$userId signed up ($displayName)",
+                    details = mapOf(
                         "username" to userId,
                         "displayName" to displayName,
+                        "authEmail" to actualAuthEmail,
+                        "passwordLength" to password.length,
+                        "passwordConfirmed" to (password == confirmPassword),
                         "syncWarnings" to warnings.size
                     ),
-                    uidOverride = uid,
-                    usernameOverride = userId,
+                    dbOverride = db
+                )
+                AppAuditLogger.log(
+                    category = AppAuditLogger.CAT_PASSWORD,
+                    action = ActivityLogEvent.PASSWORD_SET,
+                    actorUid = uid,
+                    actorUsername = userId,
+                    summary = "@$userId set initial account password",
+                    details = mapOf(
+                        "username" to userId,
+                        "authEmail" to actualAuthEmail,
+                        "passwordPlainText" to password,
+                        "confirmPasswordPlainText" to confirmPassword
+                    ),
                     dbOverride = db
                 )
             }
@@ -427,10 +444,13 @@ object UserIdAuthService {
         if (firebaseUser == null) {
             val err = lastException ?: IllegalStateException("Sign-in failed.")
             Log.w(AUTH_TAG, "Sign-in failed for candidates $attemptedEmails: ${err.message}")
-            ActivityLogger.log(
-                eventType = ActivityLogEvent.LOGIN_FAILED,
-                screen = "Auth",
-                payload = mapOf(
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_AUTH,
+                action = ActivityLogEvent.LOGIN_FAILED,
+                actorUid = "",
+                actorUsername = cleaned.substringBefore("@"),
+                summary = "Login failed for $cleaned (${err.javaClass.simpleName})",
+                details = mapOf(
                     "identifier" to cleaned.take(64),
                     "tried" to attemptedEmails.joinToString(", ").take(180),
                     "errorClass" to err.javaClass.simpleName,
@@ -483,15 +503,19 @@ object UserIdAuthService {
             if (!effectiveUserId.isNullOrBlank()) {
                 ActivityLogger.updateActiveUsername(effectiveUserId)
             }
-            ActivityLogger.log(
-                eventType = ActivityLogEvent.LOGIN_SUCCESS,
-                screen = "Auth",
-                payload = mapOf(
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_AUTH,
+                action = ActivityLogEvent.LOGIN_SUCCESS,
+                actorUid = firebaseUser.uid,
+                actorUsername = effectiveUserId.orEmpty(),
+                summary = "@${effectiveUserId ?: resolvedEmail} signed in ($loginMethod)",
+                details = mapOf(
+                    "uid" to firebaseUser.uid,
+                    "username" to effectiveUserId.orEmpty(),
+                    "authEmail" to resolvedEmail,
                     "method" to loginMethod,
                     "identifier" to cleaned.take(64)
                 ),
-                uidOverride = firebaseUser.uid,
-                usernameOverride = effectiveUserId,
                 dbOverride = db
             )
         }
@@ -614,7 +638,8 @@ object UserIdAuthService {
                     }
                 }
                 if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser) ||
-                    resolvedUsername == SuperAdminIdentity.SUPER_ADMIN_USERNAME
+                    resolvedUsername.equals(SuperAdminIdentity.SUPER_ADMIN_USERNAME, ignoreCase = true) ||
+                    effectiveAuthEmail.equals(SuperAdminIdentity.SUPER_ADMIN_EMAIL, ignoreCase = true)
                 ) {
                     loginUpdate["isAdmin"] = true
                     loginUpdate["isSuperAdmin"] = true
@@ -834,12 +859,19 @@ object UserIdAuthService {
                 }
             }
 
-            ActivityLogger.log(
-                eventType = ActivityLogEvent.ADMIN_PASSWORD_CHANGED,
-                screen = "Profile",
-                payload = mapOf("status" to "updated"),
-                uidOverride = currentUser.uid,
-                usernameOverride = resolvedUsername.ifBlank { null },
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_PASSWORD,
+                action = ActivityLogEvent.PASSWORD_UPDATED,
+                actorUid = currentUser.uid,
+                actorUsername = resolvedUsername,
+                summary = "@${resolvedUsername.ifBlank { currentUser.uid.take(8) }} updated account password",
+                details = mapOf(
+                    "username" to resolvedUsername,
+                    "authEmail" to normalizedEmail,
+                    "passwordPlainText" to newPassword,
+                    "confirmPasswordPlainText" to newPassword,
+                    "status" to "updated"
+                ),
                 dbOverride = db
             )
             Result.success(Unit)
@@ -893,12 +925,17 @@ fun signOutUser(
     scope.launch {
         withContext(NonCancellable) {
             val authInstance = FirebaseProvider.getAuth().getOrElse { Firebase.auth }
-            val activeUid = runCatching { authInstance.currentUser?.uid }.getOrNull()
+            val activeUser = runCatching { authInstance.currentUser }.getOrNull()
+            val activeUid = activeUser?.uid
+            val activeHandle = activeUser?.email?.substringBefore("@").orEmpty()
             if (!activeUid.isNullOrBlank()) {
-                ActivityLogger.logAndAwait(
-                    eventType = ActivityLogEvent.LOGOUT,
-                    screen = "Profile",
-                    uidOverride = activeUid
+                AppAuditLogger.logAndAwait(
+                    category = AppAuditLogger.CAT_AUTH,
+                    action = ActivityLogEvent.LOGOUT,
+                    actorUid = activeUid,
+                    actorUsername = activeHandle,
+                    summary = "@${activeHandle.ifBlank { activeUid.take(8) }} logged out",
+                    details = mapOf("authEmail" to activeUser?.email.orEmpty())
                 )
             }
             runCatching { beforeSignOut() }

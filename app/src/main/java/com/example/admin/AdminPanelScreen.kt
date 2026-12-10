@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
@@ -61,6 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -155,10 +157,15 @@ fun AdminPanelScreen(
     var inspectingChatRoom by remember { mutableStateOf<ChatRoom?>(null) }
     var inspectingLudoRoomCode by remember { mutableStateOf<String?>(null) }
 
-    // Tab 1: Users Data state
+    // Global manual refresh trigger for all live listeners
+    var refreshNonce by remember { mutableIntStateOf(0) }
+
+    // Tab 1: Users Data state (real-time stream + per-user safe credentials lookup)
     var adminUsers by remember { mutableStateOf<List<UserProfile>>(emptyList()) }
+    var credentialsByUid by remember { mutableStateOf<Map<String, AdminUserCredentialsRecord>>(emptyMap()) }
+    var credentialsError by remember { mutableStateOf<String?>(null) }
     var usersCursor by remember { mutableStateOf<DocumentSnapshot?>(null) }
-    var usersHasMore by remember { mutableStateOf(true) }
+    var usersHasMore by remember { mutableStateOf(false) }
     var isLoadingUsers by remember { mutableStateOf(false) }
     var usersError by remember { mutableStateOf<String?>(null) }
     var userSearchQuery by remember { mutableStateOf("") }
@@ -182,32 +189,61 @@ fun AdminPanelScreen(
     var ludoRooms by remember { mutableStateOf<List<AdminLudoRoomSummary>>(emptyList()) }
     var isLoadingRooms by remember { mutableStateOf(false) }
     var roomsError by remember { mutableStateOf<String?>(null) }
+    var forcingCloseRoomCode by remember { mutableStateOf<String?>(null) }
 
-    // Tab 4: Live Logs state
+    // Tab 4: Live Logs state (real-time zero-index Firestore stream)
     var logs by remember { mutableStateOf<List<ActivityLogEntry>>(emptyList()) }
     var logsCursor by remember { mutableStateOf<DocumentSnapshot?>(null) }
-    var logsHasMore by remember { mutableStateOf(true) }
+    var logsHasMore by remember { mutableStateOf(false) }
     var isLoadingLogs by remember { mutableStateOf(false) }
     var logsError by remember { mutableStateOf<String?>(null) }
     var logCategoryFilter by remember { mutableStateOf("ALL") }
     var logSearchQuery by remember { mutableStateOf("") }
     var expandedLogId by remember { mutableStateOf<String?>(null) }
 
+    fun refreshSingleUserCredentials(targetUid: String) {
+        val repo = inspectorRepo ?: return
+        if (targetUid.isBlank()) return
+        scope.launch {
+            val rec = repo.fetchUserCredentialsSafe(targetUid)
+            credentialsByUid = credentialsByUid + (targetUid to rec)
+        }
+    }
+
+    fun forceCloseLudoRoom(roomCode: String) {
+        val repo = inspectorRepo ?: return
+        if (forcingCloseRoomCode != null) return
+        scope.launch {
+            forcingCloseRoomCode = roomCode
+            repo.forceCloseLudoRoom(roomCode)
+                .onSuccess {
+                    onShowSnackbar("Room $roomCode force-closed & removed.")
+                }
+                .onFailure { err ->
+                    roomsError = "RTDB ludoRooms/$roomCode delete failed: ${err.javaClass.simpleName}: ${err.message}"
+                    onShowSnackbar(err.localizedMessage ?: "Couldn't close room $roomCode.")
+                }
+            forcingCloseRoomCode = null
+        }
+    }
+
     fun loadUsers(reset: Boolean) {
+        if (reset) {
+            refreshNonce++
+            return
+        }
         val repo = inspectorRepo ?: return
         if (isLoadingUsers) return
         scope.launch {
             isLoadingUsers = true
             usersError = null
-            val cursor = if (reset) null else usersCursor
-            repo.fetchAllUsersPage(pageSize = 30L, startAfter = cursor)
+            val cursor = usersCursor
+            repo.fetchAllUsersPage(pageSize = 60L, startAfter = cursor)
                 .onSuccess { page ->
                     usersCursor = page.lastVisible
                     usersHasMore = page.hasMore
-                    adminUsers = if (reset) page.users else {
-                        val existing = adminUsers.map { it.uid }.toSet()
-                        adminUsers + page.users.filter { it.uid !in existing }
-                    }
+                    val existing = adminUsers.map { it.uid }.toSet()
+                    adminUsers = adminUsers + page.users.filter { it.uid !in existing }
                 }
                 .onFailure { err ->
                     usersError = err.localizedMessage ?: "Couldn't load users list."
@@ -222,7 +258,7 @@ fun AdminPanelScreen(
         val nextHidden = !target.hiddenFromWorld
         scope.launch {
             togglingWorldUid = target.uid
-            repo.setUserHiddenFromWorld(target.uid, nextHidden)
+            repo.setUserHiddenFromWorld(target.uid, nextHidden, target.username)
                 .onSuccess {
                     adminUsers = adminUsers.map { u ->
                         if (u.uid == target.uid) u.copy(hiddenFromWorld = nextHidden) else u
@@ -311,20 +347,23 @@ fun AdminPanelScreen(
     }
 
     fun loadLogs(reset: Boolean) {
+        if (reset) {
+            refreshNonce++
+            return
+        }
         val repo = inspectorRepo ?: return
         if (isLoadingLogs) return
         scope.launch {
             isLoadingLogs = true
             logsError = null
-            val cursor = if (reset) null else logsCursor
-            repo.fetchAppLogsPage(pageSize = 60L, startAfter = cursor)
+            val cursor = logsCursor
+            repo.fetchAppLogsPage(pageSize = 250L, startAfter = cursor)
                 .onSuccess { page ->
                     logsCursor = page.lastVisible
                     logsHasMore = page.hasMore
-                    logs = if (reset) page.logs else {
-                        val existing = logs.map { it.logId }.toSet()
-                        logs + page.logs.filter { it.logId !in existing }
-                    }
+                    val existing = logs.map { it.logId }.toSet()
+                    logs = (logs + page.logs.filter { it.logId !in existing })
+                        .sortedByDescending { it.effectiveTimeMs }
                 }
                 .onFailure { err ->
                     logsError = err.localizedMessage ?: "Couldn't load activity logs."
@@ -346,21 +385,51 @@ fun AdminPanelScreen(
         }
     }
 
-    LaunchedEffect(gateMode, selectedTab, chatUserFilterUid) {
-        if (gateMode == PinGateMode.NONE) {
-            when (selectedTab) {
-                AdminSectionTab.USERS -> if (adminUsers.isEmpty()) loadUsers(reset = true)
-                AdminSectionTab.CHATS -> loadAllChats(reset = true)
-                AdminSectionTab.LOGS -> if (logs.isEmpty()) loadLogs(reset = true)
-                else -> Unit
+    // 1. Live Firestore stream of all users + per-user safe credentials loading
+    LaunchedEffect(gateMode, refreshNonce) {
+        if (gateMode == PinGateMode.NONE && inspectorRepo != null) {
+            isLoadingUsers = adminUsers.isEmpty()
+            usersError = null
+            inspectorRepo.observeAllUsers().collect { res ->
+                isLoadingUsers = false
+                res.onSuccess { list ->
+                    adminUsers = list
+                    usersError = null
+                    usersHasMore = false
+                    scope.launch {
+                        val (credMap, credErr) = inspectorRepo.fetchCredentialsMapForUsers(list.map { it.uid })
+                        credentialsByUid = credMap
+                        credentialsError = credErr
+                    }
+                }.onFailure { err ->
+                    usersError = err.localizedMessage ?: err.message ?: "Firestore users listener failed."
+                }
             }
         }
     }
 
-    // Stream RTDB Ludo rooms whenever on the Games tab
-    LaunchedEffect(gateMode, selectedTab) {
-        if (gateMode == PinGateMode.NONE && selectedTab == AdminSectionTab.GAMES && inspectorRepo != null) {
-            isLoadingRooms = true
+    // 2. Live Firestore zero-index stream of appLogs (latest 250, sorted newest-first in Kotlin)
+    LaunchedEffect(gateMode, refreshNonce) {
+        if (gateMode == PinGateMode.NONE && inspectorRepo != null) {
+            isLoadingLogs = logs.isEmpty()
+            logsError = null
+            inspectorRepo.observeAppLogs(limit = 250L).collect { res ->
+                isLoadingLogs = false
+                res.onSuccess { list ->
+                    logs = list
+                    logsError = null
+                    logsHasMore = false
+                }.onFailure { err ->
+                    logsError = err.localizedMessage ?: err.message ?: "Firestore appLogs listener failed."
+                }
+            }
+        }
+    }
+
+    // 3. Live RTDB stream of all Ludo rooms (always active when unlocked so live counts stay current)
+    LaunchedEffect(gateMode, refreshNonce) {
+        if (gateMode == PinGateMode.NONE && inspectorRepo != null) {
+            isLoadingRooms = ludoRooms.isEmpty()
             roomsError = null
             inspectorRepo.observeAllLudoRooms().collect { res ->
                 isLoadingRooms = false
@@ -368,9 +437,16 @@ fun AdminPanelScreen(
                     ludoRooms = list
                     roomsError = null
                 }.onFailure { err ->
-                    roomsError = err.localizedMessage ?: "Couldn't stream Ludo rooms. Publish database.rules.json."
+                    roomsError = err.localizedMessage ?: err.message ?: "RTDB ludoRooms listener failed."
                 }
             }
+        }
+    }
+
+    // 4. Load Chats on unlock, filter change, or manual refresh
+    LaunchedEffect(gateMode, chatUserFilterUid, refreshNonce) {
+        if (gateMode == PinGateMode.NONE) {
+            loadAllChats(reset = true)
         }
     }
 
@@ -480,6 +556,24 @@ fun AdminPanelScreen(
                     )
                 }
 
+                if (gateMode == PinGateMode.NONE) {
+                    IconButton(
+                        onClick = {
+                            refreshNonce++
+                            onShowSnackbar("Refreshing Super Admin streams…")
+                        },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("admin_topbar_refresh_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh all admin data",
+                            tint = AdminGoldAccent
+                        )
+                    }
+                }
+
                 Surface(
                     shape = CircleShape,
                     color = if (settings.masterEnabled) {
@@ -517,7 +611,9 @@ fun AdminPanelScreen(
                         .fillMaxWidth()
                 )
             } else {
-                // 5-Tab Horizontal Scrollable Switcher: Users | All Chats | All Games | Logs | Controls
+                val liveRoomsCount = remember(ludoRooms) { ludoRooms.count { it.isLiveNow() } }
+
+                // 5-Tab Horizontal Scrollable Switcher with Live Counts
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -526,25 +622,25 @@ fun AdminPanelScreen(
                     horizontalArrangement = Arrangement.spacedBy(MorganSpacing.xs)
                 ) {
                     MorganFilterChip(
-                        label = stringResource(R.string.admin_tab_users),
+                        label = "Users (${adminUsers.size})",
                         selected = selectedTab == AdminSectionTab.USERS,
                         onClick = { selectedTab = AdminSectionTab.USERS },
                         modifier = Modifier.testTag("admin_tab_users")
                     )
                     MorganFilterChip(
-                        label = stringResource(R.string.admin_tab_chats),
+                        label = "Chats (${allChats.size})",
                         selected = selectedTab == AdminSectionTab.CHATS,
                         onClick = { selectedTab = AdminSectionTab.CHATS },
                         modifier = Modifier.testTag("admin_tab_chats")
                     )
                     MorganFilterChip(
-                        label = stringResource(R.string.admin_tab_games),
+                        label = "Ludo ($liveRoomsCount/${ludoRooms.size})",
                         selected = selectedTab == AdminSectionTab.GAMES,
                         onClick = { selectedTab = AdminSectionTab.GAMES },
                         modifier = Modifier.testTag("admin_tab_games")
                     )
                     MorganFilterChip(
-                        label = stringResource(R.string.admin_tab_logs),
+                        label = "Logs (${logs.size})",
                         selected = selectedTab == AdminSectionTab.LOGS,
                         onClick = { selectedTab = AdminSectionTab.LOGS },
                         modifier = Modifier.testTag("admin_tab_logs")
@@ -562,14 +658,29 @@ fun AdminPanelScreen(
                         AdminUsersDataTab(
                             users = adminUsers,
                             onlineUserIds = onlineUserIds,
+                            credentialsByUid = credentialsByUid,
+                            credentialsError = credentialsError,
                             isLoading = isLoadingUsers,
                             hasMore = usersHasMore,
                             errorMessage = usersError,
                             searchQuery = userSearchQuery,
+                            togglingWorldUid = togglingWorldUid,
+                            deletingUserUid = deletingUserUid,
                             onSearchChange = { userSearchQuery = it },
                             onRefresh = { loadUsers(reset = true) },
                             onLoadMore = { loadUsers(reset = false) },
                             onInspectUser = { openUserInspection(it) },
+                            onToggleHiddenFromWorld = { toggleUserHiddenFromWorld(it) },
+                            onDeleteUser = { deleteUserCompletely(it) },
+                            onSpectateUserChats = { selected ->
+                                chatUserFilterUid = selected.uid
+                                chatUserFilterLabel = selected.handleLabel
+                                selectedTab = AdminSectionTab.CHATS
+                            },
+                            onRefreshUserCredentials = { targetUid ->
+                                refreshSingleUserCredentials(targetUid)
+                            },
+                            onCopyFeedback = onShowSnackbar,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -605,7 +716,9 @@ fun AdminPanelScreen(
                             rooms = ludoRooms,
                             isLoading = isLoadingRooms,
                             errorMessage = roomsError,
+                            forcingCloseRoomCode = forcingCloseRoomCode,
                             onOpenRoomInspector = { code -> inspectingLudoRoomCode = code },
+                            onForceCloseRoom = { code -> forceCloseLudoRoom(code) },
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()

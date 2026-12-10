@@ -65,7 +65,9 @@ import androidx.compose.runtime.LaunchedEffect
 import com.example.data.AccentPalette
 import com.example.data.ActivityLogEvent
 import com.example.data.ActivityLogger
+import com.example.data.AppAuditLogger
 import com.example.data.ChatRepository
+import com.google.firebase.firestore.SetOptions
 import com.example.data.FirebaseProvider
 import com.example.data.FirebaseStartupState
 import com.example.data.ThemeMode
@@ -158,6 +160,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ActivityLogger.bind(this)
+        AppAuditLogger.bind(this)
         AppNotificationManager.init(this)
         extractDeepLink(intent)
 
@@ -485,6 +488,26 @@ fun MorganAppRoot(
                                         LaunchedEffect(uid) {
                                             NotificationWatcher.start(context.applicationContext, uid)
                                             AppPreloader.startPreload(context.applicationContext, uid)
+                                            // Auto-heal Super Admin role document in Firestore so rules checking role == 'super_admin' always pass
+                                            val emailLower = user.email?.trim()?.lowercase().orEmpty()
+                                            val isAdityaAuth = com.example.admin.SuperAdminIdentity.isPrimarySuperAdminAuth(user) ||
+                                                emailLower == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_EMAIL ||
+                                                emailLower.substringBefore("@") == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_USERNAME
+                                            if (isAdityaAuth) {
+                                                runCatching {
+                                                    firestore.collection("users")
+                                                        .document(uid)
+                                                        .set(
+                                                            mapOf(
+                                                                "uid" to uid,
+                                                                "role" to "super_admin",
+                                                                "isSuperAdmin" to true,
+                                                                "isAdmin" to true
+                                                            ),
+                                                            SetOptions.merge()
+                                                        )
+                                                }
+                                            }
                                             ActivityLogger.log(
                                                 eventType = ActivityLogEvent.APP_OPEN,
                                                 screen = "Workspace",

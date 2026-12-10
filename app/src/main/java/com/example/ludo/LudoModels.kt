@@ -54,11 +54,12 @@ enum class LudoSeat(
 enum class LudoRoomStatus(val wire: String) {
     WAITING("waiting"),
     PLAYING("playing"),
-    FINISHED("finished");
+    FINISHED("finished"),
+    CLOSED("closed");
 
     companion object {
         fun fromWire(raw: String?): LudoRoomStatus =
-            entries.firstOrNull { it.wire == raw } ?: WAITING
+            entries.firstOrNull { it.wire.equals(raw, ignoreCase = true) } ?: WAITING
     }
 }
 
@@ -66,11 +67,12 @@ enum class LudoGamePhase(val wire: String) {
     ROLL("ROLL"),
     MOVE("MOVE"),
     ANIMATING("ANIMATING"),
-    FINISHED("FINISHED");
+    FINISHED("FINISHED"),
+    CLOSED("closed");
 
     companion object {
         fun fromWire(raw: String?): LudoGamePhase =
-            entries.firstOrNull { it.wire == raw } ?: ROLL
+            entries.firstOrNull { it.wire.equals(raw, ignoreCase = true) } ?: ROLL
     }
 }
 
@@ -111,6 +113,9 @@ data class LudoRoomMeta(
     val maxPlayers: Int = 4,
     val status: LudoRoomStatus = LudoRoomStatus.WAITING,
     val createdAt: Long = 0L,
+    val lastActivityAt: Long = 0L,
+    val closedAt: Long = 0L,
+    val closedReason: String = "",
     val allowCustomDiceForAll: Boolean = false,
     val mode: LudoGameMode = LudoGameMode.CLASSIC,
     val boardTheme: LudoBoardTheme = LudoBoardTheme.ROYAL_CLASSIC,

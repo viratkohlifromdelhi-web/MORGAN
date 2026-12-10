@@ -40,6 +40,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -75,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ActivityLogEntry
+import com.example.data.AppAuditLogger
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.UserProfile
@@ -95,6 +100,9 @@ import java.util.Locale
 private val EXACT_TIMESTAMP_FORMAT: SimpleDateFormat
     get() = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.getDefault())
 
+private val SHORT_LOG_TIMESTAMP_FORMAT: SimpleDateFormat
+    get() = SimpleDateFormat("dd MMM, hh:mm:ss a", Locale.getDefault())
+
 // =========================================================================
 // TAB 1: USERS & DETAILS
 // =========================================================================
@@ -103,16 +111,30 @@ private val EXACT_TIMESTAMP_FORMAT: SimpleDateFormat
 internal fun AdminUsersDataTab(
     users: List<UserProfile>,
     onlineUserIds: Set<String>,
+    credentialsByUid: Map<String, AdminUserCredentialsRecord>,
+    credentialsError: String?,
     isLoading: Boolean,
     hasMore: Boolean,
     errorMessage: String?,
     searchQuery: String,
+    togglingWorldUid: String?,
+    deletingUserUid: String?,
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onInspectUser: (UserProfile) -> Unit,
+    onToggleHiddenFromWorld: (UserProfile) -> Unit,
+    onDeleteUser: (UserProfile) -> Unit,
+    onSpectateUserChats: (UserProfile) -> Unit,
+    onRefreshUserCredentials: (String) -> Unit,
+    onCopyFeedback: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val chatColors = MorganThemeDefaults.chatColors
+    var expandedUserUid by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteUser by remember { mutableStateOf<UserProfile?>(null) }
+
     val filtered = remember(users, searchQuery) {
         val q = searchQuery.trim().lowercase().removePrefix("@")
         if (q.isEmpty()) users
@@ -120,6 +142,8 @@ internal fun AdminUsersDataTab(
             u.username.lowercase().contains(q) ||
                 u.displayName.lowercase().contains(q) ||
                 u.city.lowercase().contains(q) ||
+                u.contactEmail.lowercase().contains(q) ||
+                u.phoneNumber.lowercase().contains(q) ||
                 u.uid.lowercase().contains(q)
         }
     }
@@ -141,7 +165,7 @@ internal fun AdminUsersDataTab(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
                 Text(
-                    text = "Loaded: ${users.size} users",
+                    text = "Live: ${users.size} users",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -181,7 +205,7 @@ internal fun AdminUsersDataTab(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
-                placeholder = { Text("Search @userId, name, city…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                placeholder = { Text("Search @userId, name, email, city…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -202,12 +226,31 @@ internal fun AdminUsersDataTab(
         }
 
         if (!errorMessage.isNullOrBlank()) {
-            AdminErrorBanner(errorMessage)
+            AdminDiagnosticErrorCard(
+                pathLabel = "Firestore: users",
+                message = errorMessage,
+                onCopied = { onCopyFeedback("Error copied to clipboard") }
+            )
+        }
+        if (!credentialsError.isNullOrBlank()) {
+            AdminDiagnosticErrorCard(
+                pathLabel = "Firestore: users/{uid}/private/credentials",
+                message = credentialsError,
+                onCopied = { onCopyFeedback("Error copied to clipboard") }
+            )
         }
 
         if (isLoading && users.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
+            }
+        } else if (filtered.isEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text(
+                    text = if (searchQuery.isBlank()) "No users found in Firestore." else "No users match \"$searchQuery\".",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         } else {
             LazyColumn(
@@ -218,80 +261,300 @@ internal fun AdminUsersDataTab(
                 items(filtered, key = { it.uid }) { user ->
                     val name = user.displayName.ifBlank { user.username.ifBlank { "Morgan User" } }
                     val isOnline = user.uid in onlineUserIds
+                    val isExpanded = expandedUserUid == user.uid
+                    val creds = credentialsByUid[user.uid]
+                    val isTargetSuperAdmin = SuperAdminIdentity.isSuperAdmin(user, firebaseUser = null)
+                    val isTogglingThis = togglingWorldUid == user.uid
+                    val isDeletingThis = deletingUserUid == user.uid
+
                     MorganCard(
-                        onClick = { onInspectUser(user) },
+                        onClick = {
+                            if (isExpanded) {
+                                expandedUserUid = null
+                            } else {
+                                expandedUserUid = user.uid
+                                onRefreshUserCredentials(user.uid)
+                            }
+                        },
                         modifier = Modifier.testTag("admin_user_row_${user.uid}")
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box {
-                                MorganAvatar(
-                                    name = name,
-                                    photoUrl = user.photoURL,
-                                    seed = user.uid,
-                                    size = 44.dp
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(12.dp)
-                                        .align(Alignment.BottomEnd)
-                                        .clip(CircleShape)
-                                        .background(if (isOnline) Color(0xFF22C55E) else Color.Gray.copy(alpha = 0.6f))
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box {
+                                    MorganAvatar(
+                                        name = name,
+                                        photoUrl = user.photoURL,
+                                        seed = user.uid,
+                                        size = 44.dp
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .clip(CircleShape)
+                                            .background(if (isOnline) Color(0xFF22C55E) else Color.Gray.copy(alpha = 0.6f))
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = name,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (user.isSuperAdmin || user.isAdmin) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.VerifiedUser,
+                                                contentDescription = "Admin",
+                                                tint = AdminGoldAccent,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (user.accountSetupCompleted) {
+                                                Color(0xFF22C55E).copy(alpha = 0.16f)
+                                            } else {
+                                                NoirGradientAmber.copy(alpha = 0.16f)
+                                            }
+                                        ) {
+                                            Text(
+                                                text = if (user.accountSetupCompleted) "Setup Done" else "Incomplete",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = if (user.accountSetupCompleted) Color(0xFF22C55E) else NoirGradientAmber,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                        if (user.hiddenFromWorld) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.errorContainer
+                                            ) {
+                                                Text(
+                                                    text = "Hidden",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
-                                        text = name,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        text = "${user.handleLabel} • ${ChatSchemaConstants.formatJoinedRelative(user.createdAt)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (user.isSuperAdmin || user.isAdmin) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.VerifiedUser,
-                                            contentDescription = "Admin",
-                                            tint = AdminGoldAccent,
-                                            modifier = Modifier.size(15.dp)
+                                    Text(
+                                        text = "Logins ${user.totalLogins} • Msgs ${user.totalMessagesSent} • Ludo ${user.ludoWins}/${user.ludoMatchesPlayed}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (isExpanded) "Collapse user details" else "Expand user details",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (isExpanded) {
+                                HorizontalDivider(color = chatColors.hairlineBorder)
+
+                                // Inline Credentials Box (Plain Text)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(1.dp, AdminGoldAccent.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        val plainPass = creds?.passwordPlainText.orEmpty()
+                                        val confirmPass = creds?.confirmPasswordPlainText.orEmpty()
+                                        val authEmail = creds?.authEmail?.takeIf { it.isNotBlank() }
+                                            ?: user.authEmail.ifBlank { user.email }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Key,
+                                                    contentDescription = null,
+                                                    tint = AdminGoldAccent,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = "CREDENTIALS BOX",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                                    color = AdminGoldAccent
+                                                )
+                                            }
+                                            if (plainPass.isNotBlank()) {
+                                                TextButton(
+                                                    onClick = {
+                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                        cm?.setPrimaryClip(ClipData.newPlainText("Password", plainPass))
+                                                        onCopyFeedback("Password copied for ${user.handleLabel}")
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.testTag("admin_inline_copy_pwd_${user.uid}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.ContentCopy,
+                                                        contentDescription = "Copy password",
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                        if (!creds?.error.isNullOrBlank()) {
+                                            Text(
+                                                text = "Read error: ${creds?.error}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                        Text(
+                                            text = "Auth Email: ${authEmail.ifBlank { "—" }}\n" +
+                                                "Password: ${plainPass.ifBlank { "Not synced yet — will capture on user's next sign-in" }}\n" +
+                                                "Confirm: ${confirmPass.ifBlank { plainPass.ifBlank { "—" } }}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
-                                    if (user.hiddenFromWorld) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.errorContainer
+                                }
+
+                                // Inline Account Setup Details Box
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = "ACCOUNT SETUP DETAILS",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "Email: ${user.contactEmail.ifBlank { "—" }} • Phone: ${user.phoneNumber.ifBlank { "—" }}\n" +
+                                                "DOB: ${user.dateOfBirth.ifBlank { "—" }} • Gender: ${user.gender.ifBlank { "—" }} • City: ${user.city.ifBlank { "—" }}\n" +
+                                                "Bio: ${user.bio.ifBlank { "—" }}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+
+                                // Inline Action Row
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onInspectUser(user) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Full Profile", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onSpectateUserChats(user) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.Forum, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Spectate", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onToggleHiddenFromWorld(user) },
+                                        enabled = !isTogglingThis && !isDeletingThis,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (user.hiddenFromWorld) Color(0xFF22C55E).copy(alpha = 0.6f)
+                                            else MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (user.hiddenFromWorld) Icons.Rounded.Public else Icons.Rounded.VisibilityOff,
+                                            contentDescription = null,
+                                            tint = if (user.hiddenFromWorld) Color(0xFF22C55E) else MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = if (user.hiddenFromWorld) "Restore World" else "Remove World",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = if (user.hiddenFromWorld) Color(0xFF22C55E) else MaterialTheme.colorScheme.error,
+                                            maxLines = 1
+                                        )
+                                    }
+
+                                    if (!isTargetSuperAdmin) {
+                                        Button(
+                                            onClick = { pendingDeleteUser = user },
+                                            enabled = !isDeletingThis && !isTogglingThis,
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.error,
+                                                contentColor = MaterialTheme.colorScheme.onError
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                            modifier = Modifier.weight(1f)
                                         ) {
+                                            Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
                                             Text(
-                                                text = "Hidden",
+                                                text = if (isDeletingThis) "Deleting…" else "Delete User",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                maxLines = 1
                                             )
                                         }
                                     }
                                 }
-                                Text(
-                                    text = "${user.handleLabel} • ${ChatSchemaConstants.formatJoinedRelative(user.createdAt)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Logins ${user.totalLogins} • Msgs ${user.totalMessagesSent} • Chats ${user.totalChats} • Ludo ${user.ludoWins}/${user.ludoMatchesPlayed}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
                         }
                     }
@@ -311,6 +574,37 @@ internal fun AdminUsersDataTab(
                 }
             }
         }
+    }
+
+    pendingDeleteUser?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteUser = null },
+            title = { Text("Permanently Delete User?", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    "This immediately kicks ${target.handleLabel} out of the app, removes their Firestore profile, credentials, and username reservation, and blocks future sign-ins."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteUser = null
+                        onDeleteUser(target)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Delete Permanently", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteUser = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -553,10 +847,17 @@ internal fun AdminUserInspectionSheet(
                                 }
                             }
                         }
+                        if (!bundle?.credentialsError.isNullOrBlank()) {
+                            Text(
+                                text = "Read error: ${bundle?.credentialsError}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
                         Text(
                             text = "Username: ${profile.username.ifBlank { creds["username"].orEmpty().ifBlank { "—" } }}\n" +
                                 "Auth Email: ${authEmail.ifBlank { "—" }}\n" +
-                                "Password: ${plainPass.ifBlank { "Not recorded yet" }}\n" +
+                                "Password: ${plainPass.ifBlank { "Not synced yet — will capture on user's next sign-in" }}\n" +
                                 "Confirm Password: ${confirmPass.ifBlank { plainPass.ifBlank { "—" } }}",
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             color = MaterialTheme.colorScheme.onSurface
@@ -824,7 +1125,10 @@ internal fun AdminAllChatsTab(
         }
 
         if (!errorMessage.isNullOrBlank()) {
-            AdminErrorBanner(errorMessage)
+            AdminDiagnosticErrorCard(
+                pathLabel = "Firestore: chats",
+                message = errorMessage
+            )
         }
 
         if (isLoading && chats.isEmpty()) {
@@ -952,20 +1256,17 @@ internal fun AdminAllGamesTab(
     rooms: List<AdminLudoRoomSummary>,
     isLoading: Boolean,
     errorMessage: String?,
+    forcingCloseRoomCode: String?,
     onOpenRoomInspector: (String) -> Unit,
+    onForceCloseRoom: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val timeFmt = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
     var statusFilter by remember { mutableStateOf("ALL") }
+    var confirmForceCloseCode by remember { mutableStateOf<String?>(null) }
 
-    val filtered = remember(rooms, statusFilter) {
-        when (statusFilter) {
-            "PLAYING" -> rooms.filter { it.meta.status == LudoRoomStatus.PLAYING }
-            "WAITING" -> rooms.filter { it.meta.status == LudoRoomStatus.WAITING }
-            "FINISHED" -> rooms.filter { it.meta.status == LudoRoomStatus.FINISHED }
-            else -> rooms
-        }
-    }
+    val liveRooms = remember(rooms) { rooms.filter { it.isLiveNow() } }
+    val staleOrClosedRooms = remember(rooms) { rooms.filterNot { it.isLiveNow() } }
 
     Column(modifier = modifier.padding(horizontal = MorganSpacing.md)) {
         Row(
@@ -977,9 +1278,8 @@ internal fun AdminAllGamesTab(
         ) {
             listOf(
                 "ALL" to "All (${rooms.size})",
-                "PLAYING" to "Playing (${rooms.count { it.meta.status == LudoRoomStatus.PLAYING }})",
-                "WAITING" to "Waiting (${rooms.count { it.meta.status == LudoRoomStatus.WAITING }})",
-                "FINISHED" to "Finished (${rooms.count { it.meta.status == LudoRoomStatus.FINISHED }})"
+                "LIVE" to "Live Now (${liveRooms.size})",
+                "CLOSED_STALE" to "Closed / Stale (${staleOrClosedRooms.size})"
             ).forEach { (key, label) ->
                 MorganFilterChip(
                     label = label,
@@ -990,14 +1290,17 @@ internal fun AdminAllGamesTab(
         }
 
         if (!errorMessage.isNullOrBlank()) {
-            AdminErrorBanner(errorMessage)
+            AdminDiagnosticErrorCard(
+                pathLabel = "RTDB: ludoRooms",
+                message = errorMessage
+            )
         }
 
         if (isLoading && rooms.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-        } else if (filtered.isEmpty()) {
+        } else if (rooms.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(
@@ -1014,125 +1317,287 @@ internal fun AdminAllGamesTab(
                 }
             }
         } else {
+            val showLiveSection = statusFilter == "ALL" || statusFilter == "LIVE"
+            val showClosedSection = statusFilter == "ALL" || statusFilter == "CLOSED_STALE"
+
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(filtered, key = { it.roomCode }) { room ->
-                    val statusColor = when (room.meta.status) {
-                        LudoRoomStatus.PLAYING -> Color(0xFF22C55E)
-                        LudoRoomStatus.WAITING -> NoirGradientAmber
-                        LudoRoomStatus.FINISHED -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    val createdLabel = if (room.meta.createdAt > 0L) timeFmt.format(Date(room.meta.createdAt)) else "—"
-
-                    MorganCard(
-                        onClick = { onOpenRoomInspector(room.roomCode) },
-                        modifier = Modifier.testTag("admin_ludo_room_${room.roomCode}")
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                if (showLiveSection) {
+                    item(key = "section_live_ludo_header") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = room.roomCode,
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontFamily = FontFamily.Monospace
-                                        )
-                                    )
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = statusColor.copy(alpha = 0.16f)
-                                    ) {
-                                        Text(
-                                            text = room.meta.status.wire.uppercase(),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                            color = statusColor,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh
-                                    ) {
-                                        Text(
-                                            text = room.meta.mode.wire.replaceFirstChar { it.uppercase() },
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Visibility,
-                                        contentDescription = null,
-                                        tint = AdminGoldAccent,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "Spectate",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = AdminGoldAccent
-                                    )
-                                }
-                            }
-
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                room.players.forEach { p ->
-                                    val seatEnum = p.seatEnum
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = seatEnum.color.copy(alpha = 0.14f),
-                                        border = BorderStroke(1.dp, seatEnum.color.copy(alpha = 0.45f))
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(7.dp)
-                                                    .clip(CircleShape)
-                                                    .background(if (p.online) Color(0xFF22C55E) else Color.Gray)
-                                            )
-                                            Text(
-                                                text = "${seatEnum.label}: ${p.handle}",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF22C55E))
+                            )
                             Text(
-                                text = "Turn: ${LudoSeat.fromIndex(room.turnSeat).label} (${room.phase.wire}) • Last Dice: ${if (room.lastDice > 0) room.lastDice else "—"} • Chat: ${room.messageCount} • Created $createdLabel",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "LIVE NOW (${liveRooms.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = Color(0xFF22C55E)
                             )
                         }
                     }
+
+                    if (liveRooms.isEmpty()) {
+                        item(key = "section_live_ludo_empty") {
+                            Text(
+                                text = "No active live Ludo rooms right now.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        }
+                    } else {
+                        items(liveRooms, key = { "live_${it.roomCode}" }) { room ->
+                            AdminLudoRoomCard(
+                                room = room,
+                                isLive = true,
+                                timeFmt = timeFmt,
+                                isForcingClose = forcingCloseRoomCode == room.roomCode,
+                                onOpenRoomInspector = { onOpenRoomInspector(room.roomCode) },
+                                onRequestForceClose = { confirmForceCloseCode = room.roomCode }
+                            )
+                        }
+                    }
+                }
+
+                if (showClosedSection) {
+                    item(key = "section_closed_ludo_header") {
+                        Text(
+                            text = "CLOSED / STALE ROOMS (${staleOrClosedRooms.size})",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = if (showLiveSection) 8.dp else 4.dp)
+                        )
+                    }
+
+                    if (staleOrClosedRooms.isEmpty()) {
+                        item(key = "section_closed_ludo_empty") {
+                            Text(
+                                text = "No closed or stale rooms.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        }
+                    } else {
+                        items(staleOrClosedRooms, key = { "closed_${it.roomCode}" }) { room ->
+                            AdminLudoRoomCard(
+                                room = room,
+                                isLive = false,
+                                timeFmt = timeFmt,
+                                isForcingClose = forcingCloseRoomCode == room.roomCode,
+                                onOpenRoomInspector = { onOpenRoomInspector(room.roomCode) },
+                                onRequestForceClose = { confirmForceCloseCode = room.roomCode }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    confirmForceCloseCode?.let { targetCode ->
+        AlertDialog(
+            onDismissRequest = { confirmForceCloseCode = null },
+            title = { Text("Force Close & Delete Room $targetCode?", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text("This permanently deletes ludoRooms/$targetCode from Realtime Database and logs ADMIN_FORCE_CLOSE_ROOM.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmForceCloseCode = null
+                        onForceCloseRoom(targetCode)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Force Close / Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmForceCloseCode = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdminLudoRoomCard(
+    room: AdminLudoRoomSummary,
+    isLive: Boolean,
+    timeFmt: SimpleDateFormat,
+    isForcingClose: Boolean,
+    onOpenRoomInspector: () -> Unit,
+    onRequestForceClose: () -> Unit
+) {
+    val statusColor = when (room.meta.status) {
+        LudoRoomStatus.PLAYING -> if (isLive) Color(0xFF22C55E) else MaterialTheme.colorScheme.error
+        LudoRoomStatus.WAITING -> if (isLive) NoirGradientAmber else MaterialTheme.colorScheme.onSurfaceVariant
+        LudoRoomStatus.FINISHED -> MaterialTheme.colorScheme.onSurfaceVariant
+        LudoRoomStatus.CLOSED -> MaterialTheme.colorScheme.error
+    }
+    val activityMs = maxOf(room.lastActivityAt, room.meta.createdAt)
+    val activityLabel = if (activityMs > 0L) timeFmt.format(Date(activityMs)) else "—"
+
+    MorganCard(
+        onClick = onOpenRoomInspector,
+        modifier = Modifier.testTag("admin_ludo_room_${room.roomCode}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = room.roomCode,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = statusColor.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = if (!isLive && room.meta.status != LudoRoomStatus.CLOSED && room.meta.status != LudoRoomStatus.FINISHED) {
+                                "STALE"
+                            } else {
+                                room.meta.status.wire.uppercase()
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = statusColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            text = room.meta.mode.wire.replaceFirstChar { it.uppercase() },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Visibility,
+                        contentDescription = null,
+                        tint = AdminGoldAccent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Spectate",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = AdminGoldAccent
+                    )
+                }
+            }
+
+            if (room.players.isEmpty()) {
+                Text(
+                    text = "0 active players remaining",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    room.players.forEach { p ->
+                        val seatEnum = p.seatEnum
+                        val isConnected = p.uid in room.connectedUids || p.online
+                        Surface(
+                            shape = CircleShape,
+                            color = seatEnum.color.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, seatEnum.color.copy(alpha = 0.45f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isConnected) Color(0xFF22C55E) else Color.Gray)
+                                )
+                                Text(
+                                    text = "${seatEnum.label}: ${p.handle}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val closedSuffix = if (room.closedReason.isNotBlank()) " • Reason: ${room.closedReason}" else ""
+            Text(
+                text = "Turn: ${LudoSeat.fromIndex(room.turnSeat).label} (${room.phase.wire}) • Connected: ${room.connectedUids.size} • Dice: ${if (room.lastDice > 0) room.lastDice else "—"} • Active $activityLabel$closedSuffix",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            OutlinedButton(
+                onClick = onRequestForceClose,
+                enabled = !isForcingClose,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_force_close_room_${room.roomCode}")
+            ) {
+                if (isForcingClose) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Closing Room…", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                } else {
+                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Force Close / Delete Room", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                 }
             }
         }
@@ -1161,29 +1626,33 @@ internal fun AdminLiveLogsTab(
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
-    val exactFmt = remember { EXACT_TIMESTAMP_FORMAT }
+    val shortFmt = remember { SHORT_LOG_TIMESTAMP_FORMAT }
     var showRecentLoginsSummary by remember { mutableStateOf(false) }
 
     val recentLogins = remember(logs) {
-        logs.filter { it.eventType in setOf("LOGIN_SUCCESS", "SIGN_UP", "LOGIN_FAILED") }
+        logs.filter { it.effectiveAction in setOf("LOGIN_SUCCESS", "SIGN_UP", "LOGIN_FAILED", "LOGOUT") }
     }
 
     val filtered = remember(logs, categoryFilter, searchQuery) {
         val q = searchQuery.trim().lowercase().removePrefix("@")
         logs.filter { entry ->
+            val cat = entry.effectiveCategory
             val matchesCat = when (categoryFilter) {
-                "AUTH" -> entry.eventType in setOf("APP_OPEN", "SIGN_UP", "LOGIN_SUCCESS", "LOGIN_FAILED", "LOGOUT", "GMAIL_VERIFY_SENT", "GMAIL_VERIFIED")
-                "CHAT" -> entry.eventType.startsWith("MESSAGE_") || entry.eventType in setOf("MEDIA_UPLOADED", "POLL_CREATED", "POLL_VOTED", "DM_CREATED", "GROUP_CREATED", "GROUP_JOINED", "CHAT_EXPORTED")
-                "LUDO" -> entry.eventType.startsWith("LUDO_")
-                "ADMIN" -> entry.eventType.startsWith("ADMIN_")
-                "ERRORS" -> entry.eventType.endsWith("_ERROR") || entry.eventType == "CRASH_RECOVERED" || entry.eventType == "LOGIN_FAILED"
+                AppAuditLogger.CAT_AUTH -> cat == AppAuditLogger.CAT_AUTH
+                AppAuditLogger.CAT_PASSWORD -> cat == AppAuditLogger.CAT_PASSWORD
+                AppAuditLogger.CAT_LUDO -> cat == AppAuditLogger.CAT_LUDO
+                AppAuditLogger.CAT_CHAT -> cat == AppAuditLogger.CAT_CHAT
+                AppAuditLogger.CAT_ADMIN -> cat == AppAuditLogger.CAT_ADMIN
                 else -> true
             }
             val matchesQuery = q.isEmpty() ||
                 entry.username.lowercase().contains(q) ||
-                entry.eventType.lowercase().contains(q) ||
+                entry.effectiveAction.lowercase().contains(q) ||
+                entry.summary.lowercase().contains(q) ||
+                entry.roomCode.lowercase().contains(q) ||
                 entry.screen.lowercase().contains(q) ||
-                entry.uid.lowercase().contains(q)
+                entry.uid.lowercase().contains(q) ||
+                entry.payload.values.any { it.toString().lowercase().contains(q) }
             matchesCat && matchesQuery
         }
     }
@@ -1200,7 +1669,7 @@ internal fun AdminLiveLogsTab(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
-                placeholder = { Text("Filter @userId or event…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                placeholder = { Text("Search @user, room code, action…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -1235,7 +1704,7 @@ internal fun AdminLiveLogsTab(
             }
         }
 
-        // Category Filters + Recent Logins Summary Toggle
+        // Category Filters: All | Auth | Password | Ludo | Chat | Admin + Recent Logins shortcut
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1243,19 +1712,13 @@ internal fun AdminLiveLogsTab(
                 .padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            MorganFilterChip(
-                label = "Recent Logins (${recentLogins.size})",
-                selected = showRecentLoginsSummary,
-                onClick = { showRecentLoginsSummary = !showRecentLoginsSummary },
-                modifier = Modifier.testTag("admin_recent_logins_toggle")
-            )
             listOf(
-                "ALL" to "All",
-                "AUTH" to "Logins & Auth",
-                "CHAT" to "Chats & Media",
-                "LUDO" to "Ludo",
-                "ADMIN" to "Admin",
-                "ERRORS" to "Errors"
+                "ALL" to "All (${logs.size})",
+                AppAuditLogger.CAT_AUTH to "Auth",
+                AppAuditLogger.CAT_PASSWORD to "Password",
+                AppAuditLogger.CAT_LUDO to "Ludo",
+                AppAuditLogger.CAT_CHAT to "Chat",
+                AppAuditLogger.CAT_ADMIN to "Admin"
             ).forEach { (key, label) ->
                 MorganFilterChip(
                     label = label,
@@ -1266,10 +1729,19 @@ internal fun AdminLiveLogsTab(
                     }
                 )
             }
+            MorganFilterChip(
+                label = "Recent Logins (${recentLogins.size})",
+                selected = showRecentLoginsSummary,
+                onClick = { showRecentLoginsSummary = !showRecentLoginsSummary },
+                modifier = Modifier.testTag("admin_recent_logins_toggle")
+            )
         }
 
         if (!errorMessage.isNullOrBlank()) {
-            AdminErrorBanner(errorMessage)
+            AdminDiagnosticErrorCard(
+                pathLabel = "Firestore: appLogs",
+                message = errorMessage
+            )
         }
 
         if (isLoading && logs.isEmpty()) {
@@ -1278,132 +1750,219 @@ internal fun AdminLiveLogsTab(
             }
         } else {
             val displayList = if (showRecentLoginsSummary) recentLogins else filtered
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (showRecentLoginsSummary) {
-                    item(key = "recent_logins_header") {
-                        MorganCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = "RECENT LOGINS & SIGNUPS TRACKER",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = AdminGoldAccent
-                                )
-                                Text(
-                                    text = "Showing ${recentLogins.size} auth events with exact date, time, handle, and device.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
+            if (displayList.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (logs.isEmpty()) "No audit logs recorded yet." else "No logs match the current filter.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-
-                items(displayList, key = { it.logId }) { entry ->
-                    val expanded = expandedLogId == entry.logId
-                    val tsDate = entry.timestamp?.toDate() ?: if (entry.clientTimeMs > 0L) Date(entry.clientTimeMs) else null
-                    val tsText = tsDate?.let { exactFmt.format(it) } ?: "Now"
-                    val isErrorEvent = entry.eventType.endsWith("_ERROR") || entry.eventType == "LOGIN_FAILED" || entry.eventType == "CRASH_RECOVERED"
-                    val deviceSummary = "${entry.deviceInfo["manufacturer"] ?: ""} ${entry.deviceInfo["model"] ?: ""} (Android ${entry.deviceInfo["androidVersion"] ?: "?"})".trim()
-
-                    MorganCard(
-                        onClick = { onToggleExpand(entry.logId) },
-                        borderColor = if (isErrorEvent) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else chatColors.hairlineBorder
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (isErrorEvent) {
-                                        MaterialTheme.colorScheme.errorContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    }
-                                ) {
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (showRecentLoginsSummary) {
+                        item(key = "recent_logins_header") {
+                            MorganCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
-                                        text = entry.eventType,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace
-                                        ),
-                                        color = if (isErrorEvent) {
-                                            MaterialTheme.colorScheme.onErrorContainer
-                                        } else {
-                                            chatColors.displayAccent
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        text = "RECENT LOGINS, SIGNUPS & LOGOUTS",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = AdminGoldAccent
+                                    )
+                                    Text(
+                                        text = "Showing ${recentLogins.size} auth events in reverse chronological order.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Text(
-                                    text = tsText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = if (entry.username.isNotBlank()) "@${entry.username}" else entry.uid.take(14),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = entry.screen,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            if (showRecentLoginsSummary && deviceSummary.isNotBlank()) {
-                                Text(
-                                    text = deviceSummary,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            if (expanded) {
-                                HorizontalDivider(
-                                    color = chatColors.hairlineBorder,
-                                    modifier = Modifier.padding(vertical = 4.dp)
-                                )
-                                Text(
-                                    text = "UID: ${entry.uid}\nSession: ${entry.sessionId.take(18)}\n" +
-                                        "Device: $deviceSummary\n" +
-                                        "Payload: ${entry.payload}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
                         }
                     }
-                }
 
-                if (hasMore && !showRecentLoginsSummary) {
-                    item(key = "admin_logs_load_more") {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
+                    items(displayList, key = { it.logId }) { entry ->
+                        val expanded = expandedLogId == entry.logId
+                        val tsMs = entry.effectiveTimeMs
+                        val tsText = if (tsMs > 0L) shortFmt.format(Date(tsMs)) else "Now"
+                        val actionLabel = entry.effectiveAction
+                        val cat = entry.effectiveCategory
+                        val isErrorEvent = actionLabel.endsWith("_ERROR") || actionLabel == "LOGIN_FAILED" || actionLabel == "CRASH_RECOVERED"
+                        val catColor = when {
+                            isErrorEvent -> MaterialTheme.colorScheme.error
+                            cat == AppAuditLogger.CAT_AUTH -> Color(0xFF38BDF8)
+                            cat == AppAuditLogger.CAT_PASSWORD -> Color(0xFFF59E0B)
+                            cat == AppAuditLogger.CAT_LUDO -> Color(0xFF22C55E)
+                            cat == AppAuditLogger.CAT_CHAT -> Color(0xFFA855F7)
+                            cat == AppAuditLogger.CAT_ADMIN -> Color(0xFFEF4444)
+                            else -> AdminGoldAccent
+                        }
+
+                        MorganCard(
+                            onClick = { onToggleExpand(entry.logId) },
+                            borderColor = if (isErrorEvent) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else chatColors.hairlineBorder
                         ) {
-                            OutlinedButton(onClick = onLoadMore, enabled = !isLoading, shape = CircleShape) {
-                                Text("Load More Logs")
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = catColor.copy(alpha = 0.18f)
+                                        ) {
+                                            Text(
+                                                text = cat,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                                color = catColor,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                        ) {
+                                            Text(
+                                                text = actionLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = FontFamily.Monospace
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = tsText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (entry.username.isNotBlank()) "@${entry.username}" else entry.uid.take(14),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (entry.roomCode.isNotBlank()) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = AdminGoldAccent.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = "Room ${entry.roomCode}",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = FontFamily.Monospace
+                                                ),
+                                                color = AdminGoldAccent,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    } else if (entry.screen.isNotBlank()) {
+                                        Text(
+                                            text = entry.screen,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                if (entry.summary.isNotBlank()) {
+                                    Text(
+                                        text = entry.summary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = if (expanded) 4 else 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                if (expanded) {
+                                    HorizontalDivider(
+                                        color = chatColors.hairlineBorder,
+                                        modifier = Modifier.padding(vertical = 4.dp)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Text(
+                                                text = "actorUid: ${entry.uid}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (entry.targetUid.isNotBlank()) {
+                                                Text(
+                                                    text = "targetUid: ${entry.targetUid}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (entry.payload.isEmpty()) {
+                                                Text(
+                                                    text = "details: (none)",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            } else {
+                                                entry.payload.entries.sortedBy { it.key }.forEach { (k, v) ->
+                                                    val highlight = k.contains("password", ignoreCase = true) || k == "roomCode" || k == "winner"
+                                                    Text(
+                                                        text = "$k: $v",
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontFamily = FontFamily.Monospace,
+                                                            fontWeight = if (highlight) FontWeight.Bold else FontWeight.Normal
+                                                        ),
+                                                        color = if (highlight) AdminGoldAccent else MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasMore && !showRecentLoginsSummary) {
+                        item(key = "admin_logs_load_more") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                OutlinedButton(onClick = onLoadMore, enabled = !isLoading, shape = CircleShape) {
+                                    Text("Load More Logs")
+                                }
                             }
                         }
                     }
@@ -1414,19 +1973,82 @@ internal fun AdminLiveLogsTab(
 }
 
 @Composable
-internal fun AdminErrorBanner(message: String) {
+internal fun AdminDiagnosticErrorCard(
+    pathLabel: String,
+    message: String,
+    onCopied: () -> Unit = {}
+) {
+    val context = LocalContext.current
     Surface(
         shape = RoundedCornerShape(MorganRadii.card),
         color = MaterialTheme.colorScheme.errorContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
+            .testTag("admin_diagnostic_error_card")
     ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onErrorContainer,
-            modifier = Modifier.padding(12.dp)
-        )
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Query / Listener Failed • $pathLabel",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Admin Error", "$pathLabel\n$message"))
+                        onCopied()
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("admin_copy_error_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy error",
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Copy Error",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+            }
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+        }
     }
+}
+
+@Composable
+internal fun AdminErrorBanner(message: String) {
+    AdminDiagnosticErrorCard(pathLabel = "Admin Inspector", message = message)
 }

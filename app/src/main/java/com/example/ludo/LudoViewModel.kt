@@ -395,17 +395,21 @@ class LudoViewModel(
                 )
                 result.onSuccess { code ->
                     roomThemeSyncedCode = code
-                    ActivityLogger.log(
-                        eventType = ActivityLogEvent.LUDO_ROOM_CREATED,
-                        screen = "LudoLobby",
-                        payload = mapOf(
+                    com.example.data.AppAuditLogger.log(
+                        category = com.example.data.AppAuditLogger.CAT_LUDO,
+                        action = ActivityLogEvent.LUDO_ROOM_CREATED,
+                        actorUid = activeUid,
+                        actorUsername = username,
+                        summary = "@${username.ifBlank { displayName }} created Ludo room $code (${selectedMode.wire}, ${chosenTheme.displayName})",
+                        details = mapOf(
                             "roomCode" to code,
+                            "hostUsername" to username,
                             "maxPlayers" to maxPlayers,
                             "mode" to selectedMode.wire,
                             "boardTheme" to chosenTheme.wire,
                             "allowCustomDice" to allowCustomDice
                         ),
-                        uidOverride = activeUid
+                        roomCode = code
                     )
                     attachToRoom(code)
                 }.onFailure { err ->
@@ -465,11 +469,18 @@ class LudoViewModel(
                     photoUrl = photoUrl
                 )
                 result.onSuccess { joinedCode ->
-                    ActivityLogger.log(
-                        eventType = ActivityLogEvent.LUDO_ROOM_JOINED,
-                        screen = "LudoLobby",
-                        payload = mapOf("roomCode" to joinedCode),
-                        uidOverride = activeUid
+                    com.example.data.AppAuditLogger.log(
+                        category = com.example.data.AppAuditLogger.CAT_LUDO,
+                        action = ActivityLogEvent.LUDO_ROOM_JOINED,
+                        actorUid = activeUid,
+                        actorUsername = username,
+                        summary = "@${username.ifBlank { displayName }} joined Ludo room $joinedCode",
+                        details = mapOf(
+                            "roomCode" to joinedCode,
+                            "username" to username,
+                            "playerCount" to (_boardState.value.players.size + 1)
+                        ),
+                        roomCode = joinedCode
                     )
                     attachToRoom(joinedCode)
                 }.onFailure { err ->
@@ -517,14 +528,23 @@ class LudoViewModel(
                             isMatchEntered = true
                         )
                     }
-                    ActivityLogger.log(
-                        eventType = ActivityLogEvent.LUDO_MATCH_STARTED,
-                        screen = "LudoGame",
-                        payload = mapOf(
+                    val participantUsernames = result.players.values
+                        .sortedBy { it.seat }
+                        .map { it.username.ifBlank { it.displayName.ifBlank { it.uid.take(8) } } }
+                    val starterHandle = result.players[activeUid]?.username.orEmpty()
+                    com.example.data.AppAuditLogger.log(
+                        category = com.example.data.AppAuditLogger.CAT_LUDO,
+                        action = ActivityLogEvent.LUDO_MATCH_STARTED,
+                        actorUid = activeUid,
+                        actorUsername = starterHandle,
+                        summary = "Ludo match started in ${result.roomCode} (${result.meta.mode.wire}) with ${participantUsernames.joinToString(", ")}",
+                        details = mapOf(
                             "roomCode" to result.roomCode,
-                            "playerCount" to result.players.size
+                            "mode" to result.meta.mode.wire,
+                            "playerCount" to result.players.size,
+                            "participants" to participantUsernames
                         ),
-                        uidOverride = activeUid
+                        roomCode = result.roomCode
                     )
                 }.onFailure { err ->
                     reportDebugError("StartMatch", err)
@@ -565,15 +585,19 @@ class LudoViewModel(
     }
 
     fun leaveRoom() {
-        val code = _boardState.value.activeRoomCode ?: return
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
         val activeUid = effectiveUserId()
-        val mySeat = _boardState.value.playerByUid(activeUid)?.seat
+        val me = state.playerByUid(activeUid)
+        val mySeat = me?.seat
+        val quittingHandle = me?.username?.ifBlank { me.displayName }.orEmpty()
+        com.example.data.VoiceCallManager.leaveChannel()
         resetLocalRoomState()
         viewModelScope.launch {
             if (isAdminUser && mySeat != null && lastSyncedShieldKey?.endsWith(":true") == true) {
                 repository.syncSeatShield(code, mySeat, shielded = false)
             }
-            repository.leaveRoom(code, activeUid)
+            repository.leaveRoom(code, activeUid, quittingHandle)
         }
     }
 
@@ -581,16 +605,20 @@ class LudoViewModel(
      * Suspends (bounded at 2s) while cleanly leaving any active RTDB room before sign-out revokes auth.
      */
     suspend fun leaveRoomAndAwait() {
-        val code = _boardState.value.activeRoomCode ?: return
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
         val activeUid = effectiveUserId()
-        val mySeat = _boardState.value.playerByUid(activeUid)?.seat
+        val me = state.playerByUid(activeUid)
+        val mySeat = me?.seat
+        val quittingHandle = me?.username?.ifBlank { me.displayName }.orEmpty()
+        com.example.data.VoiceCallManager.leaveChannel()
         resetLocalRoomState()
         withTimeoutOrNull(2_000L) {
             runCatching {
                 if (isAdminUser && mySeat != null && lastSyncedShieldKey?.endsWith(":true") == true) {
                     repository.syncSeatShield(code, mySeat, shielded = false)
                 }
-                repository.leaveRoom(code, activeUid)
+                repository.leaveRoom(code, activeUid, quittingHandle)
             }
         }
     }
@@ -1076,6 +1104,12 @@ class LudoViewModel(
                         is LudoRoomMetaEvent.Loaded -> {
                             missingVerifyJob?.cancel()
                             missingVerifyJob = null
+                            if (event.meta.status == LudoRoomStatus.CLOSED) {
+                                com.example.data.VoiceCallManager.leaveChannel()
+                                _toastEvents.tryEmit("Room $code was closed.")
+                                resetLocalRoomState()
+                                return@collect
+                            }
                             val mergedPlayers = if (event.players.isNotEmpty()) {
                                 event.players
                             } else {
@@ -1459,16 +1493,31 @@ class LudoViewModel(
                 val winnerSeat = game.finishOrder.firstOrNull()
                 val didWin = (mySeat != null && winnerSeat == mySeat) ||
                     (game.winners.firstOrNull() == activeUid)
-                ActivityLogger.log(
-                    eventType = ActivityLogEvent.LUDO_MATCH_FINISHED,
-                    screen = "LudoGame",
-                    payload = mapOf(
+                val winnerPlayer = winnerSeat?.let { state.playerBySeat(it) }
+                val winnerUsername = winnerPlayer?.username?.ifBlank { winnerPlayer.displayName }
+                    ?: winnerSeat?.let { LudoSeat.fromIndex(it).label }
+                    ?: "Winner"
+                val rankingNames = game.finishOrder.mapIndexed { idx, seatIdx ->
+                    val p = state.playerBySeat(seatIdx)
+                    "#${idx + 1} ${p?.username?.ifBlank { p.displayName } ?: LudoSeat.fromIndex(seatIdx).label}"
+                }
+                val myHandle = state.playerByUid(activeUid)?.username.orEmpty()
+                com.example.data.AppAuditLogger.log(
+                    category = com.example.data.AppAuditLogger.CAT_LUDO,
+                    action = ActivityLogEvent.LUDO_MATCH_FINISHED,
+                    actorUid = activeUid,
+                    actorUsername = myHandle,
+                    summary = "Ludo match finished in $roomCode — Winner: @$winnerUsername (${canonicalActionSeq(game)} turns)",
+                    details = mapOf(
                         "roomCode" to roomCode,
                         "matchId" to matchKey,
-                        "didWin" to didWin,
-                        "finishOrder" to game.finishOrder
+                        "mode" to (state.meta?.mode?.wire ?: "classic"),
+                        "winner" to winnerUsername,
+                        "ranking" to rankingNames,
+                        "totalTurns" to canonicalActionSeq(game),
+                        "didWin" to didWin
                     ),
-                    uidOverride = activeUid
+                    roomCode = roomCode
                 )
                 viewModelScope.launch {
                     repository.recordOwnMatchStats(
