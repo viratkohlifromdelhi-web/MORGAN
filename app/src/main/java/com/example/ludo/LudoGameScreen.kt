@@ -253,11 +253,8 @@ fun LudoGameScreen(
         tumblingSeat = rollerSeat
         diceTumbleUntilElapsedMs = SystemClock.elapsedRealtime() + 460L
 
-        // Synchronized dice audio + haptics: 100% full rattle for local roller, 65% + gentle 12ms tick for remote
-        FeedbackManager.playDiceRoll(
-            volumeScale = if (isLocalRoller) 1.0f else 0.65f,
-            remoteSubtleHaptic = !isLocalRoller
-        )
+        // Synchronized modal-synthesis dice audio + physics-matched haptics
+        FeedbackManager.playDiceRoll(isRemote = !isLocalRoller)
 
         // Cycle 7 distinct rapid faces over 460ms (~65ms per frame)
         val tumbleFaces = buildDistinctTumbleSequence(targetFace = roll.value, seed = roll.rollId)
@@ -1849,15 +1846,25 @@ private fun LudoOutOfBoardStatusTicker(
             textColor = Color(0xFFCBD5E1),
             dotColor = Color(0xFF94A3B8)
         )
-        isMyMovePhase && game.diceValue in 1..6 -> LudoTickerDisplayState(
-            text = "Rolled ${game.diceValue} • Tap a glowing piece",
-            bgColor = activeSeatColor.copy(alpha = 0.22f),
-            borderColor = activeSeatColor.copy(alpha = 0.90f),
-            textColor = Color.White,
-            dotColor = activeSeatColor,
-            unlockTokenIdx = firstBaseUnlockIdx,
-            unlockAccent = activeSeatColor
-        )
+        isMyMovePhase && game.diceValue in 1..6 -> {
+            val promptText = when {
+                game.diceValue == 6 && firstBaseUnlockIdx != null ->
+                    "Rolled 6 • Tap a piece to unlock or move"
+                validTokenIndices.size == 1 ->
+                    "Rolled ${game.diceValue} • Tap your glowing piece"
+                else ->
+                    "Rolled ${game.diceValue} • Tap a glowing piece"
+            }
+            LudoTickerDisplayState(
+                text = promptText,
+                bgColor = activeSeatColor.copy(alpha = 0.22f),
+                borderColor = activeSeatColor.copy(alpha = 0.90f),
+                textColor = Color.White,
+                dotColor = activeSeatColor,
+                unlockTokenIdx = firstBaseUnlockIdx,
+                unlockAccent = activeSeatColor
+            )
+        }
         else -> LudoTickerDisplayState(
             text = "$activePlayerName's Turn",
             bgColor = Color(0xFF161926).copy(alpha = 0.92f),

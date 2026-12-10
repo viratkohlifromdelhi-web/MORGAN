@@ -83,6 +83,26 @@
           ".write": "auth != null && (auth.uid == $targetUid || !data.exists())"
         }
       }
+    },
+    "adminOverrides": {
+      ".read": "auth != null",
+      ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
+      "ludoDiceEngine": {
+        ".read": "auth != null",
+        ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
+        "enabled": {
+          ".validate": "newData.isBoolean()"
+        },
+        "engineMode": {
+          ".validate": "newData.isString() && (newData.val() == 'PLOT_TWIST_REALISTIC' || newData.val() == 'FAIR_DICE_DECK' || newData.val() == 'PURE_XOSHIRO')"
+        },
+        "updatedAt": {
+          ".validate": "newData.isNumber()"
+        },
+        "updatedBy": {
+          ".validate": "newData.isString()"
+        }
+      }
     }
   }
 }

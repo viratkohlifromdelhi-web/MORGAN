@@ -473,7 +473,7 @@ class LocalLudoController(
         }
         val state = _boardState.value
         val pityKey = state.playerBySeat(seat)?.uid ?: "seat_$seat"
-        val res = DirectorLudoDiceEngine.rollDice(
+        val res = LudoDiceEngineRouter.rollDice(
             game = game,
             seat = seat,
             uid = pityKey,
@@ -563,27 +563,7 @@ class LocalLudoController(
             return
         }
 
-        // Auto-move when human has only 1 distinct valid move in Solo mode (hold 950ms so dice tumble lands first)
-        val cfg = _config.value
-        if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat == cfg.humanSeat) {
-            val singleChoice = LudoEngine.findAutoMoveTokenIndex(nextGame, seat, dice)
-            if (singleChoice != null) {
-                val turnKey = buildTurnActionKey(nextGame, seat)
-                autoActionJob?.cancel()
-                autoActionJob = scope.launch {
-                    if (botDelayMs > 0L) delay(950L)
-                    val cur = _boardState.value.game
-                    if (cur.seq == nextGame.seq &&
-                        cur.phase == LudoGamePhase.MOVE &&
-                        cur.turnSeat == seat &&
-                        lastHandledTurnActionKey != turnKey
-                    ) {
-                        lastHandledTurnActionKey = turnKey
-                        performMove(seat, singleChoice)
-                    }
-                }
-            }
-        }
+        // Manual-only piece movement: human players always explicitly tap a glowing piece (even if only 1 move is valid).
     }
 
     private fun performMove(seat: Int, tokenIdx: Int) {
@@ -600,14 +580,25 @@ class LocalLudoController(
 
         val moveAct = outcome.nextState.lastAction
         val moverUid = state.playerBySeat(seat)?.uid ?: "seat_$seat"
+        val fromGlobal = LudoEngine.toGlobalOuterIndex(seat, moveAct.fromStep)
         val landedGlobal = LudoEngine.toGlobalOuterIndex(seat, moveAct.toStep)
-        val updatedRng = DirectorLudoDiceEngine.onMoveResolved(
+        val landedSafe = landedGlobal != null && landedGlobal in LudoEngine.SAFE_GLOBAL_INDICES
+        val victimUid = if (moveAct.capturedSeat in 0..3) {
+            state.playerBySeat(moveAct.capturedSeat)?.uid ?: "seat_${moveAct.capturedSeat}"
+        } else null
+        val victimOldStep = if (moveAct.capturedSeat in 0..3 && moveAct.capturedTokenIdx in 0..3) {
+            state.game.tokensForSeat(moveAct.capturedSeat).getOrElse(moveAct.capturedTokenIdx) { -1 }
+        } else -1
+        val updatedRng = LudoDiceEngineRouter.onMoveResolved(
             rngState = state.game.rngState,
             uid = moverUid,
             captured = outcome.captured,
-            landedSafeStar = landedGlobal != null && landedGlobal in LudoEngine.SAFE_GLOBAL_INDICES,
+            landedSafeStar = landedSafe,
             reachedHome = outcome.reachedHome,
-            unlockedTokenIdx = if (moveAct.fromStep == LudoEngine.BASE_STEP && moveAct.toStep == LudoEngine.START_STEP) tokenIdx else null
+            unlockedTokenIdx = if (moveAct.fromStep == LudoEngine.BASE_STEP && moveAct.toStep == LudoEngine.START_STEP) tokenIdx else null,
+            victimUid = victimUid,
+            victimOldStep = victimOldStep,
+            movedOffSafeStar = fromGlobal != null && fromGlobal in LudoEngine.SAFE_GLOBAL_INDICES && !landedSafe
         )
         applyMoveOutcome(
             outcome.copy(
@@ -624,7 +615,7 @@ class LocalLudoController(
         val isUnlock = landedAction.fromStep == LudoEngine.BASE_STEP && landedAction.toStep == LudoEngine.START_STEP
         val hops = if (isUnlock) 1 else (landedAction.toStep - landedAction.fromStep).coerceAtLeast(1)
         val moveAnimMs = (if (isUnlock) 260L else hops * 210L) +
-            (if (outcome.captured) 420L else 0L) + 250L
+            (if (outcome.captured) 580L else 0L) + 250L
         estimatedAnimEndAtMs = SystemClock.elapsedRealtime() + moveAnimMs
 
         val playersSnapshot = _boardState.value.players
@@ -651,7 +642,21 @@ class LocalLudoController(
                 showBanner("🏆 $moverName TOPPED THE GAME!", kind = LudoBannerKind.HOME, durationMs = 2_400L)
             }
             outcome.matchFinished -> showBanner("Match Finished! 🏆", kind = LudoBannerKind.HOME, durationMs = 2_400L)
-            outcome.captured -> showBanner("💥 $moverName KNOCKOUT! +1 Roll", kind = LudoBannerKind.CAPTURE, durationMs = 1_800L)
+            outcome.captured -> {
+                val victimName = if (landedAction.capturedSeat in 0..3) {
+                    _boardState.value.playerBySeat(landedAction.capturedSeat)?.let {
+                        it.displayName.ifBlank { it.handle }
+                    } ?: LudoSeat.fromIndex(landedAction.capturedSeat).label
+                } else {
+                    null
+                }
+                val cutMsg = if (victimName != null) {
+                    "💥 $moverName cut $victimName! +1 Roll"
+                } else {
+                    "💥 $moverName KNOCKOUT! +1 Roll"
+                }
+                showBanner(cutMsg, kind = LudoBannerKind.CAPTURE, durationMs = 2_200L)
+            }
             outcome.reachedHome -> showBanner("✨ $moverName reached Home! +1 Roll", kind = LudoBannerKind.HOME, durationMs = 1_800L)
             landedGlobal != null && landedGlobal in LudoEngine.STAR_GLOBAL_INDICES -> {
                 showBanner("⭐ $moverName landed on Safe Star!", kind = LudoBannerKind.EVENT, durationMs = 1_800L)

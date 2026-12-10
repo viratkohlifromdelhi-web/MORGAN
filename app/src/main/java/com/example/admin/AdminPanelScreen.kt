@@ -90,6 +90,8 @@ import com.example.data.ChatRoom
 import com.example.data.FirebaseProvider
 import com.example.data.UserIdAuthService
 import com.example.data.UserProfile
+import com.example.ludo.LudoDiceEngineConfig
+import com.example.ludo.LudoDiceEngineMode
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganTonalTextField
 import com.example.ui.theme.DisplayFontFamily
@@ -186,11 +188,14 @@ fun AdminPanelScreen(
     var chatUserFilterUid by remember { mutableStateOf<String?>(null) }
     var chatUserFilterLabel by remember { mutableStateOf<String?>(null) }
 
-    // Tab 3: All Ludo Games Inspector state (live RTDB stream)
+    // Tab 3: All Ludo Games Inspector state (live RTDB stream + global Dice Engine config)
     var ludoRooms by remember { mutableStateOf<List<AdminLudoRoomSummary>>(emptyList()) }
     var isLoadingRooms by remember { mutableStateOf(false) }
     var roomsError by remember { mutableStateOf<String?>(null) }
     var forcingCloseRoomCode by remember { mutableStateOf<String?>(null) }
+    var diceEngineConfig by remember { mutableStateOf(LudoDiceEngineConfig()) }
+    var isSavingDiceEngine by remember { mutableStateOf(false) }
+    var diceEngineError by remember { mutableStateOf<String?>(null) }
 
     // Tab 4: Live Logs state (real-time zero-index Firestore stream)
     var logs by remember { mutableStateOf<List<ActivityLogEntry>>(emptyList()) }
@@ -225,6 +230,38 @@ fun AdminPanelScreen(
                     onShowSnackbar(err.localizedMessage ?: "Couldn't close room $roomCode.")
                 }
             forcingCloseRoomCode = null
+        }
+    }
+
+    fun updateDiceEngineConfig(enabled: Boolean, mode: LudoDiceEngineMode) {
+        val repo = inspectorRepo ?: return
+        if (isSavingDiceEngine) return
+        val prev = diceEngineConfig
+        val actorLabel = adminHandle.ifBlank { "@${SuperAdminIdentity.SUPER_ADMIN_USERNAME}" }
+        diceEngineConfig = LudoDiceEngineConfig(
+            enabled = enabled,
+            engineMode = mode,
+            updatedAt = System.currentTimeMillis(),
+            updatedBy = actorLabel
+        )
+        diceEngineError = null
+        scope.launch {
+            isSavingDiceEngine = true
+            repo.updateLudoDiceEngineConfig(
+                enabled = enabled,
+                engineMode = mode,
+                updatedBy = actorLabel
+            ).onSuccess {
+                onShowSnackbar(
+                    if (enabled) "Dice Engine: ${mode.label} active"
+                    else "Dice Engine restored to Current Engine"
+                )
+            }.onFailure { err ->
+                diceEngineConfig = prev
+                diceEngineError = "RTDB adminOverrides/ludoDiceEngine write failed: ${err.javaClass.simpleName}: ${err.message}"
+                onShowSnackbar(err.localizedMessage ?: "Couldn't update Dice Engine.")
+            }
+            isSavingDiceEngine = false
         }
     }
 
@@ -439,6 +476,20 @@ fun AdminPanelScreen(
                     roomsError = null
                 }.onFailure { err ->
                     roomsError = err.localizedMessage ?: err.message ?: "RTDB ludoRooms listener failed."
+                }
+            }
+        }
+    }
+
+    // 3b. Live RTDB stream of global Ludo Dice Engine switch (adminOverrides/ludoDiceEngine)
+    LaunchedEffect(gateMode, refreshNonce) {
+        if (gateMode == PinGateMode.NONE && inspectorRepo != null) {
+            inspectorRepo.observeLudoDiceEngineConfig().collect { res ->
+                res.onSuccess { cfg ->
+                    diceEngineConfig = cfg
+                    diceEngineError = null
+                }.onFailure { err ->
+                    diceEngineError = err.localizedMessage ?: err.message ?: "RTDB adminOverrides/ludoDiceEngine listener failed."
                 }
             }
         }
@@ -705,6 +756,15 @@ fun AdminPanelScreen(
                             isLoading = isLoadingRooms,
                             errorMessage = roomsError,
                             forcingCloseRoomCode = forcingCloseRoomCode,
+                            diceEngineConfig = diceEngineConfig,
+                            isSavingDiceEngine = isSavingDiceEngine,
+                            diceEngineError = diceEngineError,
+                            onToggleDiceEngine = { enabled ->
+                                updateDiceEngineConfig(enabled, diceEngineConfig.engineMode)
+                            },
+                            onSelectDiceEngineMode = { mode ->
+                                updateDiceEngineConfig(true, mode)
+                            },
                             onOpenRoomInspector = { code -> inspectingLudoRoomCode = code },
                             onForceCloseRoom = { code -> forceCloseLudoRoom(code) },
                             modifier = Modifier

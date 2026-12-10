@@ -1,0 +1,506 @@
+package com.example.ludo
+
+/**
+ * Realistic Plot-Twist Ludo Dice Engine (active ONLY when Super Admin toggles Enhanced Engine ON
+ * and selects `PLOT_TWIST_REALISTIC`).
+ *
+ * Architecture:
+ * - [Xoshiro256PlusPlus] (Blackman & Vigna) + [FairDiceDeckEngine] (24-face deck, reshuffled at ≤7)
+ * - [BoltzmannSoftmaxSampler] at warm temperature (`2.0..2.4`) + bounded simplex clamp (`9%..31%`,
+ *   relaxing `6` up to `44%` only on 7+ turn stranded-base drought)
+ * - 3-roll opening grace window per player with zero situational bias
+ * - 42% Director gate applying at most ONE gentle situational twist (`+0.12..+0.32`), preserving
+ *   completely organic cutting and safe-star ("stump") saves with zero anti-cut or anti-star penalties
+ * - Compassionate anti-drought & home-stretch empathy that waits 4+ turns before stepping in
+ * - Short 2–3 turn post-drama cooldowns so matches breathe naturally in waves
+ */
+object PlotTwistLudoDiceEngine {
+
+    private const val OPENING_GRACE_ROLLS = 3
+    private const val DIRECTOR_INTEREST_PROB = 0.42
+    private const val PROB_FLOOR = 0.09
+    private const val PROB_CEILING = 0.31
+    private const val RELAXED_SIX_CEILING = 0.44
+    private const val TRACK_SIZE = 52
+
+    private data class FaceTelemetry(
+        val canMove: Boolean = false,
+        val captureMaxVictimStep: Int = -1,
+        val savesHuntedToSafeStar: Boolean = false,
+        val reachesHome: Boolean = false,
+        val isDilemma: Boolean = false,
+        val isLeapfrogOrShadow: Boolean = false,
+        val movesCampedOffSafeStar: Boolean = false
+    )
+
+    fun rollDice(
+        game: LudoGameState,
+        seat: Int,
+        uid: String,
+        activeSeats: List<Int>,
+        tokensToWin: Int = 4,
+        shieldedSeats: Set<Int> = emptySet(),
+        rng: Xoshiro256PlusPlus = Xoshiro256PlusPlus()
+    ): DirectorLudoDiceEngine.DirectorRollResult {
+        val rngState = game.rngState
+        val deck = FairDiceDeckEngine.ensureDeck(rngState.bags[uid], rng)
+        val mySteps = game.tokensForSeat(seat)
+        val prevPlayerRolls = rngState.playerRollCount[uid] ?: 0
+        val rollsSinceSix = rngState.rollsSinceSix[uid] ?: (game.pity[uid] ?: 0)
+        val stuckExactTurns = rngState.stuckNeedExactTurns[uid] ?: 0
+        val cooldown = (rngState.directorCooldown[uid] ?: 0).coerceAtLeast(0)
+        val quietBoardTurns = rngState.quietBoardTurns.coerceAtLeast(0)
+        val campedTurns = rngState.campedStarTurns[uid] ?: 0
+        val lastCutRoll = rngState.lastMajorCutRoll[uid] ?: -999
+        val heat = rngState.heat.coerceIn(0.05f, 1.0f)
+
+        val activeTokens = mySteps.count { it in LudoEngine.START_STEP until LudoEngine.HOME_STEP }
+        val baseTokens = mySteps.count { it == LudoEngine.BASE_STEP }
+        val inHomeLaneTokens = mySteps.filter { it in LudoEngine.HOME_LANE_START_STEP until LudoEngine.HOME_STEP }
+        val unfinishedCount = mySteps.count { it < LudoEngine.HOME_STEP }
+        val onlyHomeLaneRemaining = unfinishedCount > 0 && inHomeLaneTokens.size == unfinishedCount
+
+        // Layer 1: Opening Grace Period (first 3 rolls per player) — 100% pure Fair Dice Deck + Xoshiro256++
+        if (prevPlayerRolls < OPENING_GRACE_ROLLS) {
+            val drawIdx = rng.nextInt(deck.size)
+            val face = deck.removeAt(drawIdx)
+            val storedDeck = if (deck.size <= FairDiceDeckEngine.RESHUFFLE_THRESHOLD) {
+                FairDiceDeckEngine.createShuffledDeck(rng)
+            } else {
+                deck
+            }
+            val nextRng = buildUpdatedRngAfterRoll(
+                rngState = rngState,
+                uid = uid,
+                face = face,
+                storedDeck = storedDeck,
+                rollsSinceSix = rollsSinceSix,
+                stuckExactTurns = stuckExactTurns,
+                onlyHomeLaneRemaining = onlyHomeLaneRemaining,
+                inHomeLaneTokens = inHomeLaneTokens,
+                mySteps = mySteps,
+                seat = seat,
+                cooldown = cooldown,
+                nextHeat = (heat - 0.02f).coerceIn(0.08f, 1.0f)
+            )
+            return DirectorLudoDiceEngine.DirectorRollResult(
+                dice = face,
+                nextRngState = nextRng,
+                flavorTag = if (face == 6) "SIX" else ""
+            )
+        }
+
+        // Layer 2: Board Telemetry Scanner (normal baseline — zero penalty on cuts or safe stars)
+        val baseProbs = FairDiceDeckEngine.smoothDeckPriors(deck)
+        val utility = DoubleArray(7) { 0.0 }
+
+        val (leadOverSecond, trailBehindLeader) = computeStandings(game, seat, activeSeats, tokensToWin)
+        val faceStats = Array(7) { d ->
+            if (d in 1..6) scanFaceTelemetry(game, seat, d, activeSeats, shieldedSeats)
+            else FaceTelemetry()
+        }
+
+        // Soft Situational Plot Twists (optional & restrained: 42% gate, max ONE fitting twist)
+        var twistFired = false
+        var subtleFlavor = ""
+        if (cooldown == 0 && leadOverSecond <= 0.30 && rng.nextDouble() < DIRECTOR_INTEREST_PROB) {
+            val deepCutFaces = (1..6).filter { d ->
+                val maxVictim = faceStats[d].captureMaxVictimStep
+                maxVictim >= 18 || (maxVictim >= 0 && quietBoardTurns >= 4)
+            }
+            val safeStarSaveFaces = (1..6).filter { d -> faceStats[d].savesHuntedToSafeStar }
+            val dilemmaFaces = (1..6).filter { d -> faceStats[d].isDilemma }
+            val leapfrogShadowFaces = (1..6).filter { d -> faceStats[d].isLeapfrogOrShadow }
+            val recentMajorCut = (rngState.totalMatchRolls - lastCutRoll) in 1..3
+            val comebackEligible = recentMajorCut || (trailBehindLeader in 0.20..0.45)
+            val camperNudgeFaces = if (campedTurns >= 4) {
+                (1..6).filter { d -> faceStats[d].movesCampedOffSafeStar }
+            } else {
+                emptyList()
+            }
+
+            // Pick AT MOST ONE fitting twist, keeping utilities mild (+0.12..+0.32)
+            when {
+                deepCutFaces.isNotEmpty() -> {
+                    deepCutFaces.forEach { d -> utility[d] += 0.24 }
+                    twistFired = true
+                }
+                safeStarSaveFaces.isNotEmpty() -> {
+                    safeStarSaveFaces.forEach { d -> utility[d] += 0.20 }
+                    twistFired = true
+                }
+                activeTokens >= 2 && dilemmaFaces.isNotEmpty() -> {
+                    dilemmaFaces.forEach { d -> utility[d] += 0.25 }
+                    twistFired = true
+                }
+                leapfrogShadowFaces.isNotEmpty() -> {
+                    leapfrogShadowFaces.forEach { d -> utility[d] += 0.18 }
+                    twistFired = true
+                }
+                comebackEligible -> {
+                    utility[4] += 0.20
+                    utility[5] += 0.20
+                    if (baseTokens > 0) utility[6] += 0.14
+                    twistFired = true
+                }
+                camperNudgeFaces.isNotEmpty() -> {
+                    camperNudgeFaces.forEach { d -> utility[d] += 0.18 }
+                    twistFired = true
+                }
+            }
+        }
+
+        // Layer 3: Compassionate Anti-Drought Relief (separate from Director gate; waits 4+ moves)
+        if (baseTokens > 0) {
+            if (activeTokens == 0) {
+                utility[6] += when {
+                    rollsSinceSix < 4 -> 0.0
+                    rollsSinceSix == 4 -> 0.25
+                    rollsSinceSix == 5 -> 0.45
+                    rollsSinceSix == 6 -> 0.70
+                    else -> 0.95
+                }
+            } else if (activeTokens == 1) {
+                utility[6] += when {
+                    rollsSinceSix < 5 -> 0.0
+                    rollsSinceSix == 5 -> 0.20
+                    rollsSinceSix == 6 -> 0.32
+                    else -> 0.45
+                }
+            }
+        }
+
+        // Home-Stretch Empathy: first 3 turns remain natural; gentle PRD kicks in from turn 4+
+        if (onlyHomeLaneRemaining && stuckExactTurns >= 4) {
+            val finishBoost = when {
+                stuckExactTurns == 4 -> 0.25
+                stuckExactTurns == 5 -> 0.48
+                else -> 0.72
+            }
+            val exactFaces = inHomeLaneTokens
+                .map { LudoEngine.HOME_STEP - it }
+                .filter { it in 1..5 }
+                .distinct()
+            exactFaces.forEach { needed -> utility[needed] += finishBoost }
+        }
+
+        // Layer 4: Warm Boltzmann Softmax (temperature 2.0..2.4) + Bounded Simplex Clamp + Sample
+        val warmTemp = (2.0 + 0.4 * heat.toDouble()).coerceIn(2.0, 2.4)
+        val sixCeiling = if (activeTokens == 0 && baseTokens > 0 && rollsSinceSix >= 7) {
+            RELAXED_SIX_CEILING
+        } else {
+            PROB_CEILING
+        }
+        val probs = BoltzmannSoftmaxSampler.computeProbabilities(
+            baseProbs = baseProbs,
+            utility = utility,
+            temperature = warmTemp,
+            floor = PROB_FLOOR,
+            ceiling = PROB_CEILING,
+            relaxedSixCeiling = sixCeiling
+        )
+        val rolled = BoltzmannSoftmaxSampler.sampleFace(probs, rng)
+
+        // Synchronize the 24-face partial-refill deck with the sampled outcome
+        val deckIdx = deck.indexOf(rolled)
+        if (deckIdx >= 0) {
+            deck.removeAt(deckIdx)
+        } else if (deck.isNotEmpty()) {
+            deck.removeAt(rng.nextInt(deck.size))
+        }
+        val storedDeck = if (deck.size <= FairDiceDeckEngine.RESHUFFLE_THRESHOLD) {
+            FairDiceDeckEngine.createShuffledDeck(rng)
+        } else {
+            deck
+        }
+
+        val nextHeat = if (twistFired) {
+            (heat + 0.07f).coerceAtMost(1.0f)
+        } else {
+            (heat - 0.03f).coerceAtLeast(0.08f)
+        }
+
+        val nextRng = buildUpdatedRngAfterRoll(
+            rngState = rngState,
+            uid = uid,
+            face = rolled,
+            storedDeck = storedDeck,
+            rollsSinceSix = rollsSinceSix,
+            stuckExactTurns = stuckExactTurns,
+            onlyHomeLaneRemaining = onlyHomeLaneRemaining,
+            inHomeLaneTokens = inHomeLaneTokens,
+            mySteps = mySteps,
+            seat = seat,
+            cooldown = cooldown,
+            nextHeat = nextHeat
+        )
+
+        if (rolled == 6 && subtleFlavor.isBlank()) {
+            subtleFlavor = "SIX"
+        }
+
+        return DirectorLudoDiceEngine.DirectorRollResult(
+            dice = rolled,
+            nextRngState = nextRng,
+            flavorTag = subtleFlavor
+        )
+    }
+
+    /**
+     * Post-move telemetry update: applies short 2–3 turn post-drama cooldowns after captures
+     * or home entries, tracks deep cuts for natural comeback tempo, and clears star-camping
+     * counters when a player steps onto the open track.
+     */
+    fun onMoveResolved(
+        rngState: LudoRngState,
+        uid: String,
+        captured: Boolean,
+        landedSafeStar: Boolean,
+        reachedHome: Boolean,
+        unlockedTokenIdx: Int? = null,
+        victimUid: String? = null,
+        victimOldStep: Int = -1,
+        movedOffSafeStar: Boolean = false
+    ): LudoRngState {
+        var nextCooldownMap = rngState.directorCooldown
+        var nextQuiet = rngState.quietBoardTurns
+        var nextHeat = rngState.heat.coerceIn(0.05f, 1.0f)
+        var nextLastCutMap = rngState.lastMajorCutRoll
+        var nextCampedMap = rngState.campedStarTurns
+
+        when {
+            captured -> {
+                nextCooldownMap = nextCooldownMap + (uid to 3)
+                nextQuiet = 0
+                nextHeat = (nextHeat + 0.24f).coerceAtMost(1.0f)
+                if (!victimUid.isNullOrBlank() && victimOldStep >= 22) {
+                    nextLastCutMap = nextLastCutMap + (victimUid to rngState.totalMatchRolls)
+                }
+            }
+            reachedHome -> {
+                nextCooldownMap = nextCooldownMap + (uid to 2)
+                nextQuiet = 0
+                nextHeat = (nextHeat + 0.16f).coerceAtMost(1.0f)
+            }
+            else -> {
+                nextQuiet = (nextQuiet + 1).coerceAtMost(20)
+                nextHeat = if (landedSafeStar) {
+                    (nextHeat + 0.04f).coerceAtMost(1.0f)
+                } else {
+                    (nextHeat - 0.04f).coerceAtLeast(0.08f)
+                }
+            }
+        }
+
+        if (movedOffSafeStar) {
+            nextCampedMap = nextCampedMap + (uid to 0)
+        }
+
+        val nextUnlocked = if (unlockedTokenIdx != null) {
+            rngState.lastUnlockedToken + (uid to unlockedTokenIdx)
+        } else {
+            rngState.lastUnlockedToken
+        }
+
+        return rngState.copy(
+            directorCooldown = nextCooldownMap,
+            quietBoardTurns = nextQuiet,
+            lastUnlockedToken = nextUnlocked,
+            lastMajorCutRoll = nextLastCutMap,
+            campedStarTurns = nextCampedMap,
+            heat = nextHeat
+        )
+    }
+
+    private fun buildUpdatedRngAfterRoll(
+        rngState: LudoRngState,
+        uid: String,
+        face: Int,
+        storedDeck: List<Int>,
+        rollsSinceSix: Int,
+        stuckExactTurns: Int,
+        onlyHomeLaneRemaining: Boolean,
+        inHomeLaneTokens: List<Int>,
+        mySteps: List<Int>,
+        seat: Int,
+        cooldown: Int,
+        nextHeat: Float
+    ): LudoRngState {
+        val nextRollsSinceSix = if (face == 6) 0 else (rollsSinceSix + 1)
+        val finishedByRoll = onlyHomeLaneRemaining && inHomeLaneTokens.any { it + face == LudoEngine.HOME_STEP }
+        val nextStuckExact = when {
+            !onlyHomeLaneRemaining -> 0
+            finishedByRoll -> 0
+            else -> (stuckExactTurns + 1).coerceAtMost(12)
+        }
+        val nextCooldown = (cooldown - 1).coerceAtLeast(0)
+        val hasPieceOnSafeStar = mySteps.any { step ->
+            val g = LudoEngine.toGlobalOuterIndex(seat, step)
+            g != null && g in LudoEngine.SAFE_GLOBAL_INDICES
+        }
+        val nextCamped = if (hasPieceOnSafeStar) {
+            ((rngState.campedStarTurns[uid] ?: 0) + 1).coerceAtMost(10)
+        } else {
+            0
+        }
+        val nextRecent = (rngState.recentRolls[uid].orEmpty() + face).takeLast(4)
+        val nextPlayerRolls = (rngState.playerRollCount[uid] ?: 0) + 1
+
+        return rngState.copy(
+            bags = rngState.bags + (uid to storedDeck),
+            recentRolls = rngState.recentRolls + (uid to nextRecent),
+            rollsSinceSix = rngState.rollsSinceSix + (uid to nextRollsSinceSix),
+            stuckNeedExactTurns = rngState.stuckNeedExactTurns + (uid to nextStuckExact),
+            directorCooldown = rngState.directorCooldown + (uid to nextCooldown),
+            totalMatchRolls = rngState.totalMatchRolls + 1,
+            playerRollCount = rngState.playerRollCount + (uid to nextPlayerRolls),
+            campedStarTurns = rngState.campedStarTurns + (uid to nextCamped),
+            heat = nextHeat
+        )
+    }
+
+    private fun computeStandings(
+        game: LudoGameState,
+        seat: Int,
+        activeSeats: List<Int>,
+        tokensToWin: Int
+    ): Pair<Double, Double> {
+        val maxScore = (tokensToWin.coerceIn(1, 4) * LudoEngine.HOME_STEP).toDouble()
+        fun seatProgress(s: Int): Double {
+            val sortedSteps = game.tokensForSeat(s)
+                .map { it.coerceAtLeast(0) }
+                .sortedDescending()
+                .take(tokensToWin.coerceIn(1, 4))
+            return (sortedSteps.sum().toDouble() / maxScore).coerceIn(0.0, 1.0)
+        }
+
+        val myProgress = seatProgress(seat)
+        val rivalProgresses = activeSeats
+            .filter { it != seat }
+            .map { seatProgress(it) }
+        val topRival = rivalProgresses.maxOrNull() ?: myProgress
+        val leadOverSecond = (myProgress - topRival).coerceAtLeast(0.0)
+        val trailBehindLeader = (topRival - myProgress).coerceAtLeast(0.0)
+        return leadOverSecond to trailBehindLeader
+    }
+
+    private fun scanFaceTelemetry(
+        game: LudoGameState,
+        seat: Int,
+        dice: Int,
+        activeSeats: List<Int>,
+        shieldedSeats: Set<Int>
+    ): FaceTelemetry {
+        val mySteps = game.tokensForSeat(seat)
+        val movable = LudoEngine.computeMovableTokens(mySteps, dice)
+        if (movable.isEmpty()) return FaceTelemetry()
+
+        // Collect all active rival tokens on the outer 52-tile loop
+        val rivalOuterTokens = mutableListOf<Triple<Int, Int, Int>>() // (rivalSeat, rivalStep, globalIdx)
+        for (otherSeat in activeSeats) {
+            if (otherSeat == seat) continue
+            for (rStep in game.tokensForSeat(otherSeat)) {
+                val g = LudoEngine.toGlobalOuterIndex(otherSeat, rStep)
+                if (g != null) {
+                    rivalOuterTokens.add(Triple(otherSeat, rStep, g))
+                }
+            }
+        }
+
+        var maxCaptureVictimStep = -1
+        var savesHunted = false
+        var reachesHome = false
+        var leapfrogOrShadow = false
+        var movesCampedOffStar = false
+        var tacticalPieceCount = 0
+
+        for (tokenIdx in movable) {
+            val fromStep = mySteps[tokenIdx]
+            val toStep = if (fromStep == LudoEngine.BASE_STEP) LudoEngine.START_STEP else (fromStep + dice)
+            val fromGlobal = LudoEngine.toGlobalOuterIndex(seat, fromStep)
+            val toGlobal = LudoEngine.toGlobalOuterIndex(seat, toStep)
+            val fromSafe = fromGlobal != null && fromGlobal in LudoEngine.SAFE_GLOBAL_INDICES
+            val toSafe = toGlobal != null && toGlobal in LudoEngine.SAFE_GLOBAL_INDICES
+
+            var tokenHasTacticalOption = false
+
+            // 1. Capture check
+            if (toGlobal != null && !toSafe) {
+                for ((rSeat, rStep, rGlobal) in rivalOuterTokens) {
+                    if (rGlobal == toGlobal && rSeat !in shieldedSeats) {
+                        if (rStep > maxCaptureVictimStep) maxCaptureVictimStep = rStep
+                        tokenHasTacticalOption = true
+                    }
+                }
+            }
+
+            // 2. Hunted piece escaping to safe star ("stump" save)
+            val isCurrentlyHunted = fromGlobal != null && !fromSafe && rivalOuterTokens.any { (_, _, rGlobal) ->
+                val distBehind = forwardRingDistance(rGlobal, fromGlobal)
+                distBehind in 1..5
+            }
+            if (isCurrentlyHunted && (toSafe || toStep >= LudoEngine.HOME_LANE_START_STEP)) {
+                savesHunted = true
+                tokenHasTacticalOption = true
+            }
+
+            // 3. Home entry or entering safe home lane
+            if (toStep == LudoEngine.HOME_STEP) {
+                reachesHome = true
+                tokenHasTacticalOption = true
+            } else if (fromStep < LudoEngine.HOME_LANE_START_STEP && toStep >= LudoEngine.HOME_LANE_START_STEP) {
+                tokenHasTacticalOption = true
+            }
+
+            // 4. Leapfrog Flip (was 1..4 behind rival, jumps 1..2 ahead) OR Stalking Shadow (trails leader in 40..50 by 2..5)
+            if (fromGlobal != null && toGlobal != null) {
+                for ((_, rStep, rGlobal) in rivalOuterTokens) {
+                    val distAheadBefore = forwardRingDistance(fromGlobal, rGlobal)
+                    val distAheadAfter = forwardRingDistance(rGlobal, toGlobal)
+                    if (distAheadBefore in 1..4 && distAheadAfter in 1..2) {
+                        leapfrogOrShadow = true
+                        tokenHasTacticalOption = true
+                    }
+                    if (rStep in 40..50) {
+                        val stalkDist = forwardRingDistance(toGlobal, rGlobal)
+                        if (stalkDist in 2..5 && forwardRingDistance(fromGlobal, rGlobal) > stalkDist) {
+                            leapfrogOrShadow = true
+                            tokenHasTacticalOption = true
+                        }
+                    }
+                }
+            }
+
+            // 5. Moving off a safe star onto open track
+            if (fromSafe && toGlobal != null && !toSafe) {
+                movesCampedOffStar = true
+            }
+
+            // 6. Unlocking from base counts as a competing tactical choice when paired with an active piece option
+            if (fromStep == LudoEngine.BASE_STEP && toStep == LudoEngine.START_STEP) {
+                tokenHasTacticalOption = true
+            }
+
+            if (tokenHasTacticalOption) {
+                tacticalPieceCount++
+            }
+        }
+
+        val activeMovableCount = movable.count { mySteps[it] in LudoEngine.START_STEP until LudoEngine.HOME_STEP }
+        val isDilemma = tacticalPieceCount >= 2 || (activeMovableCount >= 2 && tacticalPieceCount >= 1 && (savesHunted || maxCaptureVictimStep >= 0 || reachesHome))
+
+        return FaceTelemetry(
+            canMove = true,
+            captureMaxVictimStep = maxCaptureVictimStep,
+            savesHuntedToSafeStar = savesHunted,
+            reachesHome = reachesHome,
+            isDilemma = isDilemma,
+            isLeapfrogOrShadow = leapfrogOrShadow,
+            movesCampedOffSafeStar = movesCampedOffStar
+        )
+    }
+
+    /** Clockwise forward distance from [fromGlobal] to [toGlobal] on the 52-tile outer loop (`0..51`). */
+    private fun forwardRingDistance(fromGlobal: Int, toGlobal: Int): Int =
+        ((toGlobal - fromGlobal) % TRACK_SIZE + TRACK_SIZE) % TRACK_SIZE
+}

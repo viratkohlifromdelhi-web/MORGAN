@@ -18,6 +18,9 @@ import com.example.data.WorldUsersPage
 import com.example.ludo.LudoActionType
 import com.example.ludo.LudoAdminOverrides
 import com.example.ludo.LudoChatMessage
+import com.example.ludo.LudoDiceEngineConfig
+import com.example.ludo.LudoDiceEngineMode
+import com.example.ludo.LudoDiceEngineRouter
 import com.example.ludo.LudoEngine
 import com.example.ludo.LudoGameMode
 import com.example.ludo.LudoGamePhase
@@ -873,6 +876,91 @@ class AdminInspectorRepository(
                     "reason" to "ADMIN_FORCE_CLOSED"
                 ),
                 roomCode = normalized,
+                dbOverride = db
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Live RTDB stream of Super Admin global Ludo Dice Engine switch (`adminOverrides/ludoDiceEngine`).
+     */
+    fun observeLudoDiceEngineConfig(): Flow<Result<LudoDiceEngineConfig>> = callbackFlow {
+        val rtdb = rtdbProvider()
+        if (rtdb == null) {
+            trySend(Result.failure(IllegalStateException("Realtime Database is not configured.")))
+            close()
+            return@callbackFlow
+        }
+        val ref = rtdb.getReference(LudoDiceEngineRouter.RTDB_ROOT_NODE)
+            .child(LudoDiceEngineRouter.RTDB_ENGINE_CHILD)
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                trySend(Result.success(LudoDiceEngineRouter.parseConfig(snapshot)))
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "observeLudoDiceEngineConfig cancelled: ${error.message}")
+                trySend(
+                    Result.failure(
+                        Exception(
+                            "RTDB adminOverrides/ludoDiceEngine cancelled (${error.code}): ${error.message}",
+                            error.toException()
+                        )
+                    )
+                )
+            }
+        }
+        ref.addValueEventListener(listener)
+        awaitClose { ref.removeEventListener(listener) }
+    }
+
+    /**
+     * Updates `adminOverrides/ludoDiceEngine` in Realtime Database (Super Admin only) and records an audit log.
+     */
+    suspend fun updateLudoDiceEngineConfig(
+        enabled: Boolean,
+        engineMode: LudoDiceEngineMode,
+        updatedBy: String
+    ): Result<Unit> {
+        val rtdb = rtdbProvider()
+            ?: return Result.failure(IllegalStateException("Realtime Database is not configured."))
+        val actorLabel = updatedBy.trim().ifBlank { "@${SuperAdminIdentity.SUPER_ADMIN_USERNAME}" }
+        val nowMs = System.currentTimeMillis()
+        return try {
+            val payload = mapOf(
+                "enabled" to enabled,
+                "engineMode" to engineMode.wire,
+                "updatedAt" to nowMs,
+                "updatedBy" to actorLabel
+            )
+            rtdb.getReference(LudoDiceEngineRouter.RTDB_ROOT_NODE)
+                .child(LudoDiceEngineRouter.RTDB_ENGINE_CHILD)
+                .setValue(payload)
+                .await()
+
+            val adminUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
+            val statusSummary = if (enabled) {
+                "Admin enabled Enhanced Ludo Dice Engine (${engineMode.label})"
+            } else {
+                "Admin restored Current Ludo Dice Engine (OFF)"
+            }
+            com.example.data.AppAuditLogger.log(
+                category = com.example.data.AppAuditLogger.CAT_ADMIN,
+                action = "ADMIN_UPDATE_DICE_ENGINE",
+                actorUid = adminUid,
+                actorUsername = SuperAdminIdentity.SUPER_ADMIN_USERNAME,
+                summary = statusSummary,
+                details = mapOf(
+                    "enabled" to enabled,
+                    "engineMode" to engineMode.wire,
+                    "updatedAt" to nowMs,
+                    "updatedBy" to actorLabel
+                ),
                 dbOverride = db
             )
             Result.success(Unit)

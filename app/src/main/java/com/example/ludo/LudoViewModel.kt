@@ -1424,7 +1424,7 @@ class LudoViewModel(
             val isUnlock = action.fromStep == LudoEngine.BASE_STEP && action.toStep == LudoEngine.START_STEP
             val hops = if (isUnlock) 1 else (action.toStep - action.fromStep).coerceAtLeast(1)
             val animDurationMs = (if (isUnlock) 260L else hops * 210L) +
-                (if (action.type == LudoActionType.CAPTURE) 420L else 0L) + 250L
+                (if (action.type == LudoActionType.CAPTURE) 580L else 0L) + 250L
             estimatedAnimEndAtMs = maxOf(
                 estimatedAnimEndAtMs,
                 SystemClock.elapsedRealtime() + animDurationMs
@@ -1440,7 +1440,19 @@ class LudoViewModel(
                 showBanner("💀 $moverName burned 3 SIXES!", kind = LudoBannerKind.ERROR, durationMs = 1_800L)
             }
             LudoActionType.CAPTURE -> {
-                showBanner("💥 $moverName KNOCKOUT! +1 Roll", kind = LudoBannerKind.CAPTURE, durationMs = 1_800L)
+                val victimName = if (action.capturedSeat in 0..3) {
+                    state.playerBySeat(action.capturedSeat)?.let {
+                        it.displayName.ifBlank { it.handle }
+                    } ?: LudoSeat.fromIndex(action.capturedSeat).label
+                } else {
+                    null
+                }
+                val cutMsg = if (victimName != null) {
+                    "💥 $moverName cut $victimName! +1 Roll"
+                } else {
+                    "💥 $moverName KNOCKOUT! +1 Roll"
+                }
+                showBanner(cutMsg, kind = LudoBannerKind.CAPTURE, durationMs = 2_200L)
             }
             LudoActionType.MOVE -> {
                 if (action.toStep == LudoEngine.HOME_STEP) {
@@ -1531,15 +1543,13 @@ class LudoViewModel(
             return
         }
 
-        // Auto-pass / single-move auto-move is handled cleanly by startSelfHealingTurnCollector
+        // Auto-pass when 0 moves exist is handled cleanly by startSelfHealingTurnCollector
     }
 
     /**
-     * Single-owner Auto-Pass (1_050ms when 0 moves, with 1 automatic retry on failure) and
-     * Auto-Move (950ms pacing hold ONLY when valid.size == 1 so every device visibly watches:
-     * Dice Tumbles 460ms -> Lands on Exact Result ~490ms -> Token Hops Tile-by-Tile).
-     * Runs strictly on the active player's device and keys strictly on `${roomCode}_${actionSeq}`
-     * so repeated bonus rolls with the same dice face NEVER collide or deadlock.
+     * Single-owner Auto-Pass (1_050ms ONLY when valid.isEmpty(), with 1 automatic retry on failure).
+     * Manual-only piece movement: whenever >= 1 legal move exists (including a single legal move),
+     * pieces NEVER auto-move and always wait for the player's explicit tap (or AFK timer expiry).
      */
     private fun scheduleAutoActionIfNeeded(roomCode: String, game: LudoGameState) {
         val state = _boardState.value
@@ -1597,36 +1607,6 @@ class LudoViewModel(
                         lastHandledTurnActionKey = turnActionKey
                         passTurnSuspend(roomCode, expectedSeq = actionSeq)
                     }
-                }
-            }
-        } else {
-            val autoToken = LudoEngine.findAutoMoveTokenIndex(game, myPlayer.seat, game.diceValue)
-            if (autoToken != null) {
-                autoActionJob = viewModelScope.launch {
-                    // Hold 950ms so ALL devices finish 460ms dice tumble + ~490ms landing pause before hopping
-                    delay(maxOf(950L, animWaitMs + 160L))
-                    var waited = 0
-                    while (_boardState.value.isSubmitting && waited < 30) {
-                        delay(40L)
-                        waited++
-                    }
-                    val cur = _boardState.value
-                    if (canonicalActionSeq(cur.game) != actionSeq ||
-                        cur.game.phase != LudoGamePhase.MOVE ||
-                        cur.game.turnSeat != myPlayer.seat
-                    ) {
-                        return@launch
-                    }
-                    if (cur.isSubmitting || lastHandledTurnActionKey == turnActionKey) {
-                        return@launch
-                    }
-                    lastHandledTurnActionKey = turnActionKey
-                    moveToken(
-                        roomCode = roomCode,
-                        seat = myPlayer.seat,
-                        tokenIdx = autoToken,
-                        actorUid = activeUid
-                    )
                 }
             }
         }

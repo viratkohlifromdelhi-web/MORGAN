@@ -17,6 +17,7 @@ import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,6 +62,14 @@ class LudoRepository(
     }
 
     private val transactionMutex = Mutex()
+
+    /** Real-time Super Admin Dice Engine toggle & mode synced from `adminOverrides/ludoDiceEngine`. */
+    val diceEngineConfig: StateFlow<LudoDiceEngineConfig>
+        get() = LudoDiceEngineRouter.config
+
+    init {
+        LudoDiceEngineRouter.ensureLiveConfigSync()
+    }
 
     /**
      * Single unified RTDB room reference helper used by every read, write, transaction, and listener.
@@ -598,7 +607,7 @@ class LudoRepository(
             val directorResult = when {
                 shouldConsumeOverride -> null
                 dice != null && dice in 1..6 -> null
-                else -> DirectorLudoDiceEngine.rollDice(
+                else -> LudoDiceEngineRouter.rollDice(
                     game = game,
                     seat = seat,
                     uid = pityKey,
@@ -768,20 +777,35 @@ class LudoRepository(
 
             val moveAction = outcome.nextState.lastAction
             val movingUid = actorUid.ifBlank { resolveSeatUid(seat, players) }
+            val fromGlobal = LudoEngine.toGlobalOuterIndex(seat, moveAction.fromStep)
             val landedGlobal = LudoEngine.toGlobalOuterIndex(seat, moveAction.toStep)
             val landedSafeStar = landedGlobal != null && landedGlobal in LudoEngine.SAFE_GLOBAL_INDICES
+            val movedOffSafeStar = fromGlobal != null && fromGlobal in LudoEngine.SAFE_GLOBAL_INDICES && !landedSafeStar
+            val victimUid = if (moveAction.capturedSeat in 0..3) {
+                resolveSeatUid(moveAction.capturedSeat, players).ifBlank { "seat_${moveAction.capturedSeat}" }
+            } else {
+                null
+            }
+            val victimOldStep = if (moveAction.capturedSeat in 0..3 && moveAction.capturedTokenIdx in 0..3) {
+                game.tokensForSeat(moveAction.capturedSeat).getOrElse(moveAction.capturedTokenIdx) { -1 }
+            } else {
+                -1
+            }
             val unlockedTokenIdx = if (moveAction.fromStep == LudoEngine.BASE_STEP && moveAction.toStep == LudoEngine.START_STEP) {
                 tokenIdx
             } else {
                 null
             }
-            val updatedRngState = DirectorLudoDiceEngine.onMoveResolved(
+            val updatedRngState = LudoDiceEngineRouter.onMoveResolved(
                 rngState = game.rngState,
                 uid = movingUid.ifBlank { "seat_$seat" },
                 captured = outcome.captured,
                 landedSafeStar = landedSafeStar,
                 reachedHome = outcome.reachedHome,
-                unlockedTokenIdx = unlockedTokenIdx
+                unlockedTokenIdx = unlockedTokenIdx,
+                victimUid = victimUid,
+                victimOldStep = victimOldStep,
+                movedOffSafeStar = movedOffSafeStar
             )
 
             val nextWithWinners = outcome.nextState.copy(
@@ -919,7 +943,7 @@ class LudoRepository(
                 val directorResult = if (useOverride) {
                     null
                 } else {
-                    DirectorLudoDiceEngine.rollDice(
+                    LudoDiceEngineRouter.rollDice(
                         game = workingState,
                         seat = activeSeat,
                         uid = pityKey,
@@ -981,14 +1005,25 @@ class LudoRepository(
                         )
                         if (moveOutcome != null) {
                             val act = moveOutcome.nextState.lastAction
+                            val fromGlobal = LudoEngine.toGlobalOuterIndex(activeSeat, act.fromStep)
                             val landedGlobal = LudoEngine.toGlobalOuterIndex(activeSeat, act.toStep)
-                            val updatedRngAfterMove = DirectorLudoDiceEngine.onMoveResolved(
+                            val landedSafe = landedGlobal != null && landedGlobal in LudoEngine.SAFE_GLOBAL_INDICES
+                            val victimUid = if (act.capturedSeat in 0..3) {
+                                resolveSeatUid(act.capturedSeat, players).ifBlank { "seat_${act.capturedSeat}" }
+                            } else null
+                            val victimOldStep = if (act.capturedSeat in 0..3 && act.capturedTokenIdx in 0..3) {
+                                workingState.tokensForSeat(act.capturedSeat).getOrElse(act.capturedTokenIdx) { -1 }
+                            } else -1
+                            val updatedRngAfterMove = LudoDiceEngineRouter.onMoveResolved(
                                 rngState = workingState.rngState,
                                 uid = pityKey,
                                 captured = moveOutcome.captured,
-                                landedSafeStar = landedGlobal != null && landedGlobal in LudoEngine.SAFE_GLOBAL_INDICES,
+                                landedSafeStar = landedSafe,
                                 reachedHome = moveOutcome.reachedHome,
-                                unlockedTokenIdx = if (act.fromStep == LudoEngine.BASE_STEP && act.toStep == LudoEngine.START_STEP) bestToken else null
+                                unlockedTokenIdx = if (act.fromStep == LudoEngine.BASE_STEP && act.toStep == LudoEngine.START_STEP) bestToken else null,
+                                victimUid = victimUid,
+                                victimOldStep = victimOldStep,
+                                movedOffSafeStar = fromGlobal != null && fromGlobal in LudoEngine.SAFE_GLOBAL_INDICES && !landedSafe
                             )
                             workingState = moveOutcome.nextState.copy(
                                 lastRoll = workingState.lastRoll,
@@ -1025,14 +1060,25 @@ class LudoRepository(
                     )
                     if (moveOutcome != null) {
                         val act = moveOutcome.nextState.lastAction
+                        val fromGlobal = LudoEngine.toGlobalOuterIndex(activeSeat, act.fromStep)
                         val landedGlobal = LudoEngine.toGlobalOuterIndex(activeSeat, act.toStep)
-                        val updatedRngAfterMove = DirectorLudoDiceEngine.onMoveResolved(
+                        val landedSafe = landedGlobal != null && landedGlobal in LudoEngine.SAFE_GLOBAL_INDICES
+                        val victimUid = if (act.capturedSeat in 0..3) {
+                            resolveSeatUid(act.capturedSeat, players).ifBlank { "seat_${act.capturedSeat}" }
+                        } else null
+                        val victimOldStep = if (act.capturedSeat in 0..3 && act.capturedTokenIdx in 0..3) {
+                            workingState.tokensForSeat(act.capturedSeat).getOrElse(act.capturedTokenIdx) { -1 }
+                        } else -1
+                        val updatedRngAfterMove = LudoDiceEngineRouter.onMoveResolved(
                             rngState = workingState.rngState,
                             uid = pityKey,
                             captured = moveOutcome.captured,
-                            landedSafeStar = landedGlobal != null && landedGlobal in LudoEngine.SAFE_GLOBAL_INDICES,
+                            landedSafeStar = landedSafe,
                             reachedHome = moveOutcome.reachedHome,
-                            unlockedTokenIdx = if (act.fromStep == LudoEngine.BASE_STEP && act.toStep == LudoEngine.START_STEP) bestToken else null
+                            unlockedTokenIdx = if (act.fromStep == LudoEngine.BASE_STEP && act.toStep == LudoEngine.START_STEP) bestToken else null,
+                            victimUid = victimUid,
+                            victimOldStep = victimOldStep,
+                            movedOffSafeStar = fromGlobal != null && fromGlobal in LudoEngine.SAFE_GLOBAL_INDICES && !landedSafe
                         )
                         workingState = moveOutcome.nextState.copy(
                             lastRoll = workingState.lastRoll,
@@ -1972,7 +2018,12 @@ class LudoRepository(
             "stuckNeedExactTurns" to game.rngState.stuckNeedExactTurns,
             "directorCooldown" to game.rngState.directorCooldown,
             "quietBoardTurns" to game.rngState.quietBoardTurns,
-            "lastUnlockedToken" to game.rngState.lastUnlockedToken
+            "lastUnlockedToken" to game.rngState.lastUnlockedToken,
+            "totalMatchRolls" to game.rngState.totalMatchRolls,
+            "playerRollCount" to game.rngState.playerRollCount,
+            "campedStarTurns" to game.rngState.campedStarTurns,
+            "lastMajorCutRoll" to game.rngState.lastMajorCutRoll,
+            "heat" to game.rngState.heat.toDouble()
         )
         return mapOf(
             "seq" to canonicalSeq,
@@ -2097,7 +2148,12 @@ class LudoRepository(
                 stuckNeedExactTurns = parsePityMapFromAny(rngSnap.child("stuckNeedExactTurns").value),
                 directorCooldown = parsePityMapFromAny(rngSnap.child("directorCooldown").value),
                 quietBoardTurns = rngSnap.childInt("quietBoardTurns", 0).coerceAtLeast(0),
-                lastUnlockedToken = parsePityMapFromAny(rngSnap.child("lastUnlockedToken").value)
+                lastUnlockedToken = parsePityMapFromAny(rngSnap.child("lastUnlockedToken").value),
+                totalMatchRolls = rngSnap.childInt("totalMatchRolls", 0).coerceAtLeast(0),
+                playerRollCount = parsePityMapFromAny(rngSnap.child("playerRollCount").value),
+                campedStarTurns = parsePityMapFromAny(rngSnap.child("campedStarTurns").value),
+                lastMajorCutRoll = parsePityMapFromAny(rngSnap.child("lastMajorCutRoll").value),
+                heat = (rngSnap.child("heat").value as? Number)?.toFloat()?.coerceIn(0.05f, 1.0f) ?: 0.15f
             )
         } else {
             LudoRngState()

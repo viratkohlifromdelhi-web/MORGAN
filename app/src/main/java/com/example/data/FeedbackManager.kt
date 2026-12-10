@@ -56,14 +56,17 @@ object FeedbackManager {
     private const val KEY_SOUND_ENABLED = "sound_enabled"
     private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
     private const val SAMPLE_RATE = 44_100
-    private const val CACHE_DIR_NAME = "sfx_v2"
+    private const val CACHE_DIR_NAME = "sfx_v4"
 
     private enum class Sfx(
         val rawResName: String,
         val fileName: String,
-        val volume: Float = 0.88f
+        val volume: Float = 0.88f,
+        val preferProcedural: Boolean = false
     ) {
-        DICE_ROLL("sfx_dice_roll", "sfx_dice_roll.wav", 0.92f),
+        DICE_ROLL_0("sfx_dice_roll_0", "sfx_dice_roll_0.wav", 0.92f, preferProcedural = true),
+        DICE_ROLL_1("sfx_dice_roll_1", "sfx_dice_roll_1.wav", 0.92f, preferProcedural = true),
+        DICE_ROLL_2("sfx_dice_roll_2", "sfx_dice_roll_2.wav", 0.92f, preferProcedural = true),
         ROLL_SIX("sfx_roll_six", "sfx_roll_six.wav", 0.94f),
         TOKEN_HOP("sfx_token_hop", "sfx_token_hop.wav", 0.88f),
         TOKEN_UNLOCK("sfx_token_unlock", "sfx_token_unlock.wav", 0.90f),
@@ -106,6 +109,11 @@ object FeedbackManager {
 
     @Volatile
     private var voiceDuckingActive: Boolean = false
+
+    @Volatile
+    private var lastDiceVariantIndex: Int = -1
+
+    private val diceVariants = arrayOf(Sfx.DICE_ROLL_0, Sfx.DICE_ROLL_1, Sfx.DICE_ROLL_2)
 
     private val _soundEnabled = MutableStateFlow(true)
     val soundEnabled: StateFlow<Boolean> = _soundEnabled.asStateFlow()
@@ -207,33 +215,76 @@ object FeedbackManager {
     // Public Game, Chat & UI Event Triggers
     // -------------------------------------------------------------------------
 
-    fun playDiceRoll(volumeScale: Float = 1.0f, remoteSubtleHaptic: Boolean = false) {
-        playSound(Sfx.DICE_ROLL, volumeScale = volumeScale)
-        if (remoteSubtleHaptic) {
-            vibratePrimitiveOrOneShot(
-                primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
-                primitiveScale = 0.45f,
-                fallbackDurationMs = 12L,
-                fallbackAmplitude = 80
-            )
+    fun playDiceRoll(isRemote: Boolean = false) {
+        playDiceRollInternal(
+            volumeScale = if (isRemote) 0.60f else 1.0f,
+            isRemote = isRemote
+        )
+    }
+
+    fun playDiceRoll(volumeScale: Float, remoteSubtleHaptic: Boolean = false) {
+        playDiceRollInternal(
+            volumeScale = if (remoteSubtleHaptic) 0.60f else volumeScale,
+            isRemote = remoteSubtleHaptic
+        )
+    }
+
+    private fun playDiceRollInternal(volumeScale: Float, isRemote: Boolean) {
+        // Pick one of 3 modal-synthesis variants cleanly without repeating consecutively
+        val prev = lastDiceVariantIndex
+        val nextIdx = if (prev in diceVariants.indices) {
+            (prev + 1 + Random.nextInt(diceVariants.size - 1)) % diceVariants.size
         } else {
-            // 4 crisp descending rattle taps mimicking dice bouncing on wood
-            val played = vibrateCompositionIfSupported(
+            Random.nextInt(diceVariants.size)
+        }
+        lastDiceVariantIndex = nextIdx
+        val rate = 0.98f + Random.nextFloat() * 0.05f // 0.98f..1.03f
+        playSound(
+            sfx = diceVariants[nextIdx],
+            rate = rate,
+            volumeScale = volumeScale,
+            voiceDuckMultiplier = 0.30f
+        )
+
+        if (isRemote) {
+            vibrateOneShot(durationMs = 10L, amplitude = 75)
+        } else {
+            // Physics-matched decelerating bounce haptics ending with crisp settle click
+            val playedFull = vibrateCompositionIfSupported(
                 requiredPrimitives = intArrayOf(
                     VibrationEffect.Composition.PRIMITIVE_TICK,
+                    VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
                     VibrationEffect.Composition.PRIMITIVE_CLICK
                 ),
                 build = { comp ->
-                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.85f, 0)
-                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.72f, 75)
-                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.58f, 70)
-                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.44f, 65)
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.85f, 0)
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.65f, 105)
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.48f, 82)
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.35f, 62)
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.55f, 95)
                 }
             )
-            if (!played) {
+            val playedApi30 = if (!playedFull) {
+                vibrateCompositionIfSupported(
+                    requiredPrimitives = intArrayOf(
+                        VibrationEffect.Composition.PRIMITIVE_TICK,
+                        VibrationEffect.Composition.PRIMITIVE_CLICK
+                    ),
+                    build = { comp ->
+                        comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.85f, 0)
+                        comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.65f, 105)
+                        comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.48f, 82)
+                        comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.35f, 62)
+                        comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.55f, 95)
+                    }
+                )
+            } else {
+                true
+            }
+            if (!playedApi30) {
                 vibrateWaveform(
-                    timings = longArrayOf(0L, 16L, 68L, 14L, 64L, 12L, 60L, 10L),
-                    amplitudes = intArrayOf(0, 165, 0, 135, 0, 110, 0, 88)
+                    timings = longArrayOf(0L, 14L, 96L, 12L, 74L, 10L, 56L, 8L, 92L, 14L),
+                    amplitudes = intArrayOf(0, 165, 0, 125, 0, 95, 0, 70, 0, 130)
                 )
             }
         }
@@ -299,16 +350,21 @@ object FeedbackManager {
     fun playCaptureCut() {
         playSound(Sfx.CAPTURE_CUT)
         val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(VibrationEffect.Composition.PRIMITIVE_THUD),
+            requiredPrimitives = intArrayOf(
+                VibrationEffect.Composition.PRIMITIVE_THUD,
+                VibrationEffect.Composition.PRIMITIVE_CLICK,
+                VibrationEffect.Composition.PRIMITIVE_LOW_TICK
+            ),
             build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.85f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 55)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 0)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.9f, 45)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.7f, 90)
             }
         )
         if (!played) {
             vibrateWaveform(
-                timings = longArrayOf(0L, 45L, 40L, 75L),
-                amplitudes = intArrayOf(0, 210, 0, 255)
+                timings = longArrayOf(0L, 50L, 35L, 75L, 110L, 30L),
+                amplitudes = intArrayOf(0, 235, 0, 255, 0, 140)
             )
         }
     }
@@ -471,13 +527,21 @@ object FeedbackManager {
     // Internal Playback & Modern Composition Haptics
     // -------------------------------------------------------------------------
 
-    private fun playSound(sfx: Sfx, rate: Float = 1.0f, volumeScale: Float = 1.0f) {
+    private fun playSound(
+        sfx: Sfx,
+        rate: Float = 1.0f,
+        volumeScale: Float = 1.0f,
+        voiceDuckMultiplier: Float = 0.35f
+    ) {
         if (!_soundEnabled.value) return
         val pool = soundPool ?: return
         val id = soundIds[sfx] ?: return
         if (loadedIds[id] != true) return
-        val effectiveVolume = (sfx.volume * volumeScale.coerceIn(0f, 1.5f) * if (voiceDuckingActive) 0.30f else 1.0f)
-            .coerceIn(0f, 1f)
+        val effectiveVolume = (
+            sfx.volume *
+                volumeScale.coerceIn(0f, 1.5f) *
+                if (voiceDuckingActive) voiceDuckMultiplier else 1.0f
+            ).coerceIn(0f, 1f)
         runCatching {
             pool.play(id, effectiveVolume, effectiveVolume, 1, 0, rate)
         }
@@ -580,18 +644,31 @@ object FeedbackManager {
     // -------------------------------------------------------------------------
 
     private fun prepareAndLoadAllSounds(context: Context, pool: SoundPool) {
+        // Clean up legacy procedural SFX caches so sfx_v4 modal-synthesis dice rolls regenerate immediately
+        listOf("sfx", "sfx_v2", "sfx_v3").forEach { legacyDirName ->
+            runCatching {
+                val legacyDir = File(context.cacheDir, legacyDirName)
+                if (legacyDir.exists()) {
+                    legacyDir.deleteRecursively()
+                }
+            }
+        }
         val dir = File(context.cacheDir, CACHE_DIR_NAME)
         if (!dir.exists()) {
             dir.mkdirs()
         }
         Sfx.entries.forEach { sfx ->
             runCatching {
-                // 1. Automatically pick up custom/CC0 .wav/.ogg dropped into app/src/main/res/raw/
-                val rawResId = context.resources.getIdentifier(sfx.rawResName, "raw", context.packageName)
+                // 1. Prefer procedural modal-synthesis variants for dice rolls; otherwise pick up res/raw overrides first
+                val rawResId = if (sfx.preferProcedural) {
+                    0
+                } else {
+                    context.resources.getIdentifier(sfx.rawResName, "raw", context.packageName)
+                }
                 val loadedId = if (rawResId != 0) {
                     pool.load(context, rawResId, 1)
                 } else {
-                    // 2. Studio-grade harmonic/Foley DSP fallback cached under cacheDir/sfx_v2/
+                    // 2. Studio-grade harmonic/modal DSP cached under cacheDir/sfx_v4/
                     val file = File(dir, sfx.fileName)
                     if (!file.exists() || file.length() < 64L) {
                         val samples = synthesize(sfx)
@@ -609,7 +686,9 @@ object FeedbackManager {
     }
 
     private fun synthesize(sfx: Sfx): FloatArray = when (sfx) {
-        Sfx.DICE_ROLL -> synthDiceRoll()
+        Sfx.DICE_ROLL_0 -> synthesizeCleanDiceRollWav(0)
+        Sfx.DICE_ROLL_1 -> synthesizeCleanDiceRollWav(1)
+        Sfx.DICE_ROLL_2 -> synthesizeCleanDiceRollWav(2)
         Sfx.ROLL_SIX -> synthRollSix()
         Sfx.TOKEN_HOP -> synthTokenHop()
         Sfx.TOKEN_UNLOCK -> synthTokenUnlock()
@@ -627,41 +706,129 @@ object FeedbackManager {
     }
 
     /**
-     * Realistic wooden dice clatter: 6 staggered band-pass filtered wood-knock transients
-     * with slight pitch randomization + warm tabletop cavity resonance (~440ms).
+     * Clean Modal Physical-Modeling Dice Roll Synthesizer (~470ms, 44.1 kHz mono):
+     * - Elastic gravity-decay bounce schedule (3 distinct non-overlapping timing profiles)
+     * - 3-layer per-impact modal synthesis (glossy edge click, 3 damped acrylic/ivory modes,
+     *   tight 310Hz->255Hz tabletop body resonance, and crisp final settle snap)
+     * - Mastering chain: 140Hz HPF -> -4.5dB @ 560Hz de-mud EQ -> 2 dry tabletop reflections
+     *   (+11ms @ 0.11x, +19ms @ 0.05x) -> soft-clip + peak normalize to 0.85 (-1.4 dBFS) + 10ms tail fade.
      */
-    private fun synthDiceRoll(): FloatArray {
-        val totalSamples = (SAMPLE_RATE * 0.45f).toInt()
+    private fun synthesizeCleanDiceRollWav(variantIndex: Int): FloatArray {
+        val totalSamples = (SAMPLE_RATE * 0.47f).toInt()
         val buf = FloatArray(totalSamples)
-        val rng = Random(7741)
-        val knockTimes = floatArrayOf(0.012f, 0.072f, 0.138f, 0.210f, 0.290f, 0.365f)
-        val knockFreqs = floatArrayOf(980f, 1340f, 1120f, 1510f, 1050f, 1260f)
-        val knockGains = floatArrayOf(0.92f, 0.96f, 0.86f, 0.90f, 0.72f, 0.56f)
+        val clampedVariant = variantIndex.coerceIn(0, 2)
+        val rng = Random(4_109 + clampedVariant * 997)
 
-        for (k in knockTimes.indices) {
-            val start = (knockTimes[k] * SAMPLE_RATE).toInt()
-            val len = (0.048f * SAMPLE_RATE).toInt()
-            val centerFreq = knockFreqs[k] * (0.96f + rng.nextFloat() * 0.08f)
-            val gain = knockGains[k]
+        val bounceScheduleMs = when (clampedVariant) {
+            0 -> intArrayOf(0, 112, 198, 264, 314, 352, 382, 422)
+            1 -> intArrayOf(0, 102, 184, 248, 298, 338, 372, 418)
+            else -> intArrayOf(0, 120, 206, 272, 322, 360, 392, 426)
+        }
+        val bounceGains = floatArrayOf(0.95f, 0.78f, 0.64f, 0.50f, 0.38f, 0.28f, 0.20f, 0.34f)
+        val variantPitchBias = when (clampedVariant) {
+            0 -> 0.990f
+            1 -> 1.005f
+            else -> 1.018f
+        }
 
-            // Resonant biquad band-pass filter state for authentic wood Foley transient
-            val bp = BiquadBandPass(centerFreq = centerFreq, q = 3.6f)
-            val bodyBp = BiquadBandPass(centerFreq = 320f + k * 25f, q = 2.4f)
+        val clickBurstSamples = (0.0022f * SAMPLE_RATE).toInt().coerceAtLeast(16) // 2.2 ms
+        val hitWindowSamples = (0.045f * SAMPLE_RATE).toInt() // 45 ms per impact (decays cleanly before next hit)
 
-            for (i in 0 until len) {
-                val idx = start + i
+        for (b in bounceScheduleMs.indices) {
+            val isSettle = b == bounceScheduleMs.lastIndex
+            val startIdx = (bounceScheduleMs[b] * SAMPLE_RATE) / 1000
+            val gain = bounceGains[b]
+
+            // Deterministic ±4.5% per-bounce pitch jitter as different die corners/edges strike
+            val pitchJitter = variantPitchBias * (1.0f + (rng.nextFloat() * 2f - 1f) * 0.045f)
+            val edgeCenterHz = (2_700f + rng.nextFloat() * 900f) * (if (isSettle) 1.08f else 1.0f)
+            val edgeBp = BiquadBandPass(centerFreq = edgeCenterHz, q = 2.4f)
+
+            val modeScale = if (isSettle) 1.12f else 1.0f
+            val f1 = 1_520f * pitchJitter * modeScale
+            val f2 = 2_860f * pitchJitter * modeScale
+            val f3 = 4_420f * pitchJitter * modeScale
+
+            val tau1 = if (isSettle) 0.0024f else 0.0048f
+            val tau2 = if (isSettle) 0.0018f else 0.0032f
+            val tau3 = if (isSettle) 0.0013f else 0.0021f
+
+            val bodyGain = if (isSettle) 0.38f * 0.40f else 0.38f
+            val bodyTau = 0.0095f
+            var bodyPhase = 0.0
+
+            // Tiny deterministic phase offsets prevent unnatural metallic comb-locking
+            val p1 = rng.nextDouble() * 0.35
+            val p2 = rng.nextDouble() * 0.55
+            val p3 = rng.nextDouble() * 0.75
+
+            for (i in 0 until hitWindowSamples) {
+                val idx = startIdx + i
                 if (idx >= totalSamples) break
                 val t = i.toFloat() / SAMPLE_RATE
-                val attack = min(1f, t / 0.0012f)
-                val env = exp(-t * 105f) * attack
-                val impulse = (rng.nextFloat() * 2f - 1f) * (if (i < 45) 1.8f else 0.55f)
-                val woodCrack = bp.process(impulse) * 1.45f
-                val tableBody = bodyBp.process(impulse) * 0.65f +
-                    sin(2.0 * PI * (centerFreq * 0.42f) * t).toFloat() * exp(-t * 135f) * 0.26f
-                buf[idx] += (woodCrack + tableBody) * env * gain
+
+                // Layer A: Glossy Edge Click (0..2.2ms half-Hann windowed impulse -> BP 2700..3600Hz, Q=2.4)
+                val rawImpulse = if (i < clickBurstSamples) {
+                    val halfHann = sin(PI * i.toDouble() / clickBurstSamples.toDouble()).toFloat()
+                    (rng.nextFloat() * 2f - 1f) * halfHann
+                } else {
+                    0f
+                }
+                val edgeClick = if (i < clickBurstSamples * 3) {
+                    edgeBp.process(rawImpulse) * 0.32f
+                } else {
+                    0f
+                }
+
+                // Layer B: Hard Acrylic/Ivory Die Body (3 tightly damped modal sines)
+                val attack = min(1f, t / 0.00035f)
+                val modalBody = (
+                    sin(2.0 * PI * f1 * t + p1).toFloat() * exp(-t / tau1) * 0.42f +
+                        sin(2.0 * PI * f2 * t + p2).toFloat() * exp(-t / tau2) * 0.28f +
+                        sin(2.0 * PI * f3 * t + p3).toFloat() * exp(-t / tau3) * 0.14f
+                    ) * attack
+
+                // Layer C: Tight Wooden Tabletop Resonance (310Hz -> 255Hz over first 6ms, tau=9.5ms)
+                val driftFrac = min(1f, t / 0.006f)
+                val bodyFreq = 310f - 55f * driftFrac
+                bodyPhase += 2.0 * PI * bodyFreq / SAMPLE_RATE
+                val tableBody = sin(bodyPhase).toFloat() * exp(-t / bodyTau) * min(1f, t / 0.0009f) * bodyGain
+
+                buf[idx] += (edgeClick + modalBody + tableBody) * gain
             }
         }
-        return normalize(applySoftReverb(buf, wet = 0.14f), peak = 0.90f)
+
+        // Mastering Chain Step 1: 140 Hz High-Pass Biquad (Q = 0.707) to remove sub-mud
+        val hpf = BiquadHighPass(cutoffFreq = 140f, q = 0.707f)
+        // Mastering Chain Step 2: -4.5 dB De-Mud Peaking EQ at 560 Hz (Q = 1.2)
+        val deMudEq = BiquadPeakingEq(centerFreq = 560f, q = 1.2f, gainDb = -4.5f)
+        val eqBuf = FloatArray(totalSamples)
+        for (i in 0 until totalSamples) {
+            eqBuf[i] = deMudEq.process(hpf.process(buf[i]))
+        }
+
+        // Mastering Chain Step 3: Two ultra-clean dry early tabletop reflections (+11ms @ 0.11x, +19ms @ 0.05x)
+        val out = eqBuf.copyOf()
+        val tap1 = (11 * SAMPLE_RATE) / 1000
+        val tap2 = (19 * SAMPLE_RATE) / 1000
+        for (i in 0 until totalSamples) {
+            if (i >= tap1) out[i] += eqBuf[i - tap1] * 0.11f
+            if (i >= tap2) out[i] += eqBuf[i - tap2] * 0.05f
+        }
+
+        // Mastering Chain Step 4: Soft-clip + Peak normalize to 0.85 (~ -1.4 dBFS) + 10ms tail fade-out
+        for (i in 0 until totalSamples) {
+            out[i] = tanh((out[i] * 1.08f).toDouble()).toFloat()
+        }
+        normalize(out, peak = 0.85f)
+
+        val fadeSamples = (0.010f * SAMPLE_RATE).toInt().coerceAtMost(totalSamples)
+        val fadeStart = totalSamples - fadeSamples
+        for (i in 0 until fadeSamples) {
+            val u = 1f - (i.toFloat() / fadeSamples.toFloat())
+            out[fadeStart + i] *= u * u
+        }
+        return out
     }
 
     /**
@@ -720,32 +887,86 @@ object FeedbackManager {
     }
 
     /**
-     * Punchy sub-bass drop (140Hz -> 42Hz) layered with crisp metallic/wood crunch transient (~320ms).
+     * 4-layer knockout capture Foley (~580ms) with soft-clipping headroom:
+     * 1) Sharp Impact Crack (0..45ms): high-energy band-pass transient + woody snap (1.8kHz-4.2kHz)
+     * 2) Punchy Sub-Bass Knockout Thump (0..220ms): fast pitch-drop sine/triangle sweep (165Hz -> 40Hz)
+     * 3) Spinning Retreat Swoosh (110..440ms): descending resonant whistle/zip (980Hz -> 230Hz) + filtered air swoosh
+     * 4) Base-Nest Plop (440..560ms): muted hollow wooden thud (190Hz -> 95Hz)
      */
     private fun synthCaptureCut(): FloatArray {
-        val totalSamples = (SAMPLE_RATE * 0.33f).toInt()
+        val totalSamples = (SAMPLE_RATE * 0.58f).toInt()
         val buf = FloatArray(totalSamples)
-        val rng = Random(9911)
-        val crunchBp = BiquadBandPass(centerFreq = 1850f, q = 2.2f)
-        var phase = 0.0
+        val rng = Random(9973)
+        val crackBp = BiquadBandPass(centerFreq = 2_850f, q = 1.5f)
+        val airBp = BiquadBandPass(centerFreq = 1_450f, q = 1.9f)
+        val plopBp = BiquadBandPass(centerFreq = 420f, q = 2.4f)
+
+        var subPhase = 0.0
+        var swooshPhase = 0.0
+        var plopPhase = 0.0
+
         for (i in 0 until totalSamples) {
             val t = i.toFloat() / SAMPLE_RATE
-            val subFreq = 42f + 98f * exp(-t * 21f)
-            phase += 2.0 * PI * subFreq / SAMPLE_RATE
-            val subEnv = exp(-t * 11.5f) * min(1f, t / 0.0018f)
-            val sub = sin(phase).toFloat() * subEnv * 0.96f
+            val whiteNoise = rng.nextFloat() * 2f - 1f
+            var mix = 0f
 
-            val noise = rng.nextFloat() * 2f - 1f
-            val filteredCrunch = crunchBp.process(noise)
-            val crunchEnv = exp(-t * 34f) * min(1f, t / 0.001f)
-            val crunch = tanh((filteredCrunch * 2.6f).toDouble()).toFloat() * crunchEnv * 0.68f
+            // Layer 1: Sharp Impact Crack (0..45ms)
+            if (t <= 0.055f) {
+                val crackAttack = min(1f, t / 0.0008f)
+                val crackDecay = exp(-t * 68f)
+                val crackNoise = crackBp.process(whiteNoise) * 2.4f
+                val woodSnap = (
+                    sin(2.0 * PI * 1_920.0 * t).toFloat() * 0.58f +
+                        sin(2.0 * PI * 3_760.0 * t).toFloat() * 0.42f
+                    ) * exp(-t * 85f)
+                mix += (crackNoise * 0.52f + woodSnap * 0.66f) * crackAttack * crackDecay
+            }
 
-            val metalRing = sin(2.0 * PI * 640.0 * t).toFloat() *
-                sin(2.0 * PI * 1490.0 * t).toFloat() * exp(-t * 26f) * 0.25f
+            // Layer 2: Punchy Sub-Bass Knockout Thump (0..220ms)
+            if (t <= 0.24f) {
+                val subFreq = 40f + 125f * exp(-t * 24f)
+                subPhase += 2.0 * PI * subFreq / SAMPLE_RATE
+                val subAttack = min(1f, t / 0.002f)
+                val subEnv = exp(-t * 14.5f) * subAttack
+                val subSine = sin(subPhase).toFloat()
+                val wrapped = ((subPhase / (2.0 * PI)) % 1.0).toFloat()
+                val subTri = 1f - 4f * abs(wrapped - 0.5f)
+                mix += (subSine * 0.78f + subTri * 0.22f) * subEnv * 0.94f
+            }
 
-            buf[i] = sub + crunch + metalRing
+            // Layer 3: Spinning Retreat Swoosh (110..440ms)
+            if (t in 0.11f..0.44f) {
+                val u = (t - 0.11f) / 0.33f // 0..1
+                val zipFreq = 230f + 750f * exp(-u * 2.75f)
+                swooshPhase += 2.0 * PI * zipFreq / SAMPLE_RATE
+                // Bell-shaped envelope peaking mid-flight + subtle spin flutter modulation
+                val arcEnv = sin(u * PI).toFloat().coerceAtLeast(0f)
+                val spinFlutter = 0.82f + 0.18f * sin(2.0 * PI * 15.0 * (t - 0.11f)).toFloat()
+                val zipTone = (
+                    sin(swooshPhase).toFloat() * 0.68f +
+                        sin(swooshPhase * 1.98).toFloat() * 0.24f
+                    )
+                val airWhoosh = airBp.process(whiteNoise) * 1.45f
+                mix += (zipTone * 0.34f + airWhoosh * 0.24f) * arcEnv * spinFlutter
+            }
+
+            // Layer 4: Base-Nest Plop (440..560ms)
+            if (t in 0.44f..0.57f) {
+                val tp = t - 0.44f
+                val plopFreq = 95f + 95f * exp(-tp * 28f)
+                plopPhase += 2.0 * PI * plopFreq / SAMPLE_RATE
+                val plopAttack = min(1f, tp / 0.0022f)
+                val plopEnv = exp(-tp * 24f) * plopAttack
+                val hollowWood = sin(plopPhase).toFloat() * 0.78f +
+                    sin(plopPhase * 2.35).toFloat() * 0.22f * exp(-tp * 42f)
+                val plopTap = plopBp.process(whiteNoise) * exp(-tp * 65f) * 0.35f
+                mix += (hollowWood * 0.56f + plopTap) * plopEnv
+            }
+
+            // Soft-clipping (tanh) headroom to keep transients punchy without harsh digital clipping
+            buf[i] = tanh((mix * 1.18f).toDouble()).toFloat()
         }
-        return normalize(applySoftReverb(buf, wet = 0.14f), peak = 0.94f)
+        return normalize(applySoftReverb(buf, wet = 0.13f), peak = 0.95f)
     }
 
     /**
@@ -1057,6 +1278,75 @@ object FeedbackManager {
 
         fun process(x: Float): Float {
             val y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1
+            x1 = x
+            y2 = y1
+            y1 = y
+            return y
+        }
+    }
+
+    /** 2nd-order Butterworth/RBJ High-Pass Biquad filter for clean low-end speaker protection. */
+    private class BiquadHighPass(cutoffFreq: Float, q: Float) {
+        private val b0: Float
+        private val b1: Float
+        private val b2: Float
+        private val a1: Float
+        private val a2: Float
+        private var x1 = 0f
+        private var x2 = 0f
+        private var y1 = 0f
+        private var y2 = 0f
+
+        init {
+            val w0 = 2.0 * PI * cutoffFreq / SAMPLE_RATE
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q)
+            val a0 = 1.0 + alpha
+            b0 = (((1.0 + cosW0) * 0.5) / a0).toFloat()
+            b1 = (-(1.0 + cosW0) / a0).toFloat()
+            b2 = (((1.0 + cosW0) * 0.5) / a0).toFloat()
+            a1 = ((-2.0 * cosW0) / a0).toFloat()
+            a2 = ((1.0 - alpha) / a0).toFloat()
+        }
+
+        fun process(x: Float): Float {
+            val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1
+            x1 = x
+            y2 = y1
+            y1 = y
+            return y
+        }
+    }
+
+    /** RBJ Peaking EQ Biquad filter for surgical mid-low de-mud sculpting. */
+    private class BiquadPeakingEq(centerFreq: Float, q: Float, gainDb: Float) {
+        private val b0: Float
+        private val b1: Float
+        private val b2: Float
+        private val a1: Float
+        private val a2: Float
+        private var x1 = 0f
+        private var x2 = 0f
+        private var y1 = 0f
+        private var y2 = 0f
+
+        init {
+            val a = Math.pow(10.0, gainDb / 40.0)
+            val w0 = 2.0 * PI * centerFreq / SAMPLE_RATE
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q)
+            val a0 = 1.0 + alpha / a
+            b0 = ((1.0 + alpha * a) / a0).toFloat()
+            b1 = ((-2.0 * cosW0) / a0).toFloat()
+            b2 = ((1.0 - alpha * a) / a0).toFloat()
+            a1 = ((-2.0 * cosW0) / a0).toFloat()
+            a2 = ((1.0 - alpha / a) / a0).toFloat()
+        }
+
+        fun process(x: Float): Float {
+            val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
             x2 = x1
             x1 = x
             y2 = y1

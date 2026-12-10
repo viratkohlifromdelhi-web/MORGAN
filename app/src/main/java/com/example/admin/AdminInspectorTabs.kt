@@ -1,5 +1,10 @@
 package com.example.admin
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -60,6 +65,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -83,6 +90,8 @@ import com.example.data.AppAuditLogger
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.UserProfile
+import com.example.ludo.LudoDiceEngineConfig
+import com.example.ludo.LudoDiceEngineMode
 import com.example.ludo.LudoRoomStatus
 import com.example.ludo.LudoSeat
 import com.example.ui.components.MorganAvatar
@@ -1257,6 +1266,11 @@ internal fun AdminAllGamesTab(
     isLoading: Boolean,
     errorMessage: String?,
     forcingCloseRoomCode: String?,
+    diceEngineConfig: LudoDiceEngineConfig = LudoDiceEngineConfig(),
+    isSavingDiceEngine: Boolean = false,
+    diceEngineError: String? = null,
+    onToggleDiceEngine: (Boolean) -> Unit = {},
+    onSelectDiceEngineMode: (LudoDiceEngineMode) -> Unit = {},
     onOpenRoomInspector: (String) -> Unit,
     onForceCloseRoom: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -1268,64 +1282,95 @@ internal fun AdminAllGamesTab(
     val liveRooms = remember(rooms) { rooms.filter { it.isLiveNow() } }
     val staleOrClosedRooms = remember(rooms) { rooms.filterNot { it.isLiveNow() } }
 
-    Column(modifier = modifier.padding(horizontal = MorganSpacing.md)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf(
-                "ALL" to "All (${rooms.size})",
-                "LIVE" to "Live Now (${liveRooms.size})",
-                "CLOSED_STALE" to "Closed / Stale (${staleOrClosedRooms.size})"
-            ).forEach { (key, label) ->
-                MorganFilterChip(
-                    label = label,
-                    selected = statusFilter == key,
-                    onClick = { statusFilter = key }
-                )
+    val showLiveSection = statusFilter == "ALL" || statusFilter == "LIVE"
+    val showClosedSection = statusFilter == "ALL" || statusFilter == "CLOSED_STALE"
+
+    LazyColumn(
+        modifier = modifier.padding(horizontal = MorganSpacing.md),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item(key = "admin_ludo_dice_engine_card") {
+            AdminLudoDiceEngineCard(
+                config = diceEngineConfig,
+                isSaving = isSavingDiceEngine,
+                errorMessage = diceEngineError,
+                timeFmt = timeFmt,
+                onToggleEnabled = onToggleDiceEngine,
+                onSelectMode = onSelectDiceEngineMode
+            )
+        }
+
+        item(key = "admin_ludo_status_filters") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "ALL" to "All (${rooms.size})",
+                    "LIVE" to "Live Now (${liveRooms.size})",
+                    "CLOSED_STALE" to "Closed / Stale (${staleOrClosedRooms.size})"
+                ).forEach { (key, label) ->
+                    MorganFilterChip(
+                        label = label,
+                        selected = statusFilter == key,
+                        onClick = { statusFilter = key }
+                    )
+                }
             }
         }
 
         if (!errorMessage.isNullOrBlank()) {
-            AdminDiagnosticErrorCard(
-                pathLabel = "RTDB: ludoRooms",
-                message = errorMessage
-            )
+            item(key = "admin_ludo_rooms_error") {
+                AdminDiagnosticErrorCard(
+                    pathLabel = "RTDB: ludoRooms",
+                    message = errorMessage
+                )
+            }
         }
 
         if (isLoading && rooms.isEmpty()) {
-            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+            item(key = "admin_ludo_loading") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator()
+                }
             }
         } else if (rooms.isEmpty()) {
-            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Casino,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(36.dp)
-                    )
-                    Text(
-                        text = "No Ludo rooms in Realtime Database right now.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            item(key = "admin_ludo_empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 44.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Casino,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text(
+                            text = "No Ludo rooms in Realtime Database right now.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         } else {
-            val showLiveSection = statusFilter == "ALL" || statusFilter == "LIVE"
-            val showClosedSection = statusFilter == "ALL" || statusFilter == "CLOSED_STALE"
-
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (showLiveSection) {
+            if (showLiveSection) {
                     item(key = "section_live_ludo_header") {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1403,7 +1448,6 @@ internal fun AdminAllGamesTab(
                 }
             }
         }
-    }
 
     confirmForceCloseCode?.let { targetCode ->
         AlertDialog(
@@ -1432,6 +1476,170 @@ internal fun AdminAllGamesTab(
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdminLudoDiceEngineCard(
+    config: LudoDiceEngineConfig,
+    isSaving: Boolean,
+    errorMessage: String?,
+    timeFmt: SimpleDateFormat,
+    onToggleEnabled: (Boolean) -> Unit,
+    onSelectMode: (LudoDiceEngineMode) -> Unit
+) {
+    val colors = MorganTheme.colors
+    val activeAccent = if (config.enabled) colors.accentGold else colors.textSecondary
+    val statusText = if (config.enabled) "Enhanced Active" else "Current Engine"
+    val descriptionText = if (config.enabled) {
+        config.engineMode.description
+    } else {
+        "Current Director Ludo Dice Engine is running untouched across all rooms. Toggle ON to switch live to realistic open-source dice engines."
+    }
+
+    MorganCard(
+        containerColor = if (config.enabled) colors.primaryContainer.copy(alpha = 0.45f) else colors.surface,
+        borderColor = if (config.enabled) colors.accentGold.copy(alpha = 0.55f) else colors.hairline,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_ludo_dice_engine_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (config.enabled) colors.accentGold.copy(alpha = 0.18f) else colors.surfaceElevated,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Casino,
+                            contentDescription = "Ludo Dice Engine",
+                            tint = if (config.enabled) colors.accentGold else colors.textSecondary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Ludo Dice Engine",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = if (config.enabled) {
+                                colors.accentGold.copy(alpha = 0.20f)
+                            } else {
+                                colors.surfaceElevated
+                            }
+                        ) {
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = activeAccent,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (config.enabled) config.engineMode.label else "Default Director Engine (Untouched)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.accentGold
+                    )
+                }
+
+                Switch(
+                    checked = config.enabled,
+                    enabled = !isSaving,
+                    onCheckedChange = onToggleEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colors.onPrimary,
+                        checkedTrackColor = colors.accentGold
+                    ),
+                    modifier = Modifier.testTag("admin_ludo_dice_engine_switch")
+                )
+            }
+
+            AnimatedVisibility(
+                visible = config.enabled,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LudoDiceEngineMode.entries.forEach { mode ->
+                        MorganFilterChip(
+                            label = mode.label,
+                            selected = config.engineMode == mode,
+                            onClick = { if (!isSaving) onSelectMode(mode) },
+                            modifier = Modifier.testTag("admin_dice_mode_${mode.wire.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = descriptionText,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (!errorMessage.isNullOrBlank()) {
+                AdminDiagnosticErrorCard(
+                    pathLabel = "RTDB: adminOverrides/ludoDiceEngine",
+                    message = errorMessage
+                )
+            }
+
+            val updatedFooter = remember(config.updatedAt, config.updatedBy) {
+                if (config.updatedAt > 0L) {
+                    val actor = config.updatedBy.ifBlank { "@${SuperAdminIdentity.SUPER_ADMIN_USERNAME}" }
+                    "Updated by $actor • ${timeFmt.format(Date(config.updatedAt))}"
+                } else {
+                    "Synced via RTDB • adminOverrides/ludoDiceEngine"
+                }
+            }
+            Text(
+                text = updatedFooter,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = colors.textSecondary.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

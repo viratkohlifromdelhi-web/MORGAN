@@ -188,7 +188,12 @@ data class LudoRngState(
     val stuckNeedExactTurns: Map<String, Int> = emptyMap(),
     val directorCooldown: Map<String, Int> = emptyMap(),
     val quietBoardTurns: Int = 0,
-    val lastUnlockedToken: Map<String, Int> = emptyMap()
+    val lastUnlockedToken: Map<String, Int> = emptyMap(),
+    val totalMatchRolls: Int = 0,
+    val playerRollCount: Map<String, Int> = emptyMap(),
+    val campedStarTurns: Map<String, Int> = emptyMap(),
+    val lastMajorCutRoll: Map<String, Int> = emptyMap(),
+    val heat: Float = 0.15f
 )
 
 @Immutable
