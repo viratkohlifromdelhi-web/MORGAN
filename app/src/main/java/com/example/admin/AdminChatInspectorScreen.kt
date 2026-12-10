@@ -72,8 +72,10 @@ import com.example.ui.components.MarkdownMessageContent
 import com.example.ui.components.MorganAvatar
 import com.example.ui.components.PollMessageBlock
 import com.example.ui.components.VideoMessageBlock
-import com.example.ui.theme.AdminGoldAccent
+import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
+import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -99,6 +101,7 @@ fun AdminChatInspectorScreen(
     val playbackManager = remember(scope) { VoicePlaybackManager(scope) }
     val audioState by playbackManager.state.collectAsStateWithLifecycle()
     val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
 
     var messages by remember(chat.id) { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var isLoading by remember(chat.id) { mutableStateOf(true) }
@@ -171,7 +174,7 @@ fun AdminChatInspectorScreen(
     val firstParticipantUid = remember(chat) { chat.participantIds.firstOrNull().orEmpty() }
 
     Surface(
-        color = MaterialTheme.colorScheme.background,
+        color = colors.canvas,
         modifier = modifier
             .fillMaxSize()
             .testTag("admin_chat_inspector_screen")
@@ -183,68 +186,60 @@ fun AdminChatInspectorScreen(
                 .navigationBarsPadding()
         ) {
             // Top Bar
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, chatColors.hairlineBorder)
-            ) {
+            Surface(color = colors.surface) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    IconButton(
+                    MorganHeaderIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.close_desc),
                         onClick = onClose,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("admin_chat_inspector_back")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.close_desc),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+                        modifier = Modifier.testTag("admin_chat_inspector_back")
+                    )
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = title,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = participantSubtitle,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = colors.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(6.dp))
-
                     Surface(
                         shape = CircleShape,
-                        color = AdminGoldAccent.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, AdminGoldAccent.copy(alpha = 0.6f))
+                        color = colors.accentGold.copy(alpha = 0.16f)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Visibility,
                                 contentDescription = null,
-                                tint = AdminGoldAccent,
+                                tint = colors.accentGold,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = "Spectating (Read-Only)",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = AdminGoldAccent
+                                color = colors.accentGold
                             )
                         }
                     }
@@ -528,8 +523,7 @@ fun AdminChatInspectorScreen(
 
             // Read-Only Footer Notice
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, chatColors.hairlineBorder),
+                color = colors.surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -542,14 +536,14 @@ fun AdminChatInspectorScreen(
                     Icon(
                         imageVector = Icons.Rounded.Visibility,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = colors.textSecondary,
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Read-Only Audit Mode — no read receipts, unread counts, or typing signals sent",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.textSecondary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )

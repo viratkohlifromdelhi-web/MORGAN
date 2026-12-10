@@ -90,14 +90,15 @@ import com.example.data.ChatRoom
 import com.example.data.FirebaseProvider
 import com.example.data.UserIdAuthService
 import com.example.data.UserProfile
-import com.example.ui.theme.AdminGoldAccent
+import com.example.ui.components.MorganPillButton
+import com.example.ui.components.MorganTonalTextField
+import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganCard
 import com.example.ui.theme.MorganFilterChip
+import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganSpacing
-import com.example.ui.theme.MorganThemeDefaults
-import com.example.ui.theme.NoirGradientAmber
-import com.example.ui.theme.NoirGradientPurple
+import com.example.ui.theme.MorganTheme
 import com.google.firebase.firestore.DocumentSnapshot
 import kotlinx.coroutines.launch
 import java.io.File
@@ -486,10 +487,10 @@ fun AdminPanelScreen(
         }
     }
 
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
 
     Surface(
-        color = MaterialTheme.colorScheme.background,
+        color = colors.canvas,
         modifier = modifier
             .fillMaxSize()
             .testTag("admin_panel_screen")
@@ -500,14 +501,17 @@ fun AdminPanelScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Top Bar
+            // Editorial Top Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                IconButton(
+                MorganHeaderIconButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.close_desc),
                     onClick = {
                         if (gateMode == PinGateMode.CHANGE_PIN) {
                             gateMode = PinGateMode.NONE
@@ -515,18 +519,8 @@ fun AdminPanelScreen(
                             onClose()
                         }
                     },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("admin_panel_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.close_desc),
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(6.dp))
+                    modifier = Modifier.testTag("admin_panel_back_button")
+                )
 
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
@@ -536,13 +530,16 @@ fun AdminPanelScreen(
                         Icon(
                             imageVector = Icons.Rounded.VerifiedUser,
                             contentDescription = null,
-                            tint = AdminGoldAccent,
+                            tint = colors.accentGold,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = stringResource(R.string.admin_panel_title),
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-                            color = MaterialTheme.colorScheme.onBackground,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -550,47 +547,38 @@ fun AdminPanelScreen(
                     Text(
                         text = "$adminHandle • Super Admin",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 if (gateMode == PinGateMode.NONE) {
-                    IconButton(
+                    MorganHeaderIconButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh all admin data",
+                        tint = colors.accentGold,
                         onClick = {
                             refreshNonce++
                             onShowSnackbar("Refreshing Super Admin streams…")
                         },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("admin_topbar_refresh_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh all admin data",
-                            tint = AdminGoldAccent
-                        )
-                    }
+                        modifier = Modifier.testTag("admin_topbar_refresh_button")
+                    )
                 }
 
                 Surface(
                     shape = CircleShape,
                     color = if (settings.masterEnabled) {
-                        NoirGradientAmber.copy(alpha = 0.2f)
+                        colors.accentGold.copy(alpha = 0.18f)
                     } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (settings.masterEnabled) NoirGradientAmber else chatColors.hairlineBorder
-                    )
+                        colors.surfaceElevated
+                    }
                 ) {
                     Text(
                         text = if (settings.masterEnabled) "LUDO ON" else "NORMAL",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                        color = if (settings.masterEnabled) NoirGradientAmber else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        color = if (settings.masterEnabled) colors.accentGold else colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -853,7 +841,7 @@ private fun AdminControlsAndSecurityTab(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
 
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
@@ -870,37 +858,28 @@ private fun AdminControlsAndSecurityTab(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 0. Instant Solo / Sandbox Ludo Tester CTA
-        Surface(
-            shape = RoundedCornerShape(MorganRadii.card),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.2.dp, AdminGoldAccent.copy(alpha = 0.65f)),
+        MorganCard(
+            containerColor = colors.surface,
+            borderColor = colors.accentGold.copy(alpha = 0.45f),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                NoirGradientPurple.copy(alpha = 0.16f),
-                                AdminGoldAccent.copy(alpha = 0.12f)
-                            )
-                        )
-                    )
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = AdminGoldAccent.copy(alpha = 0.2f),
+                    color = colors.accentGold.copy(alpha = 0.18f),
                     modifier = Modifier.size(44.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.Casino,
                             contentDescription = null,
-                            tint = AdminGoldAccent,
+                            tint = colors.accentGold,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -908,114 +887,83 @@ private fun AdminControlsAndSecurityTab(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Instant Solo / Sandbox Ludo",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                        color = MaterialTheme.colorScheme.onSurface
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textPrimary
                     )
                     Text(
                         text = "Play vs Smart Bots or control all seats locally — zero database writes.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = colors.textSecondary
                     )
                 }
-                Button(
+                MorganPillButton(
+                    text = "Launch",
+                    icon = Icons.Rounded.PlayArrow,
                     onClick = onLaunchLocalLudoTester,
-                    shape = RoundedCornerShape(12.dp),
+                    height = 42.dp,
                     modifier = Modifier.testTag("admin_launch_solo_ludo_button")
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Launch", fontWeight = FontWeight.Bold)
-                }
+                )
             }
         }
 
         // 1. Hero Master Toggle Card
-        Surface(
-            shape = RoundedCornerShape(MorganRadii.card),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(
-                width = if (settings.masterEnabled) 1.5.dp else 1.dp,
-                color = if (settings.masterEnabled) NoirGradientAmber else chatColors.hairlineBorder
-            ),
+        MorganCard(
+            containerColor = if (settings.masterEnabled) colors.primaryContainer else colors.surface,
+            borderColor = if (settings.masterEnabled) colors.accentGold.copy(alpha = 0.55f) else null,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("admin_master_card")
         ) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        if (settings.masterEnabled) {
-                            Brush.linearGradient(
-                                listOf(
-                                    NoirGradientPurple.copy(alpha = 0.22f),
-                                    NoirGradientAmber.copy(alpha = 0.16f)
-                                )
-                            )
-                        } else {
-                            Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
-                        }
-                    )
-                    .padding(MorganSpacing.md)
+                    .padding(MorganSpacing.lg),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.admin_master_toggle_title),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = if (settings.masterEnabled) {
-                                    stringResource(R.string.admin_master_status_on)
-                                } else {
-                                    stringResource(R.string.admin_master_status_off)
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (settings.masterEnabled) {
-                                    chatColors.displayAccent
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Switch(
-                            checked = settings.masterEnabled,
-                            onCheckedChange = onToggleMaster,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = NoirGradientPurple
-                            ),
-                            modifier = Modifier.testTag("admin_master_switch")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.admin_master_toggle_title),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = colors.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = if (settings.masterEnabled) {
+                                stringResource(R.string.admin_master_status_on)
+                            } else {
+                                stringResource(R.string.admin_master_status_off)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (settings.masterEnabled) colors.primary else colors.textSecondary
                         )
                     }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = settings.masterEnabled,
+                        onCheckedChange = onToggleMaster,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onPrimary,
+                            checkedTrackColor = colors.primary
+                        ),
+                        modifier = Modifier.testTag("admin_master_switch")
+                    )
+                }
 
-                    if (settings.masterEnabled) {
-                        OutlinedButton(
-                            onClick = onPlayNormalReset,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp)
-                                .testTag("admin_panel_panic_button")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.admin_play_normal_cta),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                        }
-                    }
+                if (settings.masterEnabled) {
+                    MorganPillButton(
+                        text = stringResource(R.string.admin_play_normal_cta),
+                        danger = true,
+                        onClick = onPlayNormalReset,
+                        height = 44.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_panel_panic_button")
+                    )
                 }
             }
         }
@@ -1024,7 +972,7 @@ private fun AdminControlsAndSecurityTab(
         Text(
             text = stringResource(R.string.admin_presets_section_title).uppercase(),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.textSecondary,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
 
@@ -1043,7 +991,7 @@ private fun AdminControlsAndSecurityTab(
                     onCheckedChange = onToggleManualDice,
                     testTag = "admin_preset_manual_dice"
                 )
-                HorizontalDivider(color = chatColors.hairlineBorder, modifier = Modifier.padding(horizontal = 16.dp))
+                HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(horizontal = 16.dp))
                 AdminPresetSwitchRow(
                     icon = Icons.Rounded.AutoAwesome,
                     title = stringResource(R.string.admin_preset_auto_lucky_title),
@@ -1053,7 +1001,7 @@ private fun AdminControlsAndSecurityTab(
                     onCheckedChange = onToggleAutoLucky,
                     testTag = "admin_preset_auto_lucky"
                 )
-                HorizontalDivider(color = chatColors.hairlineBorder, modifier = Modifier.padding(horizontal = 16.dp))
+                HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(horizontal = 16.dp))
                 AdminPresetSwitchRow(
                     icon = Icons.Rounded.Repeat,
                     title = stringResource(R.string.admin_preset_no_triple_six_title),
@@ -1063,7 +1011,7 @@ private fun AdminControlsAndSecurityTab(
                     onCheckedChange = onToggleNoTripleSix,
                     testTag = "admin_preset_no_triple_six"
                 )
-                HorizontalDivider(color = chatColors.hairlineBorder, modifier = Modifier.padding(horizontal = 16.dp))
+                HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(horizontal = 16.dp))
                 AdminPresetSwitchRow(
                     icon = Icons.Rounded.Shield,
                     title = stringResource(R.string.admin_preset_token_shield_title),
@@ -1073,7 +1021,7 @@ private fun AdminControlsAndSecurityTab(
                     onCheckedChange = onToggleTokenShield,
                     testTag = "admin_preset_token_shield"
                 )
-                HorizontalDivider(color = chatColors.hairlineBorder, modifier = Modifier.padding(horizontal = 16.dp))
+                HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(horizontal = 16.dp))
                 AdminPresetSwitchRow(
                     icon = Icons.Rounded.Tune,
                     title = stringResource(R.string.admin_preset_opponent_ctrl_title),
@@ -1106,78 +1054,76 @@ private fun AdminControlsAndSecurityTab(
                     Icon(
                         imageVector = Icons.Rounded.Password,
                         contentDescription = null,
-                        tint = AdminGoldAccent,
+                        tint = colors.accentGold,
                         modifier = Modifier.size(20.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Change Super Admin Password",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = colors.textPrimary
                         )
                         Text(
                             text = "Re-authenticates, updates your Firebase Auth password, and syncs credentials to Firestore.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = colors.textSecondary
                         )
                     }
                     IconButton(onClick = { showPasswords = !showPasswords }) {
                         Icon(
                             imageVector = if (showPasswords) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = "Toggle password visibility"
+                            contentDescription = "Toggle password visibility",
+                            tint = colors.textSecondary
                         )
                     }
                 }
 
                 val transformation = if (showPasswords) VisualTransformation.None else PasswordVisualTransformation()
 
-                OutlinedTextField(
+                MorganTonalTextField(
                     value = currentPassword,
                     onValueChange = { currentPassword = it; passwordBanner = null },
-                    label = { Text("Current Password") },
+                    label = "Current Password",
                     singleLine = true,
                     visualTransformation = transformation,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_current_password_input")
+                    modifier = Modifier.testTag("admin_current_password_input")
                 )
-                OutlinedTextField(
+                MorganTonalTextField(
                     value = newPassword,
                     onValueChange = { newPassword = it; passwordBanner = null },
-                    label = { Text("New Password (min 6 chars)") },
+                    label = "New Password (min 6 chars)",
                     singleLine = true,
                     visualTransformation = transformation,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_new_password_input")
+                    modifier = Modifier.testTag("admin_new_password_input")
                 )
-                OutlinedTextField(
+                MorganTonalTextField(
                     value = confirmPassword,
                     onValueChange = { confirmPassword = it; passwordBanner = null },
-                    label = { Text("Confirm New Password") },
+                    label = "Confirm New Password",
                     singleLine = true,
                     visualTransformation = transformation,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_confirm_password_input")
+                    modifier = Modifier.testTag("admin_confirm_password_input")
                 )
 
                 passwordBanner?.let { (isSuccess, msg) ->
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSuccess) Color(0xFF22C55E).copy(alpha = 0.16f) else MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSuccess) colors.secondaryContainer else colors.dangerContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = msg,
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (isSuccess) Color(0xFF15803D) else MaterialTheme.colorScheme.onErrorContainer,
+                            color = if (isSuccess) colors.secondary else colors.danger,
                             modifier = Modifier.padding(10.dp)
                         )
                     }
                 }
 
-                Button(
+                MorganPillButton(
+                    text = "Update Password",
+                    isLoading = isUpdatingPassword,
+                    enabled = !isUpdatingPassword,
                     onClick = {
                         when {
                             currentPassword.isBlank() -> passwordBanner = false to "Enter your current password."
@@ -1207,19 +1153,11 @@ private fun AdminControlsAndSecurityTab(
                             }
                         }
                     },
-                    enabled = !isUpdatingPassword,
-                    shape = RoundedCornerShape(12.dp),
+                    height = 48.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
                         .testTag("admin_update_password_button")
-                ) {
-                    if (isUpdatingPassword) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                    Text("Update Password", fontWeight = FontWeight.Bold)
-                }
+                )
             }
         }
 
@@ -1227,7 +1165,7 @@ private fun AdminControlsAndSecurityTab(
         Text(
             text = stringResource(R.string.admin_security_section_title).uppercase(),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.textSecondary,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
 
@@ -1243,14 +1181,14 @@ private fun AdminControlsAndSecurityTab(
                     Icon(
                         imageVector = if (settings.hasPinConfigured) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
                         contentDescription = null,
-                        tint = if (settings.hasPinConfigured) NoirGradientAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (settings.hasPinConfigured) colors.accentGold else colors.textSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = stringResource(R.string.admin_pin_card_title),
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = colors.textPrimary
                         )
                         Text(
                             text = if (settings.hasPinConfigured) {
@@ -1259,7 +1197,7 @@ private fun AdminControlsAndSecurityTab(
                                 stringResource(R.string.admin_pin_disabled_sub)
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = colors.textSecondary
                         )
                     }
                 }
@@ -1268,48 +1206,31 @@ private fun AdminControlsAndSecurityTab(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedButton(
+                    MorganPillButton(
+                        text = if (settings.hasPinConfigured) {
+                            stringResource(R.string.admin_pin_change_cta)
+                        } else {
+                            stringResource(R.string.admin_pin_set_cta)
+                        },
+                        icon = Icons.Rounded.Key,
+                        secondary = true,
                         onClick = onOpenPinSetup,
-                        shape = RoundedCornerShape(14.dp),
+                        height = 46.dp,
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp)
                             .testTag("admin_set_pin_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Key,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (settings.hasPinConfigured) {
-                                stringResource(R.string.admin_pin_change_cta)
-                            } else {
-                                stringResource(R.string.admin_pin_set_cta)
-                            },
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                    }
+                    )
 
                     if (settings.hasPinConfigured) {
-                        OutlinedButton(
+                        MorganPillButton(
+                            text = stringResource(R.string.admin_pin_remove_cta),
+                            danger = true,
                             onClick = onClearPin,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
-                            ),
+                            height = 46.dp,
                             modifier = Modifier
                                 .weight(0.85f)
-                                .height(46.dp)
                                 .testTag("admin_remove_pin_button")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.admin_pin_remove_cta),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                        }
+                        )
                     }
                 }
             }
@@ -1317,7 +1238,7 @@ private fun AdminControlsAndSecurityTab(
 
         // 5. Stealth Hint
         MorganCard(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            containerColor = colors.surfaceElevated,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -1328,13 +1249,13 @@ private fun AdminControlsAndSecurityTab(
                 Icon(
                     imageVector = Icons.Rounded.Security,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = colors.primary,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
                     text = stringResource(R.string.admin_stealth_tip),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = colors.textSecondary
                 )
             }
         }
@@ -1353,6 +1274,7 @@ private fun AdminPresetSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     testTag: String
 ) {
+    val colors = MorganTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1364,18 +1286,14 @@ private fun AdminPresetSwitchRow(
     ) {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = if (checked && enabled) {
-                NoirGradientPurple.copy(alpha = 0.18f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh
-            },
+            color = if (checked && enabled) colors.primaryContainer else colors.surfaceElevated,
             modifier = Modifier.size(38.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (checked && enabled) NoirGradientPurple else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (checked && enabled) colors.primary else colors.textSecondary,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -1385,19 +1303,23 @@ private fun AdminPresetSwitchRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface
+                color = colors.textPrimary
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = colors.textSecondary
             )
         }
 
         Switch(
             checked = checked,
             enabled = enabled,
-            onCheckedChange = onCheckedChange
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.onPrimary,
+                checkedTrackColor = colors.primary
+            )
         )
     }
 }
@@ -1457,22 +1379,22 @@ private fun AdminPinGateContent(
         }
     }
 
+    val colors = MorganTheme.colors
     Column(
         modifier = modifier.padding(horizontal = 28.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Surface(
-            shape = CircleShape,
-            color = NoirGradientPurple.copy(alpha = 0.16f),
-            border = BorderStroke(1.dp, NoirGradientPurple.copy(alpha = 0.45f)),
-            modifier = Modifier.size(58.dp)
+            shape = RoundedCornerShape(20.dp),
+            color = colors.primaryContainer,
+            modifier = Modifier.size(60.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Rounded.Lock,
                     contentDescription = null,
-                    tint = NoirGradientAmber,
+                    tint = colors.primary,
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -1482,15 +1404,18 @@ private fun AdminPinGateContent(
 
         Text(
             text = title,
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontFamily = DisplayFontFamily,
+                fontWeight = FontWeight.ExtraBold
+            ),
+            color = colors.textPrimary,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.textSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(max = 300.dp)
         )
@@ -1505,7 +1430,7 @@ private fun AdminPinGateContent(
                         .size(16.dp)
                         .clip(CircleShape)
                         .background(
-                            if (filled) NoirGradientAmber else MaterialTheme.colorScheme.surfaceContainerHighest
+                            if (filled) colors.primary else colors.surfaceElevated
                         )
                 )
             }
@@ -1516,7 +1441,7 @@ private fun AdminPinGateContent(
         Text(
             text = errorText.orEmpty(),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.error,
+            color = colors.danger,
             modifier = Modifier.height(18.dp)
         )
 
@@ -1550,7 +1475,7 @@ private fun AdminPinGateContent(
                                         }
                                     },
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    color = colors.surfaceElevated,
                                     modifier = Modifier
                                         .size(66.dp)
                                         .testTag("admin_pin_key_del")
@@ -1559,7 +1484,7 @@ private fun AdminPinGateContent(
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.Backspace,
                                             contentDescription = "Backspace",
-                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            tint = colors.textPrimary,
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }
@@ -1569,8 +1494,7 @@ private fun AdminPinGateContent(
                                 Surface(
                                     onClick = { handleDigit(key) },
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    color = colors.surface,
                                     modifier = Modifier
                                         .size(66.dp)
                                         .testTag("admin_pin_key_$key")
@@ -1579,7 +1503,7 @@ private fun AdminPinGateContent(
                                         Text(
                                             text = key,
                                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface
+                                            color = colors.textPrimary
                                         )
                                     }
                                 }

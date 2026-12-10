@@ -92,9 +92,8 @@ import com.example.ui.components.KineticStickerMiniPill
 import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.rememberMorganGifImageLoader
 import com.example.ui.components.rememberShimmerBrush
-import com.example.ui.theme.MorganThemeDefaults
-import com.example.ui.theme.NoirGradientAmber
-import com.example.ui.theme.NoirGradientPurple
+import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -137,21 +136,17 @@ fun LudoInGameChatBottomBar(
 ) {
     val isExpanded by isChatExpandedFlow.collectAsStateWithLifecycle()
     val unreadCount by unreadCountFlow.collectAsStateWithLifecycle()
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
 
     var lastReactionSentMs by remember { mutableStateOf(0L) }
     val hasUnreadGlow = unreadCount > 0 && !isExpanded
 
     Surface(
-        color = if (chatColors.isNoirDark) Color(0xF50E1019) else Color(0xF8F8FAFC),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (chatColors.isNoirDark) Color(0xFF23283D) else MaterialTheme.colorScheme.outlineVariant
-        ),
-        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+        color = colors.surface.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         modifier = modifier
             .fillMaxWidth()
-            .height(50.dp)
+            .height(52.dp)
             .testTag("ludo_emoji_reaction_dock")
     ) {
         Row(
@@ -164,7 +159,7 @@ fun LudoInGameChatBottomBar(
             LUDO_EMOJI_REACTIONS.forEach { emoji ->
                 LudoEmojiReactionButton(
                     emoji = emoji,
-                    isDarkSurface = chatColors.isNoirDark,
+                    isDarkSurface = colors.isDark,
                     onClick = {
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastReactionSentMs >= EMOJI_REACTION_COOLDOWN_MS) {
@@ -184,23 +179,8 @@ fun LudoInGameChatBottomBar(
                         onToggleExpanded()
                     },
                     shape = CircleShape,
-                    color = if (hasUnreadGlow) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-                    } else if (chatColors.isNoirDark) {
-                        Color(0xFF161926)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (hasUnreadGlow) {
-                            MaterialTheme.colorScheme.primary
-                        } else if (chatColors.isNoirDark) {
-                            Color(0xFF2B3148)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        }
-                    ),
+                    color = if (hasUnreadGlow) colors.primaryContainer else colors.surfaceElevated,
+                    border = if (hasUnreadGlow) BorderStroke(1.2.dp, colors.primary) else null,
                     modifier = Modifier
                         .size(40.dp)
                         .testTag("ludo_chat_toggle_pill")
@@ -209,11 +189,7 @@ fun LudoInGameChatBottomBar(
                         Icon(
                             imageVector = Icons.Rounded.ChatBubble,
                             contentDescription = stringResource(R.string.ludo_chat_title),
-                            tint = if (hasUnreadGlow) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            tint = if (hasUnreadGlow) colors.primary else colors.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -221,9 +197,9 @@ fun LudoInGameChatBottomBar(
                 if (hasUnreadGlow) {
                     Box(
                         modifier = Modifier
-                            .size(14.dp)
+                            .size(15.dp)
                             .clip(CircleShape)
-                            .background(LudoSeat.RED.color),
+                            .background(colors.primary),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -232,7 +208,7 @@ fun LudoInGameChatBottomBar(
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Black
                             ),
-                            color = Color.White
+                            color = colors.onPrimary
                         )
                     }
                 }
@@ -248,6 +224,7 @@ internal fun LudoEmojiReactionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = MorganTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -262,11 +239,7 @@ internal fun LudoEmojiReactionButton(
         onClick = onClick,
         interactionSource = interactionSource,
         shape = CircleShape,
-        color = if (isDarkSurface) Color(0xFF161926) else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isDarkSurface) Color(0xFF2B3148) else MaterialTheme.colorScheme.outlineVariant
-        ),
+        color = colors.surfaceElevated,
         modifier = modifier
             .size(40.dp)
             .scale(scale)
@@ -297,7 +270,7 @@ fun LudoInGameChatModalSheet(
     if (!isExpanded) return
 
     val chatMessages by chatMessagesFlow.collectAsStateWithLifecycle()
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var draft by rememberSaveable { mutableStateOf("") }
     var showGifSheet by rememberSaveable { mutableStateOf(false) }
@@ -326,9 +299,9 @@ fun LudoInGameChatModalSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
-        containerColor = if (chatColors.isNoirDark) Color(0xFF13131C) else Color(0xFFFFFFFF),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        scrimColor = Color.Black.copy(alpha = 0.68f),
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
         modifier = Modifier.testTag("ludo_chat_drawer")
     ) {
         Column(
@@ -420,7 +393,7 @@ fun LudoInGameChatModalSheet(
                 LUDO_EMOJI_REACTIONS.forEach { emoji ->
                     LudoEmojiReactionButton(
                         emoji = emoji,
-                        isDarkSurface = chatColors.isNoirDark,
+                        isDarkSurface = colors.isDark,
                         onClick = { onSendQuickReaction(emoji) }
                     )
                 }
@@ -457,11 +430,7 @@ fun LudoInGameChatModalSheet(
                 Surface(
                     onClick = { showGifSheet = true },
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f),
-                    border = BorderStroke(
-                        1.dp,
-                        Brush.horizontalGradient(listOf(NoirGradientPurple, NoirGradientAmber))
-                    ),
+                    color = colors.primaryContainer,
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("ludo_chat_gif_button")
@@ -470,7 +439,7 @@ fun LudoInGameChatModalSheet(
                         Icon(
                             imageVector = Icons.Rounded.GifBox,
                             contentDescription = "Open GIF and Stickers picker",
-                            tint = if (chatColors.isNoirDark) NoirGradientAmber else MaterialTheme.colorScheme.primary,
+                            tint = colors.primary,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -624,7 +593,7 @@ fun LudoDockedChatPanel(
     modifier: Modifier = Modifier
 ) {
     val chatMessages by chatMessagesFlow.collectAsStateWithLifecycle()
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     var draft by rememberSaveable { mutableStateOf("") }
     var showStickerStrip by rememberSaveable { mutableStateOf(false) }
     var showGifSheet by rememberSaveable { mutableStateOf(false) }
@@ -652,10 +621,9 @@ fun LudoDockedChatPanel(
     }
 
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = if (chatColors.isNoirDark) Color(0xFF13131A) else Color(0xFFFDFCFB),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 2.dp,
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surface,
+        tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("ludo_docked_chat_panel")
@@ -745,7 +713,7 @@ fun LudoDockedChatPanel(
                 LUDO_EMOJI_REACTIONS.forEach { emoji ->
                     LudoEmojiReactionButton(
                         emoji = emoji,
-                        isDarkSurface = chatColors.isNoirDark,
+                        isDarkSurface = colors.isDark,
                         onClick = {
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastDockedReactionMs >= EMOJI_REACTION_COOLDOWN_MS) {

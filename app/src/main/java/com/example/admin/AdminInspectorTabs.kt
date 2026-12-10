@@ -86,13 +86,14 @@ import com.example.data.UserProfile
 import com.example.ludo.LudoRoomStatus
 import com.example.ludo.LudoSeat
 import com.example.ui.components.MorganAvatar
+import com.example.ui.components.MorganTonalTextField
 import com.example.ui.theme.AdminGoldAccent
 import com.example.ui.theme.MorganCard
 import com.example.ui.theme.MorganFilterChip
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganSpacing
+import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
-import com.example.ui.theme.NoirGradientAmber
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -132,6 +133,7 @@ internal fun AdminUsersDataTab(
 ) {
     val context = LocalContext.current
     val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     var expandedUserUid by remember { mutableStateOf<String?>(null) }
     var pendingDeleteUser by remember { mutableStateOf<UserProfile?>(null) }
 
@@ -162,18 +164,18 @@ internal fun AdminUsersDataTab(
         ) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                color = colors.surfaceElevated
             ) {
                 Text(
                     text = "Live: ${users.size} users",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = colors.textPrimary,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
             Surface(
                 shape = CircleShape,
-                color = Color(0xFF22C55E).copy(alpha = 0.16f)
+                color = colors.secondaryContainer
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -184,12 +186,12 @@ internal fun AdminUsersDataTab(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF22C55E))
+                            .background(colors.secondary)
                     )
                     Text(
                         text = "$onlineCount online now",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFF22C55E)
+                        color = colors.secondary
                     )
                 }
             }
@@ -202,26 +204,25 @@ internal fun AdminUsersDataTab(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedTextField(
+            MorganTonalTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
-                placeholder = { Text("Search @userId, name, email, city…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                placeholder = "Search @userId, name, email, city…",
+                leadingIcon = Icons.Rounded.Search,
+                trailingContent = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { onSearchChange("") }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
                         }
                     }
-                },
+                } else null,
                 singleLine = true,
-                shape = CircleShape,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("admin_users_search")
             )
             IconButton(onClick = onRefresh) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh users")
+                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh users", tint = colors.textPrimary)
             }
         }
 
@@ -328,15 +329,15 @@ internal fun AdminUsersDataTab(
                                         Surface(
                                             shape = CircleShape,
                                             color = if (user.accountSetupCompleted) {
-                                                Color(0xFF22C55E).copy(alpha = 0.16f)
+                                                colors.secondaryContainer
                                             } else {
-                                                NoirGradientAmber.copy(alpha = 0.16f)
+                                                colors.accentGold.copy(alpha = 0.16f)
                                             }
                                         ) {
                                             Text(
                                                 text = if (user.accountSetupCompleted) "Setup Done" else "Incomplete",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = if (user.accountSetupCompleted) Color(0xFF22C55E) else NoirGradientAmber,
+                                                color = if (user.accountSetupCompleted) colors.secondary else colors.accentGold,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                             )
                                         }
@@ -1086,20 +1087,19 @@ internal fun AdminAllChatsTab(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedTextField(
+            MorganTonalTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
-                placeholder = { Text("Search participant, group, or text…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
+                placeholder = "Search participant, group, or text…",
+                leadingIcon = Icons.Rounded.Search,
+                trailingContent = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { onSearchChange("") }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                     }
-                },
+                } else null,
                 singleLine = true,
-                shape = CircleShape,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("admin_chats_search")
@@ -1445,11 +1445,12 @@ private fun AdminLudoRoomCard(
     onOpenRoomInspector: () -> Unit,
     onRequestForceClose: () -> Unit
 ) {
+    val colors = MorganTheme.colors
     val statusColor = when (room.meta.status) {
-        LudoRoomStatus.PLAYING -> if (isLive) Color(0xFF22C55E) else MaterialTheme.colorScheme.error
-        LudoRoomStatus.WAITING -> if (isLive) NoirGradientAmber else MaterialTheme.colorScheme.onSurfaceVariant
-        LudoRoomStatus.FINISHED -> MaterialTheme.colorScheme.onSurfaceVariant
-        LudoRoomStatus.CLOSED -> MaterialTheme.colorScheme.error
+        LudoRoomStatus.PLAYING -> if (isLive) colors.secondary else colors.danger
+        LudoRoomStatus.WAITING -> if (isLive) colors.accentGold else colors.textSecondary
+        LudoRoomStatus.FINISHED -> colors.textSecondary
+        LudoRoomStatus.CLOSED -> colors.danger
     }
     val activityMs = maxOf(room.lastActivityAt, room.meta.createdAt)
     val activityLabel = if (activityMs > 0L) timeFmt.format(Date(activityMs)) else "—"
@@ -1666,20 +1667,19 @@ internal fun AdminLiveLogsTab(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedTextField(
+            MorganTonalTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
-                placeholder = { Text("Search @user, room code, action…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
+                placeholder = "Search @user, room code, action…",
+                leadingIcon = Icons.Rounded.Search,
+                trailingContent = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { onSearchChange("") }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                     }
-                },
+                } else null,
                 singleLine = true,
-                shape = CircleShape,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("admin_logs_search")

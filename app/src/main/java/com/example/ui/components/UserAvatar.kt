@@ -18,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -29,40 +28,50 @@ import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.example.data.ChatSchemaConstants
-import com.example.ui.theme.MorganDesign
-import com.example.ui.theme.MorganThemeDefaults
-import com.example.ui.theme.OnlinePresenceGreen
+import com.example.ui.theme.EarthAvatarClay
+import com.example.ui.theme.EarthAvatarMoss
+import com.example.ui.theme.EarthAvatarOchre
+import com.example.ui.theme.EarthAvatarPlum
+import com.example.ui.theme.EarthAvatarSage
+import com.example.ui.theme.EarthAvatarSienna
+import com.example.ui.theme.EarthAvatarSlate
+import com.example.ui.theme.EarthAvatarTerracotta
+import com.example.ui.theme.EspressoOnPrimary
+import com.example.ui.theme.MorganTheme
 import kotlin.math.abs
 
-private val MonogramGradients: List<List<Color>> = listOf(
-    listOf(Color(0xFF8B5CF6), Color(0xFFEC4899)), // Violet -> Pink
-    listOf(Color(0xFF0EA5E9), Color(0xFF6366F1)), // Sky -> Indigo
-    listOf(Color(0xFFF97316), Color(0xFFEF4444)), // Orange -> Coral
-    listOf(Color(0xFF10B981), Color(0xFF0D9488)), // Emerald -> Teal
-    listOf(Color(0xFFEC4899), Color(0xFFF59E0B)), // Pink -> Amber
-    listOf(Color(0xFF3B82F6), Color(0xFF06B6D4)), // Blue -> Cyan
-    listOf(Color(0xFFA855F7), Color(0xFF6366F1)), // Purple -> Indigo
-    listOf(Color(0xFFE11D48), Color(0xFFF97316))  // Rose -> Orange
+private val EditorialEarthAvatarColors: List<Color> = listOf(
+    EarthAvatarTerracotta,
+    EarthAvatarSage,
+    EarthAvatarOchre,
+    EarthAvatarClay,
+    EarthAvatarMoss,
+    EarthAvatarPlum,
+    EarthAvatarSienna,
+    EarthAvatarSlate
 )
 
 /**
- * Deterministic gradient pair for a user handle/name so monogram avatars stay consistent everywhere.
+ * Deterministic warm earth-toned fill for a user handle/name (zero neon blue/purple).
  */
-fun avatarGradientForSeed(seed: String): List<Color> {
+fun avatarColorForSeed(seed: String): Color {
     val clean = seed.trim().lowercase()
-    if (clean.isEmpty()) return MonogramGradients.first()
+    if (clean.isEmpty()) return EditorialEarthAvatarColors.first()
     var hash = 0
     for (ch in clean) {
         hash = 31 * hash + ch.code
     }
-    return MonogramGradients[abs(hash) % MonogramGradients.size]
+    return EditorialEarthAvatarColors[abs(hash) % EditorialEarthAvatarColors.size]
+}
+
+fun avatarGradientForSeed(seed: String): List<Color> {
+    val base = avatarColorForSeed(seed)
+    return listOf(base, base)
 }
 
 /**
- * Smart Avatar component:
- * - Loads photoUrl with Coil crossfade + ContentScale.Crop.
- * - Renders a deterministic vibrant gradient circle with bold 1-2 letter initials when no photo exists or on load error.
- * - Optional crisp bordered green online dot and selective signature gradient ring.
+ * Editorial Squircle Avatar (`RoundedCornerShape(34%)`) with Coil crossfade, warm earth-toned
+ * fallback monogram initials, optional sage online dot with canvas cutout, and optional accent ring.
  */
 @Composable
 fun MorganAvatar(
@@ -76,9 +85,8 @@ fun MorganAvatar(
     hasGradientRing: Boolean = false
 ) {
     val context = LocalContext.current
-    val chatColors = MorganThemeDefaults.chatColors
-    val gradientColors = remember(seed, name) { avatarGradientForSeed(seed.ifBlank { name }) }
-    val gradientBrush = remember(gradientColors) { Brush.linearGradient(gradientColors) }
+    val colors = MorganTheme.colors
+    val avatarFill = remember(seed, name) { avatarColorForSeed(seed.ifBlank { name }) }
     val outerSize = if (hasGradientRing) size + 6.dp else size
 
     Box(
@@ -91,16 +99,15 @@ fun MorganAvatar(
                 .then(
                     if (hasGradientRing) {
                         Modifier
-                            .clip(CircleShape)
-                            .border(width = 2.dp, brush = chatColors.ctaGradientBrush, shape = CircleShape)
+                            .clip(MorganSquircleShape)
+                            .border(width = 2.dp, color = colors.secondary, shape = MorganSquircleShape)
                             .padding(3.dp)
                     } else {
                         Modifier
                     }
                 )
-                .clip(CircleShape)
-                .background(gradientBrush)
-                .border(width = 1.dp, color = MorganDesign.hairlineColor(), shape = CircleShape),
+                .clip(MorganSquircleShape)
+                .background(avatarFill),
             contentAlignment = Alignment.Center
         ) {
             when {
@@ -108,8 +115,8 @@ fun MorganAvatar(
                     Icon(
                         imageVector = Icons.Rounded.Groups,
                         contentDescription = "$name group avatar",
-                        tint = Color.White,
-                        modifier = Modifier.size(size * 0.50f)
+                        tint = EspressoOnPrimary,
+                        modifier = Modifier.size(size * 0.48f)
                     )
                 }
 
@@ -126,7 +133,7 @@ fun MorganAvatar(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(CircleShape),
+                            .clip(MorganSquircleShape),
                         loading = {
                             MonogramInitials(name = name, size = size)
                         },
@@ -147,13 +154,13 @@ fun MorganAvatar(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .offset(x = 1.dp, y = 1.dp)
+                    .offset(x = 2.dp, y = 2.dp)
                     .size(dotSize)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.background)
+                    .background(colors.canvas)
                     .padding(2.dp)
                     .clip(CircleShape)
-                    .background(OnlinePresenceGreen)
+                    .background(colors.secondary)
             )
         }
     }
@@ -169,15 +176,15 @@ private fun MonogramInitials(
         text = ChatSchemaConstants.initialsFor(name),
         style = MaterialTheme.typography.titleSmall.copy(
             fontSize = fontSize,
-            fontWeight = FontWeight.ExtraBold
+            fontWeight = FontWeight.Bold
         ),
-        color = Color.White,
+        color = EspressoOnPrimary,
         maxLines = 1
     )
 }
 
 /**
- * Backwards-compatible wrapper delegating cleanly to MorganAvatar across all existing screens.
+ * Backwards-compatible wrapper delegating cleanly to squircle MorganAvatar across all screens.
  */
 @Composable
 fun UserAvatar(

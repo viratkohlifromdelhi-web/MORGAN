@@ -51,6 +51,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -619,6 +621,7 @@ fun LudoBoardThemePickerOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = MorganTheme.colors
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -632,8 +635,7 @@ fun LudoBoardThemePickerOverlay(
                 .padding(horizontal = 20.dp)
                 .clickable(enabled = false) {},
             shape = RoundedCornerShape(24.dp),
-            color = Color(0xFF141720),
-            border = BorderStroke(1.2.dp, selectedTheme.accentGold.copy(alpha = 0.55f)),
+            color = colors.surface,
             shadowElevation = 18.dp
         ) {
             Column(
@@ -649,34 +651,36 @@ fun LudoBoardThemePickerOverlay(
                         Icon(
                             imageVector = Icons.Filled.Palette,
                             contentDescription = null,
-                            tint = selectedTheme.accentGold,
+                            tint = colors.accentGold,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
                                 text = "Choose Ludo Board",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = DisplayFontFamily,
+                                    fontWeight = FontWeight.ExtraBold
+                                ),
+                                color = colors.textPrimary
                             )
                             Text(
                                 text = "Switches live without interrupting the match",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF94A3B8)
+                                color = colors.textSecondary
                             )
                         }
                     }
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(40.dp)
                             .testTag("ludo_theme_picker_close")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Close,
                             contentDescription = "Close board themes",
-                            tint = Color(0xFFCBD5E1)
+                            tint = colors.textSecondary
                         )
                     }
                 }

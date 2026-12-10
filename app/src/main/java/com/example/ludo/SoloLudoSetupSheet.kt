@@ -35,15 +35,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.FeedbackManager
 import com.example.ui.components.GradientActionButton
-import com.example.ui.theme.AdminGoldAccent
+import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganSpacing
-import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.withTabularDigits
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,7 +54,7 @@ fun SoloLudoSetupSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
 
     var maxPlayers by remember { mutableIntStateOf(initialConfig.maxPlayers.coerceIn(2, 4)) }
     var selectedSeat by remember { mutableIntStateOf(initialConfig.humanSeat) }
@@ -66,7 +67,7 @@ fun SoloLudoSetupSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        containerColor = colors.surface,
         shape = RoundedCornerShape(topStart = MorganRadii.sheet, topEnd = MorganRadii.sheet)
     ) {
         Column(
@@ -79,32 +80,35 @@ fun SoloLudoSetupSheet(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = AdminGoldAccent.copy(alpha = 0.18f),
-                    modifier = Modifier.size(42.dp)
+                    color = colors.accentGold.copy(alpha = 0.18f),
+                    modifier = Modifier.size(44.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.Casino,
                             contentDescription = null,
-                            tint = AdminGoldAccent,
+                            tint = colors.accentGold,
                             modifier = Modifier.size(22.dp)
                         )
                     }
                 }
                 Column {
                     Text(
-                        text = "Solo / Sandbox Ludo Setup",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = "Solo / Sandbox Ludo",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontFamily = DisplayFontFamily,
+                            fontWeight = FontWeight.ExtraBold
+                        ),
+                        color = colors.textPrimary
                     )
                     Text(
                         text = "Instant offline arena — no room code & zero database writes",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = colors.textSecondary
                     )
                 }
             }
@@ -114,7 +118,7 @@ fun SoloLudoSetupSheet(
                 Text(
                     text = "PLAYERS",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = colors.textSecondary
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -125,15 +129,13 @@ fun SoloLudoSetupSheet(
                         val seats = LudoEngine.seatOrderForMaxPlayers(count)
                         Surface(
                             onClick = {
+                                FeedbackManager.playUiTap()
                                 maxPlayers = count
                                 if (selectedSeat !in seats) selectedSeat = seats.last()
                             },
                             shape = RoundedCornerShape(16.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primary else chatColors.hairlineBorder
-                            ),
+                            color = if (selected) colors.primaryContainer else colors.surfaceElevated,
+                            border = if (selected) BorderStroke(1.5.dp, colors.primary) else null,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("solo_ludo_players_${count}p")
@@ -145,8 +147,10 @@ fun SoloLudoSetupSheet(
                             ) {
                                 Text(
                                     text = "${count}P",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    style = MaterialTheme.typography.titleMedium.withTabularDigits().copy(
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    color = if (selected) colors.primary else colors.textPrimary
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     seats.forEach { s ->
@@ -164,12 +168,12 @@ fun SoloLudoSetupSheet(
                 }
             }
 
-            // 2. Your Seat Color
+            // 2. Your Seat Color (preserving classic 4-player piece colors)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "YOUR SEAT COLOR",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = colors.textSecondary
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -179,13 +183,13 @@ fun SoloLudoSetupSheet(
                         val seatEnum = LudoSeat.fromIndex(seatIdx)
                         val selected = effectiveSeat == seatIdx
                         Surface(
-                            onClick = { selectedSeat = seatIdx },
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                selectedSeat = seatIdx
+                            },
                             shape = RoundedCornerShape(14.dp),
-                            color = if (selected) seatEnum.color.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(
-                                width = if (selected) 2.dp else 1.dp,
-                                color = if (selected) seatEnum.color else chatColors.hairlineBorder
-                            ),
+                            color = if (selected) seatEnum.color.copy(alpha = 0.22f) else colors.surfaceElevated,
+                            border = if (selected) BorderStroke(2.dp, seatEnum.color) else null,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("solo_ludo_seat_${seatEnum.label.lowercase()}")
@@ -204,7 +208,7 @@ fun SoloLudoSetupSheet(
                                 Text(
                                     text = seatEnum.label,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = colors.textPrimary
                                 )
                             }
                         }
@@ -217,7 +221,7 @@ fun SoloLudoSetupSheet(
                 Text(
                     text = "TEST MODE",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = colors.textSecondary
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -251,7 +255,7 @@ fun SoloLudoSetupSheet(
                 Text(
                     text = "GAME RULES",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = colors.textSecondary
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -263,13 +267,13 @@ fun SoloLudoSetupSheet(
                     ).forEach { (gMode, title, subtitle) ->
                         val selected = selectedGameMode == gMode
                         Surface(
-                            onClick = { selectedGameMode = gMode },
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                selectedGameMode = gMode
+                            },
                             shape = RoundedCornerShape(16.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primary else chatColors.hairlineBorder
-                            ),
+                            color = if (selected) colors.primaryContainer else colors.surfaceElevated,
+                            border = if (selected) BorderStroke(1.5.dp, colors.primary) else null,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("solo_ludo_ruleset_${gMode.wire}")
@@ -281,13 +285,13 @@ fun SoloLudoSetupSheet(
                             ) {
                                 Text(
                                     text = title,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (selected) colors.primary else colors.textPrimary
                                 )
                                 Text(
                                     text = subtitle,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = colors.textSecondary
                                 )
                             }
                         }
@@ -325,15 +329,15 @@ private fun ModeChoiceCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     Surface(
-        onClick = onClick,
+        onClick = {
+            FeedbackManager.playUiTap()
+            onClick()
+        },
         shape = RoundedCornerShape(16.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else chatColors.hairlineBorder
-        ),
+        color = if (selected) colors.primaryContainer else colors.surfaceElevated,
+        border = if (selected) BorderStroke(1.5.dp, colors.primary) else null,
         modifier = modifier
     ) {
         Column(
@@ -343,18 +347,18 @@ private fun ModeChoiceCard(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (selected) colors.primary else colors.textSecondary,
                 modifier = Modifier.size(20.dp)
             )
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface
+                color = if (selected) colors.primary else colors.textPrimary
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = colors.textSecondary
             )
         }
     }

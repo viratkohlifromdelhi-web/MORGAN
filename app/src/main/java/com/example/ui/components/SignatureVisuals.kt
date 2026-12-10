@@ -42,7 +42,6 @@ import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -59,11 +58,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -72,25 +68,9 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ChatWallpaper
 import com.example.data.FeedbackManager
-import com.example.ui.theme.CandyAcidLime
-import com.example.ui.theme.CandyCanvas
-import com.example.ui.theme.CandyOrange
+import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
-import com.example.ui.theme.NoirCanvas
-import com.example.ui.theme.NoirCrimsonGlow
-import com.example.ui.theme.NoirCrimsonMid
-import com.example.ui.theme.NoirCrimsonTop
-import com.example.ui.theme.NoirGradientAmber
-import com.example.ui.theme.NoirGradientPurple
-import com.example.ui.theme.NoirMidnightMid
-import com.example.ui.theme.NoirMidnightTop
-import com.example.ui.theme.NoirVioletMid
-import com.example.ui.theme.NoirVioletTop
-import com.example.ui.theme.PastelLavender
-import com.example.ui.theme.PastelMint
-import com.example.ui.theme.PastelPink
-import com.example.ui.theme.PastelSky
-import com.example.ui.theme.PastelYellow
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -103,7 +83,7 @@ enum class WorkspaceNavTab {
 }
 
 /**
- * Custom Canvas scalloped neon-lime sticker badge inspired by editorial/pop date seals.
+ * Editorial scalloped seal badge using warm primaryContainer + primary ink.
  */
 @Composable
 fun ScallopedStickerBadge(
@@ -112,19 +92,15 @@ fun ScallopedStickerBadge(
     tiltDegrees: Float = -2.2f,
     compact: Boolean = true
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
-    val fillColor = chatColors.scallopedBadgeBg
-    val inkColor = chatColors.scallopedBadgeText
-    val strokeColor = if (chatColors.isNoirDark) Color(0xFF0B0B0E) else Color(0xFF141806)
+    val colors = MorganTheme.colors
+    val fillColor = colors.primaryContainer
+    val inkColor = colors.primary
 
     Box(
-        modifier = modifier
-            .rotate(tiltDegrees),
+        modifier = modifier.rotate(tiltDegrees),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(
-            modifier = Modifier.matchParentSize()
-        ) {
+        Canvas(modifier = Modifier.matchParentSize()) {
             val cx = size.width / 2f
             val cy = size.height / 2f
             val rx = size.width / 2f - 2f
@@ -146,21 +122,17 @@ fun ScallopedStickerBadge(
             drawPath(path = path, color = fillColor)
             drawPath(
                 path = path,
-                color = strokeColor.copy(alpha = 0.22f),
-                style = Stroke(width = 1.6f)
+                color = inkColor.copy(alpha = 0.24f),
+                style = Stroke(width = 1.5f)
             )
         }
 
         Text(
             text = label.uppercase(),
             style = if (compact) {
-                MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.ExtraBold
-                )
+                MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold)
             } else {
-                MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.ExtraBold
-                )
+                MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold)
             },
             color = inkColor,
             maxLines = 1,
@@ -173,8 +145,7 @@ fun ScallopedStickerBadge(
 }
 
 /**
- * Glowing multi-color pastel Voice Note Orb animated with rememberInfiniteTransition()
- * and live microphone/audio amplitude.
+ * Warm organic Voice Note Orb (Terracotta, Champagne Gold, Sage) animated with live amplitude.
  */
 @Composable
 fun GlowingVoiceOrb(
@@ -183,6 +154,7 @@ fun GlowingVoiceOrb(
     modifier: Modifier = Modifier,
     size: Dp = 96.dp
 ) {
+    val colors = MorganTheme.colors
     val transition = rememberInfiniteTransition(label = "voice_orb")
     val orbitAngle by transition.animateFloat(
         initialValue = 0f,
@@ -211,19 +183,16 @@ fun GlowingVoiceOrb(
         label = "orb_amp"
     )
 
-    Canvas(
-        modifier = modifier.size(size)
-    ) {
+    Canvas(modifier = modifier.size(size)) {
         val center = Offset(this.size.width / 2f, this.size.height / 2f)
         val baseRadius = this.size.minDimension * 0.34f * breathe * (1f + smoothAmp * 0.24f)
         val orbitDist = this.size.minDimension * (0.11f + smoothAmp * 0.06f)
 
-        // Outer ambient halo
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    PastelPink.copy(alpha = 0.42f + smoothAmp * 0.25f),
-                    PastelLavender.copy(alpha = 0.26f),
+                    colors.primary.copy(alpha = 0.38f + smoothAmp * 0.24f),
+                    colors.accentGold.copy(alpha = 0.22f),
                     Color.Transparent
                 ),
                 center = center,
@@ -233,12 +202,11 @@ fun GlowingVoiceOrb(
             center = center
         )
 
-        // Orbiting pastel layers: Sky Blue, Acid Lime, Lavender, Pink
         val blobs = listOf(
-            Triple(PastelSky, 0f, 0.96f),
-            Triple(CandyAcidLime, (PI * 0.66).toFloat(), 0.88f),
-            Triple(PastelLavender, (PI * 1.33).toFloat(), 0.94f),
-            Triple(PastelPink, (PI * 1.8).toFloat(), 0.92f)
+            Triple(colors.primary, 0f, 0.96f),
+            Triple(colors.accentGold, (PI * 0.66).toFloat(), 0.88f),
+            Triple(colors.secondary, (PI * 1.33).toFloat(), 0.94f),
+            Triple(colors.primary.copy(alpha = 0.85f), (PI * 1.8).toFloat(), 0.90f)
         )
         blobs.forEach { (color, phase, radiusFactor) ->
             val angle = orbitAngle + phase
@@ -250,8 +218,8 @@ fun GlowingVoiceOrb(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        color.copy(alpha = 0.88f),
-                        color.copy(alpha = 0.32f),
+                        color.copy(alpha = 0.85f),
+                        color.copy(alpha = 0.28f),
                         Color.Transparent
                     ),
                     center = blobCenter,
@@ -262,13 +230,12 @@ fun GlowingVoiceOrb(
             )
         }
 
-        // Luminous core sheen
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.88f),
-                    PastelPink.copy(alpha = 0.65f),
-                    NoirGradientPurple.copy(alpha = 0.28f),
+                    colors.onPrimary.copy(alpha = 0.88f),
+                    colors.accentGold.copy(alpha = 0.52f),
+                    colors.primary.copy(alpha = 0.25f),
                     Color.Transparent
                 ),
                 center = Offset(center.x - baseRadius * 0.14f, center.y - baseRadius * 0.14f),
@@ -281,8 +248,8 @@ fun GlowingVoiceOrb(
 }
 
 /**
- * Floating 4-tab rounded-pill bottom navigation dock: Chats, World, Groups, and Profile.
- * Uses subtle spring transitions, haptic tick feedback, and crisp 1.dp hairline borders.
+ * Floating 4-tab rounded-pill (`28.dp`) bottom navigation dock: Chats, World, Groups, Profile.
+ * Borderless elevated `surface`, `primaryContainer` active capsule + `primary` icon/label.
  */
 @Composable
 fun FloatingPillNavDock(
@@ -291,7 +258,7 @@ fun FloatingPillNavDock(
     onNewChat: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     val selectWithHaptic: (WorkspaceNavTab) -> Unit = { tab ->
         if (tab != activeTab) {
             FeedbackManager.playUiTap()
@@ -303,26 +270,23 @@ fun FloatingPillNavDock(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 18.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            shape = CircleShape,
-            color = chatColors.dockBackground,
-            shadowElevation = if (chatColors.isNoirDark) 0.dp else 4.dp,
+            shape = RoundedCornerShape(28.dp),
+            color = colors.surface,
+            shadowElevation = if (colors.isDark) 8.dp else 10.dp,
             tonalElevation = 0.dp,
-            border = BorderStroke(
-                width = 0.5.dp,
-                color = chatColors.dockBorder
-            ),
+            border = if (colors.isDark) BorderStroke(0.5.dp, colors.hairline) else null,
             modifier = Modifier
-                .height(56.dp)
+                .height(60.dp)
                 .testTag("floating_pill_nav_dock")
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -363,8 +327,7 @@ fun FloatingPillNavDock(
 }
 
 /**
- * Sleek left Navigation Rail for Medium & Expanded screens (>= 600.dp, including Redmi Pad 2 Pro).
- * Keeps Chats, World, Groups, Profile, New Chat, and Ludo cleanly accessible with 48dp+ touch targets.
+ * Editorial borderless left Navigation Rail for Medium & Expanded screens (>= 600.dp).
  */
 @Composable
 fun MorganNavigationRail(
@@ -375,7 +338,7 @@ fun MorganNavigationRail(
     onOpenLudo: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     val selectWithHaptic: (WorkspaceNavTab) -> Unit = { tab ->
         if (tab != activeTab) {
             FeedbackManager.playUiTap()
@@ -384,10 +347,10 @@ fun MorganNavigationRail(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = colors.surfaceSubtle,
         tonalElevation = 0.dp,
         modifier = modifier
-            .width(84.dp)
+            .width(86.dp)
             .fillMaxHeight()
             .testTag("morgan_navigation_rail")
     ) {
@@ -396,16 +359,16 @@ fun MorganNavigationRail(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(vertical = 16.dp, horizontal = 10.dp),
+                .padding(vertical = 18.dp, horizontal = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Primary '+' New Chat Gradient FAB
+            // Primary '+' New Chat Squircle FAB
             Box(
                 modifier = Modifier
                     .size(52.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(chatColors.ctaGradientBrush)
+                    .clip(MorganSquircleShape)
+                    .background(colors.primary)
                     .clickable {
                         FeedbackManager.playUiTap()
                         onNewChat()
@@ -416,12 +379,12 @@ fun MorganNavigationRail(
                 Icon(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = stringResource(R.string.chats_new_chat),
-                    tint = Color.White,
-                    modifier = Modifier.size(26.dp)
+                    tint = colors.onPrimary,
+                    modifier = Modifier.size(25.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             RailNavItem(
                 selected = activeTab == WorkspaceNavTab.CHATS,
@@ -457,19 +420,14 @@ fun MorganNavigationRail(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // Quick Ludo Arena Rail Entry
+            // Borderless Ludo Arena Rail Entry
             Surface(
-                onClick = onOpenLudo,
-                shape = RoundedCornerShape(16.dp),
-                color = if (hasOngoingLudoRoom) {
-                    chatColors.displayAccent.copy(alpha = 0.16f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    onOpenLudo()
                 },
-                border = BorderStroke(
-                    1.dp,
-                    if (hasOngoingLudoRoom) chatColors.displayAccent else chatColors.hairlineBorder
-                ),
+                shape = MorganSquircleShape,
+                color = if (hasOngoingLudoRoom) colors.primaryContainer else colors.surfaceElevated,
                 modifier = Modifier
                     .size(52.dp)
                     .testTag("rail_ludo_button")
@@ -493,14 +451,14 @@ private fun RailNavItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     val pillBg by animateColorAsState(
-        targetValue = if (selected) chatColors.dockActivePill else Color.Transparent,
+        targetValue = if (selected) colors.primaryContainer else Color.Transparent,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "rail_bg"
     )
     val iconFg by animateColorAsState(
-        targetValue = if (selected) chatColors.dockActiveContent else MaterialTheme.colorScheme.onSurfaceVariant,
+        targetValue = if (selected) colors.primary else colors.textSecondary,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "rail_fg"
     )
@@ -517,8 +475,8 @@ private fun RailNavItem(
         Box(
             modifier = Modifier
                 .width(56.dp)
-                .height(36.dp)
-                .clip(CircleShape)
+                .height(38.dp)
+                .clip(RoundedCornerShape(14.dp))
                 .background(pillBg),
             contentAlignment = Alignment.Center
         ) {
@@ -532,9 +490,10 @@ private fun RailNavItem(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = DisplayFontFamily,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             ),
-            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected) colors.textPrimary else colors.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -549,14 +508,14 @@ private fun DockTabChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     val bg by animateColorAsState(
-        targetValue = if (selected) chatColors.dockActivePill else Color.Transparent,
+        targetValue = if (selected) colors.primaryContainer else Color.Transparent,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "dock_bg"
     )
     val fg by animateColorAsState(
-        targetValue = if (selected) chatColors.dockActiveContent else chatColors.dockContent,
+        targetValue = if (selected) colors.primary else colors.textSecondary,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "dock_fg"
     )
@@ -567,23 +526,23 @@ private fun DockTabChip(
             .clip(CircleShape)
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = if (selected) 14.dp else 13.dp),
+            .padding(horizontal = if (selected) 15.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = fg,
-            modifier = Modifier.size(19.dp)
+            modifier = Modifier.size(20.dp)
         )
         if (selected) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = DisplayFontFamily,
                     fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     letterSpacing = 0.sp
                 ),
                 color = fg,
@@ -595,7 +554,7 @@ private fun DockTabChip(
 }
 
 /**
- * Full-width signature purple-to-amber (#9B5DE5 -> #FF9F1C) gradient CTA button.
+ * Signature solid primary full-pill CTA button (delegates to tactile MorganPillButton).
  */
 @Composable
 fun GradientActionButton(
@@ -606,98 +565,52 @@ fun GradientActionButton(
     isLoading: Boolean = false,
     enabled: Boolean = true
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
-    val alpha = if (enabled && !isLoading) 1f else 0.55f
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(54.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(
-                brush = Brush.linearGradient(
-                    colors = chatColors.ctaGradientColors.map { it.copy(alpha = alpha) }
-                )
-            )
-            .clickable(enabled = enabled && !isLoading) {
-                FeedbackManager.playUiTap()
-                onClick()
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 20.dp)
-        ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.2.dp,
-                    color = Color.White
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-            } else if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-            }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
+    MorganPillButton(
+        text = text,
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        icon = icon,
+        isLoading = isLoading,
+        enabled = enabled,
+        height = 52.dp
+    )
 }
 
 /**
- * Circular avatar with signature gradient story ring and optional unread counter badge.
+ * Squircle avatar with warm Terracotta/Matcha active ring and optional unread badge.
  */
 @Composable
 fun StoryRingAvatar(
     name: String,
     photoUrl: String,
-    size: Dp = 58.dp,
+    size: Dp = 54.dp,
     hasActiveRing: Boolean = true,
     unreadCount: Int = 0,
     isGroup: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
-    val ringBrush = if (hasActiveRing) {
-        chatColors.ctaGradientBrush
-    } else {
-        Brush.linearGradient(
-            listOf(
-                MaterialTheme.colorScheme.outlineVariant,
-                MaterialTheme.colorScheme.outlineVariant
-            )
-        )
-    }
+    val colors = MorganTheme.colors
+    val ringColor = if (hasActiveRing) colors.secondary else colors.hairline
 
     Box(
         modifier = modifier
             .size(size + 8.dp)
-            .clickable(onClick = onClick),
+            .clickable {
+                FeedbackManager.playUiTap()
+                onClick()
+            },
         contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
                 .size(size + 6.dp)
-                .clip(CircleShape)
-                .border(width = 2.5.dp, brush = ringBrush, shape = CircleShape)
-                .padding(4.dp),
+                .clip(MorganSquircleShape)
+                .border(width = 2.dp, color = ringColor, shape = MorganSquircleShape)
+                .padding(3.dp),
             contentAlignment = Alignment.Center
         ) {
-            UserAvatar(
+            MorganAvatar(
                 name = name,
                 photoUrl = photoUrl,
                 size = size - 2.dp,
@@ -708,8 +621,8 @@ fun StoryRingAvatar(
         if (unreadCount > 0) {
             Surface(
                 shape = CircleShape,
-                color = if (chatColors.isNoirDark) CandyOrange else CandyAcidLime,
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.background),
+                color = colors.primary,
+                border = BorderStroke(1.5.dp, colors.canvas),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .offset(x = 2.dp, y = (-2).dp)
@@ -717,7 +630,7 @@ fun StoryRingAvatar(
                 Text(
                     text = if (unreadCount > 99) "99+" else unreadCount.toString(),
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = if (chatColors.isNoirDark) Color.White else Color(0xFF0F1304),
+                    color = colors.onPrimary,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                 )
             }
@@ -726,136 +639,62 @@ fun StoryRingAvatar(
 }
 
 /**
- * Full-bleed atmospheric chat room backdrop with dark readability scrim in Noir Social
- * and soft off-white ambient canvas in Candy Pop.
+ * Crafted editorial chat backdrop: solid tinted canvas (`#141210` Espresso or `#F6F3EC` Oat Paper)
+ * overlaid with an ultra-subtle `2.5%` micro-dot linen grain so bubbles breathe effortlessly.
  */
 @Composable
 fun NoirMoodyWallpaperBackdrop(
     wallpaper: ChatWallpaper,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
 
     Canvas(modifier = modifier.fillMaxSize()) {
-        if (!chatColors.isNoirDark) {
-            // Candy Pop Light Canvas with delicate ambient pastel aura
-            drawRect(color = CandyCanvas)
-            if (wallpaper != ChatWallpaper.CLEAN_MINIMAL) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(PastelPink.copy(alpha = 0.24f), Color.Transparent),
-                        center = Offset(size.width * 0.88f, size.height * 0.16f),
-                        radius = size.maxDimension * 0.45f
-                    ),
-                    radius = size.maxDimension * 0.45f,
-                    center = Offset(size.width * 0.88f, size.height * 0.16f)
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(PastelMint.copy(alpha = 0.22f), Color.Transparent),
-                        center = Offset(size.width * 0.12f, size.height * 0.78f),
-                        radius = size.maxDimension * 0.48f
-                    ),
-                    radius = size.maxDimension * 0.48f,
-                    center = Offset(size.width * 0.12f, size.height * 0.78f)
-                )
-            }
-            return@Canvas
-        }
+        drawRect(color = colors.canvas)
 
-        // Noir Social Dark Editorial Wallpapers + Readability Scrim
-        drawRect(color = NoirCanvas)
-        when (wallpaper) {
-            ChatWallpaper.CRIMSON_NOIR -> {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            NoirCrimsonTop.copy(alpha = 0.92f),
-                            NoirCrimsonMid.copy(alpha = 0.78f),
-                            NoirCanvas
-                        )
-                    )
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            NoirCrimsonGlow.copy(alpha = 0.45f),
-                            NoirGradientAmber.copy(alpha = 0.16f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.52f, size.height * 0.28f),
-                        radius = size.maxDimension * 0.52f
-                    ),
-                    radius = size.maxDimension * 0.52f,
-                    center = Offset(size.width * 0.52f, size.height * 0.28f)
-                )
-            }
-
-            ChatWallpaper.MIDNIGHT_INK -> {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            NoirMidnightTop.copy(alpha = 0.95f),
-                            NoirMidnightMid.copy(alpha = 0.85f),
-                            NoirCanvas
-                        )
-                    )
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFF2E6FD9).copy(alpha = 0.34f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.72f, size.height * 0.24f),
-                        radius = size.maxDimension * 0.48f
-                    ),
-                    radius = size.maxDimension * 0.48f,
-                    center = Offset(size.width * 0.72f, size.height * 0.24f)
-                )
-            }
-
-            ChatWallpaper.VIOLET_HAZE -> {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            NoirVioletTop.copy(alpha = 0.94f),
-                            NoirVioletMid.copy(alpha = 0.84f),
-                            NoirCanvas
-                        )
-                    )
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            NoirGradientPurple.copy(alpha = 0.38f),
-                            NoirGradientAmber.copy(alpha = 0.14f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.35f, size.height * 0.32f),
-                        radius = size.maxDimension * 0.50f
-                    ),
-                    radius = size.maxDimension * 0.50f,
-                    center = Offset(size.width * 0.35f, size.height * 0.32f)
-                )
-            }
-
-            ChatWallpaper.CLEAN_MINIMAL -> {
-                // Pure sleek #0B0B0E canvas
-            }
-        }
-
-        // Subtle dark readability scrim so frosted bubbles & solid white sent bubbles stay high-contrast
+        // Subtle warm ambient wash for non-minimal wallpapers (zero neon blue/purple)
         if (wallpaper != ChatWallpaper.CLEAN_MINIMAL) {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Black.copy(alpha = 0.36f),
-                        Color.Black.copy(alpha = 0.20f),
-                        Color.Black.copy(alpha = 0.54f)
-                    )
-                )
+            val washColor = when (wallpaper) {
+                ChatWallpaper.CRIMSON_NOIR -> colors.primary
+                ChatWallpaper.MIDNIGHT_INK -> colors.secondary
+                ChatWallpaper.VIOLET_HAZE -> colors.accentGold
+                ChatWallpaper.CLEAN_MINIMAL -> Color.Transparent
+            }
+            val alphaTop = if (colors.isDark) 0.07f else 0.06f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(washColor.copy(alpha = alphaTop), Color.Transparent),
+                    center = Offset(size.width * 0.85f, size.height * 0.14f),
+                    radius = size.maxDimension * 0.55f
+                ),
+                radius = size.maxDimension * 0.55f,
+                center = Offset(size.width * 0.85f, size.height * 0.14f)
             )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(colors.secondary.copy(alpha = alphaTop * 0.8f), Color.Transparent),
+                    center = Offset(size.width * 0.12f, size.height * 0.82f),
+                    radius = size.maxDimension * 0.50f
+                ),
+                radius = size.maxDimension * 0.50f,
+                center = Offset(size.width * 0.12f, size.height * 0.82f)
+            )
+        }
+
+        // Ultra-subtle 2.5% micro-dot linen pattern
+        val spacing = 22.dp.toPx()
+        val dotRadius = 1.dp.toPx()
+        val dotColor = colors.textPrimary.copy(alpha = 0.025f)
+        var y = spacing * 0.5f
+        var row = 0
+        while (y < size.height) {
+            var x = if (row % 2 == 0) spacing * 0.5f else spacing
+            while (x < size.width) {
+                drawCircle(color = dotColor, radius = dotRadius, center = Offset(x, y))
+                x += spacing
+            }
+            y += spacing
+            row++
         }
     }
 }

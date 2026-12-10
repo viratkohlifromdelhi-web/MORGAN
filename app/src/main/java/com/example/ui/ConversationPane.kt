@@ -164,16 +164,16 @@ import com.example.ui.components.MessageContextOverlay
 import com.example.ui.components.MessageFeedSkeleton
 import com.example.ui.components.NoirMoodyWallpaperBackdrop
 import com.example.ui.components.PollMessageBlock
+import com.example.ui.components.MorganSquircleAvatar
+import com.example.ui.components.MorganSquircleShape
 import com.example.ui.components.UploadingMediaBubble
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VideoMessageBlock
 import com.example.ui.components.canRenderInlineTimestamp
+import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
-import com.example.ui.theme.ObsidianIndigoEnd
-import com.example.ui.theme.ObsidianLudoCardBg
-import com.example.ui.theme.ObsidianMutedTickTint
-import com.example.ui.theme.ObsidianSeenTickTint
-import com.example.ui.theme.OnlinePresenceGreen
+import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -579,22 +579,15 @@ fun ConversationPane(
                         Spacer(modifier = Modifier.width(12.dp))
                     }
 
-                    Box {
-                        UserAvatar(
-                            name = title,
-                            photoUrl = photoUrl,
-                            size = 36.dp,
-                            isGroup = chat.isGroup
-                        )
-                        if (!chat.isGroup && (dmPresence.isOnline || chat.isDemoChat)) {
-                            PulsingOnlineDot(
-                                bgColor = chatColors.opaqueBarBg,
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .offset(x = 1.dp, y = 1.dp)
-                            )
-                        }
-                    }
+                    MorganSquircleAvatar(
+                        name = title,
+                        photoUrl = photoUrl,
+                        size = 38.dp,
+                        seed = chat.id,
+                        isGroup = chat.isGroup,
+                        isOnline = !chat.isGroup && (dmPresence.isOnline || chat.isDemoChat),
+                        isVoiceActive = isInThisChatVoice || otherVoiceParticipants.isNotEmpty()
+                    )
 
                     Spacer(modifier = Modifier.width(10.dp))
 
@@ -605,13 +598,13 @@ fun ConversationPane(
                         Text(
                             text = title,
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = FontFamily.SansSerif,
+                                fontFamily = DisplayFontFamily,
                                 fontSize = 16.sp,
                                 lineHeight = 20.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.sp
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.1).sp
                             ),
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = MorganTheme.colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -642,7 +635,7 @@ fun ConversationPane(
                                         fontWeight = FontWeight.Medium,
                                         letterSpacing = 0.sp
                                     ),
-                                    color = OnlinePresenceGreen,
+                                    color = MorganTheme.colors.secondary,
                                     maxLines = 1
                                 )
                             }
@@ -708,9 +701,9 @@ fun ConversationPane(
                                 },
                                 contentDescription = if (isInThisChatVoice) "Live voice active" else "Start or join live voice",
                                 tint = when {
-                                    isInThisChatVoice -> OnlinePresenceGreen
-                                    otherVoiceParticipants.isNotEmpty() -> OnlinePresenceGreen
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    isInThisChatVoice -> MorganTheme.colors.secondary
+                                    otherVoiceParticipants.isNotEmpty() -> MorganTheme.colors.secondary
+                                    else -> MorganTheme.colors.textSecondary
                                 },
                                 modifier = Modifier.size(21.dp)
                             )
@@ -749,7 +742,7 @@ fun ConversationPane(
                         DropdownMenu(
                             expanded = isOverflowMenuOpen,
                             onDismissRequest = { isOverflowMenuOpen = false },
-                            containerColor = if (chatColors.isNoirDark) Color(0xFF171822) else Color.White
+                            containerColor = MorganTheme.colors.surface
                         ) {
                             DropdownMenuItem(
                                 text = {
@@ -1111,17 +1104,17 @@ fun ConversationPane(
                                 val nextDay = if (chronoIndex + 1 < dayKeys.size) dayKeys[chronoIndex + 1] else null
                                 val showDayDivider = chronoIndex == 0 || currentDay != prevDay
 
-                                // Tight 2-minute consecutive message grouping
+                                // Smart 3-minute consecutive same-sender message grouping
                                 val groupedWithPrev = !showDayDivider &&
                                     prev != null &&
                                     prev.senderId == msg.senderId &&
-                                    ChatSchemaConstants.isWithinGroupingWindow(prev.createdAt, msg.createdAt)
+                                    ChatSchemaConstants.isWithinGroupingWindow(prev.createdAt, msg.createdAt, maxGapMillis = 180_000L)
                                 val groupedWithNext = next != null &&
                                     nextDay == currentDay &&
                                     next.senderId == msg.senderId &&
-                                    ChatSchemaConstants.isWithinGroupingWindow(msg.createdAt, next.createdAt)
+                                    ChatSchemaConstants.isWithinGroupingWindow(msg.createdAt, next.createdAt, maxGapMillis = 180_000L)
 
-                                val topGap = if (groupedWithPrev) 2.dp else 10.dp
+                                val topGap = if (groupedWithPrev) 3.dp else 12.dp
                                 val senderPhoto = chat.participantInfo[msg.senderId]?.photoURL.orEmpty()
                                 val receiptStatus = if (msg.senderId == currentUserId) {
                                     chat.receiptStatusFor(
@@ -1257,9 +1250,7 @@ fun ConversationPane(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                if (chatColors.isNoirDark) Color(0xE009090D) else Color(0xE8F7F6F2)
-                            )
+                            .background(MorganTheme.colors.canvas.copy(alpha = 0.90f))
                             .clickable { isChatLocked = false }
                             .testTag("chat_lock_privacy_overlay"),
                         contentAlignment = Alignment.Center
@@ -1316,18 +1307,18 @@ fun ConversationPane(
                                 }
                             },
                             shape = CircleShape,
-                            color = if (chatColors.isNoirDark) Color(0xFF1A1B24) else Color.White,
-                            border = BorderStroke(0.5.dp, chatColors.barHairline),
+                            color = MorganTheme.colors.surface,
+                            border = BorderStroke(0.5.dp, MorganTheme.colors.hairline),
                             shadowElevation = 4.dp,
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(36.dp)
                                 .testTag("scroll_to_bottom_fab")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = stringResource(R.string.chats_scroll_bottom_desc),
-                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    tint = MorganTheme.colors.textPrimary,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -1335,7 +1326,7 @@ fun ConversationPane(
                         if (unreadWhileScrolledUp > 0) {
                             Surface(
                                 shape = CircleShape,
-                                color = ObsidianIndigoEnd,
+                                color = MorganTheme.colors.primary,
                                 modifier = Modifier
                                     .offset(x = 4.dp, y = (-6).dp)
                                     .testTag("unread_count_badge")
@@ -1345,8 +1336,8 @@ fun ConversationPane(
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold
-                                    ),
-                                    color = Color.White,
+                                    ).withTabularDigits(),
+                                    color = MorganTheme.colors.onPrimary,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                 )
                             }
@@ -1540,20 +1531,20 @@ private fun SwipeableMessageBubbleRow(
     val triggerThresholdPx = 110f
     val maxSwipePx = 160f
 
-    // Adaptive grouped corners: 18dp outer, 5dp inner facing edge within a cluster
+    // Adaptive grouped corners: 20dp outer, 6dp inner facing edge within a 3-minute cluster
     val bubbleShape = if (isOwnMessage) {
         RoundedCornerShape(
-            topStart = 18.dp,
-            topEnd = if (isFirstInGroup) 18.dp else 5.dp,
-            bottomStart = 18.dp,
-            bottomEnd = if (isLastInGroup) 18.dp else 5.dp
+            topStart = 20.dp,
+            topEnd = if (isFirstInGroup) 20.dp else 6.dp,
+            bottomStart = 20.dp,
+            bottomEnd = if (isLastInGroup) 20.dp else 6.dp
         )
     } else {
         RoundedCornerShape(
-            topStart = if (isFirstInGroup) 18.dp else 5.dp,
-            topEnd = 18.dp,
-            bottomStart = if (isLastInGroup) 18.dp else 5.dp,
-            bottomEnd = 18.dp
+            topStart = if (isFirstInGroup) 20.dp else 6.dp,
+            topEnd = 20.dp,
+            bottomStart = if (isLastInGroup) 20.dp else 6.dp,
+            bottomEnd = 20.dp
         )
     }
 
@@ -1890,12 +1881,12 @@ private fun SwipeableMessageBubbleRow(
                             Surface(
                                 shape = CircleShape,
                                 color = if (reactedByMe) {
-                                    ObsidianIndigoEnd.copy(alpha = 0.22f)
+                                    MorganTheme.colors.primaryContainer
                                 } else {
-                                    chatColors.datePillBg
+                                    MorganTheme.colors.surfaceElevated
                                 },
                                 border = if (reactedByMe) {
-                                    BorderStroke(0.5.dp, ObsidianIndigoEnd.copy(alpha = 0.55f))
+                                    BorderStroke(0.75.dp, MorganTheme.colors.primary.copy(alpha = 0.55f))
                                 } else {
                                     null
                                 },
@@ -1965,12 +1956,11 @@ private fun MessageMetaStamp(
         Text(
             text = ChatSchemaConstants.formatMessageTime(message.createdAt),
             style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = FontFamily.SansSerif,
                 fontSize = 10.sp,
                 lineHeight = 12.sp,
                 fontWeight = FontWeight.Normal,
                 letterSpacing = 0.sp
-            ),
+            ).withTabularDigits(),
             color = timeColor,
             maxLines = 1
         )
@@ -1979,7 +1969,7 @@ private fun MessageMetaStamp(
                 Surface(
                     onClick = onRetryFailed,
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.error,
+                    color = MorganTheme.colors.danger,
                     modifier = Modifier.testTag("retry_message_${message.id}")
                 ) {
                     Row(
@@ -1990,7 +1980,7 @@ private fun MessageMetaStamp(
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "Retry sending",
-                            tint = Color.White,
+                            tint = MorganTheme.colors.onPrimary,
                             modifier = Modifier.size(10.dp)
                         )
                         Text(
@@ -1999,7 +1989,7 @@ private fun MessageMetaStamp(
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = Color.White
+                            color = MorganTheme.colors.onPrimary
                         )
                     }
                 }
@@ -2013,15 +2003,21 @@ private fun MessageMetaStamp(
                 )
             }
             isOwnMessage && !message.deleted -> {
+                val colors = MorganTheme.colors
                 val mutedTickColor = if (isStandalone) {
-                    ObsidianMutedTickTint
+                    colors.textSecondary.copy(alpha = 0.75f)
                 } else {
-                    Color(0xFFD2D3E0).copy(alpha = 0.88f)
+                    colors.onPrimary.copy(alpha = 0.68f)
+                }
+                val seenTickColor = if (isStandalone) {
+                    colors.accentGold
+                } else {
+                    colors.accentGold
                 }
                 val (tickIcon, tickTint, tickDesc) = when (receiptStatus) {
                     MessageDeliveryStatus.SEEN -> Triple(
                         Icons.Rounded.DoneAll,
-                        ObsidianSeenTickTint,
+                        seenTickColor,
                         "Seen"
                     )
                     MessageDeliveryStatus.DELIVERED -> Triple(
@@ -2151,20 +2147,15 @@ private fun StandaloneLudoInviteCard(
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
-    val cardBg = if (chatColors.isNoirDark) ObsidianLudoCardBg else Color.White
-    val iconTileBg = if (chatColors.isNoirDark) Color(0xFF212336) else Color(0xFFF3F2FA)
-    val labelColor = if (chatColors.isNoirDark) Color(0xFF8C8D9E) else Color(0xFF6B6E7B)
-    val codeColor = if (chatColors.isNoirDark) Color(0xFFF3F4F8) else Color(0xFF14151F)
+    val colors = MorganTheme.colors
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = cardBg,
-        border = BorderStroke(1.dp, ObsidianIndigoEnd.copy(alpha = 0.25f)),
-        shadowElevation = if (chatColors.isNoirDark) 0.dp else 2.dp,
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surface,
+        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
         modifier = modifier
-            .widthIn(min = 224.dp, max = 256.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .widthIn(min = 232.dp, max = 264.dp)
+            .clip(RoundedCornerShape(18.dp))
             .pointerInput(roomCode) {
                 detectTapGestures(
                     onTap = { onTapJoin() },
@@ -2176,18 +2167,17 @@ private fun StandaloneLudoInviteCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 11.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(iconTileBg),
+                    .size(40.dp)
+                    .clip(MorganSquircleShape)
+                    .background(colors.primaryContainer),
                 contentAlignment = Alignment.Center
             ) {
-                // hasActiveRoom = false avoids drawing the misaligned black status dot
                 LudoTopBarEmblem(hasActiveRoom = false, size = 24.dp)
             }
 
@@ -2198,13 +2188,12 @@ private fun StandaloneLudoInviteCard(
                 Text(
                     text = "LUDO ROOM",
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.SansSerif,
                         fontSize = 10.sp,
                         lineHeight = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp
                     ),
-                    color = labelColor,
+                    color = colors.textSecondary,
                     maxLines = 1
                 )
                 Text(
@@ -2216,7 +2205,7 @@ private fun StandaloneLudoInviteCard(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.sp
                     ),
-                    color = codeColor,
+                    color = colors.textPrimary,
                     maxLines = 1
                 )
             }
@@ -2224,7 +2213,7 @@ private fun StandaloneLudoInviteCard(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(chatColors.outgoingBubbleBrush)
+                    .background(colors.primary)
                     .clickable(onClick = onTapJoin)
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center
@@ -2232,12 +2221,11 @@ private fun StandaloneLudoInviteCard(
                 Text(
                     text = "Join",
                     style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = FontFamily.SansSerif,
                         fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         letterSpacing = 0.sp
                     ),
-                    color = Color.White,
+                    color = colors.onPrimary,
                     maxLines = 1
                 )
             }
@@ -2268,7 +2256,7 @@ private fun PulsingOnlineDot(
             .padding(1.5.dp)
             .scale(scale)
             .clip(CircleShape)
-            .background(OnlinePresenceGreen)
+            .background(MorganTheme.colors.secondary)
     )
 }
 
@@ -2322,7 +2310,7 @@ private fun IncomingTypingBubble(
         ),
         label = "typing_dot_2"
     )
-    val dotBaseColor = if (chatColors.isNoirDark) Color(0xFFD5D7E4) else Color(0xFF5D6070)
+    val dotBaseColor = MorganTheme.colors.textSecondary
 
     Column(
         modifier = modifier
@@ -2383,64 +2371,64 @@ private fun LiveVoiceJoinBanner(
     onJoinClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = MorganTheme.colors
     val firstName = participants.firstOrNull()?.displayName?.ifBlank { "Someone" } ?: "Someone"
     val extraCount = (participants.size - 1).coerceAtLeast(0)
     val bannerLabel = if (extraCount > 0) {
-        "🔊 $firstName +$extraCount in live voice • Tap to Join"
+        "$firstName +$extraCount in live voice"
     } else {
-        "🔊 $firstName is in live voice • Tap to Join"
+        "$firstName is in live voice"
     }
     val pulse = rememberInfiniteTransition(label = "chat_voice_join_banner_pulse")
-    val borderAlpha by pulse.animateFloat(
+    val dotAlpha by pulse.animateFloat(
         initialValue = 0.45f,
-        targetValue = 0.95f,
+        targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 850, easing = EaseInOutSine),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "banner_border_alpha"
+        label = "banner_dot_alpha"
     )
 
     Surface(
         onClick = onJoinClick,
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF0E291F),
-        border = BorderStroke(1.2.dp, OnlinePresenceGreen.copy(alpha = borderAlpha)),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.secondaryContainer,
         modifier = modifier.testTag("chat_voice_join_banner")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
                     .size(8.dp)
                     .clip(CircleShape)
-                    .background(OnlinePresenceGreen.copy(alpha = borderAlpha))
+                    .background(colors.secondary.copy(alpha = dotAlpha))
             )
             Text(
                 text = bannerLabel,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.5.sp
+                    fontSize = 13.sp
                 ),
-                color = Color(0xFFD1FAE5),
+                color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             Surface(
                 shape = CircleShape,
-                color = OnlinePresenceGreen
+                color = colors.secondary
             ) {
                 Text(
                     text = "Join",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = Color(0xFF062116),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.canvas,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                 )
             }
         }
@@ -2458,6 +2446,7 @@ private fun ActiveChatVoiceBar(
     onLeaveVoice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = MorganTheme.colors
     val displayParticipants = remember(participants, currentUserId, voiceState.localAgoraUid) {
         if (participants.isNotEmpty()) {
             participants
@@ -2484,23 +2473,18 @@ private fun ActiveChatVoiceBar(
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF0E241C),
-        border = BorderStroke(
-            1.2.dp,
-            if (voiceState.isMuted) Color(0xFFF59E0B).copy(alpha = 0.72f) else OnlinePresenceGreen.copy(alpha = 0.80f)
-        ),
-        shadowElevation = 4.dp,
+        shape = RoundedCornerShape(18.dp),
+        color = colors.secondaryContainer,
+        shadowElevation = 2.dp,
         modifier = modifier.testTag("chat_active_voice_bar")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Live speaker avatars with pulsing green rings
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -2511,11 +2495,11 @@ private fun ActiveChatVoiceBar(
                     Box(
                         modifier = Modifier
                             .size(30.dp)
-                            .clip(CircleShape)
+                            .clip(MorganSquircleShape)
                             .border(
-                                width = if (isSpeaking) 2.2.dp else 1.dp,
-                                color = if (isSpeaking) OnlinePresenceGreen else Color.White.copy(alpha = 0.25f),
-                                shape = CircleShape
+                                width = if (isSpeaking) 2.dp else 0.dp,
+                                color = if (isSpeaking) colors.secondary else Color.Transparent,
+                                shape = MorganSquircleShape
                             )
                             .padding(2.dp),
                         contentAlignment = Alignment.Center
@@ -2535,15 +2519,15 @@ private fun ActiveChatVoiceBar(
             ) {
                 Text(
                     text = statusText,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = Color(0xFFD1FAE5),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
+                    color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = if (voiceState.isMuted) "Mic muted" else if (voiceState.isSpeakerOn) "Speaker on" else "Earpiece",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    color = if (voiceState.isMuted) Color(0xFFFBBF24) else Color(0xFFA7F3D0).copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = if (voiceState.isMuted) colors.accentGold else colors.secondary,
                     maxLines = 1
                 )
             }
@@ -2553,13 +2537,13 @@ private fun ActiveChatVoiceBar(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
-                    .background(if (voiceState.isMuted) Color(0xFF3A280A) else Color(0xFF15382B))
+                    .background(if (voiceState.isMuted) colors.accentGold.copy(alpha = 0.22f) else colors.surfaceElevated)
                     .testTag("chat_voice_mute_button")
             ) {
                 Icon(
                     imageVector = if (voiceState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                     contentDescription = if (voiceState.isMuted) "Unmute mic" else "Mute mic",
-                    tint = if (voiceState.isMuted) Color(0xFFFBBF24) else OnlinePresenceGreen,
+                    tint = if (voiceState.isMuted) colors.accentGold else colors.secondary,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -2569,7 +2553,7 @@ private fun ActiveChatVoiceBar(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF15382B))
+                    .background(colors.surfaceElevated)
                     .testTag("chat_voice_speaker_button")
             ) {
                 Icon(
@@ -2579,7 +2563,7 @@ private fun ActiveChatVoiceBar(
                         Icons.Rounded.Hearing
                     },
                     contentDescription = if (voiceState.isSpeakerOn) "Switch to earpiece" else "Switch to speaker",
-                    tint = Color.White,
+                    tint = colors.textPrimary,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -2589,13 +2573,13 @@ private fun ActiveChatVoiceBar(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF4A1520))
+                    .background(colors.dangerContainer)
                     .testTag("chat_voice_end_button")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.CallEnd,
                     contentDescription = "End live voice",
-                    tint = Color(0xFFFF4D6D),
+                    tint = colors.danger,
                     modifier = Modifier.size(18.dp)
                 )
             }

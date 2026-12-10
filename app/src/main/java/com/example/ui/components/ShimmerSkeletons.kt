@@ -8,7 +8,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,12 +44,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.theme.MorganTheme
 import kotlin.math.roundToInt
 
 @Composable
 fun rememberShimmerBrush(): Brush {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     val transition = rememberInfiniteTransition(label = "morgan_shimmer")
     val translate by transition.animateFloat(
         initialValue = -300f,
@@ -61,12 +60,10 @@ fun rememberShimmerBrush(): Brush {
         ),
         label = "shimmer_x"
     )
+    val base = if (colors.isDark) colors.surface else colors.surfaceElevated
+    val highlight = if (colors.isDark) colors.surfaceElevated else colors.surface
     return Brush.linearGradient(
-        colors = listOf(
-            chatColors.shimmerBase,
-            chatColors.shimmerHighlight,
-            chatColors.shimmerBase
-        ),
+        colors = listOf(base, highlight, base),
         start = Offset(translate, 0f),
         end = Offset(translate + 280f, 180f)
     )
@@ -78,60 +75,83 @@ fun ChatListSkeleton(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        repeat(6) { idx ->
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        // Active friends rail shimmer
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            repeat(5) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(54.dp)
+                            .clip(MorganSquircleShape)
+                            .background(brush)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(42.dp)
+                            .height(10.dp)
                             .clip(CircleShape)
                             .background(brush)
                     )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        // De-boxed chat rows shimmer
+        repeat(6) { idx ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(MorganSquircleShape)
+                        .background(brush)
+                )
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(if (idx % 2 == 0) 0.48f else 0.38f)
-                                    .height(14.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(brush)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(34.dp)
-                                    .height(11.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(brush)
-                            )
-                        }
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(if (idx % 3 == 0) 0.78f else 0.62f)
-                                .height(12.dp)
+                                .fillMaxWidth(if (idx % 2 == 0) 0.46f else 0.36f)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(brush)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(11.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(brush)
                         )
                     }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (idx % 3 == 0) 0.78f else 0.62f)
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(brush)
+                    )
                 }
             }
         }
@@ -140,6 +160,7 @@ fun ChatListSkeleton(modifier: Modifier = Modifier) {
 
 @Composable
 fun WorldDirectorySkeleton(modifier: Modifier = Modifier) {
+    val colors = MorganTheme.colors
     val brush = rememberShimmerBrush()
     Column(
         modifier = modifier
@@ -149,9 +170,8 @@ fun WorldDirectorySkeleton(modifier: Modifier = Modifier) {
     ) {
         repeat(5) { idx ->
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(20.dp),
+                color = colors.surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -166,8 +186,8 @@ fun WorldDirectorySkeleton(modifier: Modifier = Modifier) {
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(52.dp)
-                                .clip(CircleShape)
+                                .size(50.dp)
+                                .clip(MorganSquircleShape)
                                 .background(brush)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
@@ -198,22 +218,6 @@ fun WorldDirectorySkeleton(modifier: Modifier = Modifier) {
                             .clip(RoundedCornerShape(6.dp))
                             .background(brush)
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp)
-                                .clip(CircleShape)
-                                .background(brush)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp)
-                                .clip(CircleShape)
-                                .background(brush)
-                        )
-                    }
                 }
             }
         }
@@ -269,14 +273,14 @@ fun UploadingMediaBubble(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     Box(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.CenterEnd
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-            color = chatColors.outgoingBubble,
+            color = colors.primary,
             modifier = Modifier
                 .width(224.dp)
                 .testTag("uploading_media_bubble")
@@ -309,7 +313,7 @@ fun UploadingMediaBubble(
                         Icon(
                             imageVector = Icons.Rounded.CloudUpload,
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.35f),
+                            tint = colors.onPrimary.copy(alpha = 0.45f),
                             modifier = Modifier.size(48.dp)
                         )
                     }
@@ -320,7 +324,6 @@ fun UploadingMediaBubble(
                             .background(Color.Black.copy(alpha = 0.38f))
                     )
 
-                    // Circular Progress Ring with centered Cancel X
                     Box(
                         modifier = Modifier.size(64.dp),
                         contentAlignment = Alignment.Center
@@ -332,8 +335,8 @@ fun UploadingMediaBubble(
                         ) {}
                         CircularProgressIndicator(
                             progress = { progress.coerceIn(0.05f, 1f) },
-                            color = Color.White,
-                            trackColor = Color.White.copy(alpha = 0.28f),
+                            color = colors.onPrimary,
+                            trackColor = colors.onPrimary.copy(alpha = 0.28f),
                             strokeWidth = 3.5.dp,
                             modifier = Modifier.size(56.dp)
                         )
@@ -346,7 +349,7 @@ fun UploadingMediaBubble(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Cancel upload",
-                                tint = Color.White,
+                                tint = colors.onPrimary,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -362,7 +365,7 @@ fun UploadingMediaBubble(
                         Text(
                             text = "${(progress * 100f).roundToInt()}% • $statusLabel",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
+                            color = colors.onPrimary,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                         )
                     }

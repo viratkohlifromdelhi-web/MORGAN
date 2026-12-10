@@ -6,6 +6,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -22,6 +23,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +63,7 @@ import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Poll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,10 +79,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -104,9 +108,8 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.ChatMessage
 import com.example.data.ChatSchemaConstants
-import com.example.ui.theme.CandyOrange
-import com.example.ui.theme.MorganThemeDefaults
-import com.example.ui.theme.NoirCardElevated
+import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.withTabularDigits
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -143,7 +146,7 @@ fun FloatingPillComposer(
     applyBottomInsets: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     val haptics = LocalHapticFeedback.current
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
@@ -152,7 +155,7 @@ fun FloatingPillComposer(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(chatColors.opaqueBarBg)
+            .background(colors.canvas)
             .then(
                 if (applyBottomInsets) {
                     Modifier
@@ -163,548 +166,527 @@ fun FloatingPillComposer(
                 }
             )
     ) {
-        androidx.compose.material3.HorizontalDivider(
+        HorizontalDivider(
             thickness = 0.5.dp,
-            color = chatColors.barHairline
+            color = colors.hairline
         )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-        // Glowing Multi-Color Pastel Voice Note Orb (visible while recording!)
-        AnimatedVisibility(
-            visible = isRecordingVoice,
-            enter = fadeIn() + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
-            exit = fadeOut() + scaleOut(),
-            modifier = Modifier.align(Alignment.CenterHorizontally)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = if (chatColors.isNoirDark) {
-                    Color(0xDD14141B)
-                } else {
-                    Color.White.copy(alpha = 0.94f)
-                },
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shadowElevation = 10.dp,
-                modifier = Modifier.testTag("glowing_voice_orb_card")
+            // Warm Organic Voice Note Orb (visible while recording)
+            AnimatedVisibility(
+                visible = isRecordingVoice,
+                enter = fadeIn() + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
+                exit = fadeOut() + scaleOut(),
+                modifier = Modifier.align(Alignment.CenterHorizontally)
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = colors.surface,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier.testTag("glowing_voice_orb_card")
                 ) {
-                    GlowingVoiceOrb(
-                        amplitudeFraction = voiceAmplitude,
-                        isActive = isRecordingVoice,
-                        size = 92.dp
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "${stringResource(R.string.chats_voice_listening)} ${ChatSchemaConstants.formatDuration(recordingElapsedSec)}",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-        }
-
-        // Collapsible Horizontal Quick-Media Thumbnail Strip right above the input bar (Image 1 signature!)
-        AnimatedVisibility(
-            visible = showQuickMediaStrip && !isRecordingVoice && !isUploading,
-            enter = expandVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("quick_media_strip")
-            ) {
-                item(key = "quick_photo") {
-                    QuickMediaActionTile(
-                        icon = Icons.Outlined.PhotoLibrary,
-                        label = "Photo",
-                        tint = chatColors.displayAccent,
-                        onClick = onQuickPickPhoto,
-                        modifier = Modifier.testTag("quick_media_photo_tile")
-                    )
-                }
-                item(key = "quick_gif_sticker") {
-                    QuickMediaActionTile(
-                        icon = Icons.Rounded.GifBox,
-                        label = "GIF/Sticker",
-                        tint = Color(0xFFEC4899),
-                        onClick = {
-                            onToggleQuickMediaStrip()
-                            onOpenGifPicker()
-                        },
-                        modifier = Modifier.testTag("quick_media_gif_tile")
-                    )
-                }
-                item(key = "quick_voice_orb") {
-                    QuickMediaActionTile(
-                        icon = Icons.Rounded.Mic,
-                        label = "Voice Orb",
-                        tint = Color(0xFF22C55E),
-                        onClick = {
-                            onToggleQuickMediaStrip()
-                            onStartVoiceTap()
-                        },
-                        modifier = Modifier.testTag("quick_media_voice_tile")
-                    )
-                }
-                item(key = "quick_poll") {
-                    QuickMediaActionTile(
-                        icon = Icons.Rounded.Poll,
-                        label = "Poll",
-                        tint = Color(0xFFF59E0B),
-                        onClick = {
-                            onToggleQuickMediaStrip()
-                            onQuickOpenPoll()
-                        },
-                        modifier = Modifier.testTag("quick_media_poll_tile")
-                    )
-                }
-                item(key = "quick_doodle") {
-                    QuickMediaActionTile(
-                        icon = Icons.Outlined.Brush,
-                        label = "Doodle",
-                        tint = if (chatColors.isNoirDark) Color(0xFFC7FF2E) else CandyOrange,
-                        onClick = onQuickOpenDoodle,
-                        modifier = Modifier.testTag("quick_media_doodle_tile")
-                    )
-                }
-                item(key = "quick_video") {
-                    QuickMediaActionTile(
-                        icon = Icons.Outlined.Videocam,
-                        label = "Video",
-                        tint = MaterialTheme.colorScheme.secondary,
-                        onClick = onQuickPickVideo,
-                        modifier = Modifier.testTag("quick_media_video_tile")
-                    )
-                }
-                items(
-                    items = recentMediaUrls.take(8),
-                    key = { "recent_media_$it" }
-                ) { url ->
-                    Surface(
-                        onClick = { onOpenPhotoPreview(url) },
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                        modifier = Modifier.size(60.dp)
+                    Column(
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        AsyncImage(
-                            model = url,
-                            contentDescription = "Recent chat media",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                        GlowingVoiceOrb(
+                            amplitudeFraction = voiceAmplitude,
+                            isActive = isRecordingVoice,
+                            size = 92.dp
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "${stringResource(R.string.chats_voice_listening)} ${ChatSchemaConstants.formatDuration(recordingElapsedSec)}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
+                            color = colors.textPrimary
                         )
                     }
                 }
             }
-        }
 
-        // Quoted Reply or Edit Mode Pill Banner
-        AnimatedVisibility(
-            visible = (replyTarget != null || editingTarget != null) && !isRecordingVoice,
-            enter = expandVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                tonalElevation = 4.dp,
-                modifier = Modifier.fillMaxWidth()
+            // Collapsible Quick-Media Strip
+            AnimatedVisibility(
+                visible = showQuickMediaStrip && !isRecordingVoice && !isUploading,
+                enter = expandVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
             ) {
-                Row(
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .testTag("quick_media_strip")
                 ) {
-                    if (editingTarget != null) {
-                        Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = null,
-                            tint = chatColors.displayAccent,
-                            modifier = Modifier.size(18.dp)
+                    item(key = "quick_photo") {
+                        QuickMediaActionTile(
+                            icon = Icons.Outlined.PhotoLibrary,
+                            label = "Photo",
+                            tint = colors.primary,
+                            onClick = onQuickPickPhoto,
+                            modifier = Modifier.testTag("quick_media_photo_tile")
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.chats_editing_label),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = chatColors.displayAccent
-                            )
-                            Text(
-                                text = editingTarget.text,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(
-                            onClick = onCancelEditing,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .testTag("cancel_edit_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Cancel editing",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    } else if (replyTarget != null) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .height(30.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(chatColors.displayAccent)
+                    }
+                    item(key = "quick_gif_sticker") {
+                        QuickMediaActionTile(
+                            icon = Icons.Rounded.GifBox,
+                            label = "GIF/Sticker",
+                            tint = colors.accentGold,
+                            onClick = {
+                                onToggleQuickMediaStrip()
+                                onOpenGifPicker()
+                            },
+                            modifier = Modifier.testTag("quick_media_gif_tile")
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(
-                                    R.string.chats_replying_to,
-                                    replyTarget.senderName.ifBlank { "Member" }
-                                ),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = chatColors.displayAccent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = replyTarget.previewSnippet(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(
-                            onClick = onCancelReply,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .testTag("cancel_reply_button")
+                    }
+                    item(key = "quick_voice_orb") {
+                        QuickMediaActionTile(
+                            icon = Icons.Rounded.Mic,
+                            label = "Voice Orb",
+                            tint = colors.secondary,
+                            onClick = {
+                                onToggleQuickMediaStrip()
+                                onStartVoiceTap()
+                            },
+                            modifier = Modifier.testTag("quick_media_voice_tile")
+                        )
+                    }
+                    item(key = "quick_poll") {
+                        QuickMediaActionTile(
+                            icon = Icons.Rounded.Poll,
+                            label = "Poll",
+                            tint = colors.accentGold,
+                            onClick = {
+                                onToggleQuickMediaStrip()
+                                onQuickOpenPoll()
+                            },
+                            modifier = Modifier.testTag("quick_media_poll_tile")
+                        )
+                    }
+                    item(key = "quick_doodle") {
+                        QuickMediaActionTile(
+                            icon = Icons.Outlined.Brush,
+                            label = "Doodle",
+                            tint = colors.primary,
+                            onClick = onQuickOpenDoodle,
+                            modifier = Modifier.testTag("quick_media_doodle_tile")
+                        )
+                    }
+                    item(key = "quick_video") {
+                        QuickMediaActionTile(
+                            icon = Icons.Outlined.Videocam,
+                            label = "Video",
+                            tint = colors.secondary,
+                            onClick = onQuickPickVideo,
+                            modifier = Modifier.testTag("quick_media_video_tile")
+                        )
+                    }
+                    items(
+                        items = recentMediaUrls.take(8),
+                        key = { "recent_media_$it" }
+                    ) { url ->
+                        Surface(
+                            onClick = { onOpenPhotoPreview(url) },
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.surfaceElevated,
+                            modifier = Modifier.size(60.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = stringResource(R.string.chats_cancel_reply_desc),
-                                modifier = Modifier.size(18.dp)
+                            AsyncImage(
+                                model = url,
+                                contentDescription = "Recent chat media",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
                     }
                 }
             }
-        }
 
-        // Slide-up Lock Hint Pill when hold-recording
-        AnimatedVisibility(
-            visible = isRecordingVoice && !isVoiceLocked,
-            enter = fadeIn() + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
-            exit = fadeOut() + scaleOut(),
-            modifier = Modifier.align(Alignment.End)
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                tonalElevation = 4.dp,
-                modifier = Modifier.padding(end = 6.dp)
+            // Quoted Reply or Edit Mode Pill Banner
+            AnimatedVisibility(
+                visible = (replyTarget != null || editingTarget != null) && !isRecordingVoice,
+                enter = expandVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.surfaceElevated,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = chatColors.displayAccent,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "Slide up to lock",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
-        // Main Floating Pill Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Left Matte Borderless Input Pill
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = if (chatColors.isNoirDark) {
-                    Color(0xFF171822)
-                } else {
-                    Color.White
-                },
-                border = when {
-                    isRecordingVoice -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f))
-                    !chatColors.isNoirDark -> BorderStroke(0.5.dp, chatColors.barHairline)
-                    else -> null
-                },
-                shadowElevation = 0.dp,
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 46.dp)
-            ) {
-                if (isRecordingVoice) {
-                    VoiceRecordingPillBody(
-                        elapsedSec = recordingElapsedSec,
-                        isLocked = isVoiceLocked,
-                        slideCancelProgress = (-dragX / 160f).coerceIn(0f, 1f),
-                        onCancel = onCancelVoiceRecording
-                    )
-                } else {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.Bottom
+                            .padding(start = 12.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = onOpenAttachments,
-                            enabled = !isUploading,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("attach_button")
-                        ) {
+                        if (editingTarget != null) {
                             Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = stringResource(R.string.chats_attach_desc),
-                                tint = chatColors.displayAccent
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(18.dp)
                             )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 44.dp)
-                                .padding(vertical = 10.dp, horizontal = 2.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (composerText.isEmpty()) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = stringResource(R.string.chats_message_placeholder),
-                                    style = ChatMessageBodyStyle,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f)
+                                    text = stringResource(R.string.chats_editing_label),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.primary
+                                )
+                                Text(
+                                    text = editingTarget.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            BasicTextField(
-                                value = composerText,
-                                onValueChange = onComposerTextChanged,
-                                textStyle = ChatMessageBodyStyle.copy(
-                                    color = MaterialTheme.colorScheme.onSurface
-                                ),
-                                cursorBrush = SolidColor(chatColors.displayAccent),
-                                maxLines = 5,
-                                keyboardOptions = KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.Sentences,
-                                    imeAction = ImeAction.Send
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onSend = {
-                                        if (composerText.isNotBlank()) onSendMessage()
-                                    }
-                                ),
+                            IconButton(
+                                onClick = onCancelEditing,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onPreviewKeyEvent { event ->
-                                        if (
-                                            event.type == KeyEventType.KeyDown &&
-                                            event.key == Key.Enter &&
-                                            !event.isShiftPressed
-                                        ) {
-                                            if (composerText.isNotBlank()) onSendMessage()
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                    .testTag("message_input")
+                                    .size(42.dp)
+                                    .testTag("cancel_edit_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Cancel editing",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        } else if (replyTarget != null) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(colors.primary)
                             )
-                        }
-
-                        IconButton(
-                            onClick = onToggleQuickMediaStrip,
-                            enabled = !isUploading,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("quick_media_strip_toggle")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PhotoLibrary,
-                                contentDescription = stringResource(R.string.chats_media_strip_desc),
-                                tint = if (showQuickMediaStrip) {
-                                    chatColors.displayAccent
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onOpenGifPicker,
-                            enabled = !isUploading,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("gif_picker_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GifBox,
-                                contentDescription = stringResource(R.string.chats_gif_desc),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(21.dp)
-                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.chats_replying_to,
+                                        replyTarget.senderName.ifBlank { "Member" }
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = replyTarget.previewSnippet(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = onCancelReply,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .testTag("cancel_reply_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.chats_cancel_reply_desc),
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Right Spring-Morphing Mic <-> Send Indigo FAB
-            val showSendAction = composerText.isNotBlank() || isRecordingVoice
-            val fabBrush = if (showSendAction) {
-                chatColors.outgoingBubbleBrush
-            } else if (chatColors.isNoirDark) {
-                Brush.linearGradient(listOf(Color(0xFF1A1B24), Color(0xFF1A1B24)))
-            } else {
-                Brush.linearGradient(listOf(Color(0xFFEBE9E1), Color(0xFFEBE9E1)))
-            }
-            val fabTint = if (showSendAction) {
-                Color.White
-            } else if (chatColors.isNoirDark) {
-                Color(0xFFC4C6D4)
-            } else {
-                MaterialTheme.colorScheme.onSurface
+            // Slide-up Lock Hint Pill when hold-recording
+            AnimatedVisibility(
+                visible = isRecordingVoice && !isVoiceLocked,
+                enter = fadeIn() + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
+                exit = fadeOut() + scaleOut(),
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceElevated,
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Slide up to lock",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
             }
 
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset(dragX.coerceIn(-120f, 0f).roundToInt(), dragY.coerceIn(-80f, 0f).roundToInt()) }
-                    .pointerInput(composerText.isBlank(), isUploading, isVoiceLocked) {
-                        if (composerText.isBlank() && !isUploading) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = {
-                                    dragX = 0f
-                                    dragY = 0f
-                                    gestureCancelled = false
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onStartVoiceHold()
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    dragX = (dragX + dragAmount.x).coerceAtMost(0f)
-                                    dragY = (dragY + dragAmount.y).coerceAtMost(0f)
-                                    if (dragX < -150f && !gestureCancelled) {
-                                        gestureCancelled = true
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onCancelVoiceRecording()
-                                    } else if (dragY < -110f && !isVoiceLocked && !gestureCancelled) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onLockVoiceRecording()
-                                    }
-                                },
-                                onDragEnd = {
-                                    val wasLocked = isVoiceLocked
-                                    val wasCancelled = gestureCancelled
-                                    dragX = 0f
-                                    dragY = 0f
-                                    if (!wasLocked && !wasCancelled) {
-                                        onSendVoiceRecording()
-                                    }
-                                },
-                                onDragCancel = {
-                                    dragX = 0f
-                                    dragY = 0f
-                                    if (!isVoiceLocked) {
-                                        onCancelVoiceRecording()
-                                    }
+            // Main Floating 28.dp Capsule Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Borderless Elevated Input Capsule (`28.dp`)
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = colors.surfaceElevated,
+                    border = if (isRecordingVoice) BorderStroke(1.2.dp, colors.danger.copy(alpha = 0.65f)) else null,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) {
+                    if (isRecordingVoice) {
+                        VoiceRecordingPillBody(
+                            elapsedSec = recordingElapsedSec,
+                            isLocked = isVoiceLocked,
+                            slideCancelProgress = (-dragX / 160f).coerceIn(0f, 1f),
+                            onCancel = onCancelVoiceRecording
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            IconButton(
+                                onClick = onOpenAttachments,
+                                enabled = !isUploading,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("attach_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = stringResource(R.string.chats_attach_desc),
+                                    tint = colors.primary
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                                    .padding(vertical = 10.dp, horizontal = 2.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (composerText.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.chats_message_placeholder),
+                                        style = ChatMessageBodyStyle,
+                                        color = colors.textSecondary.copy(alpha = 0.72f)
+                                    )
                                 }
-                            )
+                                BasicTextField(
+                                    value = composerText,
+                                    onValueChange = onComposerTextChanged,
+                                    textStyle = ChatMessageBodyStyle.copy(color = colors.textPrimary),
+                                    cursorBrush = SolidColor(colors.primary),
+                                    maxLines = 5,
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Sentences,
+                                        imeAction = ImeAction.Send
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onSend = {
+                                            if (composerText.isNotBlank()) onSendMessage()
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onPreviewKeyEvent { event ->
+                                            if (
+                                                event.type == KeyEventType.KeyDown &&
+                                                event.key == Key.Enter &&
+                                                !event.isShiftPressed
+                                            ) {
+                                                if (composerText.isNotBlank()) onSendMessage()
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        .testTag("message_input")
+                                )
+                            }
+
+                            IconButton(
+                                onClick = onToggleQuickMediaStrip,
+                                enabled = !isUploading,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("quick_media_strip_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoLibrary,
+                                    contentDescription = stringResource(R.string.chats_media_strip_desc),
+                                    tint = if (showQuickMediaStrip) colors.primary else colors.textSecondary,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = onOpenGifPicker,
+                                enabled = !isUploading,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("gif_picker_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GifBox,
+                                    contentDescription = stringResource(R.string.chats_gif_desc),
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
                     }
-            ) {
+                }
+
+                // Spring-Scaling Primary Send / Tonal Mic Circle FAB
+                val showSendAction = composerText.isNotBlank() || isRecordingVoice
+                val fabBg = if (showSendAction) colors.primary else colors.surfaceElevated
+                val fabTint = if (showSendAction) colors.onPrimary else colors.textPrimary
+                val interactionSource = remember { MutableInteractionSource() }
+                val isPressed by interactionSource.collectIsPressedAsState()
+                val fabScale by animateFloatAsState(
+                    targetValue = if (isPressed && !isUploading) 0.92f else 1f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                    label = "composer_fab_scale"
+                )
+
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(fabBrush)
-                        .clickable(enabled = !isUploading) {
-                            when {
-                                isRecordingVoice -> onSendVoiceRecording()
-                                composerText.isNotBlank() -> onSendMessage()
-                                else -> onStartVoiceTap()
+                        .offset { IntOffset(dragX.coerceIn(-120f, 0f).roundToInt(), dragY.coerceIn(-80f, 0f).roundToInt()) }
+                        .pointerInput(composerText.isBlank(), isUploading, isVoiceLocked) {
+                            if (composerText.isBlank() && !isUploading) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        dragX = 0f
+                                        dragY = 0f
+                                        gestureCancelled = false
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onStartVoiceHold()
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragX = (dragX + dragAmount.x).coerceAtMost(0f)
+                                        dragY = (dragY + dragAmount.y).coerceAtMost(0f)
+                                        if (dragX < -150f && !gestureCancelled) {
+                                            gestureCancelled = true
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onCancelVoiceRecording()
+                                        } else if (dragY < -110f && !isVoiceLocked && !gestureCancelled) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onLockVoiceRecording()
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val wasLocked = isVoiceLocked
+                                        val wasCancelled = gestureCancelled
+                                        dragX = 0f
+                                        dragY = 0f
+                                        if (!wasLocked && !wasCancelled) {
+                                            onSendVoiceRecording()
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        dragX = 0f
+                                        dragY = 0f
+                                        if (!isVoiceLocked) {
+                                            onCancelVoiceRecording()
+                                        }
+                                    }
+                                )
                             }
                         }
-                        .testTag(
-                            when {
-                                isRecordingVoice -> "voice_send_button"
-                                composerText.isNotBlank() -> "send_message_button"
-                                else -> "voice_record_button"
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
                 ) {
-                    AnimatedContent(
-                        targetState = when {
-                            editingTarget != null && composerText.isNotBlank() -> 2
-                            showSendAction -> 1
-                            else -> 0
-                        },
-                        transitionSpec = {
-                            (scaleIn(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .scale(fabScale)
+                            .clip(CircleShape)
+                            .background(fabBg)
+                            .clickable(
+                                enabled = !isUploading,
+                                interactionSource = interactionSource,
+                                indication = null
+                            ) {
+                                when {
+                                    isRecordingVoice -> onSendVoiceRecording()
+                                    composerText.isNotBlank() -> onSendMessage()
+                                    else -> onStartVoiceTap()
+                                }
+                            }
+                            .testTag(
+                                when {
+                                    isRecordingVoice -> "voice_send_button"
+                                    composerText.isNotBlank() -> "send_message_button"
+                                    else -> "voice_record_button"
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AnimatedContent(
+                            targetState = when {
+                                editingTarget != null && composerText.isNotBlank() -> 2
+                                showSendAction -> 1
+                                else -> 0
+                            },
+                            transitionSpec = {
+                                (scaleIn(
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    )
+                                ) + fadeIn()).togetherWith(scaleOut() + fadeOut())
+                            },
+                            label = "mic_send_morph"
+                        ) { mode ->
+                            when (mode) {
+                                2 -> Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Save edit",
+                                    tint = fabTint,
+                                    modifier = Modifier.size(21.dp)
                                 )
-                            ) + fadeIn()).togetherWith(scaleOut() + fadeOut())
-                        },
-                        label = "mic_send_morph"
-                    ) { mode ->
-                        when (mode) {
-                            2 -> Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Save edit",
-                                tint = fabTint,
-                                modifier = Modifier.size(21.dp)
-                            )
-                            1 -> Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = if (isRecordingVoice) {
-                                    stringResource(R.string.chats_voice_send_desc)
-                                } else {
-                                    stringResource(R.string.chats_send_desc)
-                                },
-                                tint = fabTint,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            else -> Icon(
-                                imageVector = Icons.Rounded.Mic,
-                                contentDescription = stringResource(R.string.chats_voice_desc),
-                                tint = fabTint,
-                                modifier = Modifier.size(21.dp)
-                            )
+                                1 -> Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = if (isRecordingVoice) {
+                                        stringResource(R.string.chats_voice_send_desc)
+                                    } else {
+                                        stringResource(R.string.chats_send_desc)
+                                    },
+                                    tint = fabTint,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                else -> Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = stringResource(R.string.chats_voice_desc),
+                                    tint = fabTint,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
         }
     }
 }
@@ -717,16 +699,12 @@ private fun QuickMediaActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = if (chatColors.isNoirDark) Color(0xCC1E1E28) else Color.White,
-        border = BorderStroke(
-            1.dp,
-            if (chatColors.isNoirDark) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant
-        ),
-        modifier = modifier.size(width = 68.dp, height = 60.dp)
+        color = colors.surface,
+        modifier = modifier.size(width = 70.dp, height = 60.dp)
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -743,7 +721,7 @@ private fun QuickMediaActionTile(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
+                color = colors.textPrimary,
                 maxLines = 1
             )
         }
@@ -757,6 +735,7 @@ private fun VoiceRecordingPillBody(
     slideCancelProgress: Float,
     onCancel: () -> Unit
 ) {
+    val colors = MorganTheme.colors
     val pulseTransition = rememberInfiniteTransition(label = "rec_pulse")
     val dotAlpha by pulseTransition.animateFloat(
         initialValue = 0.35f,
@@ -776,7 +755,7 @@ private fun VoiceRecordingPillBody(
         ),
         label = "rec_wave"
     )
-    val primaryColor = MaterialTheme.colorScheme.error
+    val primaryColor = colors.danger
 
     Row(
         modifier = Modifier
@@ -794,7 +773,7 @@ private fun VoiceRecordingPillBody(
             Icon(
                 imageVector = Icons.Rounded.Delete,
                 contentDescription = stringResource(R.string.chats_voice_cancel_desc),
-                tint = MaterialTheme.colorScheme.error,
+                tint = colors.danger,
                 modifier = Modifier.size((20 + slideCancelProgress * 8).dp)
             )
         }
@@ -802,7 +781,7 @@ private fun VoiceRecordingPillBody(
         Icon(
             imageVector = Icons.Rounded.FiberManualRecord,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.error,
+            tint = colors.danger,
             modifier = Modifier
                 .size(12.dp)
                 .alpha(dotAlpha)
@@ -810,11 +789,10 @@ private fun VoiceRecordingPillBody(
 
         Text(
             text = ChatSchemaConstants.formatDuration(elapsedSec),
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onSurface
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
+            color = colors.textPrimary
         )
 
-        // Live animated recording waveform bars
         Canvas(
             modifier = Modifier
                 .weight(1f)
@@ -842,7 +820,7 @@ private fun VoiceRecordingPillBody(
                 stringResource(R.string.chats_voice_slide_hint)
             },
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

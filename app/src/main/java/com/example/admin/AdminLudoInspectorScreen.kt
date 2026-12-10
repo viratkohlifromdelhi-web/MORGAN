@@ -68,11 +68,10 @@ import com.example.data.ActivityLogEvent
 import com.example.data.ActivityLogger
 import com.example.ludo.LudoBoardCanvas
 import com.example.ludo.LudoSeat
-import com.example.ui.theme.AdminGoldAccent
+import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganCard
-import com.example.ui.theme.MorganRadii
-import com.example.ui.theme.MorganThemeDefaults
-import com.example.ui.theme.NoirGradientAmber
+import com.example.ui.theme.MorganHeaderIconButton
+import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -92,7 +91,7 @@ fun AdminLudoInspectorScreen(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
 
     var liveState by remember(roomCode) { mutableStateOf<AdminLudoRoomLiveState?>(null) }
     var isLoading by remember(roomCode) { mutableStateOf(true) }
@@ -121,7 +120,7 @@ fun AdminLudoInspectorScreen(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.background,
+        color = colors.canvas,
         modifier = modifier
             .fillMaxSize()
             .testTag("admin_ludo_inspector_screen")
@@ -133,28 +132,20 @@ fun AdminLudoInspectorScreen(
                 .navigationBarsPadding()
         ) {
             // Top Bar
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, chatColors.hairlineBorder)
-            ) {
+            Surface(color = colors.surface) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    IconButton(
+                    MorganHeaderIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.close_desc),
                         onClick = onClose,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("admin_ludo_inspector_back")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.close_desc),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+                        modifier = Modifier.testTag("admin_ludo_inspector_back")
+                    )
 
                     Column(modifier = Modifier.weight(1f)) {
                         Row(
@@ -167,17 +158,17 @@ fun AdminLudoInspectorScreen(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontFamily = FontFamily.Monospace
                                 ),
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = colors.textPrimary
                             )
                             liveState?.snapshot?.meta?.status?.let { st ->
                                 Surface(
                                     shape = CircleShape,
-                                    color = AdminGoldAccent.copy(alpha = 0.16f)
+                                    color = colors.accentGold.copy(alpha = 0.16f)
                                 ) {
                                     Text(
                                         text = st.wire.uppercase(),
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                        color = AdminGoldAccent,
+                                        color = colors.accentGold,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
@@ -188,7 +179,7 @@ fun AdminLudoInspectorScreen(
                                 liveState?.snapshot?.game?.turnSeat?.let { LudoSeat.fromIndex(it).label } ?: "—"
                             } • Dice: ${liveState?.snapshot?.game?.diceValue ?: 0}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = colors.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -196,24 +187,23 @@ fun AdminLudoInspectorScreen(
 
                     Surface(
                         shape = CircleShape,
-                        color = NoirGradientAmber.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, NoirGradientAmber.copy(alpha = 0.6f))
+                        color = colors.accentGold.copy(alpha = 0.16f)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Visibility,
                                 contentDescription = null,
-                                tint = NoirGradientAmber,
+                                tint = colors.accentGold,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = "LIVE",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = NoirGradientAmber
+                                color = colors.accentGold
                             )
                         }
                     }
@@ -256,12 +246,13 @@ fun AdminLudoInspectorScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Casino,
                                         contentDescription = null,
-                                        tint = AdminGoldAccent,
+                                        tint = colors.accentGold,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
                                         text = "Live Room Controls (${snap.orderedPlayers.size}/${snap.meta.maxPlayers} players)",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.textPrimary
                                     )
                                 }
 
@@ -272,12 +263,9 @@ fun AdminLudoInspectorScreen(
                                     val isShielded = player.seat in state.adminOverrides.shieldedSeats
 
                                     Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        border = BorderStroke(
-                                            width = if (isTurn) 1.5.dp else 1.dp,
-                                            color = if (isTurn) seatEnum.color else chatColors.hairlineBorder
-                                        )
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = colors.surfaceElevated,
+                                        border = if (isTurn) BorderStroke(1.5.dp, seatEnum.color) else null
                                     ) {
                                         Column(
                                             modifier = Modifier
@@ -304,6 +292,7 @@ fun AdminLudoInspectorScreen(
                                                     Text(
                                                         text = "${seatEnum.label} • ${player.handle}",
                                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = colors.textPrimary,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
@@ -311,7 +300,7 @@ fun AdminLudoInspectorScreen(
                                                         modifier = Modifier
                                                             .size(8.dp)
                                                             .clip(CircleShape)
-                                                            .background(if (player.online) Color(0xFF22C55E) else Color.Gray)
+                                                            .background(if (player.online) colors.secondary else colors.textSecondary.copy(alpha = 0.45f))
                                                     )
                                                 }
                                                 Row(
@@ -321,7 +310,7 @@ fun AdminLudoInspectorScreen(
                                                     Icon(
                                                         imageVector = Icons.Rounded.Shield,
                                                         contentDescription = "Token shield",
-                                                        tint = if (isShielded) AdminGoldAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        tint = if (isShielded) colors.accentGold else colors.textSecondary,
                                                         modifier = Modifier.size(15.dp)
                                                     )
                                                     Switch(
@@ -350,17 +339,13 @@ fun AdminLudoInspectorScreen(
                                                 Text(
                                                     text = "Next:",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    color = colors.textSecondary
                                                 )
                                                 (1..6).forEach { value ->
                                                     val selected = queuedDice == value
                                                     Surface(
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = if (selected) seatEnum.color else MaterialTheme.colorScheme.surfaceContainer,
-                                                        border = BorderStroke(
-                                                            1.dp,
-                                                            if (selected) seatEnum.color else chatColors.hairlineBorder
-                                                        ),
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = if (selected) seatEnum.color else colors.surface,
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .height(34.dp)
@@ -384,7 +369,7 @@ fun AdminLudoInspectorScreen(
                                                             Text(
                                                                 text = value.toString(),
                                                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                                                                color = if (selected) Color.White else colors.textPrimary
                                                             )
                                                         }
                                                     }
@@ -463,7 +448,7 @@ fun AdminLudoInspectorScreen(
                                                 }
                                             }
                                             HorizontalDivider(
-                                                color = chatColors.hairlineBorder.copy(alpha = 0.5f),
+                                                color = colors.hairline,
                                                 modifier = Modifier.padding(top = 4.dp)
                                             )
                                         }

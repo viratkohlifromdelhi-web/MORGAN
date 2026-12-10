@@ -27,10 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,19 +49,20 @@ object MorganSpacing {
 }
 
 /**
- * Consistent corner radii across cards, chat bubbles, sheets, and pills.
+ * Deliberate editorial shape contrast across squircles, cards, bubbles, sheets, and full pills.
  */
 object MorganRadii {
-    val chip: Dp = 12.dp
-    val card: Dp = 16.dp
-    val bubble: Dp = 22.dp
-    val sheet: Dp = 24.dp
+    val chip: Dp = 14.dp
+    val card: Dp = 20.dp
+    val bubble: Dp = 20.dp
+    val sheet: Dp = 26.dp
+    val dock: Dp = 28.dp
     val pill: Dp = 999.dp
 }
 
 object MorganDesign {
     @Composable
-    fun hairlineColor(): Color = MorganThemeDefaults.chatColors.hairlineBorder
+    fun hairlineColor(): Color = MorganTheme.colors.hairline
 
     @Composable
     fun hairlineBorder(width: Dp = 1.dp): BorderStroke =
@@ -72,19 +70,20 @@ object MorganDesign {
 
     @Composable
     fun cardContainerColor(elevated: Boolean = false): Color = if (elevated) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+        MorganTheme.colors.surfaceElevated
     } else {
-        MaterialTheme.colorScheme.surfaceContainer
+        MorganTheme.colors.surface
     }
 
     val signatureGradient: Brush
         get() = Brush.linearGradient(
-            listOf(NoirGradientPurple, NoirGradientMagenta, NoirGradientAmber)
+            listOf(EspressoPrimary, Color(0xFFCE5B34))
         )
 }
 
 /**
- * Crisp 16.dp card with subtle 1.dp hairline border and zero harsh drop shadows.
+ * Borderless 20.dp tonal editorial card — relies on warm tonal surface elevation instead of grey outlines.
+ * Optional explicit [borderColor] is honored only for semantic highlights (e.g., error states).
  */
 @Composable
 fun MorganCard(
@@ -96,7 +95,7 @@ fun MorganCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val bg = containerColor ?: MorganDesign.cardContainerColor(elevated)
-    val border = BorderStroke(1.dp, borderColor ?: MorganDesign.hairlineColor())
+    val border = borderColor?.takeIf { it != Color.Transparent }?.let { BorderStroke(1.dp, it) }
     val shape = RoundedCornerShape(MorganRadii.card)
 
     if (onClick != null) {
@@ -105,7 +104,7 @@ fun MorganCard(
             shape = shape,
             color = bg,
             border = border,
-            shadowElevation = 0.dp,
+            shadowElevation = if (!MorganTheme.colors.isDark && containerColor == null) 1.dp else 0.dp,
             tonalElevation = 0.dp,
             modifier = modifier
         ) {
@@ -116,7 +115,7 @@ fun MorganCard(
             shape = shape,
             color = bg,
             border = border,
-            shadowElevation = 0.dp,
+            shadowElevation = if (!MorganTheme.colors.isDark && containerColor == null) 1.dp else 0.dp,
             tonalElevation = 0.dp,
             modifier = modifier
         ) {
@@ -126,7 +125,7 @@ fun MorganCard(
 }
 
 /**
- * Compact borderless 36.dp circular header icon button with subtle tonal fill.
+ * Compact borderless 40.dp circular header icon button with warm tonal fill.
  */
 @Composable
 fun MorganHeaderIconButton(
@@ -134,36 +133,36 @@ fun MorganHeaderIconButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    tint: Color = MaterialTheme.colorScheme.onSurface,
+    tint: Color = MorganTheme.colors.textPrimary,
     highlighted: Boolean = false
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
-    val bg = when {
-        highlighted -> ObsidianIndigoEnd.copy(alpha = if (chatColors.isNoirDark) 0.18f else 0.12f)
-        chatColors.isNoirDark -> ObsidianGhostButtonBg
-        else -> Color(0xFFECEAE2)
-    }
+    val colors = MorganTheme.colors
+    val bg = if (highlighted) colors.primaryContainer else colors.surfaceElevated
+    val effectiveTint = if (highlighted) colors.primary else tint
     Surface(
-        onClick = onClick,
+        onClick = {
+            FeedbackManager.playUiTap()
+            onClick()
+        },
         shape = CircleShape,
         color = bg,
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        modifier = modifier.size(36.dp)
+        modifier = modifier.size(40.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = tint,
-                modifier = Modifier.size(18.dp)
+                tint = effectiveTint,
+                modifier = Modifier.size(19.dp)
             )
         }
     }
 }
 
 /**
- * Custom-content overload of [MorganHeaderIconButton] for rich emblems (such as Ludo or custom icons).
+ * Custom-content overload of [MorganHeaderIconButton] for rich emblems (such as Ludo).
  */
 @Composable
 fun MorganHeaderIconButton(
@@ -172,19 +171,18 @@ fun MorganHeaderIconButton(
     highlighted: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
-    val bg = when {
-        highlighted -> ObsidianIndigoEnd.copy(alpha = if (chatColors.isNoirDark) 0.18f else 0.12f)
-        chatColors.isNoirDark -> ObsidianGhostButtonBg
-        else -> Color(0xFFECEAE2)
-    }
+    val colors = MorganTheme.colors
+    val bg = if (highlighted) colors.primaryContainer else colors.surfaceElevated
     Surface(
-        onClick = onClick,
+        onClick = {
+            FeedbackManager.playUiTap()
+            onClick()
+        },
         shape = CircleShape,
         color = bg,
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        modifier = modifier.size(36.dp)
+        modifier = modifier.size(40.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
             content()
@@ -193,7 +191,7 @@ fun MorganHeaderIconButton(
 }
 
 /**
- * Sleek borderless 30.dp pill filter chip with subtle tonal contrast and haptic tick.
+ * Sleek borderless pill filter chip with warm tonal contrast (`primary` active, `surfaceElevated` inactive).
  */
 @Composable
 fun MorganFilterChip(
@@ -203,19 +201,9 @@ fun MorganFilterChip(
     modifier: Modifier = Modifier,
     leadingDotColor: Color? = null
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
-    val bg = when {
-        selected && chatColors.isNoirDark -> ObsidianChipActiveBg
-        selected && !chatColors.isNoirDark -> CandyInk
-        chatColors.isNoirDark -> ObsidianChipInactiveBg
-        else -> Color(0xFFECEAE2)
-    }
-    val fg = when {
-        selected && chatColors.isNoirDark -> ObsidianChipActiveText
-        selected && !chatColors.isNoirDark -> Color.White
-        chatColors.isNoirDark -> ObsidianChipInactiveText
-        else -> Color(0xFF5A5D6A)
-    }
+    val colors = MorganTheme.colors
+    val bg = if (selected) colors.primary else colors.surfaceElevated
+    val fg = if (selected) colors.onPrimary else colors.textSecondary
 
     Surface(
         onClick = {
@@ -226,10 +214,10 @@ fun MorganFilterChip(
         color = bg,
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        modifier = modifier.height(30.dp)
+        modifier = modifier.height(34.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 13.dp),
+            modifier = Modifier.padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -244,7 +232,6 @@ fun MorganFilterChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontFamily = FontFamily.SansSerif,
                     fontSize = 12.5.sp,
                     lineHeight = 16.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -259,7 +246,7 @@ fun MorganFilterChip(
 }
 
 /**
- * Expressive, uncluttered empty state with crisp icon medallion, clear hierarchy, and optional actions.
+ * Editorial, calm empty state with warm squircle medallion, clear typography, and solid pill CTA.
  */
 @Composable
 fun MorganEmptyState(
@@ -275,7 +262,7 @@ fun MorganEmptyState(
     primaryActionTag: String? = null,
     secondaryActionTag: String? = null
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -286,20 +273,15 @@ fun MorganEmptyState(
         if (!badgeLabel.isNullOrBlank()) {
             Surface(
                 shape = CircleShape,
-                color = if (chatColors.isNoirDark) {
-                    NoirGradientPurple.copy(alpha = 0.16f)
-                } else {
-                    CandyAcidLime
-                },
-                border = BorderStroke(
-                    1.dp,
-                    if (chatColors.isNoirDark) NoirGradientPurple.copy(alpha = 0.35f) else CandyInk.copy(alpha = 0.08f)
-                )
+                color = colors.primaryContainer
             ) {
                 Text(
                     text = badgeLabel.uppercase(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = if (chatColors.isNoirDark) NoirOffWhiteText else CandyAcidLimeInk,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp
+                    ),
+                    color = colors.primary,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -310,40 +292,25 @@ fun MorganEmptyState(
 
         Box(
             modifier = Modifier
-                .size(68.dp)
-                .clip(CircleShape)
-                .background(
-                    if (chatColors.isNoirDark) {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    } else {
-                        CandySurface
-                    }
-                ),
+                .size(70.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(colors.surfaceElevated),
             contentAlignment = Alignment.Center
         ) {
-            Surface(
-                shape = CircleShape,
-                color = Color.Transparent,
-                border = MorganDesign.hairlineBorder(),
-                modifier = Modifier.size(68.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = chatColors.displayAccent,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(30.dp)
+            )
         }
 
         Spacer(modifier = Modifier.height(MorganSpacing.lg))
 
         Text(
             text = title,
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            color = colors.textPrimary,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
@@ -354,46 +321,54 @@ fun MorganEmptyState(
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.textSecondary,
             textAlign = TextAlign.Center,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 310.dp)
+            modifier = Modifier.widthIn(max = 300.dp)
         )
 
         if (!primaryActionLabel.isNullOrBlank() && onPrimaryAction != null) {
             Spacer(modifier = Modifier.height(MorganSpacing.xl))
-            Box(
+            Surface(
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    onPrimaryAction()
+                },
+                shape = CircleShape,
+                color = colors.primary,
                 modifier = Modifier
-                    .widthIn(min = 200.dp, max = 280.dp)
-                    .height(48.dp)
-                    .clip(CircleShape)
-                    .background(chatColors.ctaGradientBrush)
-                    .clickable(onClick = onPrimaryAction)
+                    .widthIn(min = 196.dp, max = 270.dp)
+                    .height(50.dp)
                     .then(if (primaryActionTag != null) Modifier.testTag(primaryActionTag) else Modifier)
-                    .padding(horizontal = MorganSpacing.xl),
-                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = primaryActionLabel,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = MorganSpacing.xl)
+                ) {
+                    Text(
+                        text = primaryActionLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = colors.onPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
         if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
             Spacer(modifier = Modifier.height(MorganSpacing.md))
             Surface(
-                onClick = onSecondaryAction,
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    onSecondaryAction()
+                },
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = MorganDesign.hairlineBorder(),
+                color = colors.surfaceElevated,
                 modifier = Modifier
-                    .widthIn(min = 200.dp, max = 280.dp)
-                    .height(44.dp)
+                    .widthIn(min = 196.dp, max = 270.dp)
+                    .height(46.dp)
                     .then(if (secondaryActionTag != null) Modifier.testTag(secondaryActionTag) else Modifier)
             ) {
                 Box(
@@ -403,7 +378,7 @@ fun MorganEmptyState(
                     Text(
                         text = secondaryActionLabel,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

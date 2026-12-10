@@ -60,8 +60,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.admin.AdminSettings
-import com.example.ui.theme.NoirGradientAmber
-import com.example.ui.theme.NoirGradientPurple
+import com.example.ui.theme.EspressoAccentGold
+import com.example.ui.theme.EspressoDanger
+import com.example.ui.theme.EspressoOnPrimary
+import com.example.ui.theme.EspressoPrimary
+import com.example.ui.theme.EspressoSecondary
+import com.example.ui.theme.EspressoSurface
+import com.example.ui.theme.EspressoTextPrimary
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -204,8 +209,8 @@ private fun AdminCompactDiceDock(
 
     Surface(
         shape = CircleShape,
-        color = Color(0xE0121218),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        color = EspressoSurface.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, EspressoTextPrimary.copy(alpha = 0.14f)),
         shadowElevation = 10.dp,
         modifier = Modifier
             .widthIn(max = 460.dp)
@@ -223,10 +228,10 @@ private fun AdminCompactDiceDock(
                     val selected = queuedDice == num
                     Surface(
                         shape = CircleShape,
-                        color = if (selected) NoirGradientAmber else Color.White.copy(alpha = 0.10f),
+                        color = if (selected) EspressoAccentGold else EspressoTextPrimary.copy(alpha = 0.10f),
                         border = BorderStroke(
                             width = if (selected) 1.5.dp else 1.dp,
-                            color = if (selected) Color.White else Color.White.copy(alpha = 0.16f)
+                            color = if (selected) EspressoTextPrimary else EspressoTextPrimary.copy(alpha = 0.16f)
                         ),
                         modifier = Modifier
                             .size(34.dp)
@@ -251,7 +256,7 @@ private fun AdminCompactDiceDock(
                             Text(
                                 text = num.toString(),
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                color = if (selected) Color(0xFF0E0E12) else Color.White
+                                color = if (selected) Color(0xFF141210) else EspressoTextPrimary
                             )
                         }
                     }
@@ -262,8 +267,8 @@ private fun AdminCompactDiceDock(
                 Surface(
                     onClick = { onQueueDice(null) },
                     shape = CircleShape,
-                    color = if (isRnd) Color.White.copy(alpha = 0.22f) else Color.Transparent,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = if (isRnd) 0.45f else 0.16f)),
+                    color = if (isRnd) EspressoTextPrimary.copy(alpha = 0.20f) else Color.Transparent,
+                    border = BorderStroke(1.dp, EspressoTextPrimary.copy(alpha = if (isRnd) 0.42f else 0.16f)),
                     modifier = Modifier
                         .height(34.dp)
                         .testTag("admin_dice_chip_rnd")
@@ -275,7 +280,7 @@ private fun AdminCompactDiceDock(
                         Text(
                             text = if (autoLuckyActive && isRnd) "Auto" else "Rnd",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (autoLuckyActive && isRnd) NoirGradientAmber else Color.White
+                            color = if (autoLuckyActive && isRnd) EspressoAccentGold else EspressoTextPrimary
                         )
                     }
                 }
@@ -283,7 +288,7 @@ private fun AdminCompactDiceDock(
                 Text(
                     text = if (autoLuckyActive) "Auto-Lucky" else "Controls",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (autoLuckyActive) NoirGradientAmber else Color.White.copy(alpha = 0.85f),
+                    color = if (autoLuckyActive) EspressoAccentGold else EspressoTextPrimary.copy(alpha = 0.85f),
                     modifier = Modifier.padding(horizontal = 8.dp)
                 )
             }
@@ -292,7 +297,7 @@ private fun AdminCompactDiceDock(
                 Icon(
                     imageVector = Icons.Rounded.Shield,
                     contentDescription = "Token shield active",
-                    tint = Color(0xFF4ADE80),
+                    tint = EspressoSecondary,
                     modifier = Modifier.size(15.dp)
                 )
             }
@@ -301,7 +306,7 @@ private fun AdminCompactDiceDock(
             Surface(
                 onClick = onToggleMore,
                 shape = CircleShape,
-                color = if (isMoreOpen) NoirGradientPurple else Color.White.copy(alpha = 0.12f),
+                color = if (isMoreOpen) EspressoPrimary else EspressoTextPrimary.copy(alpha = 0.12f),
                 modifier = Modifier
                     .size(34.dp)
                     .testTag("admin_dock_more_button")
@@ -310,7 +315,7 @@ private fun AdminCompactDiceDock(
                     Icon(
                         imageVector = Icons.Rounded.MoreHoriz,
                         contentDescription = stringResource(R.string.admin_dock_more_desc),
-                        tint = Color.White,
+                        tint = if (isMoreOpen) EspressoOnPrimary else EspressoTextPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -320,7 +325,7 @@ private fun AdminCompactDiceDock(
             Surface(
                 onClick = onCollapseDock,
                 shape = CircleShape,
-                color = Color.White.copy(alpha = 0.08f),
+                color = EspressoTextPrimary.copy(alpha = 0.08f),
                 modifier = Modifier
                     .size(30.dp)
                     .testTag("admin_dock_close_button")
@@ -329,7 +334,7 @@ private fun AdminCompactDiceDock(
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.close_desc),
-                        tint = Color.White.copy(alpha = 0.78f),
+                        tint = EspressoTextPrimary.copy(alpha = 0.78f),
                         modifier = Modifier.size(15.dp)
                     )
                 }
@@ -360,8 +365,8 @@ private fun AdminPowerDrawer(
 
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = Color(0xEB111118),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        color = EspressoSurface.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, EspressoTextPrimary.copy(alpha = 0.14f)),
         shadowElevation = 14.dp,
         modifier = Modifier
             .fillMaxWidth()
@@ -381,13 +386,13 @@ private fun AdminPowerDrawer(
                 Text(
                     text = stringResource(R.string.admin_drawer_title),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                    color = NoirGradientAmber
+                    color = EspressoAccentGold
                 )
                 Surface(
                     onClick = onPanicPlayNormal,
                     shape = CircleShape,
-                    color = Color(0x33FF3B5C),
-                    border = BorderStroke(1.dp, Color(0xAAFF3B5C)),
+                    color = EspressoDanger.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, EspressoDanger.copy(alpha = 0.65f)),
                     modifier = Modifier.testTag("admin_drawer_panic_button")
                 ) {
                     Row(
@@ -398,13 +403,13 @@ private fun AdminPowerDrawer(
                         Icon(
                             imageVector = Icons.Rounded.PowerSettingsNew,
                             contentDescription = null,
-                            tint = Color(0xFFFF6B81),
+                            tint = EspressoDanger,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = stringResource(R.string.admin_play_normal_cta),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFFFF9AA8)
+                            color = EspressoDanger
                         )
                     }
                 }
@@ -548,10 +553,10 @@ private fun DrawerTogglePill(
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = if (active) NoirGradientPurple.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f),
+        color = if (active) EspressoPrimary.copy(alpha = 0.28f) else EspressoTextPrimary.copy(alpha = 0.08f),
         border = BorderStroke(
             1.dp,
-            if (active) NoirGradientAmber else Color.White.copy(alpha = 0.16f)
+            if (active) EspressoAccentGold else EspressoTextPrimary.copy(alpha = 0.16f)
         ),
         modifier = Modifier.testTag(testTag)
     ) {
@@ -563,13 +568,13 @@ private fun DrawerTogglePill(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (active) NoirGradientAmber else Color.White.copy(alpha = 0.72f),
+                tint = if (active) EspressoAccentGold else EspressoTextPrimary.copy(alpha = 0.72f),
                 modifier = Modifier.size(14.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = if (active) Color.White else Color.White.copy(alpha = 0.76f)
+                color = if (active) EspressoTextPrimary else EspressoTextPrimary.copy(alpha = 0.76f)
             )
         }
     }
@@ -585,8 +590,8 @@ private fun InstantToolButton(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = Color.White.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        color = EspressoTextPrimary.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, EspressoTextPrimary.copy(alpha = 0.16f)),
         modifier = modifier.height(38.dp)
     ) {
         Row(
@@ -597,14 +602,14 @@ private fun InstantToolButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = NoirGradientAmber,
+                tint = EspressoAccentGold,
                 modifier = Modifier.size(15.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
+                color = EspressoTextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -656,8 +661,8 @@ private fun PartyCustomDiceStrip(
     val haptics = LocalHapticFeedback.current
     Surface(
         shape = CircleShape,
-        color = Color(0xDD14141C),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        color = EspressoSurface.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, EspressoTextPrimary.copy(alpha = 0.16f)),
         shadowElevation = 6.dp,
         modifier = Modifier
             .widthIn(max = 420.dp)
@@ -673,17 +678,17 @@ private fun PartyCustomDiceStrip(
             Text(
                 text = stringResource(R.string.ludo_party_dice_tag),
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = NoirGradientAmber,
+                color = EspressoAccentGold,
                 modifier = Modifier.padding(end = 2.dp)
             )
             for (num in 1..6) {
                 val selected = queuedDice == num
                 Surface(
                     shape = CircleShape,
-                    color = if (selected) NoirGradientAmber else Color.White.copy(alpha = 0.10f),
+                    color = if (selected) EspressoAccentGold else EspressoTextPrimary.copy(alpha = 0.10f),
                     border = BorderStroke(
                         1.dp,
-                        if (selected) Color.White else Color.White.copy(alpha = 0.16f)
+                        if (selected) EspressoTextPrimary else EspressoTextPrimary.copy(alpha = 0.16f)
                     ),
                     modifier = Modifier
                         .size(32.dp)
@@ -708,7 +713,7 @@ private fun PartyCustomDiceStrip(
                         Text(
                             text = num.toString(),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = if (selected) Color(0xFF0E0E12) else Color.White
+                            color = if (selected) Color(0xFF141210) else EspressoTextPrimary
                         )
                     }
                 }
@@ -716,8 +721,8 @@ private fun PartyCustomDiceStrip(
             Surface(
                 onClick = { onQueueDice(null) },
                 shape = CircleShape,
-                color = if (queuedDice == null) Color.White.copy(alpha = 0.22f) else Color.Transparent,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                color = if (queuedDice == null) EspressoTextPrimary.copy(alpha = 0.22f) else Color.Transparent,
+                border = BorderStroke(1.dp, EspressoTextPrimary.copy(alpha = 0.18f)),
                 modifier = Modifier
                     .height(32.dp)
                     .testTag("party_dice_chip_rnd")
@@ -729,7 +734,7 @@ private fun PartyCustomDiceStrip(
                     Text(
                         text = "Rnd",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White
+                        color = EspressoTextPrimary
                     )
                 }
             }

@@ -41,17 +41,16 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.SportsEsports
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -82,10 +81,14 @@ import com.example.data.FirebaseProvider
 import com.example.data.UserProfile
 import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.GradientActionButton
-import com.example.ui.components.ScallopedStickerBadge
-import com.example.ui.components.UserAvatar
-import com.example.ui.theme.CandyOrange
-import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.components.MorganPillButton
+import com.example.ui.components.MorganSquircleAvatar
+import com.example.ui.components.MorganTonalCard
+import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.MorganHeaderIconButton
+import com.example.ui.theme.MorganRadii
+import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.withTabularDigits
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -113,7 +116,7 @@ fun LudoLobbyScreen(
     topChampions: List<LudoChampionEntry> = emptyList(),
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     val selectedBoardTheme by LudoBoardThemePrefs.selectedTheme.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     var showInviteSheet by remember { mutableStateOf(false) }
@@ -128,43 +131,63 @@ fun LudoLobbyScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(colors.canvas)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
     ) {
-        // Top App Bar
+        // Editorial Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            IconButton(
+            MorganHeaderIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = stringResource(R.string.chats_back_desc),
                 onClick = onBack,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("ludo_lobby_back_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = stringResource(R.string.chats_back_desc),
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
-            LudoTopBarEmblem(hasActiveRoom = isInWaitingRoom, size = 24.dp)
-            Spacer(modifier = Modifier.width(10.dp))
+                modifier = Modifier.testTag("ludo_lobby_back_button")
+            )
+            LudoTopBarEmblem(hasActiveRoom = isInWaitingRoom, size = 26.dp)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.ludo_lobby_title),
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-                    color = MaterialTheme.colorScheme.onBackground
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = DisplayFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 24.sp
+                    ),
+                    color = colors.textPrimary
                 )
                 Text(
                     text = stringResource(R.string.ludo_lobby_subtitle),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = colors.textSecondary
                 )
+            }
+            Surface(
+                shape = CircleShape,
+                color = colors.secondaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(colors.secondary)
+                    )
+                    Text(
+                        text = stringResource(R.string.ludo_live_badge),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.secondary
+                    )
+                }
             }
         }
 
@@ -179,7 +202,7 @@ fun LudoLobbyScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = if (isWideLobby) 920.dp else 560.dp)
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 if (boardState.debugBanner != null) {
@@ -193,9 +216,9 @@ fun LudoLobbyScreen(
 
                 if (hasRoomError) {
                     Surface(
-                        shape = RoundedCornerShape(26.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(MorganRadii.card),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -206,13 +229,13 @@ fun LudoLobbyScreen(
                             Icon(
                                 imageVector = Icons.Rounded.ErrorOutline,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
+                                tint = colors.danger,
                                 modifier = Modifier.size(38.dp)
                             )
                             Text(
                                 text = boardState.roomError.orEmpty(),
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = colors.textPrimary,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.testTag("ludo_lobby_room_error_text")
                             )
@@ -220,48 +243,38 @@ fun LudoLobbyScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                OutlinedButton(
+                                MorganPillButton(
+                                    text = "Back to Lobby",
+                                    secondary = true,
                                     onClick = onBackToLobby,
-                                    shape = RoundedCornerShape(14.dp),
+                                    height = 48.dp,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
                                         .testTag("ludo_lobby_error_back_button")
-                                ) {
-                                    Text("Back to Lobby")
-                                }
-                                Button(
+                                )
+                                MorganPillButton(
+                                    text = "Retry",
+                                    icon = Icons.Rounded.Refresh,
                                     onClick = onRetryRoom,
-                                    shape = RoundedCornerShape(14.dp),
+                                    height = 48.dp,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
                                         .testTag("ludo_lobby_error_retry_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Retry")
-                                }
+                                )
                             }
                         }
                     }
                 } else if (isLoadingActiveRoom) {
-                    Surface(
-                        shape = RoundedCornerShape(26.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    MorganTonalCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
-                            modifier = Modifier.padding(28.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(28.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             CircularProgressIndicator(
+                                color = colors.primary,
                                 modifier = Modifier
                                     .size(38.dp)
                                     .testTag("ludo_lobby_loading_spinner")
@@ -269,21 +282,13 @@ fun LudoLobbyScreen(
                             Text(
                                 text = "Connecting to room ${boardState.activeRoomCode.orEmpty()}…",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = colors.textPrimary,
                                 textAlign = TextAlign.Center
                             )
                         }
                     }
                 } else if (!isInWaitingRoom) {
                     // --- LOBBY ENTRY: CREATE ROOM OR JOIN ROOM ---
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        ScallopedStickerBadge(
-                            label = stringResource(R.string.ludo_live_badge),
-                            compact = false,
-                            tiltDegrees = -2f
-                        )
-                    }
-
                     if (lobbyState.errorMessage != null) {
                         CopyableErrorBanner(
                             message = lobbyState.errorMessage,
@@ -294,40 +299,97 @@ fun LudoLobbyScreen(
                     // Top Ludo Champions Leaderboard Strip
                     LudoTopChampionsStrip(
                         champions = topChampions,
-                        accentColor = selectedBoardTheme.accentGold
+                        accentColor = colors.accentGold
                     )
 
-                    // Selectable 3-Board Theme Mini-Preview Strip (Royal Classic, Obsidian Neon, Emerald Parlor)
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth()
+                    // Instant Solo / Sandbox Ludo Card (Zero Network / No Friends Needed)
+                    MorganTonalCard(
+                        onClick = onOpenSoloTestSetup,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ludo_solo_test_card")
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 15.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.primaryContainer,
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SmartToy,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.ludo_solo_card_title),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = stringResource(R.string.ludo_solo_card_sub),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.primary
+                            ) {
+                                Text(
+                                    text = "PLAY",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = colors.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Selectable 4-Board Theme Mini-Preview Strip
+                    MorganTonalCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Palette,
-                                    contentDescription = null,
-                                    tint = selectedBoardTheme.accentGold,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.accentGold.copy(alpha = 0.16f),
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Palette,
+                                            contentDescription = null,
+                                            tint = colors.accentGold,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Board Style",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.textPrimary
                                     )
                                     Text(
                                         text = "Switch anytime mid-match from the top bar",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = colors.textSecondary
                                     )
                                 }
                             }
@@ -341,328 +403,271 @@ fun LudoLobbyScreen(
                         }
                     }
 
-                    // Instant Solo / Sandbox Ludo Card (Zero Network / No Friends Needed)
-                    Surface(
-                        onClick = onOpenSoloTestSetup,
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.2.dp, chatColors.displayAccent.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("ludo_solo_test_card")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = chatColors.displayAccent.copy(alpha = 0.16f),
-                                modifier = Modifier.size(46.dp)
+                    val createRoomCard: @Composable (Modifier) -> Unit = { cardMod ->
+                        MorganTonalCard(modifier = cardMod) {
+                            Column(
+                                modifier = Modifier.padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.SmartToy,
-                                        contentDescription = null,
-                                        tint = chatColors.displayAccent,
-                                        modifier = Modifier.size(24.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.primaryContainer,
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SportsEsports,
+                                                contentDescription = null,
+                                                tint = colors.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.ludo_create_room_title),
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.textPrimary
                                     )
                                 }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.ludo_solo_card_title),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = stringResource(R.string.ludo_solo_card_sub),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = chatColors.displayAccent
-                            ) {
-                                Text(
-                                    text = "PLAY",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = if (chatColors.isNoirDark) Color(0xFF0B0B0E) else Color.White,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    }
 
-                    val createRoomCard: @Composable (Modifier) -> Unit = { cardMod ->
-                        // Create Room Card
-                        Surface(
-                            shape = RoundedCornerShape(26.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = cardMod
-                        ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SportsEsports,
-                                contentDescription = null,
-                                tint = chatColors.displayAccent
-                            )
-                            Text(
-                                text = stringResource(R.string.ludo_create_room_title),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                                Text(
+                                    text = stringResource(R.string.ludo_select_players_label),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textSecondary
+                                )
 
-                        Text(
-                            text = stringResource(R.string.ludo_select_players_label),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            listOf(2, 3, 4).forEach { count ->
-                                val selected = lobbyState.selectedMaxPlayers == count
-                                val seatDots = LudoEngine.seatOrderForMaxPlayers(count)
-                                Surface(
-                                    onClick = { onSelectMaxPlayers(count) },
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = when {
-                                        selected && chatColors.isNoirDark -> Color.White
-                                        selected && !chatColors.isNoirDark -> CandyOrange
-                                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                    border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("ludo_max_players_${count}p")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(vertical = 12.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = "${count}P",
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                            color = when {
-                                                selected && chatColors.isNoirDark -> Color(0xFF0B0B0E)
-                                                selected && !chatColors.isNoirDark -> Color.White
-                                                else -> MaterialTheme.colorScheme.onSurface
+                                    listOf(2, 3, 4).forEach { count ->
+                                        val selected = lobbyState.selectedMaxPlayers == count
+                                        val seatDots = LudoEngine.seatOrderForMaxPlayers(count)
+                                        Surface(
+                                            onClick = {
+                                                FeedbackManager.playUiTap()
+                                                onSelectMaxPlayers(count)
+                                            },
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = if (selected) colors.primary else colors.surfaceElevated,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("ludo_max_players_${count}p")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(vertical = 12.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${count}P",
+                                                    style = MaterialTheme.typography.titleMedium.withTabularDigits().copy(
+                                                        fontWeight = FontWeight.ExtraBold
+                                                    ),
+                                                    color = if (selected) colors.onPrimary else colors.textPrimary
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    seatDots.forEach { seatIdx ->
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(9.dp)
+                                                                .clip(CircleShape)
+                                                                .background(LudoSeat.fromIndex(seatIdx).color)
+                                                        )
+                                                    }
+                                                }
                                             }
+                                        }
+                                    }
+                                }
+
+                                Text(
+                                    text = stringResource(R.string.ludo_select_mode_label),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textSecondary
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    listOf(
+                                        Triple(
+                                            LudoGameMode.CLASSIC,
+                                            stringResource(R.string.ludo_mode_classic_title),
+                                            stringResource(R.string.ludo_mode_classic_sub)
+                                        ),
+                                        Triple(
+                                            LudoGameMode.QUICK,
+                                            stringResource(R.string.ludo_mode_quick_title),
+                                            stringResource(R.string.ludo_mode_quick_sub)
                                         )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            seatDots.forEach { seatIdx ->
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(9.dp)
-                                                        .clip(CircleShape)
-                                                        .background(LudoSeat.fromIndex(seatIdx).color)
+                                    ).forEach { (mode, title, subtitle) ->
+                                        val selected = lobbyState.selectedMode == mode
+                                        Surface(
+                                            onClick = {
+                                                FeedbackManager.playUiTap()
+                                                onSelectGameMode(mode)
+                                            },
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = if (selected) colors.primary else colors.surfaceElevated,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("ludo_mode_${mode.wire}")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = title,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (selected) colors.onPrimary else colors.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (selected) colors.onPrimary.copy(alpha = 0.85f) else colors.textSecondary,
+                                                    textAlign = TextAlign.Center,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                         }
                                     }
                                 }
-                            }
-                        }
 
-                        // 2-Pill Game Mode Selector: Classic (Smart Dice) vs Quick Ludo (1 token out, 2 to win)
-                        Text(
-                            text = stringResource(R.string.ludo_select_mode_label),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            listOf(
-                                Triple(
-                                    LudoGameMode.CLASSIC,
-                                    stringResource(R.string.ludo_mode_classic_title),
-                                    stringResource(R.string.ludo_mode_classic_sub)
-                                ),
-                                Triple(
-                                    LudoGameMode.QUICK,
-                                    stringResource(R.string.ludo_mode_quick_title),
-                                    stringResource(R.string.ludo_mode_quick_sub)
-                                )
-                            ).forEach { (mode, title, subtitle) ->
-                                val selected = lobbyState.selectedMode == mode
+                                // Optional Party Mode: Custom Dice Mode for Everyone
                                 Surface(
-                                    onClick = { onSelectGameMode(mode) },
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = when {
-                                        selected && chatColors.isNoirDark -> Color.White
-                                        selected && !chatColors.isNoirDark -> CandyOrange
-                                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                    border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = colors.surfaceElevated,
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("ludo_mode_${mode.wire}")
+                                        .fillMaxWidth()
+                                        .clickable { onToggleCustomDiceForAll(!lobbyState.allowCustomDiceForAll) }
+                                        .testTag("ludo_party_custom_dice_row")
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 11.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Text(
-                                            text = title,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                            color = when {
-                                                selected && chatColors.isNoirDark -> Color(0xFF0B0B0E)
-                                                selected && !chatColors.isNoirDark -> Color.White
-                                                else -> MaterialTheme.colorScheme.onSurface
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = subtitle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = when {
-                                                selected && chatColors.isNoirDark -> Color(0xFF2A2A34)
-                                                selected && !chatColors.isNoirDark -> Color.White.copy(alpha = 0.9f)
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            textAlign = TextAlign.Center,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stringResource(R.string.ludo_party_custom_dice_title),
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = colors.textPrimary
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.ludo_party_custom_dice_sub),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSecondary
+                                            )
+                                        }
+                                        Switch(
+                                            checked = lobbyState.allowCustomDiceForAll,
+                                            onCheckedChange = onToggleCustomDiceForAll,
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = colors.onPrimary,
+                                                checkedTrackColor = colors.primary
+                                            ),
+                                            modifier = Modifier.testTag("ludo_party_custom_dice_switch")
                                         )
                                     }
                                 }
-                            }
-                        }
 
-                        // Optional Party Mode: Custom Dice Mode for Everyone (OFF by default)
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onToggleCustomDiceForAll(!lobbyState.allowCustomDiceForAll) }
-                                .testTag("ludo_party_custom_dice_row")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.ludo_party_custom_dice_title),
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.ludo_party_custom_dice_sub),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Switch(
-                                    checked = lobbyState.allowCustomDiceForAll,
-                                    onCheckedChange = onToggleCustomDiceForAll,
-                                    modifier = Modifier.testTag("ludo_party_custom_dice_switch")
+                                GradientActionButton(
+                                    text = stringResource(R.string.ludo_create_room_cta),
+                                    icon = Icons.Rounded.PlayArrow,
+                                    isLoading = lobbyState.isBusy,
+                                    enabled = !lobbyState.isBusy,
+                                    onClick = onCreateRoom,
+                                    modifier = Modifier.testTag("ludo_create_room_button")
                                 )
                             }
-                        }
-
-                        GradientActionButton(
-                            text = stringResource(R.string.ludo_create_room_cta),
-                            icon = Icons.Rounded.PlayArrow,
-                            isLoading = lobbyState.isBusy,
-                            enabled = !lobbyState.isBusy,
-                            onClick = onCreateRoom,
-                            modifier = Modifier.testTag("ludo_create_room_button")
-                        )
-                    }
                         }
                     }
 
                     val joinRoomCard: @Composable (Modifier) -> Unit = { cardMod ->
-                        // Join Room Card
-                        Surface(
-                            shape = RoundedCornerShape(26.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = cardMod
-                        ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Groups,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = stringResource(R.string.ludo_join_room_title),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                        MorganTonalCard(modifier = cardMod) {
+                            Column(
+                                modifier = Modifier.padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.secondaryContainer,
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Groups,
+                                                contentDescription = null,
+                                                tint = colors.secondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.ludo_join_room_title),
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.textPrimary
+                                    )
+                                }
 
-                        OutlinedTextField(
-                            value = lobbyState.joinCodeInput,
-                            onValueChange = onJoinCodeChanged,
-                            label = { Text(stringResource(R.string.ludo_room_code_label)) },
-                            placeholder = { Text("e.g. K7M9QP") },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                letterSpacing = 4.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Characters,
-                                imeAction = ImeAction.Go
-                            ),
-                            keyboardActions = KeyboardActions(onGo = { onJoinRoom() }),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("ludo_join_code_input")
-                        )
+                                OutlinedTextField(
+                                    value = lobbyState.joinCodeInput,
+                                    onValueChange = onJoinCodeChanged,
+                                    label = { Text(stringResource(R.string.ludo_room_code_label)) },
+                                    placeholder = { Text("e.g. K7M9QP") },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        letterSpacing = 4.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    ),
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Characters,
+                                        imeAction = ImeAction.Go
+                                    ),
+                                    keyboardActions = KeyboardActions(onGo = { onJoinRoom() }),
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = colors.surfaceElevated,
+                                        unfocusedContainerColor = colors.surfaceElevated,
+                                        focusedBorderColor = colors.primary,
+                                        unfocusedBorderColor = Color.Transparent,
+                                        focusedLabelColor = colors.primary,
+                                        unfocusedLabelColor = colors.textSecondary,
+                                        cursorColor = colors.primary
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("ludo_join_code_input")
+                                )
 
-                        OutlinedButton(
-                            onClick = onJoinRoom,
-                            enabled = !lobbyState.isBusy && LudoEngine.isValidRoomCode(lobbyState.joinCodeInput),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("ludo_join_room_button")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.ludo_join_room_cta),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                            )
-                        }
-                    }
+                                MorganPillButton(
+                                    text = stringResource(R.string.ludo_join_room_cta),
+                                    secondary = true,
+                                    enabled = !lobbyState.isBusy && LudoEngine.isValidRoomCode(lobbyState.joinCodeInput),
+                                    onClick = onJoinRoom,
+                                    height = 50.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("ludo_join_room_button")
+                                )
+                            }
                         }
                     }
 
@@ -680,289 +685,256 @@ fun LudoLobbyScreen(
                         joinRoomCard(Modifier.fillMaxWidth())
                     }
                 } else {
-                // --- LIVE WAITING ROOM ---
-                val roomCode = activeMeta.roomCode
-                val isHost = activeMeta.hostUid == effectiveUid || activeMeta.hostUid == currentUserId
-                val onlineCount = boardState.players.values.count { it.online }
-                val seatSlots = LudoEngine.seatOrderForMaxPlayers(activeMeta.maxPlayers)
+                    // --- LIVE WAITING ROOM ---
+                    val roomCode = activeMeta.roomCode
+                    val isHost = activeMeta.hostUid == effectiveUid || activeMeta.hostUid == currentUserId
+                    val onlineCount = boardState.players.values.count { it.online }
+                    val seatSlots = LudoEngine.seatOrderForMaxPlayers(activeMeta.maxPlayers)
 
-                Surface(
-                    shape = RoundedCornerShape(26.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.ludo_waiting_room_code_label),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, chatColors.displayAccent.copy(alpha = 0.55f))
+                    MorganTonalCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Text(
-                                text = roomCode,
-                                style = MaterialTheme.typography.headlineLarge.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = 6.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
+                                text = stringResource(R.string.ludo_waiting_room_code_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
                             )
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val isQuick = activeMeta.mode == LudoGameMode.QUICK
                             Surface(
-                                shape = CircleShape,
-                                color = if (isQuick) CandyOrange.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isQuick) CandyOrange.copy(alpha = 0.75f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                )
+                                shape = RoundedCornerShape(18.dp),
+                                color = colors.surfaceElevated
                             ) {
                                 Text(
-                                    text = if (isQuick) {
-                                        stringResource(R.string.ludo_mode_quick_badge)
-                                    } else {
-                                        stringResource(R.string.ludo_mode_classic_badge)
-                                    },
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = if (isQuick) CandyOrange else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                    text = roomCode,
+                                    style = MaterialTheme.typography.headlineLarge.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Black,
+                                        letterSpacing = 6.sp
+                                    ),
+                                    color = colors.primary,
+                                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
                                 )
                             }
 
-                            if (activeMeta.allowCustomDiceForAll) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val isQuick = activeMeta.mode == LudoGameMode.QUICK
                                 Surface(
                                     shape = CircleShape,
-                                    color = chatColors.displayAccent.copy(alpha = 0.16f),
-                                    border = BorderStroke(1.dp, chatColors.displayAccent.copy(alpha = 0.55f))
+                                    color = if (isQuick) colors.accentGold.copy(alpha = 0.16f) else colors.primaryContainer
                                 ) {
                                     Text(
-                                        text = stringResource(R.string.ludo_party_custom_dice_badge),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                        color = chatColors.displayAccent,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                        text = if (isQuick) {
+                                            stringResource(R.string.ludo_mode_quick_badge)
+                                        } else {
+                                            stringResource(R.string.ludo_mode_classic_badge)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isQuick) colors.accentGold else colors.primary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                     )
                                 }
-                            }
-                        }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    clipboard.setText(AnnotatedString(roomCode))
-                                    onCopyCodeFeedback()
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("ludo_copy_code_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.ludo_copy_code))
+                                if (activeMeta.allowCustomDiceForAll) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.secondaryContainer
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.ludo_party_custom_dice_badge),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.secondary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
                             }
 
-                            OutlinedButton(
-                                onClick = { showInviteSheet = true },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1.35f)
-                                    .height(48.dp)
-                                    .testTag("ludo_share_chat_invite_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                                MorganPillButton(
+                                    text = stringResource(R.string.ludo_copy_code),
+                                    icon = Icons.Rounded.ContentCopy,
+                                    secondary = true,
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(roomCode))
+                                        onCopyCodeFeedback()
+                                    },
+                                    height = 48.dp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("ludo_copy_code_button")
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
+
+                                MorganPillButton(
                                     text = stringResource(R.string.ludo_send_invite_chat),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    icon = Icons.AutoMirrored.Rounded.Send,
+                                    secondary = true,
+                                    onClick = { showInviteSheet = true },
+                                    height = 48.dp,
+                                    modifier = Modifier
+                                        .weight(1.3f)
+                                        .testTag("ludo_share_chat_invite_button")
                                 )
                             }
                         }
                     }
-                }
 
-                // Live Player Seats Card
-                Surface(
-                    shape = RoundedCornerShape(26.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    // Live Player Seats Card
+                    MorganTonalCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = stringResource(R.string.ludo_players_heading),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "${boardState.players.size}/${activeMeta.maxPlayers}",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = chatColors.displayAccent
-                            )
-                        }
-
-                        seatSlots.forEach { seatIdx ->
-                            val seat = LudoSeat.fromIndex(seatIdx)
-                            val occupant = boardState.playerBySeat(seatIdx)
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (occupant != null) seat.color.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
-                                ),
-                                modifier = Modifier.fillMaxWidth()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                Text(
+                                    text = stringResource(R.string.ludo_players_heading),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "${boardState.players.size}/${activeMeta.maxPlayers}",
+                                    style = MaterialTheme.typography.labelLarge.withTabularDigits().copy(fontWeight = FontWeight.Bold),
+                                    color = colors.primary
+                                )
+                            }
+
+                            seatSlots.forEach { seatIdx ->
+                                val seat = LudoSeat.fromIndex(seatIdx)
+                                val occupant = boardState.playerBySeat(seatIdx)
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = colors.surfaceElevated,
+                                    border = if (occupant != null) {
+                                        BorderStroke(1.2.dp, seat.color.copy(alpha = 0.55f))
+                                    } else {
+                                        null
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clip(CircleShape)
-                                            .background(seat.color)
-                                    )
-                                    if (occupant != null) {
-                                        UserAvatar(
-                                            name = occupant.displayName.ifBlank { occupant.username },
-                                            photoUrl = occupant.photoUrl,
-                                            size = 36.dp
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = occupant.displayName.ifBlank { occupant.handle },
-                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                if (occupant.uid == activeMeta.hostUid) {
-                                                    Surface(
-                                                        shape = CircleShape,
-                                                        color = seat.color.copy(alpha = 0.2f)
-                                                    ) {
-                                                        Text(
-                                                            text = "HOST",
-                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                                            color = seat.color,
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            Text(
-                                                text = "${seat.label} • ${occupant.handle}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        // Live green online dot
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(10.dp)
+                                                .size(14.dp)
                                                 .clip(CircleShape)
-                                                .background(if (occupant.online) LudoSeat.GREEN.color else Color.Gray)
+                                                .background(seat.color)
                                         )
-                                    } else {
-                                        Text(
-                                            text = "${seat.label} — Waiting for player…",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                        if (occupant != null) {
+                                            MorganSquircleAvatar(
+                                                name = occupant.displayName.ifBlank { occupant.username },
+                                                photoUrl = occupant.photoUrl,
+                                                size = 38.dp,
+                                                isOnline = occupant.online
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = occupant.displayName.ifBlank { occupant.handle },
+                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = colors.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (occupant.uid == activeMeta.hostUid) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = seat.color.copy(alpha = 0.18f)
+                                                        ) {
+                                                            Text(
+                                                                text = "HOST",
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                                                color = seat.color,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Text(
+                                                    text = "${seat.label} • ${occupant.handle}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textSecondary
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(9.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (occupant.online) colors.secondary else colors.textSecondary.copy(alpha = 0.4f))
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "${seat.label} — Waiting for player…",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.textSecondary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                if (isHost) {
-                    GradientActionButton(
-                        text = if (onlineCount >= 2) {
-                            stringResource(R.string.ludo_start_match_cta)
-                        } else {
-                            stringResource(R.string.ludo_waiting_for_players_cta)
-                        },
-                        icon = Icons.Rounded.PlayArrow,
-                        enabled = onlineCount >= 2,
-                        onClick = onStartMatch,
-                        modifier = Modifier.testTag("ludo_start_match_button")
-                    )
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = stringResource(R.string.ludo_waiting_host_start),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(14.dp)
+                    if (isHost) {
+                        GradientActionButton(
+                            text = if (onlineCount >= 2) {
+                                stringResource(R.string.ludo_start_match_cta)
+                            } else {
+                                stringResource(R.string.ludo_waiting_for_players_cta)
+                            },
+                            icon = Icons.Rounded.PlayArrow,
+                            enabled = onlineCount >= 2,
+                            onClick = onStartMatch,
+                            modifier = Modifier.testTag("ludo_start_match_button")
                         )
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.surfaceElevated,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ludo_waiting_host_start),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
                     }
+
+                    MorganPillButton(
+                        text = stringResource(R.string.ludo_leave_room),
+                        icon = Icons.AutoMirrored.Rounded.ExitToApp,
+                        secondary = true,
+                        onClick = onLeaveRoom,
+                        height = 48.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ludo_leave_waiting_room_button")
+                    )
                 }
 
-                OutlinedButton(
-                    onClick = onLeaveRoom,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("ludo_leave_waiting_room_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.ludo_leave_room))
-                }
-            }
+                Spacer(modifier = Modifier.height(12.dp))
             }
         }
     }
@@ -971,7 +943,8 @@ fun LudoLobbyScreen(
     if (showInviteSheet && activeMeta != null) {
         ModalBottomSheet(
             onDismissRequest = { showInviteSheet = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(topStart = MorganRadii.sheet, topEnd = MorganRadii.sheet)
         ) {
             Column(
                 modifier = Modifier
@@ -982,19 +955,22 @@ fun LudoLobbyScreen(
             ) {
                 Text(
                     text = stringResource(R.string.ludo_pick_chat_invite_title),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = DisplayFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textPrimary
                 )
                 Text(
                     text = LudoInviteCodec.formatInviteMessage(activeMeta.roomCode),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
+                    color = colors.primary
                 )
                 if (availableChats.isEmpty()) {
                     Text(
                         text = stringResource(R.string.ludo_no_chats_to_invite),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.textSecondary,
                         modifier = Modifier.padding(vertical = 20.dp)
                     )
                 } else {
@@ -1008,10 +984,11 @@ fun LudoLobbyScreen(
                             val avatar = room.displayPhotoUrl(currentUserId)
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                color = colors.surfaceElevated,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
+                                        FeedbackManager.playUiTap()
                                         showInviteSheet = false
                                         onSendInviteToChat(room.id, activeMeta.roomCode)
                                     }
@@ -1022,30 +999,30 @@ fun LudoLobbyScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    UserAvatar(
+                                    MorganSquircleAvatar(
                                         name = title,
                                         photoUrl = avatar,
-                                        size = 40.dp,
+                                        size = 42.dp,
                                         isGroup = room.isGroup
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = title,
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface,
+                                            color = colors.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = if (room.isGroup) "Group chat" else "Direct message",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = colors.textSecondary
                                         )
                                     }
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.Send,
                                         contentDescription = "Send invite",
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = colors.primary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1064,10 +1041,8 @@ private fun LudoTopChampionsStrip(
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.55f)),
+    val colors = MorganTheme.colors
+    MorganTonalCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("ludo_top_champions_strip")
@@ -1083,13 +1058,13 @@ private fun LudoTopChampionsStrip(
                 Icon(
                     imageVector = Icons.Rounded.EmojiEvents,
                     contentDescription = null,
-                    tint = Color(0xFFFFD54F),
+                    tint = accentColor,
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
                     text = "Top Champions",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
                 )
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
@@ -1106,7 +1081,7 @@ private fun LudoTopChampionsStrip(
                 Text(
                     text = "Win a live Ludo match to claim the #1 Champion crown!",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = colors.textSecondary
                 )
             } else {
                 Row(
@@ -1120,21 +1095,17 @@ private fun LudoTopChampionsStrip(
                             else -> "🥉 #3"
                         }
                         val rankAccent = when (idx) {
-                            0 -> Color(0xFFFFD54F)
-                            1 -> Color(0xFFCBD5E1)
-                            else -> Color(0xFFFDBA74)
+                            0 -> colors.accentGold
+                            1 -> colors.textSecondary
+                            else -> colors.primary
                         }
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = if (idx == 0) {
-                                Color(0xFFFFD54F).copy(alpha = 0.14f)
+                                colors.accentGold.copy(alpha = 0.14f)
                             } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                colors.surfaceElevated
                             },
-                            border = BorderStroke(
-                                width = if (idx == 0) 1.4.dp else 1.dp,
-                                color = rankAccent.copy(alpha = if (idx == 0) 0.85f else 0.45f)
-                            ),
                             modifier = Modifier.weight(1f)
                         ) {
                             Column(
@@ -1144,25 +1115,27 @@ private fun LudoTopChampionsStrip(
                             ) {
                                 Text(
                                     text = medalBadge,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                                     color = rankAccent
                                 )
-                                UserAvatar(
+                                MorganSquircleAvatar(
                                     name = entry.label,
                                     photoUrl = entry.photoUrl,
-                                    size = if (idx == 0) 36.dp else 30.dp
+                                    size = if (idx == 0) 38.dp else 32.dp
                                 )
                                 Text(
                                     text = entry.label,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = colors.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center
                                 )
                                 Text(
                                     text = "${entry.ludoWins} ${if (entry.ludoWins == 1) "win" else "wins"}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    style = MaterialTheme.typography.labelSmall.withTabularDigits().copy(
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
                                     color = rankAccent
                                 )
                             }
@@ -1173,4 +1146,3 @@ private fun LudoTopChampionsStrip(
         }
     }
 }
-

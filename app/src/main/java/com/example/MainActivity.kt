@@ -557,34 +557,36 @@ fun MorganAppRoot(
                                                 onDeepLinkConsumed = onDeepLinkConsumed
                                             )
 
-                                            // Brief cold-start Obsidian hydration veil (max 1.2s, skipped immediately when cache is warm)
+                                            // Brief cold-start hydration veil (max 1.2s, skipped immediately when cache is warm)
                                             AnimatedVisibility(
                                                 visible = !coldStartVeilExpired && !isInitialCacheReady,
                                                 enter = fadeIn(),
                                                 exit = fadeOut()
                                             ) {
+                                                val colors = MorganTheme.colors
                                                 Box(
                                                     modifier = Modifier
                                                         .fillMaxSize()
-                                                        .background(Color(0xF00B0B10)),
+                                                        .background(colors.canvas.copy(alpha = 0.96f)),
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     Column(
                                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(14.dp),
                                                         modifier = Modifier.padding(horizontal = 36.dp)
                                                     ) {
+                                                        com.example.ui.components.MorganMonogramMark(size = 54.dp)
                                                         Text(
                                                             text = "Morgan",
                                                             style = MaterialTheme.typography.headlineMedium.copy(
-                                                                fontWeight = FontWeight.Black
+                                                                fontWeight = FontWeight.Bold
                                                             ),
-                                                            color = Color.White
+                                                            color = colors.textPrimary
                                                         )
                                                         LinearProgressIndicator(
                                                             progress = { preloadProgress.coerceIn(0.15f, 1f) },
-                                                            color = NoirGradientAmber,
-                                                            trackColor = Color(0xFF232535),
+                                                            color = colors.primary,
+                                                            trackColor = colors.surfaceElevated,
                                                             modifier = Modifier
                                                                 .width(180.dp)
                                                                 .height(4.dp)
@@ -593,7 +595,7 @@ fun MorganAppRoot(
                                                         Text(
                                                             text = "Syncing your chats & arena…",
                                                             style = MaterialTheme.typography.labelMedium,
-                                                            color = Color(0xFFA6A9BD)
+                                                            color = colors.textSecondary
                                                         )
                                                     }
                                                 }
@@ -606,7 +608,7 @@ fun MorganAppRoot(
                     }
                 }
 
-                // Sleek Obsidian Editorial Startup Permissions Overlay (shown once on first launch)
+                // Editorial Startup Permissions Overlay (shown once on first launch)
                 if (showStartupPermissionModal) {
                     MorganStartupPermissionsModal(
                         onAllowAll = {
@@ -628,80 +630,81 @@ private fun MorganStartupPermissionsModal(
     onAllowAll: () -> Unit,
     onContinueLater: () -> Unit
 ) {
+    val colors = MorganTheme.colors
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xD908090F))
+            .background(Color.Black.copy(alpha = 0.68f))
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(20.dp)
             .testTag("startup_permissions_modal"),
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = Color(0xFF13141E),
-            border = BorderStroke(
-                width = 1.2.dp,
-                brush = Brush.linearGradient(listOf(NoirGradientPurple, NoirGradientAmber))
-            ),
+            shape = RoundedCornerShape(26.dp),
+            color = colors.surface,
             shadowElevation = 16.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 420.dp)
         ) {
             Column(
-                modifier = Modifier.padding(22.dp),
+                modifier = Modifier.padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = "Set Up Morgan",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Black),
-                    color = Color.White
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    com.example.ui.components.MorganMonogramMark(size = 40.dp)
+                    Column {
+                        Text(
+                            text = "Set Up Morgan",
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "Live alerts & crystal-clear voice",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+
                 Text(
                     text = "Enable live alerts and voice chat once so messages, Ludo invites, and party audio work seamlessly.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFB3B6CA)
+                    color = colors.textSecondary
                 )
 
                 StartupPermissionRow(
                     icon = Icons.Rounded.NotificationsActive,
-                    tint = NoirGradientAmber,
+                    tint = colors.accentGold,
                     title = "Live Chat & Ludo Alerts",
                     subtitle = "Instant notifications when friends message you or invite you to a Ludo room."
                 )
                 StartupPermissionRow(
                     icon = Icons.Rounded.Mic,
-                    tint = NoirGradientPurple,
+                    tint = colors.primary,
                     title = "Low-Latency Voice Chat",
                     subtitle = "Microphone & Bluetooth audio for live Chat and Ludo voice rooms."
                 )
                 StartupPermissionRow(
                     icon = Icons.Rounded.PhotoLibrary,
-                    tint = Color(0xFF34D399),
+                    tint = colors.secondary,
                     title = "Private Photo Sharing",
                     subtitle = "Uses Android's built-in Photo Picker — no full gallery permission needed."
                 )
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                Button(
+                com.example.ui.components.MorganPillButton(
+                    text = "Allow Permissions",
                     onClick = onAllowAll,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NoirGradientPurple,
-                        contentColor = Color.White
-                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
                         .testTag("startup_permissions_allow_button")
-                ) {
-                    Text(
-                        text = "Allow Permissions",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                    )
-                }
+                )
 
                 TextButton(
                     onClick = onContinueLater,
@@ -713,7 +716,7 @@ private fun MorganStartupPermissionsModal(
                     Text(
                         text = "Continue",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color(0xFFB3B6CA)
+                        color = colors.textSecondary
                     )
                 }
             }
@@ -728,19 +731,20 @@ private fun StartupPermissionRow(
     title: String,
     subtitle: String
 ) {
+    val colors = MorganTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF1B1D2B))
+            .background(colors.surfaceElevated)
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
+                .size(38.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .background(tint.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center
         ) {
@@ -758,12 +762,12 @@ private fun StartupPermissionRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = Color.White
+                color = colors.textPrimary
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFA2A6BA)
+                color = colors.textSecondary
             )
         }
     }

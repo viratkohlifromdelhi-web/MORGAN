@@ -1,6 +1,5 @@
 package com.example.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,22 +31,18 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -59,28 +54,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ChatSchemaConstants
+import com.example.data.FeedbackManager
 import com.example.data.UserProfile
-import com.example.ui.components.GradientActionButton
-import com.example.ui.components.MorganAvatar
+import com.example.ui.components.MorganPillButton
+import com.example.ui.components.MorganSquircleAvatar
+import com.example.ui.components.MorganTonalCard
+import com.example.ui.components.MorganTonalTextField
 import com.example.ui.components.WorldDirectorySkeleton
-import com.example.ui.theme.CandyAcidLime
-import com.example.ui.theme.CandyAcidLimeInk
-import com.example.ui.theme.MorganCard
+import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganEmptyState
 import com.example.ui.theme.MorganFilterChip
 import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganSpacing
-import com.example.ui.theme.MorganThemeDefaults
-import com.example.ui.theme.OnlinePresenceGreen
+import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.withTabularDigits
 
 enum class WorldFilter {
     ALL,
@@ -119,7 +115,7 @@ fun WorldScreen(
     onInviteUserToLudo: (UserProfile) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     val gridState = rememberLazyGridState()
 
     LaunchedEffect(Unit) {
@@ -197,82 +193,63 @@ fun WorldScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(colors.canvas)
             .statusBarsPadding()
             .testTag("world_screen")
     ) {
-        // 1. Clean Top Header
+        // 1. Editorial "World" Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = MorganSpacing.md, vertical = MorganSpacing.sm),
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MorganSpacing.sm)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = stringResource(R.string.world_title),
-                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = MaterialTheme.colorScheme.onBackground,
+                    text = "World",
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontFamily = DisplayFontFamily,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.5).sp
+                    ),
+                    color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val badgeText = when {
+                    val countText = when {
                         state.totalRegisteredCount != null && state.totalRegisteredCount > 0L ->
-                            "${state.users.size} / ${state.totalRegisteredCount} users"
-                        state.users.isNotEmpty() -> "${state.users.size} users"
+                            "${state.users.size} of ${state.totalRegisteredCount} members"
+                        state.users.isNotEmpty() -> "${state.users.size} members"
                         else -> stringResource(R.string.world_subtitle_fallback)
                     }
-                    Surface(
-                        shape = CircleShape,
-                        color = if (chatColors.isNoirDark) {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        } else {
-                            CandyAcidLime.copy(alpha = 0.65f)
-                        },
-                        border = BorderStroke(1.dp, chatColors.hairlineBorder)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Public,
-                                contentDescription = null,
-                                tint = if (chatColors.isNoirDark) chatColors.displayAccent else CandyAcidLimeInk,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (chatColors.isNoirDark) MaterialTheme.colorScheme.onSurface else CandyAcidLimeInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
+                    Text(
+                        text = countText,
+                        style = MaterialTheme.typography.labelMedium.withTabularDigits(),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     if (onlineCount > 0) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(OnlinePresenceGreen)
+                                    .background(colors.secondary)
                             )
                             Text(
                                 text = "$onlineCount online",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).withTabularDigits(),
+                                color = colors.secondary,
                                 maxLines = 1
                             )
                         }
@@ -287,69 +264,53 @@ fun WorldScreen(
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
                     contentDescription = stringResource(R.string.world_refresh_desc),
-                    tint = MaterialTheme.colorScheme.onSurface,
+                    tint = colors.textPrimary,
                     modifier = Modifier.size(20.dp)
                 )
             }
         }
 
-        // 2. Rounded Search Input
-        OutlinedTextField(
+        // 2. Borderless Filled Tonal Search Bar
+        MorganTonalTextField(
             value = state.searchQuery,
             onValueChange = onSearchQueryChange,
-            placeholder = {
-                Text(
-                    text = stringResource(R.string.world_search_placeholder),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            },
-            trailingIcon = {
+            placeholder = stringResource(R.string.world_search_placeholder),
+            leadingIcon = Icons.Rounded.Search,
+            trailingContent = {
                 if (state.isSearchingRemote) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp
+                        strokeWidth = 2.dp,
+                        color = colors.primary
                     )
                 } else if (state.searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchQueryChange("") }) {
+                    IconButton(
+                        onClick = { onSearchQueryChange("") },
+                        modifier = Modifier.size(28.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = stringResource(R.string.close_desc),
+                            tint = colors.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                 }
             },
-            singleLine = true,
-            shape = CircleShape,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                focusedBorderColor = chatColors.displayAccent,
-                unfocusedBorderColor = chatColors.hairlineBorder
-            ),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = MorganSpacing.md)
+                .padding(horizontal = 18.dp)
                 .testTag("world_search_input")
         )
 
-        Spacer(modifier = Modifier.height(MorganSpacing.sm))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // 3. Filter Chips Row: All Users | Online Now | Newest
+        // 3. Tonal Filter Pills: All | Online | Newest
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = MorganSpacing.md),
-            horizontalArrangement = Arrangement.spacedBy(MorganSpacing.xs),
+                .padding(horizontal = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             MorganFilterChip(
@@ -366,7 +327,7 @@ fun WorldScreen(
                 },
                 selected = state.activeFilter == WorldFilter.ONLINE,
                 onClick = { onSelectFilter(WorldFilter.ONLINE) },
-                leadingDotColor = OnlinePresenceGreen,
+                leadingDotColor = colors.secondary,
                 modifier = Modifier.testTag("world_filter_online")
             )
             MorganFilterChip(
@@ -377,16 +338,16 @@ fun WorldScreen(
             )
         }
 
-        Spacer(modifier = Modifier.height(MorganSpacing.sm))
+        Spacer(modifier = Modifier.height(10.dp))
 
         // 4. Error Banner if any
         if (!state.errorMessage.isNullOrBlank()) {
             Surface(
-                shape = RoundedCornerShape(MorganRadii.card),
-                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(16.dp),
+                color = colors.dangerContainer,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = MorganSpacing.md, vertical = 4.dp)
+                    .padding(horizontal = 18.dp, vertical = 4.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -396,21 +357,21 @@ fun WorldScreen(
                     Text(
                         text = state.errorMessage,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        color = colors.textPrimary,
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Retry",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        color = colors.danger,
                         modifier = Modifier.clickable(onClick = onRefresh)
                     )
                 }
             }
         }
 
-        // 5. Responsive Adaptive Grid (1 col phone, 2 cols medium tablet, 3 cols Redmi Pad 2 Pro landscape)
+        // 5. Responsive Adaptive Grid
         when {
             state.isLoadingInitial && state.users.isEmpty() -> {
                 WorldDirectorySkeleton(
@@ -467,13 +428,13 @@ fun WorldScreen(
                         state = gridState,
                         columns = GridCells.Fixed(columns),
                         contentPadding = PaddingValues(
-                            start = MorganSpacing.md,
-                            end = MorganSpacing.md,
+                            start = 18.dp,
+                            end = 18.dp,
                             top = 4.dp,
                             bottom = 112.dp
                         ),
-                        horizontalArrangement = Arrangement.spacedBy(MorganSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(MorganSpacing.sm),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(
@@ -498,30 +459,22 @@ fun WorldScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = MorganSpacing.sm),
+                                        .padding(vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    OutlinedButton(
-                                        onClick = onLoadMore,
-                                        enabled = !state.isLoadingMore,
-                                        shape = CircleShape,
-                                        border = BorderStroke(1.dp, chatColors.hairlineBorder),
-                                        modifier = Modifier.testTag("world_load_more_button")
-                                    ) {
-                                        if (state.isLoadingMore) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(stringResource(R.string.world_loading_more))
+                                    MorganPillButton(
+                                        text = if (state.isLoadingMore) {
+                                            stringResource(R.string.world_loading_more)
                                         } else {
-                                            Text(
-                                                text = stringResource(R.string.world_load_more),
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-                                            )
-                                        }
-                                    }
+                                            stringResource(R.string.world_load_more)
+                                        },
+                                        onClick = onLoadMore,
+                                        isLoading = state.isLoadingMore,
+                                        enabled = !state.isLoadingMore,
+                                        secondary = true,
+                                        height = 44.dp,
+                                        modifier = Modifier.testTag("world_load_more_button")
+                                    )
                                 }
                             }
                         }
@@ -531,7 +484,7 @@ fun WorldScreen(
         }
     }
 
-    // Magazine-style Public Profile Preview Sheet (strictly ZERO private details exposed)
+    // Editorial Public Profile Preview Sheet (zero private details exposed)
     state.selectedPreviewUser?.let { previewUser ->
         WorldUserProfileSheet(
             user = previewUser,
@@ -562,11 +515,13 @@ private fun WorldUserCard(
     onOpenProfile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     val displayName = user.displayName.ifBlank { user.username.ifBlank { "Morgan Member" } }
     val joinedLabel = remember(user.createdAt) { ChatSchemaConstants.formatJoinedRelative(user.createdAt) }
 
-    MorganCard(
+    MorganTonalCard(
+        containerColor = colors.surface,
+        cornerRadius = 20.dp,
         onClick = onOpenProfile,
         modifier = modifier
             .fillMaxWidth()
@@ -575,32 +530,37 @@ private fun WorldUserCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(MorganSpacing.md),
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MorganSpacing.sm)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                MorganAvatar(
+                MorganSquircleAvatar(
                     name = displayName,
                     photoUrl = user.photoURL,
                     seed = user.uid.ifBlank { user.username },
-                    size = 52.dp,
-                    isOnline = isOnline,
-                    hasGradientRing = isOnline
+                    size = 50.dp,
+                    isOnline = isOnline
                 )
 
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = displayName,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -608,15 +568,37 @@ private fun WorldUserCard(
                         if (isSelf) {
                             Surface(
                                 shape = CircleShape,
-                                color = chatColors.displayAccent.copy(alpha = 0.18f),
-                                border = BorderStroke(1.dp, chatColors.displayAccent.copy(alpha = 0.45f))
+                                color = colors.primaryContainer
                             ) {
                                 Text(
                                     text = stringResource(R.string.world_you_badge),
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = chatColors.displayAccent,
+                                    color = colors.primary,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
+                            }
+                        } else if (user.ludoWins > 0) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.surfaceElevated
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.EmojiEvents,
+                                        contentDescription = null,
+                                        tint = colors.accentGold,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = "${user.ludoWins}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
+                                        color = colors.accentGold
+                                    )
+                                }
                             }
                         }
                     }
@@ -624,7 +606,7 @@ private fun WorldUserCard(
                     Text(
                         text = user.handleLabel,
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -636,7 +618,7 @@ private fun WorldUserCard(
                         Text(
                             text = joinedLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            color = colors.textSecondary.copy(alpha = 0.8f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -644,12 +626,12 @@ private fun WorldUserCard(
                             Text(
                                 text = "•",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                color = colors.textSecondary.copy(alpha = 0.5f)
                             )
                             Text(
                                 text = user.city,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                color = colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -662,7 +644,7 @@ private fun WorldUserCard(
                 Text(
                     text = user.bio,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
+                    color = colors.textPrimary.copy(alpha = 0.84f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -676,13 +658,12 @@ private fun WorldUserCard(
                     user.interests.take(3).forEach { tag ->
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, chatColors.hairlineBorder)
+                            color = colors.surfaceElevated
                         ) {
                             Text(
                                 text = tag,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -694,67 +675,51 @@ private fun WorldUserCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(MorganSpacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (!isSelf) {
-                    Button(
+                    MorganPillButton(
+                        text = stringResource(R.string.world_message_cta),
+                        icon = Icons.AutoMirrored.Rounded.Chat,
                         onClick = onStartChat,
+                        isLoading = isStartingChat,
                         enabled = !isStartingChat,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (chatColors.isNoirDark) Color.White else MaterialTheme.colorScheme.primary,
-                            contentColor = if (chatColors.isNoirDark) Color(0xFF09090D) else Color.White
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        height = 40.dp,
                         modifier = Modifier
                             .weight(1f)
-                            .height(40.dp)
                             .testTag("world_message_btn_${user.uid}")
+                    )
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            onOpenProfile()
+                        },
+                        shape = CircleShape,
+                        color = colors.surfaceElevated,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("world_profile_btn_${user.uid}")
                     ) {
-                        if (isStartingChat) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Chat,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.world_message_cta),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                imageVector = Icons.Outlined.PersonOutline,
+                                contentDescription = stringResource(R.string.world_profile_cta),
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                }
-
-                OutlinedButton(
-                    onClick = onOpenProfile,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, chatColors.hairlineBorder),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .weight(if (isSelf) 1f else 0.9f)
-                        .height(40.dp)
-                        .testTag("world_profile_btn_${user.uid}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.PersonOutline,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
+                } else {
+                    MorganPillButton(
                         text = stringResource(R.string.world_profile_cta),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        icon = Icons.Outlined.PersonOutline,
+                        onClick = onOpenProfile,
+                        secondary = true,
+                        height = 40.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("world_profile_btn_${user.uid}")
                     )
                 }
             }
@@ -774,44 +739,46 @@ private fun WorldUserProfileSheet(
     onInviteLudo: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val chatColors = MorganThemeDefaults.chatColors
+    val colors = MorganTheme.colors
     val displayName = user.displayName.ifBlank { user.username.ifBlank { "Morgan Member" } }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        containerColor = colors.surface,
         shape = RoundedCornerShape(topStart = MorganRadii.sheet, topEnd = MorganRadii.sheet)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = MorganSpacing.lg)
-                .padding(bottom = MorganSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(MorganSpacing.md)
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MorganSpacing.md)
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                MorganAvatar(
+                MorganSquircleAvatar(
                     name = displayName,
                     photoUrl = user.photoURL,
                     seed = user.uid.ifBlank { user.username },
                     size = 72.dp,
-                    isOnline = isOnline,
-                    hasGradientRing = true
+                    isOnline = isOnline
                 )
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = displayName,
-                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -819,7 +786,7 @@ private fun WorldUserProfileSheet(
                             Icon(
                                 imageVector = Icons.Rounded.Verified,
                                 contentDescription = null,
-                                tint = chatColors.displayAccent,
+                                tint = colors.accentGold,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -827,11 +794,10 @@ private fun WorldUserProfileSheet(
                     Text(
                         text = user.handleLabel,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -839,7 +805,7 @@ private fun WorldUserProfileSheet(
                         Text(
                             text = ChatSchemaConstants.formatJoinedRelative(user.createdAt),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = colors.textSecondary
                         )
                         if (user.city.isNotBlank()) {
                             Row(
@@ -849,13 +815,13 @@ private fun WorldUserProfileSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.LocationOn,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = colors.textSecondary,
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Text(
                                     text = user.city,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = colors.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -866,18 +832,18 @@ private fun WorldUserProfileSheet(
             }
 
             if (user.statusMessage.isNotBlank() || user.bio.isNotBlank()) {
-                MorganCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                MorganTonalCard(containerColor = colors.surfaceElevated, cornerRadius = 18.dp) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(MorganSpacing.md),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         if (user.statusMessage.isNotBlank()) {
                             Text(
                                 text = "“${user.statusMessage}”",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = chatColors.displayAccent,
+                                color = colors.primary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -886,17 +852,16 @@ private fun WorldUserProfileSheet(
                             Text(
                                 text = user.bio,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = colors.textPrimary
                             )
                         }
                     }
                 }
             }
 
-            // Public Stats Strip (zero private info)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(MorganSpacing.xs)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 PublicStatTile(
                     label = "Chats",
@@ -911,6 +876,7 @@ private fun WorldUserProfileSheet(
                 PublicStatTile(
                     label = "Ludo Wins",
                     value = user.ludoWins.toString(),
+                    accent = true,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -923,13 +889,12 @@ private fun WorldUserProfileSheet(
                     user.interests.take(8).forEach { tag ->
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, chatColors.hairlineBorder)
+                            color = colors.surfaceElevated
                         ) {
                             Text(
                                 text = tag,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = colors.textPrimary,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
@@ -938,36 +903,26 @@ private fun WorldUserProfileSheet(
             }
 
             if (!isSelf) {
-                GradientActionButton(
+                MorganPillButton(
                     text = stringResource(R.string.world_start_chat_cta),
                     icon = Icons.AutoMirrored.Rounded.Chat,
                     isLoading = isStartingChat,
                     onClick = onStartChat,
-                    modifier = Modifier.testTag("world_sheet_start_chat")
-                )
-
-                OutlinedButton(
-                    onClick = onInviteLudo,
-                    shape = RoundedCornerShape(MorganRadii.card),
-                    border = BorderStroke(1.dp, chatColors.hairlineBorder),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .testTag("world_sheet_start_chat")
+                )
+
+                MorganPillButton(
+                    text = stringResource(R.string.world_invite_ludo_cta),
+                    icon = Icons.Rounded.Casino,
+                    onClick = onInviteLudo,
+                    secondary = true,
+                    height = 48.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
                         .testTag("world_sheet_invite_ludo")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Casino,
-                        contentDescription = null,
-                        tint = chatColors.displayAccent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.world_invite_ludo_cta),
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                )
             }
         }
     }
@@ -977,28 +932,34 @@ private fun WorldUserProfileSheet(
 private fun PublicStatTile(
     label: String,
     value: String,
+    accent: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    MorganCard(
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    val colors = MorganTheme.colors
+    MorganTonalCard(
+        containerColor = colors.surfaceElevated,
+        cornerRadius = 16.dp,
         modifier = modifier
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 10.dp, horizontal = 8.dp),
+                .padding(vertical = 12.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontFamily = DisplayFontFamily,
+                    fontWeight = FontWeight.Bold
+                ).withTabularDigits(),
+                color = if (accent) colors.accentGold else colors.textPrimary,
                 maxLines = 1
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.textSecondary,
                 maxLines = 1
             )
         }
