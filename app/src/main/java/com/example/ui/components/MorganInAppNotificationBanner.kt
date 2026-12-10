@@ -1,0 +1,381 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.InAppBannerKind
+import com.example.data.InAppNotificationBanner
+import com.example.ui.theme.MorganTheme
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+
+/**
+ * Obsidian-Glass floating heads-up notification capsule shown when a live message or Ludo invite
+ * arrives while the user is actively viewing another screen inside Morgan.
+ *
+ * Features spring entrance from the status bar, live accent glow strip, circular avatar or Ludo
+ * emblem, quick Open/Join action pill, swipe-up-to-dismiss, and automatic timeout.
+ */
+@Composable
+fun MorganInAppNotificationBanner(
+    banner: InAppNotificationBanner?,
+    onOpen: (InAppNotificationBanner) -> Unit,
+    onDismiss: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    var dragOffsetY by remember(banner?.id) { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(banner?.id) {
+        if (banner != null) {
+            delay(4_800L)
+            onDismiss(banner.id)
+        }
+    }
+
+    AnimatedVisibility(
+        visible = banner != null,
+        enter = slideInVertically(
+            initialOffsetY = { -it - 40 },
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        ) + fadeIn(tween(180)) + scaleIn(
+            initialScale = 0.94f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)
+        ),
+        exit = slideOutVertically(
+            targetOffsetY = { -it - 36 },
+            animationSpec = tween(220, easing = FastOutSlowInEasing)
+        ) + fadeOut(tween(180)),
+        modifier = modifier
+    ) {
+        val item = banner ?: return@AnimatedVisibility
+        val isLudo = item.kind == InAppBannerKind.LUDO_INVITE
+        val accentStart = if (isLudo) Color(0xFFF5B041) else colors.primary
+        val accentEnd = if (isLudo) Color(0xFFE86A33) else Color(0xFFF59E0B)
+        val cardBgStart = if (colors.isDark) Color(0xF51D1917) else Color(0xFA1F1A17)
+        val cardBgEnd = if (colors.isDark) Color(0xF5151210) else Color(0xFA171311)
+
+        val pulseTransition = rememberInfiniteTransition(label = "notif_pulse")
+        val pulseAlpha by pulseTransition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "notif_pulse_alpha"
+        )
+
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = Color.Transparent,
+            shadowElevation = 14.dp,
+            border = BorderStroke(
+                width = 1.15.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        accentStart.copy(alpha = 0.75f),
+                        Color.White.copy(alpha = 0.14f),
+                        accentEnd.copy(alpha = 0.45f)
+                    )
+                )
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(0, dragOffsetY.coerceAtMost(0f).roundToInt()) }
+                .pointerInput(item.id) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { _, dragAmount ->
+                            dragOffsetY = (dragOffsetY + dragAmount).coerceAtMost(0f)
+                        },
+                        onDragEnd = {
+                            if (dragOffsetY < -44f) {
+                                onDismiss(item.id)
+                            } else {
+                                dragOffsetY = 0f
+                            }
+                        },
+                        onDragCancel = { dragOffsetY = 0f }
+                    )
+                }
+                .clip(RoundedCornerShape(22.dp))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(cardBgStart, cardBgEnd),
+                        start = Offset(0f, 0f),
+                        end = Offset(600f, 200f)
+                    )
+                )
+                .drawBehind {
+                    // Luminous top-edge accent bar
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(
+                            listOf(
+                                Color.Transparent,
+                                accentStart.copy(alpha = 0.70f * pulseAlpha),
+                                accentEnd.copy(alpha = 0.70f * pulseAlpha),
+                                Color.Transparent
+                            )
+                        ),
+                        topLeft = Offset(size.width * 0.14f, 0f),
+                        size = Size(size.width * 0.72f, 2.5.dp.toPx()),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                    )
+                }
+                .clickable { onOpen(item) }
+                .testTag("in_app_notification_banner")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, top = 11.dp, end = 6.dp, bottom = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Leading Avatar or Custom Ludo Emblem with animated live ring
+                Box(
+                    modifier = Modifier.size(44.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawCircle(
+                            brush = Brush.sweepGradient(
+                                listOf(accentStart, accentEnd, accentStart)
+                            ),
+                            radius = size.minDimension / 2f - 1.dp.toPx(),
+                            style = Stroke(width = 1.8.dp.toPx())
+                        )
+                    }
+                    if (isLudo) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(Color(0xFF2E2218), Color(0xFF1A1410))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Casino,
+                                contentDescription = stringResource(R.string.ludo_invite_badge_desc),
+                                tint = Color(0xFFF8C864),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    } else if (item.avatarUrl.startsWith("http", ignoreCase = true)) {
+                        AsyncImage(
+                            model = item.avatarUrl,
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                        )
+                    } else {
+                        val initials = item.title.trim()
+                            .split(" ")
+                            .filter { it.isNotBlank() }
+                            .take(2)
+                            .joinToString("") { it.first().uppercase() }
+                            .ifBlank { "M" }
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(listOf(accentStart, accentEnd))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = initials,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp
+                                ),
+                                color = Color.White
+                            )
+                        }
+                    }
+                    // Pulsing live dot
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(11.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF171311))
+                            .padding(2.dp)
+                            .clip(CircleShape)
+                            .background(
+                                (if (isLudo) Color(0xFFF5B041) else Color(0xFF22C55E))
+                                    .copy(alpha = pulseAlpha)
+                            )
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(11.dp))
+
+                // Title + Badge + 2-Line Preview
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            ),
+                            color = Color(0xFFFFFDF9),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(100.dp),
+                            color = accentStart.copy(alpha = 0.22f),
+                            border = BorderStroke(0.75.dp, accentStart.copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = item.badgeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = if (isLudo) FontFamily.Monospace else FontFamily.Default,
+                                    letterSpacing = 0.4.sp
+                                ),
+                                color = if (isLudo) Color(0xFFF8C864) else Color(0xFFFFA57A),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = item.body,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp
+                        ),
+                        color = Color(0xFFD6CCC2),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                // Quick Open / Join Pill CTA
+                Surface(
+                    onClick = { onOpen(item) },
+                    shape = RoundedCornerShape(100.dp),
+                    color = accentStart,
+                    modifier = Modifier
+                        .height(34.dp)
+                        .testTag("in_app_notification_cta")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (isLudo) R.string.notif_banner_join_cta else R.string.notif_banner_open_cta
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.5.sp
+                            ),
+                            color = if (isLudo) Color(0xFF1A120B) else Color.White
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { onDismiss(item.id) },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("in_app_notification_dismiss")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.notif_banner_dismiss_desc),
+                        tint = Color(0xFF9E938A),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}

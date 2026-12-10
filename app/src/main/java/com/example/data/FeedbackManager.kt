@@ -56,7 +56,7 @@ object FeedbackManager {
     private const val KEY_SOUND_ENABLED = "sound_enabled"
     private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
     private const val SAMPLE_RATE = 44_100
-    private const val CACHE_DIR_NAME = "sfx_v4"
+    private const val CACHE_DIR_NAME = "sfx_v5"
 
     private enum class Sfx(
         val rawResName: String,
@@ -106,6 +106,15 @@ object FeedbackManager {
 
     @Volatile
     private var lastInvalidAtMs: Long = 0L
+
+    @Volatile
+    private var lastMsgSentAtMs: Long = 0L
+
+    @Volatile
+    private var lastMsgReceivedAtMs: Long = 0L
+
+    @Volatile
+    private var lastAudioWarmUpAtMs: Long = 0L
 
     @Volatile
     private var voiceDuckingActive: Boolean = false
@@ -513,14 +522,56 @@ object FeedbackManager {
         )
     }
 
+    /**
+     * Silently nudges SoundPool at 0 volume when entering a chat so Android's audio mixer
+     * stays awake with zero cold-start latency when the next message is sent or received.
+     */
+    fun warmUpChatAudio() {
+        if (!_soundEnabled.value) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastAudioWarmUpAtMs < 4_000L) return
+        val pool = soundPool ?: return
+        val id = soundIds[Sfx.MSG_SENT] ?: soundIds[Sfx.UI_TAP] ?: return
+        if (loadedIds[id] != true) return
+        lastAudioWarmUpAtMs = now
+        runCatching {
+            pool.play(id, 0f, 0f, 0, 0, 1.0f)
+        }
+    }
+
     fun playMessageSent() {
-        playSound(Sfx.MSG_SENT)
-        vibrateOneShot(12L, 95)
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastMsgSentAtMs < 110L) return
+        lastMsgSentAtMs = now
+        // Fire hardware-instant tactile tick FIRST before audio IPC so finger feels 0ms response
+        vibratePrimitiveOrOneShot(
+            primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
+            primitiveScale = 0.62f,
+            fallbackDurationMs = 8L,
+            fallbackAmplitude = 115
+        )
+        playSound(Sfx.MSG_SENT, priority = 2)
     }
 
     fun playMessageReceived() {
-        playSound(Sfx.MSG_RECEIVED)
-        vibrateOneShot(10L, 70)
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastMsgReceivedAtMs < 150L) return
+        lastMsgReceivedAtMs = now
+        val played = vibrateCompositionIfSupported(
+            requiredPrimitives = intArrayOf(VibrationEffect.Composition.PRIMITIVE_LOW_TICK),
+            build = { comp ->
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.52f, 0)
+            }
+        )
+        if (!played) {
+            vibratePrimitiveOrOneShot(
+                primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
+                primitiveScale = 0.45f,
+                fallbackDurationMs = 7L,
+                fallbackAmplitude = 85
+            )
+        }
+        playSound(Sfx.MSG_RECEIVED, priority = 2)
     }
 
     // -------------------------------------------------------------------------
@@ -531,7 +582,8 @@ object FeedbackManager {
         sfx: Sfx,
         rate: Float = 1.0f,
         volumeScale: Float = 1.0f,
-        voiceDuckMultiplier: Float = 0.35f
+        voiceDuckMultiplier: Float = 0.35f,
+        priority: Int = 1
     ) {
         if (!_soundEnabled.value) return
         val pool = soundPool ?: return
@@ -543,7 +595,7 @@ object FeedbackManager {
                 if (voiceDuckingActive) voiceDuckMultiplier else 1.0f
             ).coerceIn(0f, 1f)
         runCatching {
-            pool.play(id, effectiveVolume, effectiveVolume, 1, 0, rate)
+            pool.play(id, effectiveVolume, effectiveVolume, priority, 0, rate)
         }
     }
 
@@ -644,8 +696,8 @@ object FeedbackManager {
     // -------------------------------------------------------------------------
 
     private fun prepareAndLoadAllSounds(context: Context, pool: SoundPool) {
-        // Clean up legacy procedural SFX caches so sfx_v4 modal-synthesis dice rolls regenerate immediately
-        listOf("sfx", "sfx_v2", "sfx_v3").forEach { legacyDirName ->
+        // Clean up legacy procedural SFX caches so sfx_v5 instant chat + dice sounds regenerate cleanly
+        listOf("sfx", "sfx_v2", "sfx_v3", "sfx_v4").forEach { legacyDirName ->
             runCatching {
                 val legacyDir = File(context.cacheDir, legacyDirName)
                 if (legacyDir.exists()) {
@@ -657,7 +709,10 @@ object FeedbackManager {
         if (!dir.exists()) {
             dir.mkdirs()
         }
-        Sfx.entries.forEach { sfx ->
+        // Load instant chat & UI SFX first so messaging feedback is ready within milliseconds of app launch
+        val prioritizedSfx = listOf(Sfx.MSG_SENT, Sfx.MSG_RECEIVED, Sfx.UI_TAP) +
+            Sfx.entries.filterNot { it == Sfx.MSG_SENT || it == Sfx.MSG_RECEIVED || it == Sfx.UI_TAP }
+        prioritizedSfx.forEach { sfx ->
             runCatching {
                 // 1. Prefer procedural modal-synthesis variants for dice rolls; otherwise pick up res/raw overrides first
                 val rawResId = if (sfx.preferProcedural) {
@@ -1135,34 +1190,55 @@ object FeedbackManager {
         return normalize(buf, peak = 0.65f)
     }
 
-    /** Soft upward pop when sending a chat message (~75ms). */
+    /**
+     * Zero-lag-feel crisp upward glass-tick pop when sending a message (~46ms).
+     * Instant 0.5ms onset transient guarantees the ear locks onto t=0ms with zero perceived delay.
+     */
     private fun synthMessageSent(): FloatArray {
-        val totalSamples = (SAMPLE_RATE * 0.078f).toInt()
+        val totalSamples = (SAMPLE_RATE * 0.048f).toInt()
         val buf = FloatArray(totalSamples)
         var phase = 0.0
         for (i in 0 until totalSamples) {
             val t = i.toFloat() / SAMPLE_RATE
-            val env = exp(-t * 42f) * min(1f, t / 0.003f)
-            val freq = 520f + 340f * (1f - exp(-t * 36f))
+            val attack = min(1f, t / 0.0005f)
+            val env = exp(-t * 68f) * attack
+            // Crisp 1.4ms tactile click at t=0 for immediate transient definition
+            val clickEnv = exp(-t * 1400f) * attack
+            val click = sin(2.0 * PI * 2450.0 * t).toFloat() * clickEnv * 0.28f
+            val freq = 740f + 440f * (1f - exp(-t * 85f))
             phase += 2.0 * PI * freq / SAMPLE_RATE
-            buf[i] = (sin(phase).toFloat() * 0.85f + sin(phase * 2.0).toFloat() * 0.15f) * env
+            val body = (sin(phase).toFloat() * 0.84f + sin(phase * 2.0).toFloat() * 0.16f) * env
+            buf[i] = body + click
         }
-        return normalize(buf, peak = 0.75f)
+        return normalize(buf, peak = 0.78f)
     }
 
-    /** Muted gentle downward blip when receiving an incoming chat message (~85ms). */
+    /**
+     * Zero-lag-feel warm two-note crystalline ping when receiving a live message (~58ms).
+     * Instant 0.5ms onset on F5 (698 Hz) + delicate A5 (880 Hz) bloom at 20ms.
+     */
     private fun synthMessageReceived(): FloatArray {
-        val totalSamples = (SAMPLE_RATE * 0.088f).toInt()
+        val totalSamples = (SAMPLE_RATE * 0.060f).toInt()
         val buf = FloatArray(totalSamples)
-        var phase = 0.0
         for (i in 0 until totalSamples) {
             val t = i.toFloat() / SAMPLE_RATE
-            val env = exp(-t * 36f) * min(1f, t / 0.004f)
-            val freq = 660f - 210f * (1f - exp(-t * 28f))
-            phase += 2.0 * PI * freq / SAMPLE_RATE
-            buf[i] = sin(phase).toFloat() * env
+            // Immediate first note (F5) with instant 0.5ms transient
+            val a1 = min(1f, t / 0.0005f)
+            val e1 = exp(-t * 72f) * a1
+            val n1 = (sin(2.0 * PI * 698.46 * t).toFloat() * 0.82f +
+                sin(2.0 * PI * 1396.91 * t).toFloat() * 0.18f * exp(-t * 120f)) * e1
+            // Crisp harmonic bloom (A5) at +18ms
+            var n2 = 0f
+            val t2 = t - 0.018f
+            if (t2 >= 0f) {
+                val a2 = min(1f, t2 / 0.0006f)
+                val e2 = exp(-t2 * 64f) * a2
+                n2 = (sin(2.0 * PI * 880.0 * t2).toFloat() * 0.86f +
+                    sin(2.0 * PI * 1760.0 * t2).toFloat() * 0.14f) * e2 * 0.78f
+            }
+            buf[i] = n1 * 0.85f + n2
         }
-        return normalize(buf, peak = 0.70f)
+        return normalize(buf, peak = 0.74f)
     }
 
     // -------------------------------------------------------------------------

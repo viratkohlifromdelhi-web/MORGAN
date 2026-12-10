@@ -263,32 +263,6 @@ fun ConversationPane(
         formatConversationTypingLabel(typingMembers, chat)
     }
 
-    // Play subtle incoming-message blip when a new message from another participant arrives live
-    var seededIncomingChatId by remember(chat.id) { mutableStateOf(false) }
-    var lastSeenIncomingMsgId by remember(chat.id) { mutableStateOf<String?>(null) }
-    val latestMessage = messagesState.messages.lastOrNull()
-    LaunchedEffect(chat.id, latestMessage?.id, messagesState.isLoading) {
-        if (messagesState.isLoading) return@LaunchedEffect
-        val latest = latestMessage
-        if (!seededIncomingChatId) {
-            seededIncomingChatId = true
-            lastSeenIncomingMsgId = latest?.id
-            return@LaunchedEffect
-        }
-        if (latest != null &&
-            latest.id != lastSeenIncomingMsgId &&
-            latest.senderId != currentUserId &&
-            !latest.deleted
-        ) {
-            lastSeenIncomingMsgId = latest.id
-            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                FeedbackManager.playMessageReceived()
-            }
-        } else if (latest != null) {
-            lastSeenIncomingMsgId = latest.id
-        }
-    }
-
     var actionTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var isAttachSheetOpen by remember { mutableStateOf(false) }
     var showQuickMediaStrip by remember(chat.id) { mutableStateOf(false) }

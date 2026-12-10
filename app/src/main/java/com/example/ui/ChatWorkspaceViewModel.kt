@@ -412,10 +412,30 @@ class ChatWorkspaceViewModel(
                 flowOf(LiveMessagesStream.Idle)
             } else {
                 val cachedForChat = com.example.data.AppPreloader.cachedMessagesByChatId.value[chatId]
+                var seededIncomingIds = false
+                var lastSeenIncomingId: String? = cachedForChat?.lastOrNull()?.id
                 val baseFlow = repository.observeLatestMessages(chatId, currentUserId)
                     .map<_, LiveMessagesStream> { window ->
                         if (oldestLoadedCursor == null) {
                             oldestLoadedCursor = window.oldestSnapshot
+                        }
+                        val latest = window.messages.lastOrNull()
+                        if (!seededIncomingIds) {
+                            seededIncomingIds = true
+                            lastSeenIncomingId = latest?.id
+                        } else if (
+                            latest != null &&
+                            latest.id != lastSeenIncomingId &&
+                            latest.senderId.isNotBlank() &&
+                            latest.senderId != currentUserId &&
+                            !latest.deleted
+                        ) {
+                            lastSeenIncomingId = latest.id
+                            if (_isChatForegroundResumed.value) {
+                                FeedbackManager.playMessageReceived()
+                            }
+                        } else if (latest != null) {
+                            lastSeenIncomingId = latest.id
                         }
                         com.example.data.AppPreloader.updateCachedMessages(chatId, window.messages)
                         LiveMessagesStream.Ready(
@@ -793,6 +813,9 @@ class ChatWorkspaceViewModel(
             clearTypingStatus(previousChatId)
         }
         _selectedChatId.value = chatId
+        if (!chatId.isNullOrBlank()) {
+            FeedbackManager.warmUpChatAudio()
+        }
         _olderMessages.value = emptyList()
         _pendingMessages.value = emptyList()
         _isLoadingOlder.value = false
@@ -1490,6 +1513,7 @@ class ChatWorkspaceViewModel(
         )
         closePollModal()
         _replyTarget.value = null
+        FeedbackManager.playMessageSent()
 
         viewModelScope.launch {
             val sendRes = repository.sendRichMessage(
@@ -1561,6 +1585,7 @@ class ChatWorkspaceViewModel(
             deliveryStatus = MessageDeliveryStatus.SENDING
         )
         _pendingMessages.update { it + optimisticGif }
+        FeedbackManager.playMessageSent()
 
         commitOptimisticMessage(
             chatId = chatId,

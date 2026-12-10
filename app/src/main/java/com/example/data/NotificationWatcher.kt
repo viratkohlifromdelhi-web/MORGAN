@@ -96,7 +96,9 @@ object NotificationWatcher {
                 AppNotificationManager.showLudoRoomNotification(
                     roomCode = normalized,
                     title = "$displayName joined Ludo!",
-                    body = "Room $normalized is ready — tap to jump back in."
+                    body = "Room #$normalized is ready — tap to jump back onto the board.",
+                    modeLabel = "Hosted Match",
+                    isJoinAlert = true
                 )
             }
 
@@ -177,16 +179,17 @@ object NotificationWatcher {
                         ?.takeIf { it.isNotBlank() }
                         ?: (senderMap?.get("username") as? String)?.trim()?.takeIf { it.isNotBlank() }
                         ?: "Morgan Friend"
-                    val title = if (isGroup && groupName.isNotBlank()) {
-                        "$senderDisplay · $groupName"
-                    } else {
-                        senderDisplay
-                    }
+                    val senderPhotoUrl = (senderMap?.get("photoURL") as? String)?.trim().orEmpty()
 
                     AppNotificationManager.showMessageNotification(
                         chatId = chatId,
-                        senderName = title,
-                        previewText = preview
+                        senderName = senderDisplay,
+                        previewText = preview,
+                        senderUid = senderId,
+                        senderPhotoUrl = senderPhotoUrl,
+                        isGroup = isGroup,
+                        groupName = groupName,
+                        timestampMs = msgTs
                     )
                 }
             }
@@ -210,12 +213,18 @@ object NotificationWatcher {
                 val fromName = (snapshot.child("fromName").value as? String)?.trim()
                     ?.takeIf { it.isNotBlank() } ?: "A friend"
                 val mode = (snapshot.child("mode").value as? String)?.trim().orEmpty()
-                val modeSuffix = if (mode.equals("quick", ignoreCase = true)) " (Quick)" else ""
+                val modeLabel = if (mode.equals("quick", ignoreCase = true)) {
+                    "Quick Mode"
+                } else {
+                    "Classic Mode"
+                }
 
                 AppNotificationManager.showLudoRoomNotification(
                     roomCode = roomCode,
-                    title = "Ludo Invite from $fromName",
-                    body = "Tap to join room $roomCode$modeSuffix"
+                    title = "$fromName invited you to Ludo",
+                    body = "Jump straight into room #$roomCode ($modeLabel)",
+                    modeLabel = modeLabel,
+                    isJoinAlert = false
                 )
             }
 

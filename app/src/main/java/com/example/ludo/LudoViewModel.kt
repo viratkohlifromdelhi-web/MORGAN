@@ -1039,6 +1039,7 @@ class LudoViewModel(
             ts = System.currentTimeMillis()
         )
         _chatMessages.update { cur -> (cur + optimisticMsg).takeLast(40) }
+        FeedbackManager.playMessageSent()
         val durationMs = when {
             isStickerOrMedia -> 5_500L
             isQuickEmoji -> 2_200L
@@ -1334,6 +1335,7 @@ class LudoViewModel(
                     newMessages.forEach { msg ->
                         seenChatIds.add(msg.id)
                         if (msg.senderUid != activeUid) {
+                            FeedbackManager.playMessageReceived()
                             val isSticker = msg.isStickerOrGif
                             val durationMs = when {
                                 isSticker -> 5_500L

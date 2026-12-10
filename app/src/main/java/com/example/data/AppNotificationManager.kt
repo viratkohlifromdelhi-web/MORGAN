@@ -7,17 +7,68 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import android.os.Build
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
+import coil.Coil
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import coil.transform.CircleCropTransformation
 import com.example.MainActivity
 import com.example.R
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+enum class InAppBannerKind {
+    CHAT_MESSAGE,
+    LUDO_INVITE
+}
+
+data class InAppNotificationBanner(
+    val id: String,
+    val kind: InAppBannerKind,
+    val title: String,
+    val body: String,
+    val badgeLabel: String,
+    val avatarUrl: String = "",
+    val chatId: String? = null,
+    val roomCode: String? = null,
+    val timestampMs: Long = System.currentTimeMillis()
+)
 
 /**
- * Centralized Android notification manager for Morgan live Chat messages and Ludo Room alerts.
- * Registers two high-importance channels (`morgan_chat_messages`, `morgan_ludo_requests`) and
- * suppresses alerts when the user is already actively viewing that exact Chat or Ludo Room.
+ * Centralized Android notification & in-app heads-up manager for Morgan Chat and Ludo.
+ *
+ * - Background/locked:
+ *   - Chat messages use crisp monochrome `ic_stat_morgan`, real circular sender avatar (or custom
+ *     terracotta-gold monogram ring), `MessagingStyle` stacked conversation history, Inline Quick
+ *     Reply (`RemoteInput`), Mark as Read, and clean group summary bundling.
+ *   - Ludo invites use crisp `ic_stat_ludo`, custom obsidian-gold `DecoratedCustomViewStyle`
+ *     Game Invite Card (`RemoteViews`), custom 4-quadrant Ludo emblem, and Join Match / Dismiss actions.
+ * - Foreground (on another chat or tab):
+ *   - Emits a sleek animated Obsidian-Glass floating heads-up banner (`inAppBannerFlow`) with
+ *     instant crisp feedback and one-tap jump-to-chat / join-Ludo navigation.
  */
 object AppNotificationManager {
     const val CHANNEL_CHAT_MESSAGES = "morgan_chat_messages"
@@ -25,6 +76,35 @@ object AppNotificationManager {
 
     const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
     const val EXTRA_OPEN_LUDO_ROOM = "open_ludo_room"
+
+    private const val GROUP_KEY_MORGAN_CHAT = "com.example.group.MORGAN_CHAT"
+    private const val SUMMARY_CHAT_NOTIFICATION_ID = 9_999
+    private const val MORGAN_TERRACOTTA_COLOR = 0xFFE86A33.toInt()
+    private const val MORGAN_LUDO_GOLD_COLOR = 0xFFF5B041.toInt()
+    private const val MAX_STACKED_MESSAGES = 5
+
+    private data class CachedThreadMessage(
+        val senderKey: String,
+        val senderName: String,
+        val text: String,
+        val timestampMs: Long,
+        val isSelf: Boolean = false
+    )
+
+    private data class CachedThreadMeta(
+        val title: String,
+        val isGroup: Boolean,
+        val groupName: String,
+        val senderPhotoUrl: String
+    )
+
+    private val notifScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val chatHistory = ConcurrentHashMap<String, MutableList<CachedThreadMessage>>()
+    private val chatMeta = ConcurrentHashMap<String, CachedThreadMeta>()
+    private val activeChatNotifIds = ConcurrentHashMap.newKeySet<String>()
+
+    private val _inAppBanner = MutableStateFlow<InAppNotificationBanner?>(null)
+    val inAppBannerFlow: StateFlow<InAppNotificationBanner?> = _inAppBanner.asStateFlow()
 
     @Volatile
     private var appContext: Context? = null
@@ -55,6 +135,8 @@ object AppNotificationManager {
                 description = "Real-time direct message and group chat alerts"
                 enableVibration(true)
                 enableLights(true)
+                lightColor = MORGAN_TERRACOTTA_COLOR
+                setShowBadge(true)
             }
             val ludoChannel = NotificationChannel(
                 CHANNEL_LUDO_REQUESTS,
@@ -64,6 +146,8 @@ object AppNotificationManager {
                 description = "Ludo room invites and match player-joined alerts"
                 enableVibration(true)
                 enableLights(true)
+                lightColor = MORGAN_LUDO_GOLD_COLOR
+                setShowBadge(true)
             }
             manager.createNotificationChannel(chatChannel)
             manager.createNotificationChannel(ludoChannel)
@@ -78,6 +162,9 @@ object AppNotificationManager {
         currentlyOpenChatId = chatId?.takeIf { it.isNotBlank() }
         if (!currentlyOpenChatId.isNullOrBlank()) {
             cancelChatNotification(currentlyOpenChatId!!)
+            if (_inAppBanner.value?.chatId == currentlyOpenChatId) {
+                _inAppBanner.value = null
+            }
         }
     }
 
@@ -85,12 +172,23 @@ object AppNotificationManager {
         currentlyOpenLudoRoomCode = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         if (!currentlyOpenLudoRoomCode.isNullOrBlank()) {
             cancelLudoNotification(currentlyOpenLudoRoomCode!!)
+            if (_inAppBanner.value?.roomCode == currentlyOpenLudoRoomCode) {
+                _inAppBanner.value = null
+            }
         }
     }
 
     fun clearActiveScreenState() {
         currentlyOpenChatId = null
         currentlyOpenLudoRoomCode = null
+        _inAppBanner.value = null
+    }
+
+    fun dismissInAppBanner(bannerId: String? = null) {
+        val current = _inAppBanner.value ?: return
+        if (bannerId == null || current.id == bannerId) {
+            _inAppBanner.value = null
+        }
     }
 
     fun canPostNotifications(context: Context): Boolean {
@@ -107,77 +205,364 @@ object AppNotificationManager {
     fun showMessageNotification(
         chatId: String,
         senderName: String,
-        previewText: String
+        previewText: String,
+        senderUid: String = "",
+        senderPhotoUrl: String = "",
+        isGroup: Boolean = false,
+        groupName: String = "",
+        timestampMs: Long = System.currentTimeMillis()
     ) {
         val ctx = appContext ?: return
         if (chatId.isBlank()) return
         if (isAppInForeground && currentlyOpenChatId == chatId) return
+
+        val safeSender = senderName.trim().ifBlank { "New Message" }
+        val safeGroup = groupName.trim()
+        val displayTitle = if (isGroup && safeGroup.isNotBlank() && !safeSender.contains(safeGroup)) {
+            "$safeSender · $safeGroup"
+        } else {
+            safeSender
+        }
+        val safeBody = previewText.trim().ifBlank { "Sent a message" }
+        val safeTs = if (timestampMs > 0L) timestampMs else System.currentTimeMillis()
+
+        // While the user is actively using Morgan on another screen/tab, surface the cool
+        // Obsidian-Glass floating heads-up banner with instant crisp audio/haptic instead of a clunky system bar.
+        if (isAppInForeground) {
+            FeedbackManager.playMessageReceived()
+            _inAppBanner.value = InAppNotificationBanner(
+                id = "msg_${chatId}_$safeTs",
+                kind = InAppBannerKind.CHAT_MESSAGE,
+                title = displayTitle,
+                body = safeBody,
+                badgeLabel = if (isGroup) "GROUP" else "NEW",
+                avatarUrl = senderPhotoUrl.trim(),
+                chatId = chatId,
+                timestampMs = safeTs
+            )
+            return
+        }
+
         if (!canPostNotifications(ctx)) return
 
-        val intent = Intent(ctx, MainActivity::class.java).apply {
+        val threadList = chatHistory.computeIfAbsent(chatId) { mutableListOf() }
+        synchronized(threadList) {
+            threadList.add(
+                CachedThreadMessage(
+                    senderKey = senderUid.ifBlank { safeSender },
+                    senderName = safeSender,
+                    text = safeBody,
+                    timestampMs = safeTs,
+                    isSelf = false
+                )
+            )
+            while (threadList.size > MAX_STACKED_MESSAGES) {
+                threadList.removeAt(0)
+            }
+        }
+        chatMeta[chatId] = CachedThreadMeta(
+            title = displayTitle,
+            isGroup = isGroup,
+            groupName = safeGroup,
+            senderPhotoUrl = senderPhotoUrl.trim()
+        )
+        activeChatNotifIds.add(chatId)
+
+        notifScope.launch {
+            postRichChatNotification(ctx = ctx, chatId = chatId, onlyAlertOnce = false)
+        }
+    }
+
+    /**
+     * Called by NotificationActionReceiver after an inline Quick Reply succeeds so the notification
+     * shade shows "You: <reply>" cleanly without firing a second alert sound.
+     */
+    fun appendOwnReplyToNotification(chatId: String, replyText: String) {
+        val ctx = appContext ?: return
+        if (chatId.isBlank() || replyText.isBlank()) return
+        val threadList = chatHistory.computeIfAbsent(chatId) { mutableListOf() }
+        synchronized(threadList) {
+            threadList.add(
+                CachedThreadMessage(
+                    senderKey = "self",
+                    senderName = "You",
+                    text = replyText.trim(),
+                    timestampMs = System.currentTimeMillis(),
+                    isSelf = true
+                )
+            )
+            while (threadList.size > MAX_STACKED_MESSAGES) {
+                threadList.removeAt(0)
+            }
+        }
+        notifScope.launch {
+            postRichChatNotification(ctx = ctx, chatId = chatId, onlyAlertOnce = true)
+        }
+    }
+
+    private suspend fun postRichChatNotification(
+        ctx: Context,
+        chatId: String,
+        onlyAlertOnce: Boolean
+    ) {
+        if (!canPostNotifications(ctx)) return
+        val meta = chatMeta[chatId] ?: return
+        val messagesSnapshot = chatHistory[chatId]?.let { list ->
+            synchronized(list) { list.toList() }
+        }.orEmpty()
+        if (messagesSnapshot.isEmpty()) return
+
+        val latest = messagesSnapshot.last()
+        val avatarBitmap = loadCircularAvatarOrMonogram(
+            ctx = ctx,
+            photoUrl = meta.senderPhotoUrl,
+            displayName = latest.senderName.takeUnless { latest.isSelf } ?: meta.title
+        )
+
+        val openIntent = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_CHAT_ID, chatId)
         }
         val notificationId = 10_000 + (chatId.hashCode() and 0x7FFF)
-        val pendingIntent = PendingIntent.getActivity(
+        val openPendingIntent = PendingIntent.getActivity(
             ctx,
             notificationId,
-            intent,
+            openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val safeTitle = senderName.trim().ifBlank { "New Message" }
-        val safeBody = previewText.trim().ifBlank { "Sent a message" }
+        val selfPerson = Person.Builder()
+            .setKey("morgan_self")
+            .setName("You")
+            .build()
+
+        val messagingStyle = NotificationCompat.MessagingStyle(selfPerson).also { style ->
+            style.setGroupConversation(meta.isGroup)
+            if (meta.isGroup && meta.groupName.isNotBlank()) {
+                style.setConversationTitle(meta.groupName)
+            }
+            messagesSnapshot.forEach { msg ->
+                val person = if (msg.isSelf) {
+                    selfPerson
+                } else {
+                    Person.Builder()
+                        .setKey(msg.senderKey)
+                        .setName(msg.senderName)
+                        .setIcon(IconCompat.createWithBitmap(avatarBitmap))
+                        .build()
+                }
+                style.addMessage(msg.text, msg.timestampMs, person)
+            }
+        }
+
+        // Inline Quick Reply action (RemoteInput requires FLAG_MUTABLE on API 31+ with explicit receiver intent)
+        val remoteInput = RemoteInput.Builder(NotificationActionReceiver.KEY_INLINE_REPLY_TEXT)
+            .setLabel(ctx.getString(R.string.notif_action_reply_hint))
+            .build()
+        val replyIntent = Intent(ctx, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_INLINE_REPLY
+            putExtra(EXTRA_OPEN_CHAT_ID, chatId)
+        }
+        val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val replyPendingIntent = PendingIntent.getBroadcast(
+            ctx,
+            notificationId + 20_000,
+            replyIntent,
+            replyFlags
+        )
+        val replyAction = NotificationCompat.Action.Builder(
+            R.drawable.ic_notif_reply,
+            ctx.getString(R.string.notif_action_reply),
+            replyPendingIntent
+        )
+            .addRemoteInput(remoteInput)
+            .setShowsUserInterface(false)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .build()
+
+        // Mark as Read action
+        val markReadIntent = Intent(ctx, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_MARK_READ
+            putExtra(EXTRA_OPEN_CHAT_ID, chatId)
+        }
+        val markReadPendingIntent = PendingIntent.getBroadcast(
+            ctx,
+            notificationId + 30_000,
+            markReadIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val markReadAction = NotificationCompat.Action.Builder(
+            R.drawable.ic_notif_done_all,
+            ctx.getString(R.string.notif_action_mark_read),
+            markReadPendingIntent
+        )
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .setShowsUserInterface(false)
+            .build()
+
+        // Lockscreen-safe public version
+        val publicNotification = NotificationCompat.Builder(ctx, CHANNEL_CHAT_MESSAGES)
+            .setSmallIcon(R.drawable.ic_stat_morgan)
+            .setColor(MORGAN_TERRACOTTA_COLOR)
+            .setContentTitle("Morgan")
+            .setContentText("New message received")
+            .build()
 
         val notification = NotificationCompat.Builder(ctx, CHANNEL_CHAT_MESSAGES)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(safeTitle)
-            .setContentText(safeBody)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(safeBody))
+            .setSmallIcon(R.drawable.ic_stat_morgan)
+            .setColor(MORGAN_TERRACOTTA_COLOR)
+            .setLargeIcon(avatarBitmap)
+            .setContentTitle(meta.title)
+            .setContentText(latest.text)
+            .setStyle(messagingStyle)
+            .setWhen(latest.timestampMs)
+            .setShowWhen(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
+            .setGroup(GROUP_KEY_MORGAN_CHAT)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
+            .setContentIntent(openPendingIntent)
+            .addAction(replyAction)
+            .addAction(markReadAction)
             .build()
 
         runCatching {
-            NotificationManagerCompat.from(ctx).notify(notificationId, notification)
+            val nm = NotificationManagerCompat.from(ctx)
+            nm.notify(notificationId, notification)
+
+            // Post clean bundled group summary when 2+ conversations have unread notifications
+            if (activeChatNotifIds.size >= 2) {
+                val summaryIntent = Intent(ctx, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val summaryPendingIntent = PendingIntent.getActivity(
+                    ctx,
+                    SUMMARY_CHAT_NOTIFICATION_ID,
+                    summaryIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val summary = NotificationCompat.Builder(ctx, CHANNEL_CHAT_MESSAGES)
+                    .setSmallIcon(R.drawable.ic_stat_morgan)
+                    .setColor(MORGAN_TERRACOTTA_COLOR)
+                    .setContentTitle("Morgan")
+                    .setContentText("${activeChatNotifIds.size} active conversations")
+                    .setStyle(
+                        NotificationCompat.InboxStyle()
+                            .setSummaryText("${activeChatNotifIds.size} unread chats")
+                    )
+                    .setGroup(GROUP_KEY_MORGAN_CHAT)
+                    .setGroupSummary(true)
+                    .setAutoCancel(true)
+                    .setContentIntent(summaryPendingIntent)
+                    .build()
+                nm.notify(SUMMARY_CHAT_NOTIFICATION_ID, summary)
+            }
         }
     }
 
     fun showLudoRoomNotification(
         roomCode: String,
         title: String,
-        body: String
+        body: String,
+        modeLabel: String = "Classic Mode",
+        isJoinAlert: Boolean = false
     ) {
         val ctx = appContext ?: return
         val normalizedCode = roomCode.trim().uppercase()
         if (normalizedCode.isBlank()) return
         if (isAppInForeground && currentlyOpenLudoRoomCode == normalizedCode) return
+
+        val safeTitle = title.trim().ifBlank { "Ludo Room $normalizedCode" }
+        val safeBody = body.trim().ifBlank { "Tap to jump into room $normalizedCode" }
+        val pillLabel = if (isJoinAlert) "PLAYER READY" else "LIVE LUDO"
+
+        if (isAppInForeground) {
+            FeedbackManager.playTurnAlert()
+            _inAppBanner.value = InAppNotificationBanner(
+                id = "ludo_${normalizedCode}_${System.currentTimeMillis()}",
+                kind = InAppBannerKind.LUDO_INVITE,
+                title = safeTitle,
+                body = safeBody,
+                badgeLabel = "#$normalizedCode",
+                roomCode = normalizedCode,
+                timestampMs = System.currentTimeMillis()
+            )
+            return
+        }
+
         if (!canPostNotifications(ctx)) return
 
-        val intent = Intent(ctx, MainActivity::class.java).apply {
+        val openIntent = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_LUDO_ROOM, normalizedCode)
         }
         val notificationId = 50_000 + (normalizedCode.hashCode() and 0x7FFF)
-        val pendingIntent = PendingIntent.getActivity(
+        val openPendingIntent = PendingIntent.getActivity(
             ctx,
             notificationId,
-            intent,
+            openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val dismissIntent = Intent(ctx, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_DISMISS_LUDO
+            putExtra(EXTRA_OPEN_LUDO_ROOM, normalizedCode)
+        }
+        val dismissPendingIntent = PendingIntent.getBroadcast(
+            ctx,
+            notificationId + 10_000,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val ludoBadge = drawLudoEmblemBitmap()
+
+        val collapsedViews = RemoteViews(ctx.packageName, R.layout.notification_ludo_collapsed).apply {
+            setImageViewBitmap(R.id.notif_ludo_badge, ludoBadge)
+            setTextViewText(R.id.notif_ludo_title, safeTitle)
+            setTextViewText(R.id.notif_ludo_body, safeBody)
+            setTextViewText(R.id.notif_ludo_code_pill, "#$normalizedCode")
+        }
+
+        val expandedViews = RemoteViews(ctx.packageName, R.layout.notification_ludo_expanded).apply {
+            setImageViewBitmap(R.id.notif_ludo_badge, ludoBadge)
+            setTextViewText(R.id.notif_ludo_live_pill, pillLabel)
+            setTextViewText(R.id.notif_ludo_mode_label, modeLabel.ifBlank { "Classic Mode" })
+            setTextViewText(R.id.notif_ludo_code_pill, "#$normalizedCode")
+            setTextViewText(R.id.notif_ludo_title, safeTitle)
+            setTextViewText(R.id.notif_ludo_body, safeBody)
+        }
+
         val notification = NotificationCompat.Builder(ctx, CHANNEL_LUDO_REQUESTS)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title.trim().ifBlank { "Ludo Room $normalizedCode" })
-            .setContentText(body.trim().ifBlank { "Tap to jump into room $normalizedCode" })
+            .setSmallIcon(R.drawable.ic_stat_ludo)
+            .setColor(MORGAN_LUDO_GOLD_COLOR)
+            .setContentTitle(safeTitle)
+            .setContentText(safeBody)
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomContentView(collapsedViews)
+            .setCustomBigContentView(expandedViews)
+            .setCustomHeadsUpContentView(collapsedViews)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_SOCIAL)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
+            .setContentIntent(openPendingIntent)
+            .addAction(
+                R.drawable.ic_notif_play,
+                ctx.getString(R.string.notif_action_join_ludo),
+                openPendingIntent
+            )
+            .addAction(
+                0,
+                ctx.getString(R.string.notif_action_dismiss),
+                dismissPendingIntent
+            )
             .build()
 
         runCatching {
@@ -187,8 +572,17 @@ object AppNotificationManager {
 
     fun cancelChatNotification(chatId: String) {
         val ctx = appContext ?: return
+        chatHistory.remove(chatId)
+        chatMeta.remove(chatId)
+        activeChatNotifIds.remove(chatId)
         val notificationId = 10_000 + (chatId.hashCode() and 0x7FFF)
-        runCatching { NotificationManagerCompat.from(ctx).cancel(notificationId) }
+        runCatching {
+            val nm = NotificationManagerCompat.from(ctx)
+            nm.cancel(notificationId)
+            if (activeChatNotifIds.size <= 1) {
+                nm.cancel(SUMMARY_CHAT_NOTIFICATION_ID)
+            }
+        }
     }
 
     fun cancelLudoNotification(roomCode: String) {
@@ -200,6 +594,152 @@ object AppNotificationManager {
 
     fun cancelAll() {
         val ctx = appContext ?: return
+        chatHistory.clear()
+        chatMeta.clear()
+        activeChatNotifIds.clear()
+        _inAppBanner.value = null
         runCatching { NotificationManagerCompat.from(ctx).cancelAll() }
+    }
+
+    // -------------------------------------------------------------------------
+    // Custom Avatar & Ludo Emblem Bitmap Generators
+    // -------------------------------------------------------------------------
+
+    private suspend fun loadCircularAvatarOrMonogram(
+        ctx: Context,
+        photoUrl: String,
+        displayName: String
+    ): Bitmap {
+        val cleanUrl = photoUrl.trim()
+        if (cleanUrl.startsWith("http://", ignoreCase = true) ||
+            cleanUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            val fetched = withTimeoutOrNull(850L) {
+                runCatching {
+                    val request = ImageRequest.Builder(ctx)
+                        .data(cleanUrl)
+                        .size(128, 128)
+                        .allowHardware(false)
+                        .transformations(CircleCropTransformation())
+                        .build()
+                    val result = Coil.imageLoader(ctx).execute(request)
+                    (result as? SuccessResult)?.drawable?.let { drawable ->
+                        (drawable as? BitmapDrawable)?.bitmap
+                    }
+                }.getOrNull()
+            }
+            if (fetched != null && !fetched.isRecycled) {
+                return fetched
+            }
+        }
+        return drawMonogramAvatarBitmap(displayName)
+    }
+
+    private fun drawMonogramAvatarBitmap(displayName: String): Bitmap {
+        val size = 128
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val cx = size / 2f
+        val cy = size / 2f
+        val radius = size / 2f
+
+        val palettes = arrayOf(
+            intArrayOf(0xFFE86A33.toInt(), 0xFFD9461F.toInt()),
+            intArrayOf(0xFFF59E0B.toInt(), 0xFFD97706.toInt()),
+            intArrayOf(0xFF14B8A6.toInt(), 0xFF0F766E.toInt()),
+            intArrayOf(0xFF6366F1.toInt(), 0xFF4338CA.toInt()),
+            intArrayOf(0xFFEC4899.toInt(), 0xFFBE185D.toInt())
+        )
+        val colors = palettes[(displayName.hashCode() and 0x7FFFFFFF) % palettes.size]
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, size.toFloat(), size.toFloat(), colors[0], colors[1], Shader.TileMode.CLAMP)
+        }
+        canvas.drawCircle(cx, cy, radius, bgPaint)
+
+        // Subtle luminous inner ring
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            color = Color.argb(90, 255, 255, 255)
+        }
+        canvas.drawCircle(cx, cy, radius - 3.5f, ringPaint)
+
+        val parts = displayName.trim().split(" ").filter { it.isNotBlank() }
+        val initials = when {
+            parts.size >= 2 -> "${parts[0].first().uppercaseChar()}${parts[1].first().uppercaseChar()}"
+            parts.isNotEmpty() -> parts[0].take(2).uppercase()
+            else -> "M"
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            textSize = if (initials.length == 1) 54f else 46f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText(initials, cx, textY, textPaint)
+        return bmp
+    }
+
+    private fun drawLudoEmblemBitmap(): Bitmap {
+        val size = 128
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val cx = size / 2f
+        val cy = size / 2f
+        val radius = size / 2f
+
+        // Obsidian metallic circle backdrop
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, size.toFloat(), size.toFloat(),
+                0xFF2B1F16.toInt(), 0xFF14110F.toInt(), Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawCircle(cx, cy, radius, bgPaint)
+
+        // Four subtle Ludo quadrant corner arcs
+        val qRect = RectF(14f, 14f, size - 14f, size - 14f)
+        val qPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 8f
+            strokeCap = Paint.Cap.ROUND
+        }
+        val quadColors = intArrayOf(
+            0xFFEF4444.toInt(),
+            0xFF22C55E.toInt(),
+            0xFFFACC15.toInt(),
+            0xFF3B82F6.toInt()
+        )
+        quadColors.forEachIndexed { i, c ->
+            qPaint.color = c
+            canvas.drawArc(qRect, i * 90f + 12f, 66f, false, qPaint)
+        }
+
+        // Crisp ivory-gold center die with 5 pips
+        val dieRect = RectF(36f, 36f, size - 36f, size - 36f)
+        val diePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                dieRect.left, dieRect.top, dieRect.right, dieRect.bottom,
+                0xFFFFFBF2.toInt(), 0xFFF3DEC0.toInt(), Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(dieRect, 14f, 14f, diePaint)
+
+        val pipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF1E1611.toInt()
+        }
+        val pipR = 5.4f
+        val pips = arrayOf(
+            49f to 49f,
+            79f to 49f,
+            64f to 64f,
+            49f to 79f,
+            79f to 79f
+        )
+        pips.forEach { (px, py) ->
+            canvas.drawCircle(px, py, pipR, pipPaint)
+        }
+        return bmp
     }
 }

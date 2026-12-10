@@ -321,4 +321,13 @@
     <string name="profile_google_setup_username_optional">Username / User ID (Optional)</string>
     <string name="profile_google_setup_dob_optional">Date of Birth (Optional)</string>
     <string name="profile_google_setup_save">Save &amp; Set Password</string>
+    <string name="ludo_invite_badge_desc">Ludo match badge</string>
+    <string name="notif_action_reply">Reply</string>
+    <string name="notif_action_reply_hint">Write a quick reply…</string>
+    <string name="notif_action_mark_read">Mark read</string>
+    <string name="notif_action_join_ludo">Join Match</string>
+    <string name="notif_action_dismiss">Dismiss</string>
+    <string name="notif_banner_open_cta">Open</string>
+    <string name="notif_banner_join_cta">Join</string>
+    <string name="notif_banner_dismiss_desc">Dismiss notification</string>
 </resources>

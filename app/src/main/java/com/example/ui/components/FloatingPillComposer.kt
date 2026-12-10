@@ -110,6 +110,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.ChatMessage
 import com.example.data.ChatSchemaConstants
+import com.example.data.FeedbackManager
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.withTabularDigits
 import kotlin.math.abs
@@ -153,6 +154,10 @@ fun FloatingPillComposer(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val dispatchSendAndHideKeyboard = {
+        if (composerText.isNotBlank() && editingTarget == null) {
+            // Instant 0ms haptic + crisp send pop right on finger tap, before IME collapse or ViewModel work
+            FeedbackManager.playMessageSent()
+        }
         onSendMessage()
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
@@ -638,7 +643,10 @@ fun FloatingPillComposer(
                                 indication = null
                             ) {
                                 when {
-                                    isRecordingVoice -> onSendVoiceRecording()
+                                    isRecordingVoice -> {
+                                        FeedbackManager.playMessageSent()
+                                        onSendVoiceRecording()
+                                    }
                                     composerText.isNotBlank() -> dispatchSendAndHideKeyboard()
                                     else -> onStartVoiceTap()
                                 }

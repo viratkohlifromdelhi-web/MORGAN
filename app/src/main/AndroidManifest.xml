@@ -41,6 +41,10 @@
             android:exported="false"
             android:process=":crash"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <receiver
+            android:name=".data.NotificationActionReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

@@ -57,6 +57,7 @@ import com.example.ludo.LudoViewModel
 import com.example.ludo.SoloLudoSetupSheet
 import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.FloatingPillNavDock
+import com.example.ui.components.MorganInAppNotificationBanner
 import com.example.ui.components.MorganNavigationRail
 import com.example.ui.components.WorkspaceNavTab
 import kotlinx.coroutines.launch
@@ -107,6 +108,7 @@ fun MorganWorkspaceScreen(
     val worldState by viewModel.worldState.collectAsStateWithLifecycle()
     val onlineUserIds by viewModel.onlineUserIds.collectAsStateWithLifecycle()
     val activeErrorBanner by viewModel.activeErrorBanner.collectAsStateWithLifecycle()
+    val inAppNotificationBanner by com.example.data.AppNotificationManager.inAppBannerFlow.collectAsStateWithLifecycle()
     val activeChatTypingMembers by viewModel.activeChatTypingMembers.collectAsStateWithLifecycle()
     val homeTypingByChatId by viewModel.homeTypingByChatId.collectAsStateWithLifecycle()
     val activeDmPresence by viewModel.activeDmPresence.collectAsStateWithLifecycle()
@@ -974,6 +976,49 @@ fun MorganWorkspaceScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             )
         }
+
+        MorganInAppNotificationBanner(
+            banner = inAppNotificationBanner,
+            onOpen = { item ->
+                com.example.data.AppNotificationManager.dismissInAppBanner(item.id)
+                when (item.kind) {
+                    com.example.data.InAppBannerKind.CHAT_MESSAGE -> {
+                        val targetChatId = item.chatId.orEmpty()
+                        if (targetChatId.isNotBlank()) {
+                            isLudoOverlayOpen = false
+                            isAdminPanelOpen = false
+                            activeTab = WorkspaceNavTab.CHATS
+                            chatHubFilter = ChatHubFilter.ALL
+                            viewModel.selectChat(targetChatId)
+                        }
+                    }
+                    com.example.data.InAppBannerKind.LUDO_INVITE -> {
+                        val code = item.roomCode.orEmpty().trim().uppercase()
+                        if (code.isNotBlank()) {
+                            isAdminPanelOpen = false
+                            isLudoOverlayOpen = true
+                            if (ludoBoardState.activeRoomCode != code) {
+                                val profile = currentUser
+                                ludoViewModel.joinRoom(
+                                    rawCode = code,
+                                    username = profile?.username.orEmpty(),
+                                    displayName = profile?.displayName.orEmpty(),
+                                    photoUrl = profile?.photoURL.orEmpty()
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            onDismiss = { bannerId ->
+                com.example.data.AppNotificationManager.dismissInAppBanner(bannerId)
+            },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .widthIn(max = 560.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+        )
 
         SnackbarHost(
             hostState = snackbarHostState,
