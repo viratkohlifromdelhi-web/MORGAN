@@ -1,25 +1,13 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
-
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
-
-# Keep stack trace line numbers for crash diagnostics
+# Keep full stack trace readability & avoid reflection renames while letting R8 strip
+# unused library bloat (e.g., 5,000+ unused icons in material-icons-extended).
+-dontobfuscate
 -keepattributes SourceFile,LineNumberTable
--keepattributes Signature,RuntimeVisibleAnnotations,AnnotationDefault
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,AnnotationDefault
 
-# Keep all Firestore, Realtime Database, Chat, User, Ludo, and Admin model classes
--keep class com.example.data.** { *; }
--keep class com.example.ludo.** { *; }
--keep class com.example.admin.** { *; }
+# Keep all app classes, BuildConfig secrets, Compose screens, BroadcastReceivers, and data models
+-keep class com.example.** { *; }
+
+# Keep Firebase Firestore / Realtime Database annotated members
 -keepclassmembers class * {
     @com.google.firebase.firestore.PropertyName <fields>;
     @com.google.firebase.firestore.PropertyName <methods>;
@@ -33,3 +21,9 @@
 -keep class io.agora.** { *; }
 -dontwarn io.agora.**
 
+# Common safe dontwarns for OkHttp / Coil / Kotlin / AndroidX reflection checks
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
+-dontwarn java.lang.invoke.**

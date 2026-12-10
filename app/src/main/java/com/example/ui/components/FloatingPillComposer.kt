@@ -33,11 +33,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -95,9 +98,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -151,16 +152,12 @@ fun FloatingPillComposer(
 ) {
     val colors = MorganTheme.colors
     val haptics = LocalHapticFeedback.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val focusManager = LocalFocusManager.current
-    val dispatchSendAndHideKeyboard = {
+    val dispatchSendKeepingKeyboard = {
         if (composerText.isNotBlank() && editingTarget == null) {
-            // Instant 0ms haptic + crisp send pop right on finger tap, before IME collapse or ViewModel work
+            // Instant 0ms haptic + crisp send pop right on finger tap while keeping keyboard smoothly open
             FeedbackManager.playMessageSent()
         }
         onSendMessage()
-        keyboardController?.hide()
-        focusManager.clearFocus(force = true)
     }
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
@@ -172,9 +169,7 @@ fun FloatingPillComposer(
             .background(colors.canvas)
             .then(
                 if (applyBottomInsets) {
-                    Modifier
-                        .navigationBarsPadding()
-                        .imePadding()
+                    Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                 } else {
                     Modifier
                 }
@@ -519,7 +514,7 @@ fun FloatingPillComposer(
                                     ),
                                     keyboardActions = KeyboardActions(
                                         onSend = {
-                                            if (composerText.isNotBlank()) dispatchSendAndHideKeyboard()
+                                            if (composerText.isNotBlank()) dispatchSendKeepingKeyboard()
                                         }
                                     ),
                                     modifier = Modifier
@@ -530,7 +525,7 @@ fun FloatingPillComposer(
                                                 event.key == Key.Enter &&
                                                 !event.isShiftPressed
                                             ) {
-                                                if (composerText.isNotBlank()) dispatchSendAndHideKeyboard()
+                                                if (composerText.isNotBlank()) dispatchSendKeepingKeyboard()
                                                 true
                                             } else {
                                                 false
@@ -647,7 +642,7 @@ fun FloatingPillComposer(
                                         FeedbackManager.playMessageSent()
                                         onSendVoiceRecording()
                                     }
-                                    composerText.isNotBlank() -> dispatchSendAndHideKeyboard()
+                                    composerText.isNotBlank() -> dispatchSendKeepingKeyboard()
                                     else -> onStartVoiceTap()
                                 }
                             }

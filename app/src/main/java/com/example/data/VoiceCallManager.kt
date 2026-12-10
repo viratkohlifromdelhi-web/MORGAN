@@ -83,6 +83,9 @@ object VoiceCallManager {
     private var rtcEngine: RtcEngine? = null
 
     @Volatile
+    private var lastInitError: String? = null
+
+    @Volatile
     private var activePresenceRef: DatabaseReference? = null
 
     private val _state = MutableStateFlow(VoiceCallUiState())
@@ -172,11 +175,12 @@ object VoiceCallManager {
         synchronized(engineLock) {
             val engine = getOrCreateEngineLocked(context, appId)
             if (engine == null) {
+                val detail = lastInitError?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
                 _state.update {
                     it.copy(
                         connectionState = VoiceConnectionState.IDLE,
                         activeChannelId = null,
-                        errorMessage = "Could not initialize Agora Voice SDK on this device."
+                        errorMessage = "Could not initialize Agora Voice SDK on this device$detail."
                     )
                 }
                 return
@@ -465,6 +469,7 @@ object VoiceCallManager {
 
     private fun getOrCreateEngineLocked(context: Context, appId: String): RtcEngine? {
         rtcEngine?.let { return it }
+        lastInitError = null
         return runCatching {
             val config = RtcEngineConfig().apply {
                 mContext = context
@@ -482,7 +487,8 @@ object VoiceCallManager {
                 rtcEngine = engine
             }
         }.onFailure { err ->
-            Log.e(TAG, "Failed to create Agora RtcEngine", err)
+            lastInitError = "${err.javaClass.simpleName}: ${err.message ?: "unknown"}"
+            Log.e(TAG, "Failed to create Agora RtcEngine: $lastInitError", err)
         }.getOrNull()
     }
 

@@ -45,8 +45,8 @@ android {
     applicationId = "com.aistudio.morganchat.kmpzqx"
     minSdk = 26
     targetSdk = 36
-    versionCode = 35
-    versionName = "1.34"
+    versionCode = 37
+    versionName = "1.36"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
@@ -90,8 +90,9 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      isMinifyEnabled = false
-      isShrinkResources = false
+      isMinifyEnabled = true
+      isShrinkResources = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -118,8 +119,7 @@ android {
         "**/libagora_ai_noise_suppression_extension.so",
         "**/libagora_ai_echo_cancellation_extension.so",
         "**/libagora_ffmpeg_extension.so",
-        "**/libagora_audio_beauty_extension.so",
-        "**/libagora-soundtouch.so"
+        "**/libagora_audio_beauty_extension.so"
       )
     }
     resources {
