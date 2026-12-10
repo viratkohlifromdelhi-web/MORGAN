@@ -52,6 +52,7 @@ android {
     ndk {
       abiFilters += listOf("arm64-v8a")
     }
+    resourceConfigurations += listOf("en")
     resolveBuildSecret("AGORA_APP_ID")?.let { appId ->
       buildConfigField("String", "AGORA_APP_ID", "\"${appId.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
     }
@@ -119,6 +120,15 @@ android {
         "**/libagora_ffmpeg_extension.so",
         "**/libagora_audio_beauty_extension.so",
         "**/libagora-soundtouch.so"
+      )
+    }
+    resources {
+      excludes += setOf(
+        "**/*.proto",
+        "META-INF/*.version",
+        "META-INF/proguard/**",
+        "DebugProbesKt.bin",
+        "kotlin-tooling-metadata.json"
       )
     }
   }
