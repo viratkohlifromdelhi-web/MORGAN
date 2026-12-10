@@ -32,8 +32,14 @@ object AgoraTokenBuilder {
 
     fun resolveAppCertificate(): String? = sanitizeCredential(BuildConfig.AGORA_APP_CERTIFICATE)
 
+    fun diagnosticCredentialStatus(): String {
+        val idLen = resolveAppId()?.length ?: 0
+        val certLen = resolveAppCertificate()?.length ?: 0
+        return "appIdLen=$idLen, certLen=$certLen"
+    }
+
     private fun sanitizeCredential(raw: String?): String? {
-        val trimmed = raw?.trim().orEmpty()
+        val trimmed = raw?.trim()?.trim('"', '\'')?.trim().orEmpty()
         if (trimmed.isBlank()) return null
         if (trimmed.startsWith("YOUR_", ignoreCase = true) ||
             trimmed.startsWith("PASTE_", ignoreCase = true) ||

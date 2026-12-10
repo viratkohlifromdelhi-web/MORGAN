@@ -288,9 +288,17 @@ class LocalLudoController(
         }
     }
 
-    fun sendInGameChat(text: String, isQuickEmoji: Boolean) {
+    fun sendInGameChat(
+        text: String,
+        isQuickEmoji: Boolean,
+        replyToSender: String = "",
+        replyToPreview: String = ""
+    ) {
         val trimmed = text.trim()
-        val maxLen = if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) 600 else 180
+        val isStickerOrMedia = trimmed.startsWith("https://") ||
+            trimmed.startsWith("http://") ||
+            trimmed.startsWith("sticker://")
+        val maxLen = if (isStickerOrMedia) 600 else 180
         val clean = trimmed.take(maxLen)
         if (clean.isEmpty()) return
         val cfg = _config.value
@@ -300,20 +308,43 @@ class LocalLudoController(
             cfg.humanSeat
         }
         val sender = _boardState.value.playerBySeat(activeSeat)
+        val senderUid = sender?.uid ?: humanUid
+        val senderName = sender?.displayName?.ifBlank { sender.handle } ?: humanDisplayName
+        val msgType = if (isStickerOrMedia) "sticker" else "text"
         val msg = LudoChatMessage(
             id = "local_msg_${++msgCounter}",
-            senderUid = sender?.uid ?: humanUid,
-            senderName = sender?.displayName?.ifBlank { sender.handle } ?: humanDisplayName,
+            senderUid = senderUid,
+            senderName = senderName,
             seat = activeSeat,
             text = clean,
-            isQuickEmoji = isQuickEmoji,
+            isQuickEmoji = isQuickEmoji && !isStickerOrMedia,
+            type = msgType,
+            stickerUrl = if (isStickerOrMedia) clean else "",
+            mediaUrl = if (isStickerOrMedia) clean else "",
+            replyToSender = replyToSender.trim().take(36),
+            replyToPreview = replyToPreview.trim().take(80),
             ts = System.currentTimeMillis()
         )
         _chatMessages.update { (it + msg).takeLast(60) }
         if (!_isChatExpanded.value) {
             _unreadChatCount.update { it + 1 }
         }
-        showReactionBubble(activeSeat, clean, msg.id)
+        val durationMs = when {
+            isStickerOrMedia -> 5_500L
+            isQuickEmoji -> 2_200L
+            else -> 6_000L
+        }
+        showReactionBubble(
+            seat = activeSeat,
+            text = clean,
+            msgId = msg.id,
+            senderUid = senderUid,
+            senderName = senderName,
+            type = msgType,
+            stickerUrl = if (isStickerOrMedia) clean else "",
+            mediaUrl = if (isStickerOrMedia) clean else "",
+            durationMs = durationMs
+        )
     }
 
     fun sendBoardReaction(text: String) {
@@ -325,9 +356,17 @@ class LocalLudoController(
         } else {
             cfg.humanSeat
         }
+        val sender = _boardState.value.playerBySeat(activeSeat)
         val reactionId = "local_react_${++msgCounter}"
         if (enableSound) FeedbackManager.playEmojiPop()
-        showReactionBubble(activeSeat, clean, reactionId)
+        showReactionBubble(
+            seat = activeSeat,
+            text = clean,
+            msgId = reactionId,
+            senderUid = sender?.uid ?: humanUid,
+            senderName = sender?.displayName?.ifBlank { sender.handle } ?: humanDisplayName,
+            durationMs = 2_200L
+        )
     }
 
     fun onRollDiceTapped(directDiceOverride: Int? = null) {
@@ -473,11 +512,13 @@ class LocalLudoController(
         }
         val state = _boardState.value
         val pityKey = state.playerBySeat(seat)?.uid ?: "seat_$seat"
+        val activeUids = state.activeSeats.map { s -> state.playerBySeat(s)?.uid ?: "seat_$s" }
         val res = LudoDiceEngineRouter.rollDice(
             game = game,
             seat = seat,
             uid = pityKey,
             activeSeats = state.activeSeats,
+            activeUids = activeUids,
             tokensToWin = cfg.gameMode.tokensToWin,
             shieldedSeats = overrides.shieldedSeats
         )
@@ -722,10 +763,33 @@ class LocalLudoController(
         }
     }
 
-    private fun showReactionBubble(seat: Int, text: String, msgId: String) {
-        _reactionBubbles.update { it + (seat to LudoReactionBubble(seat, text, msgId)) }
-        scope.launch {
-            delay(1_700L)
+    private val reactionDismissJobs = mutableMapOf<Int, Job>()
+
+    private fun showReactionBubble(
+        seat: Int,
+        text: String,
+        msgId: String,
+        senderUid: String = "",
+        senderName: String = "",
+        type: String = "text",
+        stickerUrl: String = "",
+        mediaUrl: String = "",
+        durationMs: Long = 6_000L
+    ) {
+        val bubble = LudoReactionBubble(
+            seat = seat,
+            text = text,
+            messageId = msgId,
+            senderUid = senderUid,
+            senderName = senderName,
+            type = type,
+            stickerUrl = stickerUrl,
+            mediaUrl = mediaUrl
+        )
+        _reactionBubbles.update { it + (seat to bubble) }
+        reactionDismissJobs[seat]?.cancel()
+        reactionDismissJobs[seat] = scope.launch {
+            delay(durationMs)
             _reactionBubbles.update { cur ->
                 if (cur[seat]?.messageId == msgId) cur - seat else cur
             }

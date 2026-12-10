@@ -95,7 +95,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -148,6 +150,13 @@ fun FloatingPillComposer(
 ) {
     val colors = MorganTheme.colors
     val haptics = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val dispatchSendAndHideKeyboard = {
+        onSendMessage()
+        keyboardController?.hide()
+        focusManager.clearFocus(force = true)
+    }
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
     var gestureCancelled by remember { mutableStateOf(false) }
@@ -505,7 +514,7 @@ fun FloatingPillComposer(
                                     ),
                                     keyboardActions = KeyboardActions(
                                         onSend = {
-                                            if (composerText.isNotBlank()) onSendMessage()
+                                            if (composerText.isNotBlank()) dispatchSendAndHideKeyboard()
                                         }
                                     ),
                                     modifier = Modifier
@@ -516,7 +525,7 @@ fun FloatingPillComposer(
                                                 event.key == Key.Enter &&
                                                 !event.isShiftPressed
                                             ) {
-                                                if (composerText.isNotBlank()) onSendMessage()
+                                                if (composerText.isNotBlank()) dispatchSendAndHideKeyboard()
                                                 true
                                             } else {
                                                 false
@@ -630,7 +639,7 @@ fun FloatingPillComposer(
                             ) {
                                 when {
                                     isRecordingVoice -> onSendVoiceRecording()
-                                    composerText.isNotBlank() -> onSendMessage()
+                                    composerText.isNotBlank() -> dispatchSendAndHideKeyboard()
                                     else -> onStartVoiceTap()
                                 }
                             }

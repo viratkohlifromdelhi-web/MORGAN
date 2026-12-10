@@ -33,9 +33,15 @@ object DirectorLudoDiceEngine {
     )
 
     /**
-     * Rolls a dice value `1..6` using the 5-stage Director pipeline and returns the updated
-     * [LudoRngState] ready to be persisted atomically inside `game/rngState`.
+     * Clean, honest Standard Ludo Dice Engine (active by default when Super Admin Enhanced Engine is OFF):
+     * - Unbiased 18-face Fisher–Yates shuffle bag (3 copies each of 1..6, reshuffled when <= 5 remain)
+     *   sampled with [SecureRandom].
+     * - ZERO artificial 6 boost on rolls 1..5 and ZERO non-6 anti-repeat damping (~16.7% natural 6 odds).
+     * - Only if a player has 0 active pieces out for >= 6 consecutive dry rolls, applies a single mild
+     *   nudge bringing face 6 to ~28% (never guaranteed, never triggered once >= 1 piece is out).
+     * - Authentic 3-consecutive-6 turn burn is enforced natively by [LudoEngine.applyRoll].
      */
+    @Suppress("UNUSED_PARAMETER")
     fun rollDice(
         game: LudoGameState,
         seat: Int,
@@ -48,9 +54,7 @@ object DirectorLudoDiceEngine {
         val state = game.rngState
         val key = uid.ifBlank { "seat_$seat" }
 
-        // =====================================================================
-        // STAGE 1: Partial-Refill Multi-Set Shuffle Bag + Anti-Repeat Filter
-        // =====================================================================
+        // 1. Clean 18-face partial-refill Fisher–Yates shuffle bag (3 copies of 1..6, refill at <= 5)
         val currentBag = state.bags[key].orEmpty().filter { it in 1..6 }
         val workingBag = if (currentBag.size <= BAG_REFILL_THRESHOLD) {
             createShuffledBag(rng)
@@ -58,113 +62,57 @@ object DirectorLudoDiceEngine {
             currentBag.toMutableList()
         }
 
-        val recent = state.recentRolls[key]
-            ?: game.recentRolls[key].orEmpty()
-        val lastTwo = recent.takeLast(2)
-
-        val weights = DoubleArray(7) { 0.0 }
-        for (d in 1..6) {
-            val copiesInBag = workingBag.count { it == d }
-            var w = copiesInBag * 10.0 + 4.0
-
-            // Anti-repeat damping to keep rolls lively and organic
-            if (lastTwo.size >= 2 && lastTwo[0] == d && lastTwo[1] == d) {
-                w *= 0.35
-            } else if (d != 6 && d in lastTwo) {
-                w *= 0.68
-            }
-            weights[d] = w.coerceAtLeast(0.5)
-        }
-
-        // =====================================================================
-        // STAGE 2: Smooth PRD "Dueness" Curve for Unlocking Tokens
-        // =====================================================================
+        val recent = state.recentRolls[key] ?: game.recentRolls[key].orEmpty()
         val myTokens = game.tokensForSeat(seat)
         val hasBaseToken = myTokens.any { it == LudoEngine.BASE_STEP }
         val tokensOutOnTrack = myTokens.count { it in LudoEngine.START_STEP..LudoEngine.HOME_LANE_END_STEP }
         val rollsSinceSix = state.rollsSinceSix[key] ?: (game.pity[key] ?: 0)
-        var softAntiDroughtForceSix = false
 
-        if (hasBaseToken && game.consecutiveSixes < 2) {
-            when (tokensOutOnTrack) {
-                0 -> {
-                    when {
-                        rollsSinceSix >= 6 -> softAntiDroughtForceSix = true
-                        rollsSinceSix == 5 -> weights[6] *= 3.40
-                        rollsSinceSix == 4 -> weights[6] *= 2.30
-                        rollsSinceSix == 3 -> weights[6] *= 1.65
-                        rollsSinceSix == 2 -> weights[6] *= 1.25
-                        // 0..1 -> purely natural
-                    }
-                }
-                1 -> {
-                    when {
-                        rollsSinceSix >= 8 -> softAntiDroughtForceSix = true
-                        rollsSinceSix >= 6 -> weights[6] *= 2.40
-                        rollsSinceSix == 5 -> weights[6] *= 1.80
-                        rollsSinceSix == 4 -> weights[6] *= 1.45
-                        rollsSinceSix == 3 -> weights[6] *= 1.20
-                        // 0..2 -> purely natural
-                    }
-                }
-                else -> {
-                    // 2+ tokens already active on the board: zero artificial 6 boost
-                }
-            }
-        }
+        // 2. Honest draw from the shuffle bag; ONLY nudge face 6 mildly to ~28% when 0 active pieces
+        //    have waited >= 6 consecutive dry rolls without a 6 (never guaranteed, never when >= 1 out).
+        val applyMildStrandedNudge = hasBaseToken &&
+            tokensOutOnTrack == 0 &&
+            rollsSinceSix >= 6 &&
+            game.consecutiveSixes < 2
 
-        // =====================================================================
-        // STAGE 3: Anti-Sensible Cap & Cooldown Gate (3–5 Turns)
-        // =====================================================================
-        val currentCooldown = (state.directorCooldown[key] ?: 0).coerceAtLeast(0)
-        var nextCooldown = currentCooldown
-        var activeModifierTag = ""
-        val boostedFacesForTag = mutableSetOf<Int>()
-
-        if (currentCooldown > 0) {
-            // Strictly skip Stage 4 for pure unassisted randomness and tick down cooldown
-            nextCooldown = (currentCooldown - 1).coerceAtLeast(0)
-        } else if (!softAntiDroughtForceSix) {
-            // =================================================================
-            // STAGE 4: Situational AI Director (AT MOST ONE modifier per turn)
-            // =================================================================
-            val applied = applyAtMostOneDirectorModifier(
-                game = game,
-                seat = seat,
-                key = key,
-                state = state,
-                activeSeats = activeSeats,
-                tokensToWin = tokensToWin,
-                shieldedSeats = shieldedSeats,
-                weights = weights,
-                rng = rng,
-                boostedFacesOut = boostedFacesForTag
-            )
-            if (applied != null) {
-                activeModifierTag = applied
-            }
-        }
-
-        // =====================================================================
-        // STAGE 5: Normalization, Strict 42% Ceiling, Sampling & State Update
-        // =====================================================================
-        val rolled = if (softAntiDroughtForceSix) {
-            6
+        val rolled = if (!applyMildStrandedNudge) {
+            val drawIdx = rng.nextInt(workingBag.size)
+            workingBag.removeAt(drawIdx)
         } else {
-            val probs = normalizeWithCeiling(weights, MAX_FACE_PROBABILITY)
-            sampleFromDistribution(probs, rng)
+            val targetSixProb = 0.24
+            val otherWeights = DoubleArray(7) { 0.0 }
+            var otherSum = 0.0
+            for (d in 1..5) {
+                val w = workingBag.count { it == d }.toDouble().coerceAtLeast(0.25)
+                otherWeights[d] = w
+                otherSum += w
+            }
+            val probs = DoubleArray(7) { 0.0 }
+            val remainingMass = 1.0 - targetSixProb
+            for (d in 1..5) {
+                probs[d] = if (otherSum > 0.0) remainingMass * (otherWeights[d] / otherSum) else (remainingMass / 5.0)
+            }
+            probs[6] = targetSixProb
+            val picked = sampleFromDistribution(probs, rng)
+            val removeIdx = workingBag.indexOf(picked)
+            if (removeIdx >= 0) {
+                workingBag.removeAt(removeIdx)
+            } else if (workingBag.isNotEmpty()) {
+                workingBag.removeAt(rng.nextInt(workingBag.size))
+            }
+            picked
         }
 
-        // Remove ONE matching face from the shuffle bag
-        val removeIdx = workingBag.indexOf(rolled)
-        if (removeIdx >= 0) {
-            workingBag.removeAt(removeIdx)
+        val storedBag = if (workingBag.size <= BAG_REFILL_THRESHOLD) {
+            createShuffledBag(rng)
+        } else {
+            workingBag
         }
 
         val updatedRecent = (recent + rolled).takeLast(4)
         val updatedRollsSinceSix = if (rolled == 6) 0 else (rollsSinceSix + 1)
 
-        // Track home-stretch exact-roll drought
+        // Track home-stretch exact-roll drought telemetry cleanly
         val homeStretchTokens = myTokens.filter {
             it in LudoEngine.HOME_LANE_START_STEP..LudoEngine.HOME_LANE_END_STEP
         }
@@ -178,14 +126,14 @@ object DirectorLudoDiceEngine {
             else -> prevStuck
         }
 
-        val nextCooldownMap = if (nextCooldown > 0) {
-            state.directorCooldown + (key to nextCooldown)
+        val nextPlayerRolls = (state.playerRollCount[key] ?: 0) + 1
+        val nextSixCount = if (rolled == 6) {
+            state.sixCount + (key to ((state.sixCount[key] ?: 0) + 1))
         } else {
-            state.directorCooldown - key
+            state.sixCount
         }
-
         val nextState = state.copy(
-            bags = state.bags + (key to workingBag.toList()),
+            bags = state.bags + (key to storedBag.toList()),
             recentRolls = state.recentRolls + (key to updatedRecent),
             rollsSinceSix = state.rollsSinceSix + (key to updatedRollsSinceSix),
             stuckNeedExactTurns = if (updatedStuck > 0) {
@@ -193,12 +141,13 @@ object DirectorLudoDiceEngine {
             } else {
                 state.stuckNeedExactTurns - key
             },
-            directorCooldown = nextCooldownMap
+            totalMatchRolls = state.totalMatchRolls + 1,
+            playerRollCount = state.playerRollCount + (key to nextPlayerRolls),
+            sixCount = nextSixCount
         )
 
         val flavorTag = when {
             rolled == 6 && game.consecutiveSixes >= 2 -> ""
-            activeModifierTag.isNotBlank() && rolled in boostedFacesForTag -> activeModifierTag
             rolled == 6 -> "SIX"
             else -> ""
         }

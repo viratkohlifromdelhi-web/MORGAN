@@ -98,7 +98,10 @@ data class AdminLudoRoomSummary(
     val lastDice: Int,
     val lastActionType: LudoActionType,
     val messageCount: Int,
-    val finishOrder: List<Int>
+    val finishOrder: List<Int>,
+    val rollCountByUid: Map<String, Int> = emptyMap(),
+    val sixCountByUid: Map<String, Int> = emptyMap(),
+    val sixCountBySeat: Map<Int, Int> = emptyMap()
 ) {
     fun isLiveNow(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (meta.status == LudoRoomStatus.CLOSED || meta.status == LudoRoomStatus.FINISHED) return false
@@ -712,6 +715,10 @@ class AdminInspectorRepository(
                             }
                             .toSet()
                         val game = parseGame(roomSnap.child("game"))
+                        val rngSnap = roomSnap.child("game").child("rngState")
+                        val rollCounts = parseStringIntMap(rngSnap.child("playerRollCount").value)
+                        val sixesByUid = parseStringIntMap(rngSnap.child("sixCount").value)
+                        val sixesBySeat = parseSeatIntMap(roomSnap.child("game").child("sixes").value)
                         val msgCount = roomSnap.child("chat").childrenCount.toInt()
                         AdminLudoRoomSummary(
                             roomCode = code,
@@ -726,7 +733,10 @@ class AdminInspectorRepository(
                             lastDice = if (game.diceValue > 0) game.diceValue else game.lastAction.dice,
                             lastActionType = game.lastAction.type,
                             messageCount = msgCount,
-                            finishOrder = game.finishOrder
+                            finishOrder = game.finishOrder,
+                            rollCountByUid = rollCounts,
+                            sixCountByUid = sixesByUid,
+                            sixCountBySeat = sixesBySeat
                         )
                     }.getOrNull() ?: continue
                     rooms.add(summary)
@@ -1064,6 +1074,34 @@ class AdminInspectorRepository(
             .sortedBy { it.key?.toString()?.toIntOrNull() ?: Int.MAX_VALUE }
             .mapNotNull { (it.value as? Number)?.toInt() }
         else -> emptyList()
+    }
+
+    private fun parseStringIntMap(raw: Any?): Map<String, Int> {
+        val out = LinkedHashMap<String, Int>()
+        if (raw is Map<*, *>) {
+            raw.forEach { (k, v) ->
+                val key = k?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                val value = (v as? Number)?.toInt() ?: v?.toString()?.toIntOrNull() ?: return@forEach
+                out[key] = value.coerceAtLeast(0)
+            }
+        }
+        return out
+    }
+
+    private fun parseSeatIntMap(raw: Any?): Map<Int, Int> {
+        val out = LinkedHashMap<Int, Int>()
+        when (raw) {
+            is Map<*, *> -> raw.forEach { (k, v) ->
+                val seat = k?.toString()?.toIntOrNull() ?: return@forEach
+                val value = (v as? Number)?.toInt() ?: v?.toString()?.toIntOrNull() ?: return@forEach
+                out[seat] = value.coerceAtLeast(0)
+            }
+            is List<*> -> raw.forEachIndexed { idx, v ->
+                val value = (v as? Number)?.toInt() ?: v?.toString()?.toIntOrNull() ?: return@forEachIndexed
+                if (value > 0) out[idx] = value
+            }
+        }
+        return out
     }
 
     private fun parseChatMessage(snap: DataSnapshot): LudoChatMessage? {

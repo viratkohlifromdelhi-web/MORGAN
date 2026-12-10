@@ -1181,15 +1181,27 @@ class ChatRepository(
         otherUser: UserProfile
     ): Result<String> {
         val chatId = ChatSchemaConstants.buildDirectChatId(currentUser.uid, otherUser.uid)
-        val path = "chats/$chatId"
+        var activePath = "chats/$chatId"
         return try {
             val uid = requireUserId()
             check(uid == currentUser.uid) { "Authenticated user mismatch." }
             require(currentUser.uid != otherUser.uid) { "You cannot start a direct message with yourself." }
 
             val chatRef = db.collection("chats").document(chatId)
-            val existing = chatRef.get().await()
-            if (existing.exists()) {
+            val existing = try {
+                chatRef.get().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (unwrapFirestoreException(e)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    // Older rules without `resource == null` reject .get() on a non-existent deterministic chatId.
+                    // Fall through to .set() which hits `allow create` if absent (or is still blocked by `allow update` if unauthorized).
+                    null
+                } else {
+                    throw e
+                }
+            }
+            if (existing != null && existing.exists()) {
                 return Result.success(chatId)
             }
 
@@ -1215,6 +1227,7 @@ class ChatRepository(
                 "lastMessageAt" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp()
             )
+            activePath = chatRef.path
             chatRef.set(payload).await()
             runCatching {
                 db.collection("users").document(uid)
@@ -1231,21 +1244,32 @@ class ChatRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            handleFirestoreError(e, OperationType.CREATE, activePath)
+            Result.failure(withPathContext(e, activePath))
         }
     }
 
     suspend fun getOrCreateDemoAriaChat(currentUser: UserProfile): Result<String> {
         val chatId = ChatSchemaConstants.buildDemoChatId(currentUser.uid)
-        val path = "chats/$chatId"
+        var activePath = "chats/$chatId"
         return try {
             val uid = requireUserId()
             check(uid == currentUser.uid) { "Authenticated user mismatch." }
 
             val chatRef = db.collection("chats").document(chatId)
-            val existing = chatRef.get().await()
-            if (existing.exists()) {
+            val existing = try {
+                chatRef.get().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (unwrapFirestoreException(e)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    // Older rules without `resource == null` reject .get() on a non-existent demo chat doc.
+                    null
+                } else {
+                    throw e
+                }
+            }
+            if (existing != null && existing.exists()) {
                 return Result.success(chatId)
             }
 
@@ -1274,9 +1298,11 @@ class ChatRepository(
                 "lastMessageAt" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp()
             )
+            activePath = chatRef.path
             chatRef.set(chatPayload).await()
 
             val welcomeMsgRef = chatRef.collection("messages").document()
+            activePath = welcomeMsgRef.path
             val msgPayload = mapOf(
                 "senderId" to ChatSchemaConstants.DEMO_ARIA_UID,
                 "senderName" to ChatSchemaConstants.DEMO_ARIA_NAME,
@@ -1291,8 +1317,8 @@ class ChatRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            handleFirestoreError(e, OperationType.CREATE, activePath)
+            Result.failure(withPathContext(e, activePath))
         }
     }
 
@@ -1354,7 +1380,7 @@ class ChatRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            Result.failure(withPathContext(e, path))
         }
     }
 
@@ -1384,7 +1410,7 @@ class ChatRepository(
                     if (toLog != null && auth.currentUser?.uid == currentUid) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
-                    throw error
+                    throw if (error is Exception) withPathContext(error, path) else error
                 }
         )
     }
@@ -1553,7 +1579,7 @@ class ChatRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            Result.failure(withPathContext(e, path))
         }
     }
 
@@ -1773,6 +1799,18 @@ class ChatRepository(
         generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
+
+    private fun withPathContext(error: Exception, path: String): Exception {
+        val msg = error.message.orEmpty()
+        if (msg.contains(path)) return error
+        val fsErr = unwrapFirestoreException(error)
+        val detail = if (fsErr != null) {
+            "${fsErr.code.name}: ${fsErr.message ?: msg}"
+        } else {
+            msg.ifBlank { error::class.java.simpleName }
+        }
+        return IllegalStateException("Firestore [$path] $detail", error)
+    }
 
     private fun DocumentSnapshot.toUserProfile(): UserProfile {
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE

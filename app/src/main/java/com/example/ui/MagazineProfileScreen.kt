@@ -575,7 +575,7 @@ fun MagazineProfileScreen(
                         modifier = Modifier.testTag("profile_update_password_card")
                     )
 
-                    if (SuperAdminIdentity.isSuperAdmin(userProfile)) {
+                    if (SuperAdminIdentity.isSuperAdminUser(userProfile)) {
                         InsetHairlineDivider()
                         SettingsActionRow(
                             icon = Icons.Rounded.VerifiedUser,

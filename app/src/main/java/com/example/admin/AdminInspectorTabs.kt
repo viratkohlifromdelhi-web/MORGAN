@@ -1491,11 +1491,19 @@ private fun AdminLudoDiceEngineCard(
 ) {
     val colors = MorganTheme.colors
     val activeAccent = if (config.enabled) colors.accentGold else colors.textSecondary
-    val statusText = if (config.enabled) "Enhanced Active" else "Current Engine"
+    val statusText = if (config.enabled) {
+        when (config.engineMode) {
+            LudoDiceEngineMode.PLOT_TWIST_REALISTIC -> "Plot-Twist Engine (Active)"
+            LudoDiceEngineMode.FAIR_DICE_DECK -> "Fair Deck (Active)"
+            LudoDiceEngineMode.PURE_XOSHIRO -> "Pure Xoshiro (Active)"
+        }
+    } else {
+        "Standard Engine (Active)"
+    }
     val descriptionText = if (config.enabled) {
         config.engineMode.description
     } else {
-        "Current Director Ludo Dice Engine is running untouched across all rooms. Toggle ON to switch live to realistic open-source dice engines."
+        "Clean 18-face SecureRandom shuffle bag (~16.7% natural 6 odds, zero early 6 boost). Toggle ON to switch live."
     }
 
     MorganCard(
@@ -1781,6 +1789,20 @@ private fun AdminLudoRoomCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            val fairnessLine = room.players.mapNotNull { p ->
+                val rolls = room.rollCountByUid[p.uid] ?: 0
+                val sixes = room.sixCountByUid[p.uid] ?: room.sixCountBySeat[p.seat] ?: 0
+                if (rolls > 0 || sixes > 0) "${p.handle}: $rolls rolls ($sixes sixes)" else null
+            }.joinToString(" · ")
+            if (fairnessLine.isNotBlank()) {
+                Text(
+                    text = "Fairness: $fairnessLine",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("admin_ludo_fairness_${room.roomCode}")
+                )
+            }
 
             OutlinedButton(
                 onClick = onRequestForceClose,

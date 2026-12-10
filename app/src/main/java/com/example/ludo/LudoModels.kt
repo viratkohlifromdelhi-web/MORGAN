@@ -191,6 +191,8 @@ data class LudoRngState(
     val lastUnlockedToken: Map<String, Int> = emptyMap(),
     val totalMatchRolls: Int = 0,
     val playerRollCount: Map<String, Int> = emptyMap(),
+    val sixCount: Map<String, Int> = emptyMap(),
+    val assistedCount: Map<String, Int> = emptyMap(),
     val campedStarTurns: Map<String, Int> = emptyMap(),
     val lastMajorCutRoll: Map<String, Int> = emptyMap(),
     val heat: Float = 0.15f
@@ -228,20 +230,11 @@ data class LudoGameState(
         fun defaultTokenMap(activeSeats: List<Int> = listOf(0, 1, 2, 3)): Map<Int, List<Int>> =
             activeSeats.associateWith { List(4) { LudoEngine.BASE_STEP } }
 
+        @Suppress("UNUSED_PARAMETER")
         fun initialTokenMap(
             activeSeats: List<Int> = listOf(0, 1, 2, 3),
             mode: LudoGameMode = LudoGameMode.CLASSIC
-        ): Map<Int, List<Int>> = when (mode) {
-            LudoGameMode.CLASSIC -> defaultTokenMap(activeSeats)
-            LudoGameMode.QUICK -> activeSeats.associateWith {
-                listOf(
-                    LudoEngine.START_STEP,
-                    LudoEngine.BASE_STEP,
-                    LudoEngine.BASE_STEP,
-                    LudoEngine.BASE_STEP
-                )
-            }
-        }
+        ): Map<Int, List<Int>> = defaultTokenMap(activeSeats)
     }
 }
 
@@ -274,15 +267,46 @@ data class LudoChatMessage(
     val seat: Int = 0,
     val text: String = "",
     val isQuickEmoji: Boolean = false,
+    val type: String = "text",
+    val stickerUrl: String = "",
+    val mediaUrl: String = "",
+    val replyToSender: String = "",
+    val replyToPreview: String = "",
     val ts: Long = 0L
-)
+) {
+    val resolvedStickerOrMediaUrl: String
+        get() = when {
+            stickerUrl.isNotBlank() -> stickerUrl
+            mediaUrl.isNotBlank() -> mediaUrl
+            text.startsWith("sticker://") || text.startsWith("http://") || text.startsWith("https://") -> text
+            else -> ""
+        }
+
+    val isStickerOrGif: Boolean
+        get() = type.equals("sticker", ignoreCase = true) ||
+            type.equals("gif", ignoreCase = true) ||
+            resolvedStickerOrMediaUrl.isNotBlank()
+}
 
 @Immutable
 data class LudoReactionBubble(
     val seat: Int,
     val text: String,
-    val messageId: String
-)
+    val messageId: String,
+    val senderUid: String = "",
+    val senderName: String = "",
+    val type: String = "text",
+    val stickerUrl: String = "",
+    val mediaUrl: String = ""
+) {
+    val resolvedStickerOrMediaUrl: String
+        get() = when {
+            stickerUrl.isNotBlank() -> stickerUrl
+            mediaUrl.isNotBlank() -> mediaUrl
+            text.startsWith("sticker://") || text.startsWith("http://") || text.startsWith("https://") -> text
+            else -> ""
+        }
+}
 
 @Immutable
 data class LudoChampionEntry(

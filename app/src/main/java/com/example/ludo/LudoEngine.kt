@@ -248,17 +248,22 @@ object LudoEngine {
 
     fun canTokenMove(step: Int, dice: Int): Boolean {
         if (dice !in 1..6) return false
-        if (step == BASE_STEP) return dice == 6
-        if (step in START_STEP..HOME_LANE_END_STEP) return step + dice <= HOME_STEP
-        return false
+        return when {
+            step == BASE_STEP -> dice == 6
+            step in START_STEP..HOME_LANE_END_STEP -> step + dice <= HOME_STEP
+            else -> false
+        }
     }
 
     fun computeMovableTokens(tokens: List<Int>, dice: Int): List<Int> {
         if (dice !in 1..6) return emptyList()
         return tokens.indices.filter { idx ->
             val pos = tokens[idx]
-            (pos == BASE_STEP && dice == 6) ||
-                (pos in START_STEP..HOME_LANE_END_STEP && pos + dice <= HOME_STEP)
+            when {
+                pos == BASE_STEP -> dice == 6
+                pos in START_STEP..HOME_LANE_END_STEP -> pos + dice <= HOME_STEP
+                else -> false
+            }
         }
     }
 
@@ -529,6 +534,7 @@ object LudoEngine {
         if (tokenIdx !in seatTokens.indices) return null
 
         val fromStep = seatTokens[tokenIdx]
+        if (fromStep == BASE_STEP && dice != 6) return null
         if (!canTokenMove(fromStep, dice)) return null
 
         val toStep = if (fromStep == BASE_STEP) START_STEP else fromStep + dice

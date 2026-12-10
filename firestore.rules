@@ -46,8 +46,13 @@ service cloud.firestore {
     }
 
     match /chats/{chatId} {
-      allow read: if isSignedIn() && (
-        (resource != null && request.auth.uid in resource.data.participantIds) ||
+      allow get: if isSignedIn() && (
+        resource == null ||
+        request.auth.uid in resource.data.participantIds ||
+        isSuperAdmin()
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.participantIds ||
         isSuperAdmin()
       );
       allow create: if isSignedIn() && (
@@ -55,8 +60,7 @@ service cloud.firestore {
         isSuperAdmin()
       );
       allow update: if isSignedIn() && (
-        request.auth.uid in resource.data.participantIds ||
-        request.auth.uid in request.resource.data.participantIds ||
+        (resource != null && request.auth.uid in resource.data.participantIds) ||
         isSuperAdmin()
       );
       allow delete: if isSuperAdmin();

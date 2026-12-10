@@ -885,11 +885,17 @@ class LudoViewModel(
             return
         }
 
+        if (pos == LudoEngine.BASE_STEP && game.diceValue != 6) {
+            FeedbackManager.playInvalidAction()
+            showBanner("Roll a 6 to unlock a piece", kind = LudoBannerKind.ERROR, durationMs = 2_200L)
+            return
+        }
+
         val valid = LudoEngine.computeMovableTokens(seatTokens, game.diceValue)
         if (tokenIdx !in valid) {
             FeedbackManager.playInvalidAction()
             val reason = when {
-                pos == LudoEngine.BASE_STEP && game.diceValue != 6 -> "Need a 6 to unlock this piece"
+                pos == LudoEngine.BASE_STEP && game.diceValue != 6 -> "Roll a 6 to unlock a piece"
                 pos == LudoEngine.HOME_STEP -> "This piece is already Home!"
                 pos + game.diceValue > LudoEngine.HOME_STEP -> "Need exact ${LudoEngine.HOME_STEP - pos} to enter Home"
                 else -> "Piece #${tokenIdx + 1} can't move with ${game.diceValue}"
@@ -994,14 +1000,27 @@ class LudoViewModel(
         }
     }
 
-    fun sendInGameChat(text: String, isQuickEmoji: Boolean = false) {
+    fun sendInGameChat(
+        text: String,
+        isQuickEmoji: Boolean = false,
+        replyToSender: String = "",
+        replyToPreview: String = ""
+    ) {
         val state = _boardState.value
         val code = state.activeRoomCode ?: return
         val activeUid = effectiveUserId()
         val me = state.playerByUid(activeUid) ?: return
-        val cleanText = text.trim().take(180)
+        val trimmed = text.trim()
+        val isStickerOrMedia = trimmed.startsWith("https://") ||
+            trimmed.startsWith("http://") ||
+            trimmed.startsWith("sticker://")
+        val maxLen = if (isStickerOrMedia) 600 else 180
+        val cleanText = trimmed.take(maxLen)
         if (cleanText.isBlank()) return
         val senderName = me.displayName.ifBlank { me.username }
+        val msgType = if (isStickerOrMedia) "sticker" else "text"
+        val cleanReplySender = replyToSender.trim().take(36)
+        val cleanReplyPreview = replyToPreview.trim().take(80)
 
         // Instant optimistic local append so typing/sending feels instantaneous with zero RTDB wait
         val optimisticId = "opt_${System.currentTimeMillis()}_${me.seat}"
@@ -1011,15 +1030,30 @@ class LudoViewModel(
             senderName = senderName,
             seat = me.seat,
             text = cleanText,
-            isQuickEmoji = isQuickEmoji,
+            isQuickEmoji = isQuickEmoji && !isStickerOrMedia,
+            type = msgType,
+            stickerUrl = if (isStickerOrMedia) cleanText else "",
+            mediaUrl = if (isStickerOrMedia) cleanText else "",
+            replyToSender = cleanReplySender,
+            replyToPreview = cleanReplyPreview,
             ts = System.currentTimeMillis()
         )
         _chatMessages.update { cur -> (cur + optimisticMsg).takeLast(40) }
+        val durationMs = when {
+            isStickerOrMedia -> 5_500L
+            isQuickEmoji -> 2_200L
+            else -> 6_000L
+        }
         showFloatingReactionBubble(
             seat = me.seat,
             text = cleanText,
             messageId = optimisticId,
-            durationMs = if (isQuickEmoji) 1_700L else 3_000L
+            senderUid = activeUid,
+            senderName = senderName,
+            type = msgType,
+            stickerUrl = if (isStickerOrMedia) cleanText else "",
+            mediaUrl = if (isStickerOrMedia) cleanText else "",
+            durationMs = durationMs
         )
 
         viewModelScope.launch {
@@ -1029,7 +1063,9 @@ class LudoViewModel(
                 senderName = senderName,
                 seat = me.seat,
                 rawText = cleanText,
-                isQuickEmoji = isQuickEmoji
+                isQuickEmoji = isQuickEmoji && !isStickerOrMedia,
+                replyToSender = cleanReplySender,
+                replyToPreview = cleanReplyPreview
             ).onFailure { err ->
                 reportDebugError("InGameChat", err)
             }
@@ -1042,8 +1078,16 @@ class LudoViewModel(
         val activeUid = effectiveUserId()
         val me = state.playerByUid(activeUid) ?: return
         val localId = "local_${System.currentTimeMillis()}_${me.seat}"
+        val senderName = me.displayName.ifBlank { me.username }
         FeedbackManager.playEmojiPop()
-        showFloatingReactionBubble(me.seat, text, localId)
+        showFloatingReactionBubble(
+            seat = me.seat,
+            text = text,
+            messageId = localId,
+            senderUid = activeUid,
+            senderName = senderName,
+            durationMs = 2_200L
+        )
         viewModelScope.launch {
             repository.sendBoardReaction(
                 roomCode = code,
@@ -1259,10 +1303,15 @@ class LudoViewModel(
                     if (reaction.senderUid != effectiveUserId()) {
                         FeedbackManager.playEmojiPop()
                     }
+                    val senderPlayer = _boardState.value.playerByUid(reaction.senderUid)
+                        ?: _boardState.value.playerBySeat(reaction.seat)
                     showFloatingReactionBubble(
                         seat = reaction.seat,
                         text = reaction.text,
-                        messageId = reaction.id
+                        messageId = reaction.id,
+                        senderUid = reaction.senderUid,
+                        senderName = senderPlayer?.displayName?.ifBlank { senderPlayer.handle }.orEmpty(),
+                        durationMs = 2_200L
                     )
                 }
         }
@@ -1285,11 +1334,22 @@ class LudoViewModel(
                     newMessages.forEach { msg ->
                         seenChatIds.add(msg.id)
                         if (msg.senderUid != activeUid) {
+                            val isSticker = msg.isStickerOrGif
+                            val durationMs = when {
+                                isSticker -> 5_500L
+                                msg.isQuickEmoji -> 2_200L
+                                else -> 6_000L
+                            }
                             showFloatingReactionBubble(
                                 seat = msg.seat,
-                                text = msg.text,
+                                text = msg.text.ifBlank { msg.resolvedStickerOrMediaUrl },
                                 messageId = msg.id,
-                                durationMs = if (msg.isQuickEmoji) 1_700L else 3_000L
+                                senderUid = msg.senderUid,
+                                senderName = msg.senderName,
+                                type = if (isSticker) "sticker" else msg.type,
+                                stickerUrl = msg.stickerUrl.ifBlank { if (isSticker) msg.resolvedStickerOrMediaUrl else "" },
+                                mediaUrl = msg.mediaUrl.ifBlank { if (isSticker) msg.resolvedStickerOrMediaUrl else "" },
+                                durationMs = durationMs
                             )
                         }
                         if (!_isChatExpanded.value && msg.senderUid != activeUid) {
@@ -1706,15 +1766,32 @@ class LudoViewModel(
         }
     }
 
+    private val reactionDismissJobs = mutableMapOf<Int, Job>()
+
     private fun showFloatingReactionBubble(
         seat: Int,
         text: String,
         messageId: String,
-        durationMs: Long = 1_700L
+        senderUid: String = "",
+        senderName: String = "",
+        type: String = "text",
+        stickerUrl: String = "",
+        mediaUrl: String = "",
+        durationMs: Long = 6_000L
     ) {
-        val bubble = LudoReactionBubble(seat = seat, text = text, messageId = messageId)
+        val bubble = LudoReactionBubble(
+            seat = seat,
+            text = text,
+            messageId = messageId,
+            senderUid = senderUid,
+            senderName = senderName,
+            type = type,
+            stickerUrl = stickerUrl,
+            mediaUrl = mediaUrl
+        )
         _reactionBubbles.update { it + (seat to bubble) }
-        viewModelScope.launch {
+        reactionDismissJobs[seat]?.cancel()
+        reactionDismissJobs[seat] = viewModelScope.launch {
             delay(durationMs)
             _reactionBubbles.update { map ->
                 if (map[seat]?.messageId == messageId) map - seat else map

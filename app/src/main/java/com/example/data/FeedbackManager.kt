@@ -720,9 +720,9 @@ object FeedbackManager {
         val rng = Random(4_109 + clampedVariant * 997)
 
         val bounceScheduleMs = when (clampedVariant) {
-            0 -> intArrayOf(0, 112, 198, 264, 314, 352, 382, 422)
+            0 -> intArrayOf(0, 110, 196, 262, 312, 350, 380, 420)
             1 -> intArrayOf(0, 102, 184, 248, 298, 338, 372, 418)
-            else -> intArrayOf(0, 120, 206, 272, 322, 360, 392, 426)
+            else -> intArrayOf(0, 118, 204, 270, 320, 358, 388, 422)
         }
         val bounceGains = floatArrayOf(0.95f, 0.78f, 0.64f, 0.50f, 0.38f, 0.28f, 0.20f, 0.34f)
         val variantPitchBias = when (clampedVariant) {

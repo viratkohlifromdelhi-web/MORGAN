@@ -197,13 +197,19 @@ object FairDiceDeckEngine {
         val nextRollsSinceSix = if (face == 6) 0 else (prevRollsSinceSix + 1)
         val nextRecent = (rngState.recentRolls[uid].orEmpty() + face).takeLast(4)
         val nextPlayerCount = (rngState.playerRollCount[uid] ?: 0) + 1
+        val nextSixCount = if (face == 6) {
+            rngState.sixCount + (uid to ((rngState.sixCount[uid] ?: 0) + 1))
+        } else {
+            rngState.sixCount
+        }
 
         val nextRng = rngState.copy(
             bags = rngState.bags + (uid to storedDeck),
             recentRolls = rngState.recentRolls + (uid to nextRecent),
             rollsSinceSix = rngState.rollsSinceSix + (uid to nextRollsSinceSix),
             totalMatchRolls = rngState.totalMatchRolls + 1,
-            playerRollCount = rngState.playerRollCount + (uid to nextPlayerCount)
+            playerRollCount = rngState.playerRollCount + (uid to nextPlayerCount),
+            sixCount = nextSixCount
         )
         return DirectorLudoDiceEngine.DirectorRollResult(
             dice = face,
@@ -229,12 +235,18 @@ object PureXoshiroDiceEngine {
         val nextRollsSinceSix = if (face == 6) 0 else (prevRollsSinceSix + 1)
         val nextRecent = (rngState.recentRolls[uid].orEmpty() + face).takeLast(4)
         val nextPlayerCount = (rngState.playerRollCount[uid] ?: 0) + 1
+        val nextSixCount = if (face == 6) {
+            rngState.sixCount + (uid to ((rngState.sixCount[uid] ?: 0) + 1))
+        } else {
+            rngState.sixCount
+        }
 
         val nextRng = rngState.copy(
             recentRolls = rngState.recentRolls + (uid to nextRecent),
             rollsSinceSix = rngState.rollsSinceSix + (uid to nextRollsSinceSix),
             totalMatchRolls = rngState.totalMatchRolls + 1,
-            playerRollCount = rngState.playerRollCount + (uid to nextPlayerCount)
+            playerRollCount = rngState.playerRollCount + (uid to nextPlayerCount),
+            sixCount = nextSixCount
         )
         return DirectorLudoDiceEngine.DirectorRollResult(
             dice = face,
@@ -406,6 +418,7 @@ object LudoDiceEngineRouter {
         seat: Int,
         uid: String,
         activeSeats: List<Int>,
+        activeUids: List<String> = emptyList(),
         tokensToWin: Int = 4,
         shieldedSeats: Set<Int> = emptySet()
     ): DirectorLudoDiceEngine.DirectorRollResult {
@@ -427,6 +440,7 @@ object LudoDiceEngineRouter {
                 seat = seat,
                 uid = uid,
                 activeSeats = activeSeats,
+                activeUids = activeUids,
                 tokensToWin = tokensToWin,
                 shieldedSeats = shieldedSeats
             )

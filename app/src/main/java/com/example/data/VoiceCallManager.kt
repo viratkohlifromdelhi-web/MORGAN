@@ -126,9 +126,10 @@ object VoiceCallManager {
         val appId = AgoraTokenBuilder.resolveAppId()
         val appCertificate = AgoraTokenBuilder.resolveAppCertificate()
         if (appId == null || appCertificate == null) {
+            Log.e(TAG, "Agora credentials missing (${AgoraTokenBuilder.diagnosticCredentialStatus()})")
             _state.update {
                 it.copy(
-                    errorMessage = "Agora credentials missing. Add AGORA_APP_ID and AGORA_APP_CERTIFICATE in AI Studio Secrets and rebuild."
+                    errorMessage = "Agora credentials missing (${AgoraTokenBuilder.diagnosticCredentialStatus()}). Add AGORA_APP_ID and AGORA_APP_CERTIFICATE in AI Studio Secrets and rebuild."
                 )
             }
             return

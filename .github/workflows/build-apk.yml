@@ -110,6 +110,8 @@ jobs:
       - name: Configure optional environment secrets
         if: steps.firebase_config.outputs.build_from_source == 'true'
         env:
+          AGORA_APP_ID: ${{ secrets.AGORA_APP_ID }}
+          AGORA_APP_CERTIFICATE: ${{ secrets.AGORA_APP_CERTIFICATE }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
           B2_PRESIGN_URL: ${{ secrets.B2_PRESIGN_URL }}
@@ -126,6 +128,8 @@ jobs:
               printf '%s=%s\n' "$key" "$val" >> .env
             fi
           }
+          set_env "AGORA_APP_ID" "${AGORA_APP_ID}"
+          set_env "AGORA_APP_CERTIFICATE" "${AGORA_APP_CERTIFICATE}"
           set_env "SUPABASE_URL" "${SUPABASE_URL}"
           set_env "SUPABASE_PUBLISHABLE_KEY" "${SUPABASE_PUBLISHABLE_KEY}"
           set_env "B2_PRESIGN_URL" "${B2_PRESIGN_URL}"

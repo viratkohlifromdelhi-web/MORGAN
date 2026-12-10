@@ -162,6 +162,7 @@ class MainActivity : ComponentActivity() {
         ActivityLogger.bind(this)
         AppAuditLogger.bind(this)
         AppNotificationManager.init(this)
+        com.example.data.FeedbackManager.init(applicationContext)
         extractDeepLink(intent)
 
         // 1. MIUI-proof Safe-Boot check BEFORE Compose or Firebase touches anything.

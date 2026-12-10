@@ -69,15 +69,24 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
+import coil.size.Size as CoilSize
 import com.example.data.FeedbackManager
 import com.example.data.VoiceCallManager
+import com.example.ui.components.KineticStickerMiniPill
+import com.example.ui.components.KineticStickerPack
+import com.example.ui.components.rememberMorganGifImageLoader
+import com.example.ui.components.rememberShimmerBrush
 
 /**
  * Full-screen Royal Blue & Teal diagonal patterned Ludo geometric wallpaper matching the
@@ -168,6 +177,7 @@ internal fun LudoClassicArenaPanel(
     onTokenTapped: (Int) -> Unit,
     onToggleChatExpanded: () -> Unit,
     onSendBoardReaction: (String) -> Unit,
+    onBubbleTapped: (LudoReactionBubble) -> Unit = {},
     statusTickerContent: @Composable () -> Unit,
     adminOverlayContent: @Composable () -> Unit,
     modifier: Modifier = Modifier
@@ -232,6 +242,7 @@ internal fun LudoClassicArenaPanel(
                         isActiveTurn = game.turnSeat == opp.seat && !isMatchFinished,
                         isSpeaking = VoiceCallManager.toAgoraUid(opp.uid) in speakingAgoraUids,
                         reactionBubble = reactionBubbles[opp.seat],
+                        onBubbleTapped = onBubbleTapped,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -359,6 +370,7 @@ internal fun LudoClassicArenaPanel(
                         showEmojiPopover = false
                         onToggleChatExpanded()
                     },
+                    onBubbleTapped = onBubbleTapped,
                     alignEnd = false
                 )
 
@@ -389,6 +401,7 @@ internal fun LudoClassicArenaPanel(
                     unreadChatCount = 0,
                     onToggleSpeechPill = {},
                     onOpenChatLongClick = {},
+                    onBubbleTapped = onBubbleTapped,
                     alignEnd = true
                 )
             }
@@ -488,6 +501,7 @@ private fun ClassicArenaTopMiniCard(
     isActiveTurn: Boolean,
     isSpeaking: Boolean,
     reactionBubble: LudoReactionBubble?,
+    onBubbleTapped: (LudoReactionBubble) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val pal = LudoBoardTheme.CLASSIC_ARENA.seatPalette(seat)
@@ -555,22 +569,139 @@ private fun ClassicArenaTopMiniCard(
             }
         }
         if (reactionBubble != null) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xF5111827),
-                border = BorderStroke(1.dp, Color(0xFFE5C158)),
+            ClassicArenaFloatingBubbleContent(
+                bubble = reactionBubble,
+                seat = seat,
+                onClick = { onBubbleTapped(reactionBubble) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .offset(y = 14.dp)
+                    .zIndex(30f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ClassicArenaFloatingBubbleContent(
+    bubble: LudoReactionBubble,
+    seat: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val mediaUrl = bubble.resolvedStickerOrMediaUrl
+    val resolvedSticker = remember(mediaUrl, bubble.text) {
+        KineticStickerPack.resolveByUrl(mediaUrl.ifBlank { bubble.text })
+    }
+    val isRemoteMedia = resolvedSticker == null &&
+        (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://"))
+    val isPureEmoji = !isRemoteMedia && resolvedSticker == null && bubble.text.length <= 6
+
+    when {
+        resolvedSticker != null -> {
+            KineticStickerMiniPill(
+                sticker = resolvedSticker,
+                modifier = modifier
+                    .clickable(onClick = onClick)
+                    .testTag("classic_arena_sticker_bubble_$seat")
+            )
+        }
+        isRemoteMedia -> {
+            val gifLoader = rememberMorganGifImageLoader()
+            val imageRequest = remember(mediaUrl) {
+                ImageRequest.Builder(context)
+                    .data(mediaUrl)
+                    .size(CoilSize.ORIGINAL)
+                    .crossfade(false)
+                    .build()
+            }
+            Surface(
+                onClick = onClick,
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xEC0F1B33),
+                border = BorderStroke(1.3.dp, Color(0xFFE5C158)),
+                shadowElevation = 8.dp,
+                modifier = modifier
+                    .size(84.dp)
+                    .testTag("classic_arena_gif_bubble_$seat")
+            ) {
+                SubcomposeAsyncImage(
+                    model = imageRequest,
+                    imageLoader = gifLoader,
+                    contentDescription = "Sticker — tap to reply",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(4.dp),
+                    loading = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(rememberShimmerBrush())
+                        )
+                    },
+                    error = {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Sticker",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
+                        }
+                    }
+                )
+            }
+        }
+        isPureEmoji -> {
+            Surface(
+                onClick = onClick,
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xF5FFFFFF),
+                border = BorderStroke(1.2.dp, Color(0xFFE5C158)),
+                shadowElevation = 8.dp,
+                modifier = modifier.testTag("classic_arena_emoji_bubble_$seat")
             ) {
                 Text(
-                    text = reactionBubble.text.take(28),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    text = bubble.text,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.Black,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
+            }
+        }
+        else -> {
+            Surface(
+                onClick = onClick,
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xF20F1B33),
+                border = BorderStroke(1.2.dp, Color(0xFFE5C158)),
+                shadowElevation = 8.dp,
+                modifier = modifier
+                    .widthIn(max = 172.dp)
+                    .testTag("classic_arena_text_bubble_$seat")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = bubble.text,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Tap to reply",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        color = Color(0xFFFFE57F).copy(alpha = 0.85f),
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -588,6 +719,7 @@ private fun ClassicArenaAvatarSlot(
     unreadChatCount: Int,
     onToggleSpeechPill: () -> Unit,
     onOpenChatLongClick: () -> Unit,
+    onBubbleTapped: (LudoReactionBubble) -> Unit = {},
     alignEnd: Boolean
 ) {
     val pal = LudoBoardTheme.CLASSIC_ARENA.seatPalette(seat)
@@ -603,36 +735,20 @@ private fun ClassicArenaAvatarSlot(
         Column(
             horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start
         ) {
-            // Floating reaction / live chat mini-bubble anchored cleanly above the avatar
+            // Floating reaction / live chat / sticker mini-bubble anchored cleanly above the avatar
             AnimatedVisibility(
                 visible = reactionBubble != null,
                 enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.82f),
-                exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.82f)
+                exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.82f),
+                modifier = Modifier.zIndex(30f)
             ) {
                 reactionBubble?.let { bubble ->
-                    val isPureEmoji = bubble.text.length <= 4
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isPureEmoji) Color(0xF5FFFFFF) else Color(0xEE0F1B33),
-                        border = BorderStroke(1.2.dp, Color(0xFFE5C158)),
-                        shadowElevation = 8.dp,
-                        modifier = Modifier
-                            .padding(bottom = 4.dp)
-                            .widthIn(max = 152.dp)
-                    ) {
-                        Text(
-                            text = bubble.text.take(36),
-                            style = if (isPureEmoji) {
-                                MaterialTheme.typography.titleLarge
-                            } else {
-                                MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                            },
-                            color = if (isPureEmoji) Color.Black else Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
+                    ClassicArenaFloatingBubbleContent(
+                        bubble = bubble,
+                        seat = seat,
+                        onClick = { onBubbleTapped(bubble) },
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
                 }
             }
 

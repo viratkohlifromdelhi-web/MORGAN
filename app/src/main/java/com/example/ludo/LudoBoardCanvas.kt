@@ -3,6 +3,7 @@ package com.example.ludo
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -449,9 +450,9 @@ fun LudoBoardCanvas(
 
                 if (isCanonicalMoveAction) {
                     lastAnimatedSeq = action.seq
-                    // Wait for any active 460ms remote/local dice tumble to land before hopping tile-by-tile
+                    // Wait for any active 425ms remote/local dice tumble to land before hopping tile-by-tile
                     val waitForDiceMs = (latestDiceTumbleUntilMs - android.os.SystemClock.elapsedRealtime())
-                        .coerceIn(0L, 600L)
+                        .coerceIn(0L, 500L)
                     if (waitForDiceMs > 0L) {
                         kotlinx.coroutines.delay(waitForDiceMs)
                     }
@@ -527,7 +528,7 @@ fun LudoBoardCanvas(
                             hopProgress.snapTo(0f)
                             hopProgress.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                                animationSpec = tween(durationMillis = 190, easing = LinearOutSlowInEasing)
                             )
                             workingTokens = updateDisplayedTokenStep(
                                 workingTokens,
@@ -621,7 +622,7 @@ fun LudoBoardCanvas(
                             for (s in oldS until newS) {
                                 activeHop = SingleStepHop(seat, idx, s, s + 1, isUnlock = false)
                                 hopProgress.snapTo(0f)
-                                hopProgress.animateTo(1f, tween(durationMillis = 200, easing = FastOutSlowInEasing))
+                                hopProgress.animateTo(1f, tween(durationMillis = 190, easing = LinearOutSlowInEasing))
                                 working = updateDisplayedTokenStep(working, seat, idx, s + 1)
                                 displayedTokens = working
                                 if (!isCapturer || s < newS - 1) {
@@ -643,6 +644,11 @@ fun LudoBoardCanvas(
                                         animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing)
                                     )
                                     homeBurstActive = false
+                                }
+                            } else if (!isCapturer) {
+                                val landedGlobal = LudoEngine.toGlobalOuterIndex(seat, newS)
+                                if (landedGlobal != null && landedGlobal in LudoEngine.STAR_GLOBAL_INDICES) {
+                                    FeedbackManager.playSafeStar()
                                 }
                             }
                         }
@@ -839,16 +845,22 @@ fun LudoBoardCanvas(
                             }
 
                             // Home-Yard Region Fallback: own 6x6 yard is ALWAYS rotated to bottom-left (0..6, 9..15)
-                            if (latestDiceValue == 6 &&
-                                tapOffset.x in 0f..(6f * tapCellPx) &&
+                            if (tapOffset.x in 0f..(6f * tapCellPx) &&
                                 tapOffset.y in (9f * tapCellPx)..(15f * tapCellPx)
                             ) {
-                                val firstBaseIdx = valid.firstOrNull { idx ->
-                                    seatSteps.getOrElse(idx) { LudoEngine.BASE_STEP } == LudoEngine.BASE_STEP
-                                }
-                                if (firstBaseIdx != null) {
-                                    FeedbackManager.playUiTap()
-                                    latestOnTokenTapped(firstBaseIdx)
+                                if (latestDiceValue == 6) {
+                                    val firstBaseIdx = valid.firstOrNull { idx ->
+                                        seatSteps.getOrElse(idx) { LudoEngine.BASE_STEP } == LudoEngine.BASE_STEP
+                                    }
+                                    if (firstBaseIdx != null) {
+                                        FeedbackManager.playUiTap()
+                                        latestOnTokenTapped(firstBaseIdx)
+                                    }
+                                } else if (latestDiceValue in 1..5) {
+                                    val anyBase = seatSteps.any { it == LudoEngine.BASE_STEP }
+                                    if (anyBase) {
+                                        FeedbackManager.playInvalidAction()
+                                    }
                                 }
                             }
                         }

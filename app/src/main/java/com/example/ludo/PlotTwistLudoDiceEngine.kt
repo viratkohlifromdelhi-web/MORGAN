@@ -16,11 +16,13 @@ package com.example.ludo
  */
 object PlotTwistLudoDiceEngine {
 
-    private const val OPENING_GRACE_ROLLS = 3
-    private const val DIRECTOR_INTEREST_PROB = 0.42
-    private const val PROB_FLOOR = 0.09
-    private const val PROB_CEILING = 0.31
-    private const val RELAXED_SIX_CEILING = 0.44
+    private const val OPENING_GRACE_ROLLS = 4
+    private const val DIRECTOR_INTEREST_PROB = 0.36
+    private const val PROB_FLOOR = 0.11
+    private const val PROB_CEILING = 0.24
+    private const val ACTIVE_SIX_CEILING = 0.24
+    private const val RELAXED_SIX_CEILING = 0.32
+    private const val WARM_TEMPERATURE = 2.4
     private const val TRACK_SIZE = 52
 
     private data class FaceTelemetry(
@@ -38,6 +40,7 @@ object PlotTwistLudoDiceEngine {
         seat: Int,
         uid: String,
         activeSeats: List<Int>,
+        activeUids: List<String> = emptyList(),
         tokensToWin: Int = 4,
         shieldedSeats: Set<Int> = emptySet(),
         rng: Xoshiro256PlusPlus = Xoshiro256PlusPlus()
@@ -100,10 +103,17 @@ object PlotTwistLudoDiceEngine {
             else FaceTelemetry()
         }
 
-        // Soft Situational Plot Twists (optional & restrained: 42% gate, max ONE fitting twist)
+        // Symmetric Assist-Parity Lock: never assist a player who already received more nudges
+        // than any active opponent (prevents single-team favoritism or snowballing)
+        val trackedUids = if (activeUids.isNotEmpty()) activeUids else listOf(uid)
+        val myAssistedCount = rngState.assistedCount[uid] ?: 0
+        val minAssistedCount = trackedUids.minOf { rngState.assistedCount[it] ?: 0 }
+        val parityAllowsAssist = myAssistedCount <= minAssistedCount
+
+        // Soft Situational Plot Twists (optional, parity-locked & restrained: max ONE fitting twist <= +0.16)
         var twistFired = false
         var subtleFlavor = ""
-        if (cooldown == 0 && leadOverSecond <= 0.30 && rng.nextDouble() < DIRECTOR_INTEREST_PROB) {
+        if (parityAllowsAssist && cooldown == 0 && leadOverSecond <= 0.30 && rng.nextDouble() < DIRECTOR_INTEREST_PROB) {
             val deepCutFaces = (1..6).filter { d ->
                 val maxVictim = faceStats[d].captureMaxVictimStep
                 maxVictim >= 18 || (maxVictim >= 0 && quietBoardTurns >= 4)
@@ -119,82 +129,62 @@ object PlotTwistLudoDiceEngine {
                 emptyList()
             }
 
-            // Pick AT MOST ONE fitting twist, keeping utilities mild (+0.12..+0.32)
+            // Pick AT MOST ONE fitting twist, keeping all Softmax utilities strictly <= +0.16
             when {
                 deepCutFaces.isNotEmpty() -> {
-                    deepCutFaces.forEach { d -> utility[d] += 0.24 }
+                    deepCutFaces.forEach { d -> utility[d] += 0.16 }
                     twistFired = true
                 }
                 safeStarSaveFaces.isNotEmpty() -> {
-                    safeStarSaveFaces.forEach { d -> utility[d] += 0.20 }
+                    safeStarSaveFaces.forEach { d -> utility[d] += 0.15 }
                     twistFired = true
                 }
                 activeTokens >= 2 && dilemmaFaces.isNotEmpty() -> {
-                    dilemmaFaces.forEach { d -> utility[d] += 0.25 }
+                    dilemmaFaces.forEach { d -> utility[d] += 0.16 }
                     twistFired = true
                 }
                 leapfrogShadowFaces.isNotEmpty() -> {
-                    leapfrogShadowFaces.forEach { d -> utility[d] += 0.18 }
+                    leapfrogShadowFaces.forEach { d -> utility[d] += 0.14 }
                     twistFired = true
                 }
                 comebackEligible -> {
-                    utility[4] += 0.20
-                    utility[5] += 0.20
-                    if (baseTokens > 0) utility[6] += 0.14
+                    utility[4] += 0.15
+                    utility[5] += 0.15
+                    if (baseTokens > 0 && activeTokens == 0) utility[6] += 0.10
                     twistFired = true
                 }
                 camperNudgeFaces.isNotEmpty() -> {
-                    camperNudgeFaces.forEach { d -> utility[d] += 0.18 }
+                    camperNudgeFaces.forEach { d -> utility[d] += 0.14 }
                     twistFired = true
                 }
             }
         }
 
-        // Layer 3: Compassionate Anti-Drought Relief (separate from Director gate; waits 4+ moves)
-        if (baseTokens > 0) {
-            if (activeTokens == 0) {
-                utility[6] += when {
-                    rollsSinceSix < 4 -> 0.0
-                    rollsSinceSix == 4 -> 0.25
-                    rollsSinceSix == 5 -> 0.45
-                    rollsSinceSix == 6 -> 0.70
-                    else -> 0.95
-                }
-            } else if (activeTokens == 1) {
-                utility[6] += when {
-                    rollsSinceSix < 5 -> 0.0
-                    rollsSinceSix == 5 -> 0.20
-                    rollsSinceSix == 6 -> 0.32
-                    else -> 0.45
-                }
-            }
+        // Layer 3: Compassionate Anti-Drought Relief (only when completely stranded 6+ dry turns)
+        if (baseTokens > 0 && activeTokens == 0 && game.consecutiveSixes < 2 && rollsSinceSix >= 6) {
+            utility[6] += if (rollsSinceSix == 6) 0.18 else 0.26
         }
 
-        // Home-Stretch Empathy: first 3 turns remain natural; gentle PRD kicks in from turn 4+
-        if (onlyHomeLaneRemaining && stuckExactTurns >= 4) {
-            val finishBoost = when {
-                stuckExactTurns == 4 -> 0.25
-                stuckExactTurns == 5 -> 0.48
-                else -> 0.72
-            }
+        // Home-Stretch Empathy: first 5 turns remain natural; gentle PRD kicks in from turn 6+
+        if (parityAllowsAssist && onlyHomeLaneRemaining && stuckExactTurns >= 6) {
             val exactFaces = inHomeLaneTokens
                 .map { LudoEngine.HOME_STEP - it }
                 .filter { it in 1..5 }
                 .distinct()
-            exactFaces.forEach { needed -> utility[needed] += finishBoost }
+            exactFaces.forEach { needed -> utility[needed] += 0.16 }
+            if (exactFaces.isNotEmpty()) twistFired = true
         }
 
-        // Layer 4: Warm Boltzmann Softmax (temperature 2.0..2.4) + Bounded Simplex Clamp + Sample
-        val warmTemp = (2.0 + 0.4 * heat.toDouble()).coerceIn(2.0, 2.4)
-        val sixCeiling = if (activeTokens == 0 && baseTokens > 0 && rollsSinceSix >= 7) {
-            RELAXED_SIX_CEILING
-        } else {
-            PROB_CEILING
+        // Layer 4: Warm Boltzmann Softmax (temperature 2.4) + Hard [0.11, 0.24] clamp (6 relaxed <= 0.32 ONLY on 6+ stranded drought)
+        val sixCeiling = when {
+            activeTokens >= 1 -> ACTIVE_SIX_CEILING
+            baseTokens > 0 && rollsSinceSix >= 6 -> RELAXED_SIX_CEILING
+            else -> PROB_CEILING
         }
         val probs = BoltzmannSoftmaxSampler.computeProbabilities(
             baseProbs = baseProbs,
             utility = utility,
-            temperature = warmTemp,
+            temperature = WARM_TEMPERATURE,
             floor = PROB_FLOOR,
             ceiling = PROB_CEILING,
             relaxedSixCeiling = sixCeiling
@@ -232,7 +222,8 @@ object PlotTwistLudoDiceEngine {
             mySteps = mySteps,
             seat = seat,
             cooldown = cooldown,
-            nextHeat = nextHeat
+            nextHeat = nextHeat,
+            didAssist = twistFired
         )
 
         if (rolled == 6 && subtleFlavor.isBlank()) {
@@ -324,7 +315,8 @@ object PlotTwistLudoDiceEngine {
         mySteps: List<Int>,
         seat: Int,
         cooldown: Int,
-        nextHeat: Float
+        nextHeat: Float,
+        didAssist: Boolean = false
     ): LudoRngState {
         val nextRollsSinceSix = if (face == 6) 0 else (rollsSinceSix + 1)
         val finishedByRoll = onlyHomeLaneRemaining && inHomeLaneTokens.any { it + face == LudoEngine.HOME_STEP }
@@ -345,6 +337,16 @@ object PlotTwistLudoDiceEngine {
         }
         val nextRecent = (rngState.recentRolls[uid].orEmpty() + face).takeLast(4)
         val nextPlayerRolls = (rngState.playerRollCount[uid] ?: 0) + 1
+        val nextSixCount = if (face == 6) {
+            rngState.sixCount + (uid to ((rngState.sixCount[uid] ?: 0) + 1))
+        } else {
+            rngState.sixCount
+        }
+        val nextAssistedCount = if (didAssist) {
+            rngState.assistedCount + (uid to ((rngState.assistedCount[uid] ?: 0) + 1))
+        } else {
+            rngState.assistedCount
+        }
 
         return rngState.copy(
             bags = rngState.bags + (uid to storedDeck),
@@ -354,6 +356,8 @@ object PlotTwistLudoDiceEngine {
             directorCooldown = rngState.directorCooldown + (uid to nextCooldown),
             totalMatchRolls = rngState.totalMatchRolls + 1,
             playerRollCount = rngState.playerRollCount + (uid to nextPlayerRolls),
+            sixCount = nextSixCount,
+            assistedCount = nextAssistedCount,
             campedStarTurns = rngState.campedStarTurns + (uid to nextCamped),
             heat = nextHeat
         )

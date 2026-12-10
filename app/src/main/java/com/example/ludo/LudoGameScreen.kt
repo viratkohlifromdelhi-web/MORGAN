@@ -111,6 +111,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
@@ -164,6 +165,9 @@ fun LudoGameScreen(
     onSendQuickReaction: (String) -> Unit,
     onSendBoardReaction: (String) -> Unit = onSendQuickReaction,
     onSendChatMessage: (String) -> Unit,
+    onSendChatMessageWithReply: (text: String, replyToSender: String, replyToPreview: String) -> Unit = { text, _, _ ->
+        onSendChatMessage(text)
+    },
     onToggleAdminDock: () -> Unit,
     onCloseAdminDock: () -> Unit,
     onQueueDice: (Int?) -> Unit,
@@ -189,8 +193,33 @@ fun LudoGameScreen(
     val boardTheme by LudoBoardThemePrefs.selectedTheme.collectAsStateWithLifecycle()
     val reactionBubbles by reactionBubblesFlow.collectAsStateWithLifecycle()
     val adminOverrides by adminOverridesFlow.collectAsStateWithLifecycle()
+    val isChatExpandedNow by isChatExpandedFlow.collectAsStateWithLifecycle()
     var showLeaveConfirm by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
+    var activeReplyTarget by remember { mutableStateOf<LudoChatMessage?>(null) }
+
+    val handleBubbleTapped: (LudoReactionBubble) -> Unit = { bubble ->
+        val senderPlayer = boardState.playerByUid(bubble.senderUid)
+            ?: boardState.playerBySeat(bubble.seat)
+        val resolvedName = bubble.senderName.ifBlank {
+            senderPlayer?.displayName?.ifBlank { senderPlayer.handle }
+                ?: LudoSeat.fromIndex(bubble.seat).label
+        }
+        activeReplyTarget = LudoChatMessage(
+            id = bubble.messageId,
+            senderUid = bubble.senderUid,
+            senderName = resolvedName,
+            seat = bubble.seat,
+            text = bubble.text,
+            type = bubble.type,
+            stickerUrl = bubble.stickerUrl,
+            mediaUrl = bubble.mediaUrl,
+            ts = System.currentTimeMillis()
+        )
+        if (!isChatExpandedNow) {
+            onToggleChatExpanded()
+        }
+    }
 
     val meta = boardState.meta
     val game = boardState.game
@@ -250,20 +279,29 @@ fun LudoGameScreen(
         val isLocalRoller = roll.rollerUid == latestEffectiveUid ||
             (latestMySeat != null && rollerSeat == latestMySeat && !isFullSandbox)
 
+        // Sync audio onset and frame-0 visual tumble onto the exact same vsync tick
+        withFrameNanos { }
+        val tumbleStartMs = SystemClock.elapsedRealtime()
+        val tumbleDurationMs = 425L
         tumblingSeat = rollerSeat
-        diceTumbleUntilElapsedMs = SystemClock.elapsedRealtime() + 460L
+        diceTumbleUntilElapsedMs = tumbleStartMs + tumbleDurationMs
 
-        // Synchronized modal-synthesis dice audio + physics-matched haptics
+        // Synchronized modal-synthesis dice audio + physics-matched haptics (settle tap @ ~420ms)
         FeedbackManager.playDiceRoll(isRemote = !isLocalRoller)
 
-        // Cycle 7 distinct rapid faces over 460ms (~65ms per frame)
+        // Cycle 7 distinct rapid faces across exact 425ms window (timestamp-locked against frame jitter)
         val tumbleFaces = buildDistinctTumbleSequence(targetFace = roll.value, seed = roll.rollId)
-        for (face in tumbleFaces) {
+        val totalFaces = tumbleFaces.size.coerceAtLeast(1)
+        tumbleFaces.forEachIndexed { idx, face ->
             tumblingDisplayFace = face
-            delay(65L)
+            val targetElapsedMs = tumbleStartMs + ((idx + 1) * tumbleDurationMs) / totalFaces
+            val remainingMs = targetElapsedMs - SystemClock.elapsedRealtime()
+            if (remainingMs > 0L) {
+                delay(remainingMs)
+            }
         }
 
-        // Land cleanly on the exact authoritative result
+        // Land cleanly on the exact authoritative result right as the 420ms settle click lands
         lastRolledFaceBySeat = lastRolledFaceBySeat + (rollerSeat to roll.value)
         tumblingSeat = null
 
@@ -529,6 +567,7 @@ fun LudoGameScreen(
                         onRollDice = { onRollDice(null) },
                         onDirectRollDice = { face -> onRollDice(face) },
                         onTokenTapped = onTokenTapped,
+                        onBubbleTapped = handleBubbleTapped,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -545,8 +584,11 @@ fun LudoGameScreen(
                 ) {
                     LudoDockedChatPanel(
                         chatMessagesFlow = chatMessagesFlow,
+                        replyTarget = activeReplyTarget,
+                        onClearReplyTarget = { activeReplyTarget = null },
+                        onSelectReplyTarget = { activeReplyTarget = it },
                         onSendQuickReaction = onSendQuickReaction,
-                        onSendTextMessage = onSendChatMessage,
+                        onSendTextMessage = onSendChatMessageWithReply,
                         onSendBoardReaction = onSendBoardReaction,
                         modifier = Modifier.weight(1f)
                     )
@@ -649,6 +691,7 @@ fun LudoGameScreen(
                     onTokenTapped = onTokenTapped,
                     onToggleChatExpanded = onToggleChatExpanded,
                     onSendBoardReaction = onSendBoardReaction,
+                    onBubbleTapped = handleBubbleTapped,
                     statusTickerContent = {
                         LudoOutOfBoardStatusTicker(
                             boardState = boardState,
@@ -704,9 +747,15 @@ fun LudoGameScreen(
             LudoInGameChatModalSheet(
                 chatMessagesFlow = chatMessagesFlow,
                 isChatExpandedFlow = isChatExpandedFlow,
-                onDismiss = onToggleChatExpanded,
+                replyTarget = activeReplyTarget,
+                onClearReplyTarget = { activeReplyTarget = null },
+                onSelectReplyTarget = { activeReplyTarget = it },
+                onDismiss = {
+                    activeReplyTarget = null
+                    onToggleChatExpanded()
+                },
                 onSendQuickReaction = onSendQuickReaction,
-                onSendTextMessage = onSendChatMessage
+                onSendTextMessage = onSendChatMessageWithReply
             )
         } else {
             // Portrait / Compact Phone & Split-Window Mode (Royal Classic / Obsidian Neon / Emerald Parlor):
@@ -822,6 +871,7 @@ fun LudoGameScreen(
                     onRollDice = { onRollDice(null) },
                     onDirectRollDice = { face -> onRollDice(face) },
                     onTokenTapped = onTokenTapped,
+                    onBubbleTapped = handleBubbleTapped,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
@@ -833,9 +883,15 @@ fun LudoGameScreen(
             LudoInGameChatModalSheet(
                 chatMessagesFlow = chatMessagesFlow,
                 isChatExpandedFlow = isChatExpandedFlow,
-                onDismiss = onToggleChatExpanded,
+                replyTarget = activeReplyTarget,
+                onClearReplyTarget = { activeReplyTarget = null },
+                onSelectReplyTarget = { activeReplyTarget = it },
+                onDismiss = {
+                    activeReplyTarget = null
+                    onToggleChatExpanded()
+                },
                 onSendQuickReaction = onSendQuickReaction,
-                onSendTextMessage = onSendChatMessage
+                onSendTextMessage = onSendChatMessageWithReply
             )
         }
 
@@ -1423,6 +1479,7 @@ private fun LudoArenaContent(
     onRollDice: () -> Unit,
     onDirectRollDice: (Int) -> Unit,
     onTokenTapped: (Int) -> Unit,
+    onBubbleTapped: (LudoReactionBubble) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val showAdminDot = isAdmin && adminSettings.masterEnabled && !isMatchFinished
@@ -1554,6 +1611,7 @@ private fun LudoArenaContent(
                 showAdminTrigger = showAdminDot && mySeat == topLeftSeatIdx,
                 onToggleAdminDock = onToggleAdminDock,
                 onRollDice = onRollDice,
+                onBubbleTapped = onBubbleTapped,
                 modifier = Modifier.weight(1f)
             )
 
@@ -1586,6 +1644,7 @@ private fun LudoArenaContent(
                 showAdminTrigger = showAdminDot && mySeat == topRightSeatIdx,
                 onToggleAdminDock = onToggleAdminDock,
                 onRollDice = onRollDice,
+                onBubbleTapped = onBubbleTapped,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -1657,6 +1716,7 @@ private fun LudoArenaContent(
                 showAdminTrigger = showAdminDot && mySeat == bottomLeftSeatIdx,
                 onToggleAdminDock = onToggleAdminDock,
                 onRollDice = onRollDice,
+                onBubbleTapped = onBubbleTapped,
                 modifier = Modifier.weight(1f)
             )
 
@@ -1689,6 +1749,7 @@ private fun LudoArenaContent(
                 showAdminTrigger = showAdminDot && mySeat == bottomRightSeatIdx,
                 onToggleAdminDock = onToggleAdminDock,
                 onRollDice = onRollDice,
+                onBubbleTapped = onBubbleTapped,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -1986,6 +2047,7 @@ private fun PlayerCornerHudCard(
     showAdminTrigger: Boolean,
     onToggleAdminDock: () -> Unit,
     onRollDice: () -> Unit,
+    onBubbleTapped: (LudoReactionBubble) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (player == null) {
@@ -2095,7 +2157,7 @@ private fun PlayerCornerHudCard(
             }
         }
 
-        // Pure floating emoji reaction (30.sp inside soft translucent halo bubble) strictly outside the board
+        // Floating tappable emoji, sticker, or 6-second chat bubble strictly outside the board
         AnimatedVisibility(
             visible = reactionBubble != null,
             enter = slideInVertically(
@@ -2117,75 +2179,128 @@ private fun PlayerCornerHudCard(
             modifier = Modifier
                 .align(if (alignEnd) Alignment.TopEnd else Alignment.TopStart)
                 .offset(x = if (alignEnd) (-6).dp else 6.dp, y = (-16).dp)
+                .zIndex(30f)
         ) {
-            val bubbleText = reactionBubble?.text.orEmpty()
-            val resolvedSticker = remember(bubbleText) { KineticStickerPack.resolveByUrl(bubbleText) }
-            val isRemoteGif = bubbleText.startsWith("http://") || bubbleText.startsWith("https://")
-            val isPureEmoji = !isRemoteGif && resolvedSticker == null && bubbleText.length <= 6
-            if (resolvedSticker != null) {
-                KineticStickerMiniPill(
-                    sticker = resolvedSticker,
-                    modifier = Modifier.testTag("ludo_hud_sticker_toast_${seat.index}")
-                )
-            } else if (isRemoteGif) {
-                val gifLoader = com.example.ui.components.rememberMorganGifImageLoader()
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color.Black.copy(alpha = 0.78f),
-                    border = BorderStroke(1.5.dp, seat.color),
-                    shadowElevation = 8.dp,
-                    modifier = Modifier
-                        .size(width = 96.dp, height = 72.dp)
-                        .testTag("ludo_hud_gif_toast_${seat.index}")
-                ) {
-                    coil.compose.SubcomposeAsyncImage(
-                        model = bubbleText,
-                        imageLoader = gifLoader,
-                        contentDescription = "Animated GIF reaction",
-                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+            val bubble = reactionBubble
+            if (bubble != null) {
+                val context = LocalContext.current
+                val bubbleText = bubble.text
+                val mediaUrl = bubble.resolvedStickerOrMediaUrl
+                val resolvedSticker = remember(mediaUrl, bubbleText) {
+                    KineticStickerPack.resolveByUrl(mediaUrl.ifBlank { bubbleText })
                 }
-            } else if (isPureEmoji) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xDC161926),
-                    border = BorderStroke(1.2.dp, seatPal.primary.copy(alpha = 0.72f)),
-                    shadowElevation = 10.dp,
-                    modifier = Modifier
-                        .size(50.dp)
-                        .testTag("ludo_hud_chat_toast_${seat.index}")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = bubbleText,
-                            fontSize = 30.sp
+                val isRemoteGif = resolvedSticker == null &&
+                    (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://"))
+                val isPureEmoji = !isRemoteGif && resolvedSticker == null && bubbleText.length <= 6
+                val handleTap = { onBubbleTapped(bubble) }
+                if (resolvedSticker != null) {
+                    KineticStickerMiniPill(
+                        sticker = resolvedSticker,
+                        modifier = Modifier
+                            .clickable(onClick = handleTap)
+                            .testTag("ludo_hud_sticker_toast_${seat.index}")
+                    )
+                } else if (isRemoteGif) {
+                    val gifLoader = com.example.ui.components.rememberMorganGifImageLoader()
+                    val imageRequest = remember(mediaUrl) {
+                        coil.request.ImageRequest.Builder(context)
+                            .data(mediaUrl)
+                            .size(coil.size.Size.ORIGINAL)
+                            .crossfade(false)
+                            .build()
+                    }
+                    Surface(
+                        onClick = handleTap,
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.Black.copy(alpha = 0.82f),
+                        border = BorderStroke(1.5.dp, seat.color),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier
+                            .size(84.dp)
+                            .testTag("ludo_hud_gif_toast_${seat.index}")
+                    ) {
+                        coil.compose.SubcomposeAsyncImage(
+                            model = imageRequest,
+                            imageLoader = gifLoader,
+                            contentDescription = "Animated sticker — tap to reply",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(4.dp),
+                            loading = {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(com.example.ui.components.rememberShimmerBrush())
+                                )
+                            },
+                            error = {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Sticker",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White
+                                    )
+                                }
+                            }
                         )
                     }
-                }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(
-                        topStart = 16.dp,
-                        topEnd = 16.dp,
-                        bottomEnd = if (alignEnd) 4.dp else 16.dp,
-                        bottomStart = if (alignEnd) 16.dp else 4.dp
-                    ),
-                    color = Color(0xEB161926),
-                    border = BorderStroke(1.dp, seatPal.primary.copy(alpha = 0.65f)),
-                    shadowElevation = 8.dp,
-                    modifier = Modifier
-                        .widthIn(max = 176.dp)
-                        .testTag("ludo_hud_chat_toast_${seat.index}")
-                ) {
-                    Text(
-                        text = bubbleText,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = Color.White,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                    )
+                } else if (isPureEmoji) {
+                    Surface(
+                        onClick = handleTap,
+                        shape = CircleShape,
+                        color = Color(0xDC161926),
+                        border = BorderStroke(1.2.dp, seatPal.primary.copy(alpha = 0.72f)),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .size(50.dp)
+                            .testTag("ludo_hud_chat_toast_${seat.index}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = bubbleText,
+                                fontSize = 30.sp
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        onClick = handleTap,
+                        shape = RoundedCornerShape(
+                            topStart = 16.dp,
+                            topEnd = 16.dp,
+                            bottomEnd = if (alignEnd) 4.dp else 16.dp,
+                            bottomStart = if (alignEnd) 16.dp else 4.dp
+                        ),
+                        color = Color(0xEB161926),
+                        border = BorderStroke(1.dp, seatPal.primary.copy(alpha = 0.65f)),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier
+                            .widthIn(max = 184.dp)
+                            .testTag("ludo_hud_chat_toast_${seat.index}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = bubbleText,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Tap to reply",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                color = seatPal.primary.copy(alpha = 0.88f),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }

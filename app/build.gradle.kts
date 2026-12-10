@@ -8,6 +8,35 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+fun resolveBuildSecret(name: String): String? {
+  fun clean(raw: String?): String? {
+    val v = raw?.trim()?.trim('"', '\'')?.trim().orEmpty()
+    if (v.isBlank()) return null
+    if (v.startsWith("YOUR_", ignoreCase = true) ||
+      v.startsWith("PASTE_", ignoreCase = true) ||
+      v.equals("null", ignoreCase = true)
+    ) return null
+    return v
+  }
+  clean(System.getenv(name))?.let { return it }
+  clean(project.findProperty(name)?.toString())?.let { return it }
+  val dotEnvFile = rootProject.file(".env")
+  if (dotEnvFile.exists()) {
+    dotEnvFile.useLines { lines ->
+      for (line in lines) {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+        val eqIdx = trimmed.indexOf('=')
+        if (eqIdx <= 0) continue
+        if (trimmed.substring(0, eqIdx).trim() == name) {
+          clean(trimmed.substring(eqIdx + 1))?.let { return it }
+        }
+      }
+    }
+  }
+  return null
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -16,12 +45,18 @@ android {
     applicationId = "com.aistudio.morganchat.kmpzqx"
     minSdk = 26
     targetSdk = 36
-    versionCode = 31
-    versionName = "1.30"
+    versionCode = 34
+    versionName = "1.33"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
       abiFilters += listOf("arm64-v8a")
+    }
+    resolveBuildSecret("AGORA_APP_ID")?.let { appId ->
+      buildConfigField("String", "AGORA_APP_ID", "\"${appId.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+    }
+    resolveBuildSecret("AGORA_APP_CERTIFICATE")?.let { cert ->
+      buildConfigField("String", "AGORA_APP_CERTIFICATE", "\"${cert.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
     }
   }
 

@@ -69,11 +69,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +86,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
+import coil.size.Size
 import com.example.R
 import com.example.data.FeedbackManager
 import com.example.data.MediaStorageService
@@ -262,9 +268,12 @@ internal fun LudoEmojiReactionButton(
 fun LudoInGameChatModalSheet(
     chatMessagesFlow: StateFlow<List<LudoChatMessage>>,
     isChatExpandedFlow: StateFlow<Boolean>,
+    replyTarget: LudoChatMessage? = null,
+    onClearReplyTarget: () -> Unit = {},
+    onSelectReplyTarget: (LudoChatMessage) -> Unit = {},
     onDismiss: () -> Unit,
     onSendQuickReaction: (String) -> Unit,
-    onSendTextMessage: (String) -> Unit
+    onSendTextMessage: (text: String, replyToSender: String, replyToPreview: String) -> Unit
 ) {
     val isExpanded by isChatExpandedFlow.collectAsStateWithLifecycle()
     if (!isExpanded) return
@@ -272,6 +281,9 @@ fun LudoInGameChatModalSheet(
     val chatMessages by chatMessagesFlow.collectAsStateWithLifecycle()
     val colors = MorganTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val inputFocusRequester = remember { FocusRequester() }
     var draft by rememberSaveable { mutableStateOf("") }
     var showGifSheet by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -288,11 +300,27 @@ fun LudoInGameChatModalSheet(
         }
     }
 
+    // Auto-focus reply composer when opened via tapping a floating Ludo message bubble
+    LaunchedEffect(replyTarget?.id) {
+        if (replyTarget != null) {
+            runCatching { inputFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
     val sendDraft = {
         val clean = draft.trim().take(180)
         if (clean.isNotEmpty()) {
-            onSendTextMessage(clean)
+            val preview = replyTarget?.let { target ->
+                if (target.isStickerOrGif) "Sticker" else target.text.take(60)
+            }.orEmpty()
+            val targetSender = replyTarget?.senderName.orEmpty()
+            onSendTextMessage(clean, targetSender, preview)
             draft = ""
+            onClearReplyTarget()
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
+            onDismiss()
         }
     }
 
@@ -377,7 +405,10 @@ fun LudoInGameChatModalSheet(
                         key = { it.id },
                         contentType = { if (it.isQuickEmoji) "ludo_emoji" else "ludo_msg" }
                     ) { msg ->
-                        LudoChatRow(message = msg)
+                        LudoChatRow(
+                            message = msg,
+                            onTapToReply = { onSelectReplyTarget(msg) }
+                        )
                     }
                 }
             }
@@ -394,7 +425,12 @@ fun LudoInGameChatModalSheet(
                     LudoEmojiReactionButton(
                         emoji = emoji,
                         isDarkSurface = colors.isDark,
-                        onClick = { onSendQuickReaction(emoji) }
+                        onClick = {
+                            onSendQuickReaction(emoji)
+                            keyboardController?.hide()
+                            focusManager.clearFocus(force = true)
+                            onDismiss()
+                        }
                     )
                 }
             }
@@ -415,9 +451,20 @@ fun LudoInGameChatModalSheet(
                         sticker = sticker,
                         modifier = Modifier.clickable {
                             onSendQuickReaction(sticker.stickerUrl)
+                            keyboardController?.hide()
+                            focusManager.clearFocus(force = true)
+                            onDismiss()
                         }
                     )
                 }
+            }
+
+            if (replyTarget != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                LudoReplyPreviewBanner(
+                    replyTarget = replyTarget,
+                    onClear = onClearReplyTarget
+                )
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -449,7 +496,11 @@ fun LudoInGameChatModalSheet(
                     onValueChange = { if (it.length <= 180) draft = it },
                     placeholder = {
                         Text(
-                            text = stringResource(R.string.ludo_chat_input_placeholder),
+                            text = if (replyTarget != null) {
+                                "Reply to ${replyTarget.senderName.ifBlank { "player" }}…"
+                            } else {
+                                stringResource(R.string.ludo_chat_input_placeholder)
+                            },
                             style = MaterialTheme.typography.bodySmall
                         )
                     },
@@ -459,6 +510,7 @@ fun LudoInGameChatModalSheet(
                     keyboardActions = KeyboardActions(onSend = { sendDraft() }),
                     modifier = Modifier
                         .weight(1f)
+                        .focusRequester(inputFocusRequester)
                         .testTag("ludo_chat_input")
                 )
                 Surface(
@@ -497,84 +549,205 @@ fun LudoInGameChatModalSheet(
             onSendGifOrSticker = { payload ->
                 onSendQuickReaction(payload)
                 showGifSheet = false
+                keyboardController?.hide()
+                focusManager.clearFocus(force = true)
+                onDismiss()
             }
         )
     }
 }
 
 @Composable
-private fun LudoChatRow(message: LudoChatMessage) {
-    val seat = LudoSeat.fromIndex(message.seat)
-    val sticker = remember(message.text) { KineticStickerPack.resolveByUrl(message.text) }
-    val isRemoteGif = message.text.startsWith("http://") || message.text.startsWith("https://")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+private fun LudoReplyPreviewBanner(
+    replyTarget: LudoChatMessage,
+    onClear: () -> Unit
+) {
+    val colors = MorganTheme.colors
+    val seat = LudoSeat.fromIndex(replyTarget.seat)
+    val preview = if (replyTarget.isStickerOrGif) "Sticker" else replyTarget.text.take(64)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceElevated,
+        border = BorderStroke(1.dp, seat.color.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ludo_reply_preview_banner")
     ) {
-        Surface(
-            shape = CircleShape,
-            color = seat.color.copy(alpha = 0.18f),
-            border = BorderStroke(1.dp, seat.color.copy(alpha = 0.85f))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(seat.color)
-                )
+            Box(
+                modifier = Modifier
+                    .size(width = 3.dp, height = 26.dp)
+                    .clip(CircleShape)
+                    .background(seat.color)
+            )
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = message.senderName.take(14),
+                    text = "Replying to ${replyTarget.senderName.ifBlank { seat.label }}",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                     color = seat.color,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Text(
+                    text = preview,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onClear,
+                modifier = Modifier
+                    .size(32.dp)
+                    .testTag("ludo_reply_clear_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Cancel reply",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
-        when {
-            sticker != null -> {
-                KineticStickerMiniPill(sticker = sticker)
+    }
+}
+
+@Composable
+private fun LudoChatRow(
+    message: LudoChatMessage,
+    onTapToReply: () -> Unit = {}
+) {
+    val seat = LudoSeat.fromIndex(message.seat)
+    val context = LocalContext.current
+    val mediaUrl = message.resolvedStickerOrMediaUrl
+    val sticker = remember(mediaUrl, message.text) {
+        KineticStickerPack.resolveByUrl(mediaUrl.ifBlank { message.text })
+    }
+    val isRemoteMedia = sticker == null &&
+        (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://"))
+    var retryNonce by remember(message.id) { mutableStateOf(0) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onTapToReply() }
+            .padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (message.replyToSender.isNotBlank() || message.replyToPreview.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                modifier = Modifier.padding(start = 4.dp)
+            ) {
+                Text(
+                    text = "↩ ${message.replyToSender.ifBlank { "Player" }}: ${message.replyToPreview}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
             }
-            isRemoteGif -> {
-                val gifLoader = rememberMorganGifImageLoader()
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color.Black.copy(alpha = 0.08f),
-                    modifier = Modifier
-                        .widthIn(min = 120.dp, max = 200.dp)
-                        .heightIn(min = 84.dp, max = 148.dp)
-                        .testTag("ludo_gif_message_${message.id}")
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = seat.color.copy(alpha = 0.18f),
+                border = BorderStroke(1.dp, seat.color.copy(alpha = 0.85f))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
-                    SubcomposeAsyncImage(
-                        model = message.text,
-                        imageLoader = gifLoader,
-                        contentDescription = "Animated GIF",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth(),
-                        loading = {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(100.dp)
-                                    .background(rememberShimmerBrush())
-                            )
-                        }
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(seat.color)
+                    )
+                    Text(
+                        text = message.senderName.take(14),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = seat.color,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            else -> {
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
+            when {
+                sticker != null -> {
+                    KineticStickerMiniPill(sticker = sticker)
+                }
+                isRemoteMedia -> {
+                    val gifLoader = rememberMorganGifImageLoader()
+                    val imageRequest = remember(mediaUrl, retryNonce) {
+                        ImageRequest.Builder(context)
+                            .data(mediaUrl)
+                            .size(Size.ORIGINAL)
+                            .crossfade(false)
+                            .setParameter("retry", retryNonce, memoryCacheKey = null)
+                            .build()
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.Black.copy(alpha = 0.10f),
+                        modifier = Modifier
+                            .size(112.dp)
+                            .testTag("ludo_gif_message_${message.id}")
+                    ) {
+                        SubcomposeAsyncImage(
+                            model = imageRequest,
+                            imageLoader = gifLoader,
+                            contentDescription = "Sticker",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                            loading = {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(rememberShimmerBrush())
+                                )
+                            },
+                            error = {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clickable { retryNonce++ }
+                                        .padding(8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Sticker\nTap to retry",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+                else -> {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -587,13 +760,19 @@ private fun LudoChatRow(message: LudoChatMessage) {
 @Composable
 fun LudoDockedChatPanel(
     chatMessagesFlow: StateFlow<List<LudoChatMessage>>,
+    replyTarget: LudoChatMessage? = null,
+    onClearReplyTarget: () -> Unit = {},
+    onSelectReplyTarget: (LudoChatMessage) -> Unit = {},
     onSendQuickReaction: (String) -> Unit,
-    onSendTextMessage: (String) -> Unit,
+    onSendTextMessage: (text: String, replyToSender: String, replyToPreview: String) -> Unit,
     onSendBoardReaction: (String) -> Unit = onSendQuickReaction,
     modifier: Modifier = Modifier
 ) {
     val chatMessages by chatMessagesFlow.collectAsStateWithLifecycle()
     val colors = MorganTheme.colors
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val inputFocusRequester = remember { FocusRequester() }
     var draft by rememberSaveable { mutableStateOf("") }
     var showStickerStrip by rememberSaveable { mutableStateOf(false) }
     var showGifSheet by rememberSaveable { mutableStateOf(false) }
@@ -612,11 +791,25 @@ fun LudoDockedChatPanel(
         }
     }
 
+    LaunchedEffect(replyTarget?.id) {
+        if (replyTarget != null) {
+            runCatching { inputFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
     val sendDraft = {
         val clean = draft.trim().take(180)
         if (clean.isNotEmpty()) {
-            onSendTextMessage(clean)
+            val preview = replyTarget?.let { target ->
+                if (target.isStickerOrGif) "Sticker" else target.text.take(60)
+            }.orEmpty()
+            val targetSender = replyTarget?.senderName.orEmpty()
+            onSendTextMessage(clean, targetSender, preview)
             draft = ""
+            onClearReplyTarget()
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
         }
     }
 
@@ -679,7 +872,10 @@ fun LudoDockedChatPanel(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         items(chatMessages, key = { it.id }) { msg ->
-                            LudoChatRow(message = msg)
+                            LudoChatRow(
+                                message = msg,
+                                onTapToReply = { onSelectReplyTarget(msg) }
+                            )
                         }
                     }
                 }
@@ -726,18 +922,46 @@ fun LudoDockedChatPanel(
                 }
             }
 
-            // Always-ready message composer
+            if (replyTarget != null) {
+                LudoReplyPreviewBanner(
+                    replyTarget = replyTarget,
+                    onClear = onClearReplyTarget
+                )
+            }
+
+            // Always-ready message composer with GIF/Sticker button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Surface(
+                    onClick = { showGifSheet = true },
+                    shape = CircleShape,
+                    color = colors.primaryContainer,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("ludo_docked_chat_gif_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.GifBox,
+                            contentDescription = "Open GIF and Stickers picker",
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { if (it.length <= 180) draft = it },
                     placeholder = {
                         Text(
-                            text = stringResource(R.string.ludo_chat_input_placeholder),
+                            text = if (replyTarget != null) {
+                                "Reply to ${replyTarget.senderName.ifBlank { "player" }}…"
+                            } else {
+                                stringResource(R.string.ludo_chat_input_placeholder)
+                            },
                             style = MaterialTheme.typography.bodySmall
                         )
                     },
@@ -747,6 +971,7 @@ fun LudoDockedChatPanel(
                     keyboardActions = KeyboardActions(onSend = { sendDraft() }),
                     modifier = Modifier
                         .weight(1f)
+                        .focusRequester(inputFocusRequester)
                         .testTag("ludo_docked_chat_input")
                 )
                 Surface(

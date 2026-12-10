@@ -23,6 +23,24 @@ object SuperAdminIdentity {
         return email == SUPER_ADMIN_EMAIL || firebaseUser.uid == SUPER_ADMIN_UID
     }
 
+    fun isSuperAdminUser(
+        user: UserProfile?,
+        firebaseEmail: String? = FirebaseProvider.getAuth().getOrNull()?.currentUser?.email
+    ): Boolean {
+        val cleanAuthEmail = firebaseEmail?.trim().orEmpty()
+        if (cleanAuthEmail.equals(SUPER_ADMIN_EMAIL, ignoreCase = true)) return true
+        val authUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid
+        if (authUid == SUPER_ADMIN_UID) return true
+        if (user == null) return false
+        return user.username.trim().equals(SUPER_ADMIN_USERNAME, ignoreCase = true) ||
+            user.role.trim().equals("super_admin", ignoreCase = true) ||
+            user.authEmail.trim().equals(SUPER_ADMIN_EMAIL, ignoreCase = true) ||
+            user.email.trim().equals(SUPER_ADMIN_EMAIL, ignoreCase = true) ||
+            user.uid == SUPER_ADMIN_UID ||
+            user.isSuperAdmin ||
+            user.isAdmin
+    }
+
     fun isSuperAdmin(
         userProfile: UserProfile?,
         firebaseUser: FirebaseUser? = FirebaseProvider.getAuth().getOrNull()?.currentUser
@@ -41,3 +59,8 @@ object SuperAdminIdentity {
             profileUsername == SUPER_ADMIN_USERNAME
     }
 }
+
+fun isSuperAdminUser(
+    user: UserProfile?,
+    firebaseEmail: String? = FirebaseProvider.getAuth().getOrNull()?.currentUser?.email
+): Boolean = SuperAdminIdentity.isSuperAdminUser(user, firebaseEmail)

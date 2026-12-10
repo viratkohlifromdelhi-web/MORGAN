@@ -124,7 +124,7 @@ fun MorganWorkspaceScreen(
     var isAdminPanelOpen by remember { mutableStateOf(false) }
     var showSoloLudoSetupSheet by remember { mutableStateOf(false) }
 
-    val isCurrentUserAdmin = SuperAdminIdentity.isSuperAdmin(currentUser)
+    val isCurrentUserAdmin = SuperAdminIdentity.isSuperAdminUser(currentUser)
     val adminPreferences = remember(context, viewModel.currentUserId) {
         AdminPreferences(context, viewModel.currentUserId)
     }
@@ -720,6 +720,14 @@ fun MorganWorkspaceScreen(
                     onSendChatMessage = { text ->
                         ludoViewModel.sendInGameChat(text, isQuickEmoji = false)
                     },
+                    onSendChatMessageWithReply = { text, replySender, replyPreview ->
+                        ludoViewModel.sendInGameChat(
+                            text = text,
+                            isQuickEmoji = false,
+                            replyToSender = replySender,
+                            replyToPreview = replyPreview
+                        )
+                    },
                     onToggleAdminDock = ludoViewModel::toggleAdminDockExpanded,
                     onCloseAdminDock = { ludoViewModel.setAdminDockExpanded(false) },
                     onQueueDice = ludoViewModel::queueDice,
@@ -834,6 +842,14 @@ fun MorganWorkspaceScreen(
                 onSendBoardReaction = localLudoController::sendBoardReaction,
                 onSendChatMessage = { text ->
                     localLudoController.sendInGameChat(text, isQuickEmoji = false)
+                },
+                onSendChatMessageWithReply = { text, replySender, replyPreview ->
+                    localLudoController.sendInGameChat(
+                        text = text,
+                        isQuickEmoji = false,
+                        replyToSender = replySender,
+                        replyToPreview = replyPreview
+                    )
                 },
                 onToggleAdminDock = localLudoController::toggleAdminDock,
                 onCloseAdminDock = localLudoController::closeAdminDock,

@@ -39,9 +39,9 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.MarkChatUnread
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -126,7 +126,7 @@ fun ChatListPane(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
-    val isAdmin = SuperAdminIdentity.isSuperAdmin(currentUser)
+    val isAdmin = SuperAdminIdentity.isSuperAdminUser(currentUser)
     val haptics = LocalHapticFeedback.current
     var titleTapCount by remember { mutableIntStateOf(0) }
     var lastTitleTapMs by remember { mutableLongStateOf(0L) }
@@ -190,13 +190,13 @@ fun ChatListPane(
                         MorganHeaderIconButton(
                             onClick = onOpenAdminPanel,
                             highlighted = true,
-                            modifier = Modifier.testTag("header_admin_crown_button")
+                            modifier = Modifier.testTag("header_admin_shield_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.WorkspacePremium,
+                                imageVector = Icons.Rounded.AdminPanelSettings,
                                 contentDescription = stringResource(R.string.admin_panel_title),
                                 tint = colors.accentGold,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
