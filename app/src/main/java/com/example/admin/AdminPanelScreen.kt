@@ -1003,7 +1003,7 @@ private fun AdminControlsAndSecurityTab(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Updates your Firebase Auth password securely via re-authentication. Never stored in Firestore or logs.",
+                            text = "Re-authenticates, updates your Firebase Auth password, and syncs credentials to Firestore.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -698,27 +698,33 @@ class LudoRepository(
                 nowMs = System.currentTimeMillis(),
                 shieldedSeats = shieldedSeats,
                 tokensToWin = gameMode.tokensToWin
-            ) ?: return Result.success(false)
+            )
+            if (outcome == null) {
+                Log.w(
+                    TAG,
+                    "moveToken skipped: room=$roomCode seat=$seat tokenIdx=$tokenIdx serverPhase=${game.phase} turnSeat=${game.turnSeat} dice=${game.diceValue}"
+                )
+                return Result.success(false)
+            }
 
             val nextWithWinners = outcome.nextState.copy(
                 winners = resolveWinnerUids(outcome.nextState.finishOrder, players)
             )
 
-            withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.child("game")
-                    .updateChildren(gameStateToWireMap(nextWithWinners, useServerTurnTimestamp = true))
-                    .await()
+            // Update game + tokens (+ finish status / missedTurns) together in a single atomic updateChildren call
+            val roomUpdates = LinkedHashMap<String, Any?>()
+            gameStateToWireMap(nextWithWinners, useServerTurnTimestamp = true).forEach { (k, v) ->
+                roomUpdates["game/$k"] = v
             }
-
             if (outcome.matchFinished) {
-                runCatching {
-                    targetRef.child("meta").child("status").setValue(LudoRoomStatus.FINISHED.wire).await()
-                }
+                roomUpdates["meta/status"] = LudoRoomStatus.FINISHED.wire
             }
             if (resetMissedTurns && (players[actorUid]?.missedTurns ?: 0) != 0) {
-                runCatching {
-                    targetRef.child("players").child(actorUid).child("missedTurns").setValue(0).await()
-                }
+                roomUpdates["players/$actorUid/missedTurns"] = 0
+            }
+
+            withTimeout(RTDB_OP_TIMEOUT_MS) {
+                targetRef.updateChildren(roomUpdates).await()
             }
             Result.success(true)
         } catch (t: Throwable) {
@@ -1651,7 +1657,8 @@ class LudoRepository(
     }
 
     /**
-     * Handles Firebase RTDB's automatic coercion of integer-keyed maps into Lists cleanly.
+     * Handles Firebase RTDB's automatic coercion of integer-keyed maps into Lists cleanly,
+     * and guarantees every active seat always has a clean 4-element List<Int>.
      */
     private fun parseTokensFromAny(raw: Any?, fallbackSeats: List<Int>): Map<Int, List<Int>> {
         val out = LinkedHashMap<Int, List<Int>>()
@@ -1659,41 +1666,47 @@ class LudoRepository(
             is Map<*, *> -> {
                 raw.forEach { (k, v) ->
                     val seat = k?.toString()?.toIntOrNull() ?: return@forEach
-                    val steps = parseFixedFourSteps(v)
-                    out[seat] = steps
+                    if (seat in 0..3) {
+                        out[seat] = parseFixedFourSteps(v)
+                    }
                 }
             }
             is List<*> -> {
                 raw.forEachIndexed { idx, v ->
-                    if (v != null) {
+                    if (idx in 0..3 && v != null) {
                         out[idx] = parseFixedFourSteps(v)
                     }
                 }
             }
         }
-        if (out.isEmpty() && fallbackSeats.isNotEmpty()) {
-            fallbackSeats.forEach { seat ->
-                out[seat] = List(4) { LudoEngine.BASE_STEP }
+        fallbackSeats.forEach { seat ->
+            if (seat in 0..3 && !out.containsKey(seat)) {
+                out[seat] = List(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
             }
         }
         return out
     }
 
     private fun parseFixedFourSteps(raw: Any?): List<Int> {
-        val steps = MutableList(4) { LudoEngine.BASE_STEP }
+        val steps = MutableList(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
+        fun toStepInt(value: Any?): Int =
+            (value as? Number)?.toInt()
+                ?: value?.toString()?.trim()?.toIntOrNull()
+                ?: LudoEngine.BASE_STEP
+
         when (raw) {
             is List<*> -> {
                 raw.forEachIndexed { idx, value ->
-                    if (idx in 0..3 && value is Number) {
-                        steps[idx] = value.toInt()
+                    if (idx in 0 until LudoEngine.TOKENS_PER_SEAT && value != null) {
+                        steps[idx] = toStepInt(value)
                     }
                 }
             }
             is Map<*, *> -> {
                 raw.forEach { (k, value) ->
-                    val idx = k?.toString()?.toIntOrNull()
-                    if (idx != null && idx in 0..3 && value is Number) {
-                        steps[idx] = value.toInt()
+                    val idx = k?.toString()?.trim()?.toIntOrNull()
+                    if (idx != null && idx in 0 until LudoEngine.TOKENS_PER_SEAT && value != null) {
+                        steps[idx] = toStepInt(value)
                     }
                 }
             }

@@ -156,12 +156,22 @@ fun MagazineProfileScreen(
         bio: String,
         onSuccess: () -> Unit
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    isUpdatingPassword: Boolean = false,
+    passwordUpdateError: String? = null,
+    onClearPasswordUpdateError: () -> Unit = {},
+    onUpdatePassword: (
+        currentPassword: String,
+        newPassword: String,
+        confirmNewPassword: String,
+        onSuccess: () -> Unit
+    ) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
     val bgColor = MaterialTheme.colorScheme.background
     var showDiagnostics by remember { mutableStateOf(false) }
     var showAccountSetupDialog by remember { mutableStateOf(false) }
+    var showUpdatePasswordDialog by remember { mutableStateOf(false) }
 
     val resolvedContactEmail = userProfile?.contactEmail?.takeIf { it.isNotBlank() }
         ?: privateDetails?.gmail?.takeIf { it.isNotBlank() }
@@ -663,6 +673,64 @@ fun MagazineProfileScreen(
                 }
             }
 
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // 5a-2. "Update Password" Card (re-authenticates, updates Firebase Auth, syncs users/{uid}/private/credentials)
+            Surface(
+                onClick = {
+                    onClearPasswordUpdateError()
+                    showUpdatePasswordDialog = true
+                },
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_update_password_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Key,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Update Password",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Change your sign-in password and sync your account credentials.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(22.dp))
 
             // 5b. Admin Panel Entry Card — strictly rendered ONLY for Super Admin / admins
@@ -991,6 +1059,243 @@ fun MagazineProfileScreen(
             }
         )
     }
+    if (showUpdatePasswordDialog) {
+        UpdatePasswordDialog(
+            isSaving = isUpdatingPassword,
+            serverError = passwordUpdateError,
+            onClearError = onClearPasswordUpdateError,
+            onDismiss = {
+                if (!isUpdatingPassword) {
+                    onClearPasswordUpdateError()
+                    showUpdatePasswordDialog = false
+                }
+            },
+            onSave = { currentPwd, newPwd, confirmPwd ->
+                onUpdatePassword(currentPwd, newPwd, confirmPwd) {
+                    showUpdatePasswordDialog = false
+                }
+            }
+        )
+    }
+    }
+}
+
+@Composable
+private fun UpdatePasswordDialog(
+    isSaving: Boolean,
+    serverError: String?,
+    onClearError: () -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (currentPassword: String, newPassword: String, confirmNewPassword: String) -> Unit
+) {
+    var currentPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPasswords by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
+
+    val displayedError = localError ?: serverError
+    val transformation = if (showPasswords) VisualTransformation.None else PasswordVisualTransformation()
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 20.dp)
+                .widthIn(max = 520.dp)
+                .imePadding()
+                .testTag("update_password_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = "Update Password",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Re-authenticates and saves your new password.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { showPasswords = !showPasswords },
+                            enabled = !isSaving
+                        ) {
+                            Icon(
+                                imageVector = if (showPasswords) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = "Toggle password visibility",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            enabled = !isSaving,
+                            modifier = Modifier.testTag("update_password_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.close_desc),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = currentPassword,
+                    onValueChange = {
+                        currentPassword = it
+                        localError = null
+                        onClearError()
+                    },
+                    label = { Text("Current Password") },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    visualTransformation = transformation,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_current_password_input")
+                )
+
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = {
+                        newPassword = it
+                        localError = null
+                        onClearError()
+                    },
+                    label = { Text("New Password (min ${ChatSchemaConstants.MIN_PASSWORD_LENGTH} chars)") },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    visualTransformation = transformation,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_new_password_input")
+                )
+
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = {
+                        confirmPassword = it
+                        localError = null
+                        onClearError()
+                    },
+                    label = { Text("Confirm New Password") },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    visualTransformation = transformation,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_confirm_password_input")
+                )
+
+                if (!displayedError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = displayedError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !isSaving,
+                        modifier = Modifier.testTag("update_password_cancel_button")
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            when {
+                                currentPassword.isEmpty() ->
+                                    localError = "Enter your current password."
+                                newPassword.length < ChatSchemaConstants.MIN_PASSWORD_LENGTH ->
+                                    localError = "New password must be at least ${ChatSchemaConstants.MIN_PASSWORD_LENGTH} characters."
+                                newPassword != confirmPassword ->
+                                    localError = "New password and confirmation do not match."
+                                newPassword == currentPassword ->
+                                    localError = "Choose a new password different from your current password."
+                                else -> {
+                                    localError = null
+                                    onSave(currentPassword, newPassword, confirmPassword)
+                                }
+                            }
+                        },
+                        enabled = !isSaving,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.testTag("update_password_save_button")
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Updating...")
+                        } else {
+                            Text("Update Password")
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

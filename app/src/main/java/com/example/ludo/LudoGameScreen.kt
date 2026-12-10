@@ -176,8 +176,9 @@ fun LudoGameScreen(
     val mySeatCorner = if (mySeat != null) LudoEngine.seatToCanonicalCorner(mySeat) else 0
     val effectiveSeat = if (isFullSandbox) game.turnSeat else mySeat
     val isMyTurn = effectiveSeat != null && game.turnSeat == effectiveSeat && game.phase != LudoGamePhase.FINISHED
-    val isMyRollPhase = isMyTurn && game.phase == LudoGamePhase.ROLL && !boardState.isAnimatingOrSubmitting
-    val isMyMovePhase = isMyTurn && game.phase == LudoGamePhase.MOVE && !boardState.isAnimatingOrSubmitting
+    val isBusyOrRolling = boardState.isAnimatingOrSubmitting || boardState.isDiceRollingOptimistic
+    val isMyRollPhase = isMyTurn && game.phase == LudoGamePhase.ROLL && !isBusyOrRolling
+    val isMyMovePhase = isMyTurn && game.phase == LudoGamePhase.MOVE && !isBusyOrRolling
 
     // Gentle turn alert chime + 22ms nudge whenever it becomes the local player's ROLL turn
     var lastTurnAlertKey by remember { mutableStateOf<String?>(null) }
@@ -202,7 +203,15 @@ fun LudoGameScreen(
         }
     }
 
-    val validTokenIndices = remember(game.seq, effectiveSeat, game.phase, game.diceValue) {
+    // Recompute legal moves whenever turn phase, dice, tokens, or input lock changes (never stale emptyList!)
+    val validTokenIndices = remember(
+        game.seq,
+        game.tokens,
+        effectiveSeat,
+        game.phase,
+        game.diceValue,
+        isMyMovePhase
+    ) {
         if (isMyMovePhase && effectiveSeat != null) {
             LudoEngine.getValidTokenIndices(game, effectiveSeat, game.diceValue)
         } else {
@@ -994,6 +1003,52 @@ private fun LudoArenaContent(
             )
         }
 
+        // Crisp Live Turn Status Pill above the board
+        if (!isMatchFinished) {
+            val activeSeatColor = boardTheme.seatPalette(game.turnSeat).primary
+            val activePlayerName = boardState.playerBySeat(game.turnSeat)?.let {
+                it.displayName.ifBlank { it.handle }
+            } ?: LudoSeat.fromIndex(game.turnSeat).label
+            val isMineNow = mySeat != null && game.turnSeat == mySeat
+            val statusText = when {
+                boardState.isDiceRollingOptimistic && isMineNow -> "Rolling dice…"
+                isMyRollPhase -> "Your turn — Tap Dice"
+                isMyMovePhase && validTokenIndices.isEmpty() -> "No valid moves"
+                isMyMovePhase && game.diceValue in 1..6 -> "Rolled ${game.diceValue} — Tap a glowing piece"
+                isMineNow && game.phase == LudoGamePhase.MOVE && game.diceValue in 1..6 -> "Rolled ${game.diceValue}…"
+                else -> "$activePlayerName's turn"
+            }
+            val pillAccent = if (isMineNow) activeSeatColor else boardTheme.hudBorder
+            Surface(
+                shape = CircleShape,
+                color = if (isMineNow) activeSeatColor.copy(alpha = 0.22f) else boardTheme.hudCardBg.copy(alpha = 0.92f),
+                border = BorderStroke(1.2.dp, pillAccent.copy(alpha = if (isMineNow) 0.85f else 0.6f)),
+                modifier = Modifier
+                    .padding(vertical = 1.dp)
+                    .testTag("ludo_turn_status_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(activeSeatColor)
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         // 2. Square Ludo Board: dynamically sized to minOf(maxWidth, maxHeight) inside weight(1f, fill = false)
         BoxWithConstraints(
             modifier = Modifier
@@ -1014,6 +1069,7 @@ private fun LudoArenaContent(
                 onTokenTapped = onTokenTapped,
                 shieldedSeats = shieldedSeats,
                 boardTheme = boardTheme,
+                roomKey = "${boardState.activeRoomCode.orEmpty()}_${game.matchId}",
                 modifier = Modifier.size(boardSize)
             )
 

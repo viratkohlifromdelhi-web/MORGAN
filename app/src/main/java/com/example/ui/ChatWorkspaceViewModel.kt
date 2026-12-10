@@ -16,10 +16,13 @@ import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.DiagnosticErrorFormatter
 import com.example.data.FeedbackManager
+import com.example.data.FirebaseProvider
 import com.example.data.GifItem
 import com.example.data.GmailVerifyOutcome
 import com.example.data.MediaProcessor
 import com.example.data.MediaStorageService
+import com.example.data.UserIdAuthService
+import java.util.Locale
 import com.example.data.MessageDeliveryStatus
 import com.example.data.MessageType
 import com.example.data.OptimisticMessageMerger
@@ -200,6 +203,15 @@ class ChatWorkspaceViewModel(
     private val _accountSetupError = MutableStateFlow<String?>(null)
     val accountSetupError: StateFlow<String?> = _accountSetupError.asStateFlow()
 
+    private val _isUpdatingPassword = MutableStateFlow(false)
+    val isUpdatingPassword: StateFlow<Boolean> = _isUpdatingPassword.asStateFlow()
+
+    private val _passwordUpdateError = MutableStateFlow<String?>(null)
+    val passwordUpdateError: StateFlow<String?> = _passwordUpdateError.asStateFlow()
+
+    private val _profileRefreshTrigger = MutableStateFlow(0)
+    private val _localProfilePatch = MutableStateFlow<UserProfile?>(null)
+
     private val _worldState = MutableStateFlow(WorldDirectoryState())
     val worldState: StateFlow<WorldDirectoryState> = _worldState.asStateFlow()
     private var worldLastVisible: DocumentSnapshot? = null
@@ -222,19 +234,38 @@ class ChatWorkspaceViewModel(
             initialValue = emptySet()
         )
 
-    val currentUserProfile: StateFlow<UserProfile?> = repository.observeUserProfile(currentUserId)
-        .map { it ?: fallbackCurrentUserProfile() }
-        .catch { error ->
-            val firestoreError = unwrapFirestoreException(error)
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.w(TAG, "Error observing profile — staying signed in with fallback profile", firestoreError ?: error)
-            emit(fallbackCurrentUserProfile())
+    val currentUserProfile: StateFlow<UserProfile?> = combine(
+        _profileRefreshTrigger.flatMapLatest {
+            repository.observeUserProfile(currentUserId)
+                .catch { error ->
+                    val firestoreError = unwrapFirestoreException(error)
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Error observing profile — staying signed in with fallback profile", firestoreError ?: error)
+                    emit(null)
+                }
+        },
+        _localProfilePatch
+    ) { remote, localPatch ->
+        when {
+            remote != null && localPatch != null -> remote.copy(
+                displayName = localPatch.displayName.ifBlank { remote.displayName },
+                contactEmail = localPatch.contactEmail,
+                phoneNumber = localPatch.phoneNumber,
+                dateOfBirth = localPatch.dateOfBirth,
+                gender = localPatch.gender,
+                city = localPatch.city,
+                bio = localPatch.bio,
+                accountSetupCompleted = localPatch.accountSetupCompleted
+            )
+            remote != null -> remote
+            localPatch != null -> localPatch
+            else -> fallbackCurrentUserProfile()
         }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = fallbackCurrentUserProfile()
-        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = fallbackCurrentUserProfile()
+    )
 
     val privateDetails: StateFlow<UserPrivateDetails?> = repository.observePrivateDetails(currentUserId)
         .catch { error ->
@@ -2161,6 +2192,60 @@ class ChatWorkspaceViewModel(
         _accountSetupError.value = null
     }
 
+    fun clearPasswordUpdateError() {
+        _passwordUpdateError.value = null
+    }
+
+    fun updateAccountPassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmNewPassword: String,
+        onSuccess: () -> Unit
+    ) {
+        if (_isUpdatingPassword.value) return
+        when {
+            currentPassword.isEmpty() -> {
+                _passwordUpdateError.value = "Enter your current password."
+                return
+            }
+            newPassword.length < ChatSchemaConstants.MIN_PASSWORD_LENGTH -> {
+                _passwordUpdateError.value =
+                    "New password must be at least ${ChatSchemaConstants.MIN_PASSWORD_LENGTH} characters."
+                return
+            }
+            newPassword != confirmNewPassword -> {
+                _passwordUpdateError.value = "New password and confirmation do not match."
+                return
+            }
+            newPassword == currentPassword -> {
+                _passwordUpdateError.value = "Choose a new password different from your current password."
+                return
+            }
+        }
+
+        val profile = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        viewModelScope.launch {
+            _isUpdatingPassword.value = true
+            _passwordUpdateError.value = null
+            val db = FirebaseProvider.getFirestore().getOrNull()
+            val result = UserIdAuthService.changeCurrentUserPassword(
+                db = db,
+                currentPassword = currentPassword,
+                newPassword = newPassword,
+                username = profile.username.ifBlank { privateDetails.value?.username.orEmpty() }
+            )
+            _isUpdatingPassword.value = false
+            result.onSuccess {
+                _passwordUpdateError.value = null
+                _snackbarEvents.tryEmit("Password updated and synced.")
+                onSuccess()
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Couldn't update password. Please try again."
+                _passwordUpdateError.value = msg
+            }
+        }
+    }
+
     fun saveAccountSetupDetails(
         displayName: String,
         contactEmail: String,
@@ -2173,13 +2258,14 @@ class ChatWorkspaceViewModel(
     ) {
         if (_isSavingAccountSetup.value) return
         val profile = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val resolvedUsername = profile.username.ifBlank { privateDetails.value?.username.orEmpty() }
 
         viewModelScope.launch {
             _isSavingAccountSetup.value = true
             _accountSetupError.value = null
             val result = repository.saveAccountSetupDetails(
                 uid = currentUserId,
-                username = profile.username.ifBlank { privateDetails.value?.username.orEmpty() },
+                username = resolvedUsername,
                 displayName = displayName,
                 contactEmail = contactEmail,
                 phoneNumber = phoneNumber,
@@ -2191,14 +2277,39 @@ class ChatWorkspaceViewModel(
                 interests = profile.interests
             )
             result.onSuccess {
+                val cleanDisplayName = displayName.trim().ifBlank {
+                    resolvedUsername.ifBlank { profile.displayName.ifBlank { "Morgan User" } }
+                }.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
+                val cleanEmail = contactEmail.trim().lowercase(Locale.US).take(120)
+                val cleanPhone = phoneNumber.trim().take(30)
+                val cleanDob = dateOfBirth.trim().take(24)
+                val cleanGender = gender.trim().take(32)
+                val cleanCity = city.trim().take(80)
+                val cleanBio = bio.trim().take(ChatSchemaConstants.MAX_BIO_LENGTH)
+                val completed = cleanEmail.isNotBlank() && cleanPhone.isNotBlank() && cleanDob.isNotBlank()
+
+                _localProfilePatch.value = profile.copy(
+                    username = resolvedUsername.ifBlank { profile.username },
+                    displayName = cleanDisplayName,
+                    contactEmail = cleanEmail,
+                    phoneNumber = cleanPhone,
+                    dateOfBirth = cleanDob,
+                    gender = cleanGender,
+                    city = cleanCity,
+                    bio = cleanBio,
+                    accountSetupCompleted = completed
+                )
+                _profileRefreshTrigger.value += 1
                 _isSavingAccountSetup.value = false
                 _accountSetupError.value = null
                 _snackbarEvents.tryEmit("Account details saved.")
                 onSuccess()
             }.onFailure { err ->
                 _isSavingAccountSetup.value = false
-                _accountSetupError.value = err.localizedMessage
-                    ?: "Couldn't save account details. Please try again."
+                _accountSetupError.value = DiagnosticErrorFormatter.format(
+                    err,
+                    "Couldn't save account details"
+                )
             }
         }
     }

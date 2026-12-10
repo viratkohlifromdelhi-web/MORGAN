@@ -1044,7 +1044,15 @@ class ChatRepository(
         val path = "users/$uid"
         return try {
             requireUserId()
-            val cleanDisplayName = displayName.trim().ifBlank { username.ifBlank { "Morgan User" } }
+            val activeFirebaseUser = auth.currentUser
+            val activeAuthEmail = activeFirebaseUser?.email?.trim()?.lowercase(Locale.US).orEmpty()
+            val cleanUsername = username.trim().lowercase(Locale.US).ifBlank {
+                activeAuthEmail.substringBefore("@")
+                    .let { AuthIdentityHelper.normalizeUserId(it) }
+                    .takeIf { ChatSchemaConstants.USERNAME_REGEX.matches(it) }
+                    .orEmpty()
+            }
+            val cleanDisplayName = displayName.trim().ifBlank { cleanUsername.ifBlank { "Morgan User" } }
                 .take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
             val cleanEmail = contactEmail.trim().lowercase(Locale.US).take(120)
             val cleanPhone = phoneNumber.trim().take(30)
@@ -1055,13 +1063,14 @@ class ChatRepository(
             val completed = cleanEmail.isNotBlank() && cleanPhone.isNotBlank() && cleanDob.isNotBlank()
 
             val keywords = ChatSchemaConstants.buildSearchKeywords(
-                username = username,
+                username = cleanUsername,
                 displayName = cleanDisplayName,
                 city = cleanCity,
                 interests = interests
             )
 
-            val userUpdates = mapOf(
+            val userUpdates = mutableMapOf<String, Any>(
+                "uid" to uid,
                 "displayName" to cleanDisplayName,
                 "contactEmail" to cleanEmail,
                 "phoneNumber" to cleanPhone,
@@ -1073,6 +1082,13 @@ class ChatRepository(
                 "searchKeywords" to keywords,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (cleanUsername.isNotBlank()) {
+                userUpdates["username"] = cleanUsername
+            }
+            if (activeAuthEmail.isNotBlank()) {
+                userUpdates["authEmail"] = activeAuthEmail
+                userUpdates["email"] = activeAuthEmail
+            }
             db.collection("users").document(uid).set(userUpdates, SetOptions.merge()).await()
 
             runCatching {
@@ -1080,7 +1096,7 @@ class ChatRepository(
                     .collection("private").document("details")
                     .set(
                         mapOf(
-                            "username" to username,
+                            "username" to cleanUsername,
                             "gmail" to cleanEmail,
                             "phoneNumber" to cleanPhone,
                             "dateOfBirth" to cleanDob,

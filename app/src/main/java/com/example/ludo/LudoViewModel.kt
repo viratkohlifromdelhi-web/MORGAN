@@ -161,10 +161,13 @@ class LudoViewModel(
         reportDebugError(action, raw)
     }
 
-    private fun reportDebugError(action: String, message: String) {
+    private fun reportDebugError(action: String, message: String, emitToast: Boolean = false) {
         val formatted = "[${roleLabel()}] [$action]: $message"
         Log.w(TAG, formatted)
         _boardState.update { it.copy(debugBanner = formatted) }
+        if (emitToast) {
+            _toastEvents.tryEmit(formatted)
+        }
     }
 
     fun dismissDebugBanner() {
@@ -684,7 +687,9 @@ class LudoViewModel(
                             committedFace = resolved
                         }
                     }.onFailure { err ->
-                        reportDebugError("RollDice", err)
+                        val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: DiagnosticErrorFormatter.format(err)
+                        reportDebugError("RollDice", msg, emitToast = true)
                     }
                 }
 
@@ -702,6 +707,8 @@ class LudoViewModel(
                 _boardState.update {
                     it.copy(isDiceRollingOptimistic = false, isAnimatingOrSubmitting = false)
                 }
+                // Re-evaluate single-move auto-move / no-move auto-pass once the roll animation clears
+                scheduleAutoActionIfNeeded(roomCode, _boardState.value.game)
             }
         }
     }
@@ -743,9 +750,16 @@ class LudoViewModel(
                     tokenIdx = tokenIdx,
                     actorUid = actorUid,
                     resetMissedTurns = true
-                ).onFailure { err ->
+                ).onSuccess { moved ->
+                    if (!moved) {
+                        // Allow retry if server snapshot was briefly stale
+                        lastHandledTurnActionKey = null
+                    }
+                }.onFailure { err ->
                     lastHandledTurnActionKey = null
-                    reportDebugError("MoveToken", err)
+                    val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: DiagnosticErrorFormatter.format(err)
+                    reportDebugError("MoveToken", msg, emitToast = true)
                 }
             } finally {
                 _boardState.update { it.copy(isAnimatingOrSubmitting = false) }
@@ -760,10 +774,18 @@ class LudoViewModel(
         viewModelScope.launch {
             _boardState.update { it.copy(isAnimatingOrSubmitting = true) }
             try {
-                repository.passTurn(roomCode, expectedSeq = expectedSeq).onFailure { err ->
-                    lastHandledTurnActionKey = null
-                    reportDebugError("PassTurn", err)
-                }
+                repository.passTurn(roomCode, expectedSeq = expectedSeq)
+                    .onSuccess { passed ->
+                        if (!passed) {
+                            lastHandledTurnActionKey = null
+                        }
+                    }
+                    .onFailure { err ->
+                        lastHandledTurnActionKey = null
+                        val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: DiagnosticErrorFormatter.format(err)
+                        reportDebugError("PassTurn", msg, emitToast = true)
+                    }
             } finally {
                 _boardState.update { it.copy(isAnimatingOrSubmitting = false) }
             }
@@ -1139,24 +1161,62 @@ class LudoViewModel(
             return
         }
 
-        // Animation-safe Auto-Pass (~650ms) when 0 moves and Auto-Move (~450ms) when 1 forced move
-        autoActionJob?.cancel()
+        scheduleAutoActionIfNeeded(roomCode, game)
+    }
+
+    /**
+     * Animation-safe Auto-Pass (650ms) when 0 moves and Auto-Move (450ms) when 1 forced move.
+     * Waits cleanly for the local dice-tumble lock to clear instead of aborting early, and guards
+     * strictly with [turnActionKey] so an action can never fire twice.
+     */
+    private fun scheduleAutoActionIfNeeded(roomCode: String, game: LudoGameState) {
+        val state = _boardState.value
         val activeUid = effectiveUserId()
         val myPlayer = state.playerByUid(activeUid)
-        if (state.meta?.status == LudoRoomStatus.PLAYING &&
-            game.phase == LudoGamePhase.MOVE &&
-            myPlayer != null &&
-            game.turnSeat == myPlayer.seat
+        if (state.meta?.status != LudoRoomStatus.PLAYING ||
+            game.phase != LudoGamePhase.MOVE ||
+            myPlayer == null ||
+            game.turnSeat != myPlayer.seat
         ) {
-            val turnActionKey = buildTurnActionKey(game, activeUid)
-            if (lastHandledTurnActionKey == turnActionKey) return
+            return
+        }
 
-            val animWaitMs = (estimatedAnimEndAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-            val valid = LudoEngine.getValidTokenIndices(game, myPlayer.seat, game.diceValue)
-            if (valid.isEmpty()) {
-                showBanner("No moves")
+        val turnActionKey = buildTurnActionKey(game, activeUid)
+        if (lastHandledTurnActionKey == turnActionKey) return
+
+        autoActionJob?.cancel()
+        val animWaitMs = (estimatedAnimEndAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        val valid = LudoEngine.getValidTokenIndices(game, myPlayer.seat, game.diceValue)
+
+        if (valid.isEmpty()) {
+            showBanner("No valid moves")
+            autoActionJob = viewModelScope.launch {
+                delay(maxOf(650L, animWaitMs + 180L))
+                var waited = 0
+                while ((_boardState.value.isAnimatingOrSubmitting || _boardState.value.isDiceRollingOptimistic) && waited < 25) {
+                    delay(40L)
+                    waited++
+                }
+                val cur = _boardState.value
+                if (cur.game.seq != game.seq || cur.game.phase != LudoGamePhase.MOVE || cur.game.turnSeat != myPlayer.seat) {
+                    return@launch
+                }
+                if (cur.isAnimatingOrSubmitting || cur.isDiceRollingOptimistic || lastHandledTurnActionKey == turnActionKey) {
+                    return@launch
+                }
+                lastHandledTurnActionKey = turnActionKey
+                passTurn(roomCode, expectedSeq = game.seq)
+            }
+        } else {
+            val autoToken = LudoEngine.findAutoMoveTokenIndex(game, myPlayer.seat, game.diceValue)
+            if (autoToken != null) {
                 autoActionJob = viewModelScope.launch {
-                    delay(maxOf(650L, animWaitMs + 220L))
+                    delay(maxOf(450L, animWaitMs + 160L))
+                    var waited = 0
+                    while ((_boardState.value.isAnimatingOrSubmitting || _boardState.value.isDiceRollingOptimistic) && waited < 25) {
+                        delay(40L)
+                        waited++
+                    }
                     val cur = _boardState.value
                     if (cur.game.seq != game.seq || cur.game.phase != LudoGamePhase.MOVE || cur.game.turnSeat != myPlayer.seat) {
                         return@launch
@@ -1165,28 +1225,12 @@ class LudoViewModel(
                         return@launch
                     }
                     lastHandledTurnActionKey = turnActionKey
-                    passTurn(roomCode, expectedSeq = game.seq)
-                }
-            } else {
-                val autoToken = LudoEngine.findAutoMoveTokenIndex(game, myPlayer.seat, game.diceValue)
-                if (autoToken != null) {
-                    autoActionJob = viewModelScope.launch {
-                        delay(maxOf(450L, animWaitMs + 180L))
-                        val cur = _boardState.value
-                        if (cur.game.seq != game.seq || cur.game.phase != LudoGamePhase.MOVE || cur.game.turnSeat != myPlayer.seat) {
-                            return@launch
-                        }
-                        if (cur.isAnimatingOrSubmitting || cur.isDiceRollingOptimistic || lastHandledTurnActionKey == turnActionKey) {
-                            return@launch
-                        }
-                        lastHandledTurnActionKey = turnActionKey
-                        moveToken(
-                            roomCode = roomCode,
-                            seat = myPlayer.seat,
-                            tokenIdx = autoToken,
-                            actorUid = activeUid
-                        )
-                    }
+                    moveToken(
+                        roomCode = roomCode,
+                        seat = myPlayer.seat,
+                        tokenIdx = autoToken,
+                        actorUid = activeUid
+                    )
                 }
             }
         }

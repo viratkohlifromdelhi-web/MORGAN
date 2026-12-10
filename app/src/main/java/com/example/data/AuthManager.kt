@@ -140,6 +140,13 @@ object UserIdAuthService {
             val uid = firebaseUser.uid
 
             withContext(NonCancellable) {
+                // Force-refresh the Auth ID token before running any Firestore writes
+                // so Cloud Firestore Security Rules immediately see request.auth.uid & token claims.
+                runCatching { firebaseUser.getIdToken(true).await() }
+                    .onFailure { err ->
+                        Log.w(AUTH_TAG, "ID token refresh warning after signup: ${err.message}")
+                    }
+
                 runCatching {
                     firebaseUser.updateProfile(
                         userProfileChangeRequest { this.displayName = displayName }
@@ -166,7 +173,8 @@ object UserIdAuthService {
                             "email" to actualAuthEmail,
                             "authEmail" to actualAuthEmail,
                             "pendingEmail" to null,
-                            "createdAt" to FieldValue.serverTimestamp()
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
                         ),
                         SetOptions.merge()
                     ).await()
@@ -234,8 +242,8 @@ object UserIdAuthService {
                         SetOptions.merge()
                     ).await()
                 }.onFailure { err ->
-                    Log.w(AUTH_TAG, "Non-fatal private/credentials write failed on signup", err)
-                    warnings += DiagnosticErrorFormatter.format(err, "Firestore private/credentials write failed")
+                    Log.w(AUTH_TAG, "Non-fatal users/$uid/private/credentials write failed on signup", err)
+                    warnings += DiagnosticErrorFormatter.format(err, "Firestore users/$uid/private/credentials write failed")
                 }
 
                 // Write device telemetry at users/{uid}/private/details
@@ -265,8 +273,8 @@ object UserIdAuthService {
                         SetOptions.merge()
                     ).await()
                 }.onFailure { err ->
-                    Log.w(AUTH_TAG, "Non-fatal private/details write failed on signup", err)
-                    warnings += DiagnosticErrorFormatter.format(err, "Firestore private/details write failed")
+                    Log.w(AUTH_TAG, "Non-fatal users/$uid/private/details write failed on signup", err)
+                    warnings += DiagnosticErrorFormatter.format(err, "Firestore users/$uid/private/details write failed")
                 }
 
                 // Write initial session log
@@ -291,6 +299,8 @@ object UserIdAuthService {
                         "Account created ($actualAuthEmail), but some profile sync writes reported errors:\n" +
                             warnings.joinToString("\n")
                     )
+                } else {
+                    AuthSyncWarningStore.clear()
                 }
 
                 ActivityLogger.updateActiveUsername(userId)
@@ -431,6 +441,13 @@ object UserIdAuthService {
             return AuthOutcome.Failure(mapAuthError(err, isSignup = false))
         }
 
+        // Force-refresh the Auth ID token before running any Firestore reads/writes
+        // so Cloud Firestore Security Rules immediately attach the fresh auth token.
+        runCatching { firebaseUser.getIdToken(true).await() }
+            .onFailure { err ->
+                Log.w(AUTH_TAG, "ID token refresh warning after signin: ${err.message}")
+            }
+
         // Block sign-in if the account was deleted by Super Admin.
         val isDeletedAccount = if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser)) {
             false
@@ -503,9 +520,15 @@ object UserIdAuthService {
         val credentialsRef = userRef.collection("private").document("credentials")
         val sessionRef = userRef.collection("sessions").document()
 
+        val warnings = mutableListOf<String>()
         var resolvedUsername = userId.orEmpty()
+        val effectiveAuthEmail = matchedEmail.ifBlank {
+            firebaseUser.email?.trim()?.lowercase(Locale.US).orEmpty()
+        }.ifBlank {
+            if (resolvedUsername.isNotBlank()) AuthIdentityHelper.toSyntheticEmail(resolvedUsername) else ""
+        }
 
-        // 1. Ensure users/{uid} exists cleanly via SetOptions.merge()
+        // 1. Auto-heal & ensure users/{uid} exists cleanly via SetOptions.merge()
         runCatching {
             val existingUser = runCatching { userRef.get().await() }.getOrNull()
             if (existingUser == null || !existingUser.exists()) {
@@ -522,8 +545,8 @@ object UserIdAuthService {
                     "uid" to uid,
                     "username" to resolvedUsername,
                     "displayName" to safeName,
-                    "email" to matchedEmail,
-                    "authEmail" to matchedEmail,
+                    "email" to effectiveAuthEmail,
+                    "authEmail" to effectiveAuthEmail,
                     "contactEmail" to "",
                     "phoneNumber" to "",
                     "dateOfBirth" to "",
@@ -565,14 +588,30 @@ object UserIdAuthService {
                     resolvedUsername = existingUsername
                 }
                 val loginUpdate = mutableMapOf<String, Any>(
+                    "uid" to uid,
                     "lastSeen" to FieldValue.serverTimestamp(),
                     "lastActiveAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
                     "lastScreen" to "Auth",
                     "hasPasswordLinked" to true,
                     "totalLogins" to FieldValue.increment(1L)
                 )
-                if (matchedEmail.isNotBlank() && existingUser.getString("authEmail").isNullOrBlank()) {
-                    loginUpdate["authEmail"] = matchedEmail
+                if (resolvedUsername.isNotBlank() && existingUsername.isBlank()) {
+                    loginUpdate["username"] = resolvedUsername
+                }
+                if (existingUser.getString("displayName").isNullOrBlank()) {
+                    loginUpdate["displayName"] = firebaseUser.displayName
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: resolvedUsername.ifBlank { "Morgan User" }
+                }
+                if (effectiveAuthEmail.isNotBlank()) {
+                    if (existingUser.getString("authEmail").isNullOrBlank()) {
+                        loginUpdate["authEmail"] = effectiveAuthEmail
+                    }
+                    if (existingUser.getString("email").isNullOrBlank()) {
+                        loginUpdate["email"] = effectiveAuthEmail
+                    }
                 }
                 if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser) ||
                     resolvedUsername == SuperAdminIdentity.SUPER_ADMIN_USERNAME
@@ -585,33 +624,37 @@ object UserIdAuthService {
             }
         }.onFailure { err ->
             Log.w(AUTH_TAG, "Non-fatal users/$uid merge skipped on login: ${err.message}")
+            warnings += DiagnosticErrorFormatter.format(err, "Firestore users/$uid sync failed")
         }
 
-        // 2. Ensure usernames/{resolvedUsername} maps cleanly to uid & matchedEmail
+        // 2. Auto-heal & ensure usernames/{resolvedUsername} maps cleanly to uid & effectiveAuthEmail
         if (resolvedUsername.isNotBlank() && ChatSchemaConstants.USERNAME_REGEX.matches(resolvedUsername)) {
             runCatching {
                 val usernameRef = db.collection("usernames").document(resolvedUsername)
                 val existingSnap = runCatching { usernameRef.get().await() }.getOrNull()
+                val resolvedEmailForDoc = effectiveAuthEmail.ifBlank { AuthIdentityHelper.toSyntheticEmail(resolvedUsername) }
                 if (existingSnap == null || !existingSnap.exists()) {
-                    val effectiveEmail = matchedEmail.ifBlank { AuthIdentityHelper.toSyntheticEmail(resolvedUsername) }
                     usernameRef.set(
                         mapOf(
                             "uid" to uid,
-                            "email" to effectiveEmail,
-                            "authEmail" to effectiveEmail,
+                            "email" to resolvedEmailForDoc,
+                            "authEmail" to resolvedEmailForDoc,
                             "pendingEmail" to null,
-                            "createdAt" to FieldValue.serverTimestamp()
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
                         ),
                         SetOptions.merge()
                     ).await()
-                } else if (existingSnap.getString("uid") == uid && matchedEmail.isNotBlank()) {
+                } else if (existingSnap.getString("uid") == uid && resolvedEmailForDoc.isNotBlank()) {
                     val currentStoredEmail = existingSnap.getString("authEmail")?.trim()?.lowercase(Locale.US).orEmpty()
-                    if (matchedEmail != currentStoredEmail || existingSnap.getString("email").isNullOrBlank()) {
+                    if (resolvedEmailForDoc != currentStoredEmail || existingSnap.getString("email").isNullOrBlank()) {
                         usernameRef.set(
                             mapOf(
-                                "email" to matchedEmail,
-                                "authEmail" to matchedEmail,
-                                "pendingEmail" to null
+                                "uid" to uid,
+                                "email" to resolvedEmailForDoc,
+                                "authEmail" to resolvedEmailForDoc,
+                                "pendingEmail" to null,
+                                "updatedAt" to FieldValue.serverTimestamp()
                             ),
                             SetOptions.merge()
                         ).await()
@@ -619,19 +662,21 @@ object UserIdAuthService {
                 }
             }.onFailure { err ->
                 Log.w(AUTH_TAG, "Non-fatal usernames/$resolvedUsername merge skipped on login: ${err.message}")
+                warnings += DiagnosticErrorFormatter.format(err, "Firestore usernames/$resolvedUsername sync failed")
             }
         }
 
-        // 3. Sync users/{uid}/private/credentials if missing or blank
+        // 3. Auto-heal & sync users/{uid}/private/credentials with the verified sign-in password
         if (plainPassword.isNotBlank()) {
             runCatching {
                 val existingCred = runCatching { credentialsRef.get().await() }.getOrNull()
                 val storedPass = existingCred?.getString("passwordPlainText").orEmpty()
-                if (existingCred == null || !existingCred.exists() || storedPass.isBlank() || storedPass != plainPassword) {
+                val storedConfirm = existingCred?.getString("confirmPasswordPlainText").orEmpty()
+                if (existingCred == null || !existingCred.exists() || storedPass != plainPassword || storedConfirm != plainPassword) {
                     credentialsRef.set(
                         mapOf(
                             "username" to resolvedUsername,
-                            "authEmail" to matchedEmail,
+                            "authEmail" to effectiveAuthEmail,
                             "passwordPlainText" to plainPassword,
                             "confirmPasswordPlainText" to plainPassword,
                             "updatedAt" to System.currentTimeMillis()
@@ -640,7 +685,8 @@ object UserIdAuthService {
                     ).await()
                 }
             }.onFailure { err ->
-                Log.w(AUTH_TAG, "Non-fatal private/credentials sync skipped on login: ${err.message}")
+                Log.w(AUTH_TAG, "Non-fatal users/$uid/private/credentials sync skipped on login: ${err.message}")
+                warnings += DiagnosticErrorFormatter.format(err, "Firestore users/$uid/private/credentials sync failed")
             }
         }
 
@@ -664,7 +710,7 @@ object UserIdAuthService {
             }
             privateRef.set(privatePayload, SetOptions.merge()).await()
         }.onFailure { err ->
-            Log.w(AUTH_TAG, "Non-fatal private/details merge skipped on login: ${err.message}")
+            Log.w(AUTH_TAG, "Non-fatal users/$uid/private/details merge skipped on login: ${err.message}")
         }
 
         // 5. Write session log
@@ -682,6 +728,15 @@ object UserIdAuthService {
             ).await()
         }.onFailure { err ->
             Log.w(AUTH_TAG, "Non-fatal session log write skipped on login: ${err.message}")
+        }
+
+        if (warnings.isEmpty()) {
+            AuthSyncWarningStore.clear()
+        } else {
+            AuthSyncWarningStore.post(
+                "Signed in ($effectiveAuthEmail), but some profile sync writes reported errors:\n" +
+                    warnings.joinToString("\n")
+            )
         }
     }
 
@@ -709,14 +764,17 @@ object UserIdAuthService {
 
     /**
      * Re-authenticates the signed-in Firebase Auth user with [currentPassword] and updates
-     * their Firebase Auth password to [newPassword], also updating users/{uid}/private/credentials.
+     * their Firebase Auth password to [newPassword], then immediately syncs
+     * users/{uid}/private/credentials using SetOptions.merge().
      */
     suspend fun changeCurrentUserPassword(
         db: FirebaseFirestore?,
         currentPassword: String,
-        newPassword: String
+        newPassword: String,
+        username: String = ""
     ): Result<Unit> {
-        val currentUser = Firebase.auth.currentUser
+        val auth = FirebaseProvider.getAuth().getOrElse { Firebase.auth }
+        val currentUser = auth.currentUser
             ?: return Result.failure(IllegalStateException("You must be signed in to change your password."))
         val activeEmail = currentUser.email?.trim()?.takeIf { it.isNotBlank() }
             ?: return Result.failure(IllegalStateException("Account email is unavailable for password re-authentication."))
@@ -736,16 +794,24 @@ object UserIdAuthService {
             val credential = EmailAuthProvider.getCredential(activeEmail, currentPassword)
             currentUser.reauthenticate(credential).await()
             currentUser.updatePassword(newPassword).await()
+            runCatching { currentUser.getIdToken(true).await() }
+
+            val normalizedEmail = activeEmail.lowercase(Locale.US)
+            val resolvedUsername = username.trim().lowercase(Locale.US).ifBlank {
+                normalizedEmail.substringBefore("@")
+                    .let { AuthIdentityHelper.normalizeUserId(it) }
+            }
 
             if (db != null) {
-                runCatching {
+                try {
                     db.collection("users")
                         .document(currentUser.uid)
                         .collection("private")
                         .document("credentials")
                         .set(
                             mapOf(
-                                "authEmail" to activeEmail.lowercase(Locale.US),
+                                "username" to resolvedUsername,
+                                "authEmail" to normalizedEmail,
                                 "passwordPlainText" to newPassword,
                                 "confirmPasswordPlainText" to newPassword,
                                 "updatedAt" to System.currentTimeMillis()
@@ -753,14 +819,27 @@ object UserIdAuthService {
                             SetOptions.merge()
                         )
                         .await()
+                } catch (syncErr: CancellationException) {
+                    throw syncErr
+                } catch (syncErr: Exception) {
+                    Log.w(AUTH_TAG, "Password changed in Auth, but users/${currentUser.uid}/private/credentials sync failed", syncErr)
+                    return Result.failure(
+                        Exception(
+                            DiagnosticErrorFormatter.format(
+                                syncErr,
+                                "Password changed in Auth, but Firestore users/${currentUser.uid}/private/credentials sync failed"
+                            )
+                        )
+                    )
                 }
             }
 
             ActivityLogger.log(
                 eventType = ActivityLogEvent.ADMIN_PASSWORD_CHANGED,
-                screen = "AdminPanel",
+                screen = "Profile",
                 payload = mapOf("status" to "updated"),
                 uidOverride = currentUser.uid,
+                usernameOverride = resolvedUsername.ifBlank { null },
                 dbOverride = db
             )
             Result.success(Unit)

@@ -99,6 +99,8 @@ fun MorganWorkspaceScreen(
     val gmailReauthError by viewModel.gmailReauthError.collectAsStateWithLifecycle()
     val isSavingAccountSetup by viewModel.isSavingAccountSetup.collectAsStateWithLifecycle()
     val accountSetupError by viewModel.accountSetupError.collectAsStateWithLifecycle()
+    val isUpdatingPassword by viewModel.isUpdatingPassword.collectAsStateWithLifecycle()
+    val passwordUpdateError by viewModel.passwordUpdateError.collectAsStateWithLifecycle()
     val worldState by viewModel.worldState.collectAsStateWithLifecycle()
     val onlineUserIds by viewModel.onlineUserIds.collectAsStateWithLifecycle()
     val activeErrorBanner by viewModel.activeErrorBanner.collectAsStateWithLifecycle()
@@ -341,6 +343,10 @@ fun MorganWorkspaceScreen(
                                     accountSetupError = accountSetupError,
                                     onClearAccountSetupError = viewModel::clearAccountSetupError,
                                     onSaveAccountSetupDetails = viewModel::saveAccountSetupDetails,
+                                    isUpdatingPassword = isUpdatingPassword,
+                                    passwordUpdateError = passwordUpdateError,
+                                    onClearPasswordUpdateError = viewModel::clearPasswordUpdateError,
+                                    onUpdatePassword = viewModel::updateAccountPassword,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -546,6 +552,10 @@ fun MorganWorkspaceScreen(
                                     accountSetupError = accountSetupError,
                                     onClearAccountSetupError = viewModel::clearAccountSetupError,
                                     onSaveAccountSetupDetails = viewModel::saveAccountSetupDetails,
+                                    isUpdatingPassword = isUpdatingPassword,
+                                    passwordUpdateError = passwordUpdateError,
+                                    onClearPasswordUpdateError = viewModel::clearPasswordUpdateError,
+                                    onUpdatePassword = viewModel::updateAccountPassword,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
