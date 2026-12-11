@@ -2527,16 +2527,17 @@ class LudoRepository(
         roomCode: String,
         uid: String,
         username: String,
-        stingKey: String
+        stingKey: String,
+        eventId: String = "${System.currentTimeMillis()}_${uid.take(6)}_$stingKey"
     ): Result<Unit> {
         val cleanCode = roomCode.trim().uppercase()
         if (cleanCode.isBlank() || uid.isBlank() || LudoSoundboardSting.fromKey(stingKey) == null) {
             return Result.failure(IllegalArgumentException("Invalid soundboard sting."))
         }
         return runCatching {
-            val eventId = "${System.currentTimeMillis()}_${uid.take(6)}_$stingKey"
+            val resolvedId = eventId.ifBlank { "${System.currentTimeMillis()}_${uid.take(6)}_$stingKey" }
             val payload = mapOf(
-                "id" to eventId,
+                "id" to resolvedId,
                 "uid" to uid,
                 "username" to username.ifBlank { "Player" },
                 "stingKey" to stingKey,

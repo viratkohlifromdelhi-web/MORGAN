@@ -14,12 +14,12 @@ enum class SnakesMode(val wire: String, val label: String, val subtitle: String)
     CLASSIC(
         wire = "CLASSIC",
         label = "Classic",
-        subtitle = "Exact 100 finish • Extra roll on 6 • Peaceful tiles"
+        subtitle = "Unlock on 1 • Extra roll on 1 • Exact 100 finish"
     ),
     RIVAL_CHAOS(
         wire = "RIVAL_CHAOS",
         label = "Rival Chaos",
-        subtitle = "Bounce off 100 • Tile Bump (-2) • Ladder bonus roll"
+        subtitle = "Unlock & extra roll on 1 • Bounce 100 • Bump (-2)"
     );
 
     companion object {
@@ -29,7 +29,7 @@ enum class SnakesMode(val wire: String, val label: String, val subtitle: String)
 }
 
 /**
- * Curated visual board themes with collision-free ladder & snake layouts.
+ * Curated visual board themes with collision-free, non-tangling ladder & snake layouts.
  */
 enum class SnakesBoardTheme(
     val wire: String,
@@ -42,7 +42,7 @@ enum class SnakesBoardTheme(
     CLASSIC_HERITAGE(
         wire = "CLASSIC_HERITAGE",
         label = "Classic Heritage",
-        subtitle = "Warm Parchment • Balanced 8L / 8S",
+        subtitle = "Warm Parchment • Balanced 7L / 7S",
         swatchPrimary = Color(0xFFF6ECD9),
         swatchSecondary = Color(0xFFE7D3B0),
         swatchAccent = Color(0xFF1F9D6B)
@@ -50,7 +50,7 @@ enum class SnakesBoardTheme(
     ESPRESSO_ROYAL(
         wire = "ESPRESSO_ROYAL",
         label = "Espresso Royal",
-        subtitle = "Walnut & Brass • Climb-Heavy 9L / 8S",
+        subtitle = "Walnut & Brass • Clean 7L / 7S",
         swatchPrimary = Color(0xFF281F1B),
         swatchSecondary = Color(0xFF3A2D26),
         swatchAccent = Color(0xFFE6B655)
@@ -58,7 +58,7 @@ enum class SnakesBoardTheme(
     VIPERS_DEN(
         wire = "VIPERS_DEN",
         label = "Viper's Den",
-        subtitle = "Obsidian & Jade • High-Stakes 7L / 9S",
+        subtitle = "Obsidian & Jade • High-Stakes 6L / 8S",
         swatchPrimary = Color(0xFF141C1B),
         swatchSecondary = Color(0xFF1F2D2B),
         swatchAccent = Color(0xFF34D399)
@@ -105,10 +105,12 @@ enum class SnakesGamePhase(val wire: String) {
  */
 enum class SnakesEventType(val wire: String) {
     NORMAL("NORMAL"),
+    LOCKED_NEED_ONE("LOCKED_NEED_ONE"),
     LADDER("LADDER"),
     SNAKE("SNAKE"),
     BOUNCE("BOUNCE"),
     OVERSHOOT("OVERSHOOT"),
+    TRIPLE_ONE("TRIPLE_ONE"),
     TRIPLE_SIX("TRIPLE_SIX"),
     BUMP("BUMP");
 
@@ -119,7 +121,8 @@ enum class SnakesEventType(val wire: String) {
 }
 
 /**
- * Seat color mapping matching the 4 sculpted 2.5D royal pawns (`ClassicArenaPawnSpriteCache`).
+ * Single source of truth for Snakes & Ladders player seat colors across avatar rings,
+ * start badges, active turn borders, and sculpted 3D pawns.
  */
 enum class SnakesSeat(
     val index: Int,
@@ -127,10 +130,10 @@ enum class SnakesSeat(
     val accentColor: Color,
     val darkTint: Color
 ) {
-    RUBY(0, "Red", Color(0xFFE53935), Color(0xFF8C1414)),
-    SAPPHIRE(1, "Blue", Color(0xFF1E88E5), Color(0xFF0D47A1)),
+    RUBY(0, "Red", Color(0xFFE06D44), Color(0xFF8C3216)),
+    SAPPHIRE(1, "Blue", Color(0xFF2E9BF0), Color(0xFF134B8A)),
     AMBER(2, "Gold", Color(0xFFEAB308), Color(0xFF8C5E00)),
-    EMERALD(3, "Green", Color(0xFF16A34A), Color(0xFF065F46));
+    EMERALD(3, "Green", Color(0xFF22C55E), Color(0xFF0E6B33));
 
     companion object {
         fun fromIndex(index: Int): SnakesSeat =
@@ -146,7 +149,7 @@ data class SnakesBoardPreset(
 )
 
 /**
- * Verified collision-free 10×10 board presets.
+ * Verified collision-free, visually untangled 10×10 board presets.
  * Zero overlapping endpoints, zero chain loops, zero links on square 1 or 100.
  */
 object SnakesBoardPresets {
@@ -158,13 +161,11 @@ object SnakesBoardPresets {
             21 to 39,
             33 to 49,
             42 to 63,
-            50 to 69,
             62 to 81,
             74 to 92
         ),
         snakes = linkedMapOf(
             27 to 5,
-            40 to 3,
             43 to 18,
             54 to 31,
             66 to 45,
@@ -177,49 +178,44 @@ object SnakesBoardPresets {
     val espressoRoyal = SnakesBoardPreset(
         theme = SnakesBoardTheme.ESPRESSO_ROYAL,
         ladders = linkedMapOf(
-            2 to 23,
-            8 to 34,
-            20 to 41,
-            28 to 76,
-            36 to 57,
-            51 to 72,
-            64 to 83,
-            71 to 91,
-            78 to 96
+            3 to 22,
+            8 to 26,
+            20 to 42,
+            28 to 55,
+            50 to 69,
+            63 to 81,
+            71 to 92
         ),
         snakes = linkedMapOf(
             17 to 7,
-            47 to 26,
-            56 to 37,
+            37 to 16,
+            54 to 34,
             62 to 19,
-            73 to 52,
-            87 to 32,
-            94 to 75,
-            97 to 79
+            74 to 53,
+            88 to 67,
+            97 to 78
         )
     )
 
     val vipersDen = SnakesBoardPreset(
         theme = SnakesBoardTheme.VIPERS_DEN,
         ladders = linkedMapOf(
-            3 to 38,
-            11 to 49,
-            22 to 58,
-            35 to 74,
-            44 to 82,
-            59 to 88,
-            68 to 93
+            2 to 23,
+            10 to 32,
+            24 to 57,
+            36 to 65,
+            51 to 72,
+            68 to 89
         ),
         snakes = linkedMapOf(
             29 to 9,
-            46 to 15,
-            55 to 25,
+            45 to 15,
+            56 to 26,
             63 to 18,
-            77 to 42,
-            84 to 51,
-            91 to 61,
-            95 to 72,
-            99 to 41
+            76 to 44,
+            85 to 52,
+            94 to 73,
+            99 to 61
         )
     )
 

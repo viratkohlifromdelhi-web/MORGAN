@@ -179,51 +179,72 @@ fun LudoInGameChatBottomBar(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (showSoundboardStrip) {
-                    // Compact 4-button Mini Soundboard Strip (🥁 🎺 👏 😱)
-                    LudoSoundboardSting.entries.forEach { sting ->
-                        Surface(
-                            onClick = {
-                                val now = SystemClock.elapsedRealtime()
-                                if (now - lastStingSentMs >= 3_000L) {
-                                    lastStingSentMs = now
-                                    onSendSoundboardSting(sting)
-                                    showSoundboardStrip = false
-                                }
-                            },
-                            shape = CircleShape,
-                            color = Color(0xFFF59E0B).copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
-                            modifier = Modifier
-                                .height(36.dp)
-                                .testTag("ludo_soundboard_${sting.key}")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    // Scrollable 14-sound Google + Arcade Soundboard Strip
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(LudoSoundboardSting.entries, key = { it.key }) { sting ->
+                            Surface(
+                                onClick = {
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (now - lastStingSentMs >= 1_200L) {
+                                        lastStingSentMs = now
+                                        onSendSoundboardSting(sting)
+                                    }
+                                },
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("ludo_soundboard_${sting.key}")
                             ) {
-                                Text(text = sting.emoji, fontSize = 18.sp)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(text = sting.emoji, fontSize = 15.sp)
+                                    Text(
+                                        text = sting.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.5.sp
+                                        ),
+                                        color = colors.textPrimary,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
                 } else {
-                    LUDO_EMOJI_REACTIONS.forEach { emoji ->
-                        LudoEmojiReactionButton(
-                            emoji = emoji,
-                            isDarkSurface = colors.isDark,
-                            onClick = {
-                                val now = SystemClock.elapsedRealtime()
-                                if (now - lastReactionSentMs >= EMOJI_REACTION_COOLDOWN_MS) {
-                                    lastReactionSentMs = now
-                                    onSendBoardReaction(emoji)
-                                }
-                            },
-                            modifier = Modifier.testTag("ludo_quick_reaction_$emoji")
-                        )
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LUDO_EMOJI_REACTIONS.forEach { emoji ->
+                            LudoEmojiReactionButton(
+                                emoji = emoji,
+                                isDarkSurface = colors.isDark,
+                                onClick = {
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (now - lastReactionSentMs >= EMOJI_REACTION_COOLDOWN_MS) {
+                                        lastReactionSentMs = now
+                                        onSendBoardReaction(emoji)
+                                    }
+                                },
+                                modifier = Modifier.testTag("ludo_quick_reaction_$emoji")
+                            )
+                        }
                     }
                 }
 

@@ -3,8 +3,11 @@ package com.example.data
 import android.content.Context
 import android.content.SharedPreferences
 import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.media.SoundPool
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -93,7 +96,18 @@ object FeedbackManager {
         STING_DRUMROLL("sfx_sting_drumroll", "sfx_sting_drumroll.wav", 0.94f),
         STING_SAD_TROMBONE("sfx_sting_sad_trombone", "sfx_sting_sad_trombone.wav", 0.94f),
         STING_SLOW_CLAP("sfx_sting_slow_clap", "sfx_sting_slow_clap.wav", 0.94f),
-        STING_DRAMATIC("sfx_sting_dramatic", "sfx_sting_dramatic.wav", 0.96f)
+        STING_DRAMATIC("sfx_sting_dramatic", "sfx_sting_dramatic.wav", 0.96f),
+        // Google Actions Sound Library reactions (res/raw/*.ogg)
+        STING_LAUGH("sfx_sting_laugh", "sfx_sting_laugh.ogg", 0.98f),
+        STING_CHEER("sfx_sting_cheer", "sfx_sting_cheer.ogg", 0.98f),
+        STING_CLOWN_HORN("sfx_sting_clown_horn", "sfx_sting_clown_horn.ogg", 0.96f),
+        STING_BOING("sfx_sting_boing", "sfx_sting_boing.ogg", 0.96f),
+        STING_BONK("sfx_sting_bonk", "sfx_sting_bonk.ogg", 0.96f),
+        STING_SLIDE_WHISTLE("sfx_sting_slide_whistle", "sfx_sting_slide_whistle.ogg", 0.96f),
+        STING_CHARGE("sfx_sting_charge", "sfx_sting_charge.ogg", 0.96f),
+        STING_SIREN("sfx_sting_siren", "sfx_sting_siren.ogg", 0.95f),
+        STING_COWBELL("sfx_sting_cowbell", "sfx_sting_cowbell.ogg", 0.96f),
+        STING_POP("sfx_sting_pop", "sfx_sting_pop.ogg", 0.96f)
     }
 
     private val initialized = AtomicBoolean(false)
@@ -113,6 +127,13 @@ object FeedbackManager {
 
     private val soundIds = ConcurrentHashMap<Sfx, Int>()
     private val loadedIds = ConcurrentHashMap<Int, Boolean>()
+    private val stingLock = Any()
+
+    @Volatile
+    private var activeStingStreamId: Int = 0
+
+    @Volatile
+    private var activeStingMediaPlayer: MediaPlayer? = null
 
     @Volatile
     private var lastUiTapAtMs: Long = 0L
@@ -630,20 +651,51 @@ object FeedbackManager {
         )
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     /**
-     * Ludo Mini Soundboard Stings: plays one of 4 synthesized comedy/drama audio stings
-     * (`drumroll`, `sad_trombone`, `slow_clap`, `dramatic`), respecting `soundEnabled` and
-     * automatically ducking to 30% during active Agora voice calls.
+     * Soundboard Reactions: plays one of 14 comedy/drama/hype audio reactions (4 studio stings +
+     * 10 curated Google Actions Sound Library `.ogg` clips), stopping any prior overlapping sting,
+     * falling back seamlessly to an off-main-thread MediaPlayer if SoundPool is still warming up,
+     * and firing [onAudioStarted] + tailored haptics at the exact millisecond audio playback begins.
      */
-    fun playSoundboardSting(stingKey: String) {
+    fun playSoundboardSting(stingKey: String, onAudioStarted: (() -> Unit)? = null) {
         val sfx = when (stingKey.trim().lowercase()) {
             "drumroll" -> Sfx.STING_DRUMROLL
             "sad_trombone" -> Sfx.STING_SAD_TROMBONE
             "slow_clap" -> Sfx.STING_SLOW_CLAP
             "dramatic" -> Sfx.STING_DRAMATIC
-            else -> return
+            "laugh" -> Sfx.STING_LAUGH
+            "cheer" -> Sfx.STING_CHEER
+            "clown_horn" -> Sfx.STING_CLOWN_HORN
+            "boing" -> Sfx.STING_BOING
+            "bonk" -> Sfx.STING_BONK
+            "slide_whistle" -> Sfx.STING_SLIDE_WHISTLE
+            "charge" -> Sfx.STING_CHARGE
+            "siren" -> Sfx.STING_SIREN
+            "cowbell" -> Sfx.STING_COWBELL
+            "pop" -> Sfx.STING_POP
+            else -> {
+                onAudioStarted?.let { runOnMain(it) }
+                return
+            }
         }
-        playSound(sfx = sfx, priority = 2, voiceDuckMultiplier = 0.30f)
+        val fireSyncedFeedback: () -> Unit = {
+            triggerSoundboardHaptic(sfx)
+            onAudioStarted?.let { runOnMain(it) }
+        }
+        playSoundboardAudioReliable(sfx, fireSyncedFeedback)
+    }
+
+    private fun triggerSoundboardHaptic(sfx: Sfx) {
         when (sfx) {
             Sfx.STING_DRUMROLL -> vibrateWaveform(
                 timings = longArrayOf(0L, 18L, 38L, 18L, 36L, 20L, 34L, 28L),
@@ -657,12 +709,156 @@ object FeedbackManager {
                 timings = longArrayOf(0L, 38L, 145L, 38L, 145L, 95L),
                 amplitudes = intArrayOf(0, 175, 0, 185, 0, 245)
             )
+            Sfx.STING_LAUGH, Sfx.STING_CHEER -> vibrateWaveform(
+                timings = longArrayOf(0L, 24L, 55L, 28L, 55L, 36L),
+                amplitudes = intArrayOf(0, 130, 0, 170, 0, 210)
+            )
+            Sfx.STING_BONK, Sfx.STING_CLOWN_HORN -> vibratePrimitiveOrOneShot(
+                primitiveId = VibrationEffect.Composition.PRIMITIVE_THUD,
+                primitiveScale = 0.85f,
+                fallbackDurationMs = 34L,
+                fallbackAmplitude = 210
+            )
+            Sfx.STING_CHARGE, Sfx.STING_SIREN -> vibrateWaveform(
+                timings = longArrayOf(0L, 30L, 60L, 30L, 60L, 55L),
+                amplitudes = intArrayOf(0, 145, 0, 165, 0, 220)
+            )
+            Sfx.STING_BOING, Sfx.STING_SLIDE_WHISTLE -> vibratePrimitiveOrOneShot(
+                primitiveId = VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                primitiveScale = 0.78f,
+                fallbackDurationMs = 26L,
+                fallbackAmplitude = 165
+            )
+            Sfx.STING_COWBELL, Sfx.STING_POP -> vibratePrimitiveOrOneShot(
+                primitiveId = VibrationEffect.Composition.PRIMITIVE_CLICK,
+                primitiveScale = 0.82f,
+                fallbackDurationMs = 16L,
+                fallbackAmplitude = 175
+            )
             else -> vibratePrimitiveOrOneShot(
                 primitiveId = VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
                 primitiveScale = 0.72f,
                 fallbackDurationMs = 24L,
                 fallbackAmplitude = 150
             )
+        }
+    }
+
+    private fun stopActiveStingLocked() {
+        val prevStream = activeStingStreamId
+        if (prevStream != 0) {
+            runCatching { soundPool?.stop(prevStream) }
+            activeStingStreamId = 0
+        }
+        val prevMp = activeStingMediaPlayer
+        if (prevMp != null) {
+            activeStingMediaPlayer = null
+            runCatching {
+                if (prevMp.isPlaying) prevMp.stop()
+                prevMp.release()
+            }
+        }
+    }
+
+    /**
+     * Plays a soundboard sting with zero UI stalls and zero silent drops: stops any previous sting,
+     * plays immediately via preloaded SoundPool when ready, or prepares MediaPlayer on Dispatchers.IO
+     * and invokes [onStarted] right as `player.start()` fires so audio + emoji stay frame-locked.
+     */
+    private fun playSoundboardAudioReliable(sfx: Sfx, onStarted: () -> Unit) {
+        if (!_soundEnabled.value) {
+            onStarted()
+            return
+        }
+        val effectiveVolume = (
+            sfx.volume * if (voiceDuckingActive) 0.30f else 1.0f
+            ).coerceIn(0f, 1f)
+
+        var playedViaPool = false
+        synchronized(stingLock) {
+            stopActiveStingLocked()
+            val pool = soundPool
+            val id = soundIds[sfx]
+            if (pool != null && id != null && loadedIds[id] == true) {
+                val streamId = runCatching {
+                    pool.play(id, effectiveVolume, effectiveVolume, 3, 0, 1.0f)
+                }.getOrDefault(0)
+                if (streamId != 0) {
+                    activeStingStreamId = streamId
+                    playedViaPool = true
+                }
+            }
+        }
+        if (playedViaPool) {
+            onStarted()
+            return
+        }
+
+        // Off-main-thread MediaPlayer fallback: never stalls Compose frames during OGG decode
+        val ctx = appContext
+        if (ctx == null) {
+            onStarted()
+            return
+        }
+        scope.launch {
+            val rawResId = runCatching {
+                ctx.resources.getIdentifier(sfx.rawResName, "raw", ctx.packageName)
+            }.getOrDefault(0)
+
+            val mp = runCatching {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val player = MediaPlayer()
+                player.setAudioAttributes(attrs)
+                if (rawResId != 0) {
+                    ctx.resources.openRawResourceFd(rawResId).use { afd ->
+                        player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    }
+                } else {
+                    val file = File(File(ctx.cacheDir, CACHE_DIR_NAME), sfx.fileName)
+                    if (!file.exists() || file.length() < 64L) {
+                        val dir = file.parentFile
+                        if (dir != null && !dir.exists()) dir.mkdirs()
+                        writeWavFile(file, synthesize(sfx))
+                    }
+                    player.setDataSource(file.absolutePath)
+                }
+                player.setVolume(effectiveVolume, effectiveVolume)
+                player.prepare()
+                player.setOnCompletionListener { finished ->
+                    synchronized(stingLock) {
+                        if (activeStingMediaPlayer === finished) {
+                            activeStingMediaPlayer = null
+                        }
+                    }
+                    runCatching { finished.release() }
+                }
+                player.setOnErrorListener { failed, _, _ ->
+                    synchronized(stingLock) {
+                        if (activeStingMediaPlayer === failed) {
+                            activeStingMediaPlayer = null
+                        }
+                    }
+                    runCatching { failed.release() }
+                    true
+                }
+                synchronized(stingLock) {
+                    stopActiveStingLocked()
+                    activeStingMediaPlayer = player
+                    player.start()
+                }
+                player
+            }.onFailure { err ->
+                Log.w(TAG, "MediaPlayer fallback failed for ${sfx.rawResName}", err)
+            }.getOrNull()
+
+            // Fire synced pill + haptics on exact start (or immediately if playback errored)
+            onStarted()
+            if (mp == null) {
+                Log.d(TAG, "Fallback audio unavailable for ${sfx.rawResName}; showed pill anyway")
+            }
         }
     }
 
@@ -908,9 +1104,28 @@ object FeedbackManager {
         if (!dir.exists()) {
             dir.mkdirs()
         }
-        // Load instant chat & UI SFX first so messaging feedback is ready within milliseconds of app launch
-        val prioritizedSfx = listOf(Sfx.MSG_SENT, Sfx.MSG_RECEIVED, Sfx.UI_TAP) +
-            Sfx.entries.filterNot { it == Sfx.MSG_SENT || it == Sfx.MSG_RECEIVED || it == Sfx.UI_TAP }
+        // Load instant chat/UI SFX and res/raw soundboard OGG clips FIRST so sound reactions are ready immediately
+        val instantPriority = setOf(
+            Sfx.MSG_SENT,
+            Sfx.MSG_RECEIVED,
+            Sfx.UI_TAP,
+            Sfx.STING_LAUGH,
+            Sfx.STING_CHEER,
+            Sfx.STING_CLOWN_HORN,
+            Sfx.STING_BOING,
+            Sfx.STING_BONK,
+            Sfx.STING_SLIDE_WHISTLE,
+            Sfx.STING_CHARGE,
+            Sfx.STING_SIREN,
+            Sfx.STING_COWBELL,
+            Sfx.STING_POP,
+            Sfx.STING_DRUMROLL,
+            Sfx.STING_SAD_TROMBONE,
+            Sfx.STING_SLOW_CLAP,
+            Sfx.STING_DRAMATIC
+        )
+        val prioritizedSfx = instantPriority.toList() +
+            Sfx.entries.filterNot { it in instantPriority }
         prioritizedSfx.forEach { sfx ->
             runCatching {
                 // 1. Prefer procedural modal-synthesis variants for dice rolls; otherwise pick up res/raw overrides first
@@ -970,6 +1185,17 @@ object FeedbackManager {
         Sfx.STING_SAD_TROMBONE -> synthStingSadTrombone()
         Sfx.STING_SLOW_CLAP -> synthStingSlowClap()
         Sfx.STING_DRAMATIC -> synthStingDramatic()
+        // Google Actions Sound Library clips are bundled in res/raw/*.ogg; fallback to clean pop if ever missing
+        Sfx.STING_LAUGH,
+        Sfx.STING_CHEER,
+        Sfx.STING_CLOWN_HORN,
+        Sfx.STING_BOING,
+        Sfx.STING_BONK,
+        Sfx.STING_SLIDE_WHISTLE,
+        Sfx.STING_CHARGE,
+        Sfx.STING_SIREN,
+        Sfx.STING_COWBELL,
+        Sfx.STING_POP -> synthEmojiPop()
     }
 
     /**

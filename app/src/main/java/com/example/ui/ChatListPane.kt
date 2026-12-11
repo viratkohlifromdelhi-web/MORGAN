@@ -1,11 +1,15 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -70,8 +74,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.admin.SuperAdminIdentity
+import com.example.data.AppPreloader
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.FeedbackManager
@@ -130,6 +136,7 @@ fun ChatListPane(
 ) {
     val colors = MorganTheme.colors
     val isAdmin = SuperAdminIdentity.isSuperAdminUser(currentUser)
+    val isLiveSyncing by AppPreloader.isLiveSyncing.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
     var titleTapCount by remember { mutableIntStateOf(0) }
     var lastTitleTapMs by remember { mutableLongStateOf(0L) }
@@ -154,21 +161,24 @@ fun ChatListPane(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = if (activeFilter == ChatHubFilter.GROUPS) "Groups" else "Messages",
-                        style = MaterialTheme.typography.headlineLarge.copy(
-                            fontFamily = DisplayFontFamily,
-                            fontSize = 28.sp,
-                            lineHeight = 34.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.5).sp
-                        ),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .then(
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (activeFilter == ChatHubFilter.GROUPS) "Groups" else "Messages",
+                            style = MaterialTheme.typography.headlineLarge.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontSize = 28.sp,
+                                lineHeight = 34.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.5).sp
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.then(
                                 if (isAdmin) {
                                     Modifier.clickable(
                                         interactionSource = remember { MutableInteractionSource() },
@@ -187,7 +197,54 @@ fun ChatListPane(
                                     Modifier
                                 }
                             )
-                    )
+                        )
+
+                        // Subtle non-blocking live sync pill while background Firestore catches up
+                        AnimatedVisibility(
+                            visible = isLiveSyncing,
+                            enter = fadeIn(tween(140)),
+                            exit = fadeOut(tween(240))
+                        ) {
+                            val pulseTransition = rememberInfiniteTransition(label = "live_sync_dot_pulse")
+                            val dotAlpha by pulseTransition.animateFloat(
+                                initialValue = 0.35f,
+                                targetValue = 1.0f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(680, easing = EaseInOutSine),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "live_sync_dot_alpha"
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f)),
+                                modifier = Modifier.testTag("messages_live_sync_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.primary.copy(alpha = dotAlpha))
+                                    )
+                                    Text(
+                                        text = "Syncing…",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 10.5.sp
+                                        ),
+                                        color = colors.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     if (isAdmin) {
                         MorganHeaderIconButton(

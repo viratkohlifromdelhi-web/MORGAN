@@ -1,7 +1,9 @@
 package com.example.ui
 
 import android.app.DatePickerDialog
+import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -50,6 +52,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Vibration
@@ -94,6 +97,7 @@ import com.example.admin.SuperAdminIdentity
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.FeedbackManager
+import com.example.data.MorganLiveSyncService
 import com.example.data.ThemeMode
 import com.example.data.ThemeSettings
 import com.example.data.UserPrivateDetails
@@ -159,6 +163,7 @@ fun MagazineProfileScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val context = LocalContext.current
     var showDiagnostics by remember { mutableStateOf(false) }
     var showAccountSetupDialog by remember { mutableStateOf(false) }
     var showUpdatePasswordDialog by remember { mutableStateOf(false) }
@@ -791,6 +796,29 @@ fun MagazineProfileScreen(
                     cornerRadius = 20.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    SettingsActionRow(
+                        icon = Icons.Rounded.NotificationsActive,
+                        iconTint = colors.primary,
+                        title = "Always-On Live Sync",
+                        subtitle = "Instant alerts & ✓✓ ticks when closed • Tap for battery settings",
+                        badgeText = if (MorganLiveSyncService.isRunning) "ON" else "ACTIVE",
+                        badgeAccent = true,
+                        onClick = {
+                            val batteryIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            val fallbackIntent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null)
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching { context.startActivity(batteryIntent) }
+                                .onFailure { runCatching { context.startActivity(fallbackIntent) } }
+                        },
+                        modifier = Modifier.testTag("profile_background_sync_button")
+                    )
+                    InsetHairlineDivider()
                     SettingsActionRow(
                         icon = Icons.Rounded.NetworkCheck,
                         iconTint = colors.secondary,

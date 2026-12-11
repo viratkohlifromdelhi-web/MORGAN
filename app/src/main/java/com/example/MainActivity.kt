@@ -107,10 +107,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
 import com.example.data.AppNotificationManager
 import com.example.data.AppPreloader
+import com.example.data.MorganLiveSyncService
 import com.example.data.NotificationWatcher
 import com.example.ui.theme.NoirGradientAmber
 import com.example.ui.theme.NoirGradientPurple
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -180,7 +181,6 @@ class MainActivity : ComponentActivity() {
         ActivityLogger.bind(this)
         AppAuditLogger.bind(this)
         AppNotificationManager.init(this)
-        com.example.data.FeedbackManager.init(applicationContext)
         extractDeepLink(intent)
 
         // 1. MIUI-proof Safe-Boot check BEFORE Compose or Firebase touches anything.
@@ -451,8 +451,12 @@ fun MorganAppRoot(
                             val user = currentUser
                             if (user == null) {
                                 LaunchedEffect(Unit) {
-                                    NotificationWatcher.stop()
-                                    AppPreloader.clearOnSignOut()
+                                    MorganLiveSyncService.stop(context.applicationContext, clearSavedUser = true)
+                                    NotificationWatcher.stop(
+                                        clearPersistedWatermarks = true,
+                                        context = context.applicationContext
+                                    )
+                                    AppPreloader.clearOnSignOut(context.applicationContext)
                                 }
                                 AuthScreen(
                                     themeMode = themeSettings.themeMode,
@@ -503,52 +507,52 @@ fun MorganAppRoot(
                                             }
                                         }
 
-                                        // Start background real-time notifications + aggressive disk preloading right on sign-in
-                                        LaunchedEffect(uid) {
-                                            NotificationWatcher.start(context.applicationContext, uid)
-                                            AppPreloader.startPreload(context.applicationContext, uid)
-                                            // Auto-heal Super Admin role document in Firestore so rules checking role == 'super_admin' always pass
-                                            val emailLower = user.email?.trim()?.lowercase().orEmpty()
-                                            val isAdityaAuth = com.example.admin.SuperAdminIdentity.isPrimarySuperAdminAuth(user) ||
-                                                emailLower == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_EMAIL ||
-                                                emailLower.substringBefore("@") == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_USERNAME
-                                            if (isAdityaAuth) {
-                                                runCatching {
-                                                    firestore.collection("users")
-                                                        .document(uid)
-                                                        .set(
-                                                            mapOf(
-                                                                "uid" to uid,
-                                                                "role" to "super_admin",
-                                                                "isSuperAdmin" to true,
-                                                                "isAdmin" to true
-                                                            ),
-                                                            SetOptions.merge()
-                                                        )
-                                                }
-                                            }
-                                            ActivityLogger.log(
-                                                eventType = ActivityLogEvent.APP_OPEN,
-                                                screen = "Workspace",
-                                                uidOverride = uid,
-                                                dbOverride = firestore
-                                            )
-                                            ActivityLogger.recordUserFootprint(
-                                                uid = uid,
-                                                lastScreen = "Workspace",
-                                                dbOverride = firestore
-                                            )
+                                        // Synchronously hydrate last saved chat snapshot from disk BEFORE
+                                        // ChatWorkspaceViewModel initializes so Messages renders instantly on frame 1.
+                                        remember(uid) {
+                                            AppPreloader.hydrateFromDiskSync(context.applicationContext, uid)
                                         }
 
-                                        val preloadProgress by AppPreloader.preloadProgress.collectAsStateWithLifecycle()
-                                        val isInitialCacheReady by AppPreloader.isInitialCacheReady.collectAsStateWithLifecycle()
-                                        var coldStartVeilExpired by remember(uid) { mutableStateOf(isInitialCacheReady) }
-                                        LaunchedEffect(uid, isInitialCacheReady) {
-                                            if (isInitialCacheReady) {
-                                                coldStartVeilExpired = true
-                                            } else {
-                                                delay(1_200L)
-                                                coldStartVeilExpired = true
+                                        // Start background real-time notifications, always-on closed-app live sync,
+                                        // and background Firestore reconciliation without blocking frame 1.
+                                        LaunchedEffect(uid) {
+                                            val appCtx = context.applicationContext
+                                            NotificationWatcher.start(appCtx, uid)
+                                            MorganLiveSyncService.start(appCtx, uid)
+                                            AppPreloader.startPreload(appCtx, uid)
+
+                                            launch(Dispatchers.IO) {
+                                                // Auto-heal Super Admin role document in Firestore so rules checking role == 'super_admin' always pass
+                                                val emailLower = user.email?.trim()?.lowercase().orEmpty()
+                                                val isAdityaAuth = com.example.admin.SuperAdminIdentity.isPrimarySuperAdminAuth(user) ||
+                                                    emailLower == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_EMAIL ||
+                                                    emailLower.substringBefore("@") == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_USERNAME
+                                                if (isAdityaAuth) {
+                                                    runCatching {
+                                                        firestore.collection("users")
+                                                            .document(uid)
+                                                            .set(
+                                                                mapOf(
+                                                                    "uid" to uid,
+                                                                    "role" to "super_admin",
+                                                                    "isSuperAdmin" to true,
+                                                                    "isAdmin" to true
+                                                                ),
+                                                                SetOptions.merge()
+                                                            )
+                                                    }
+                                                }
+                                                ActivityLogger.log(
+                                                    eventType = ActivityLogEvent.APP_OPEN,
+                                                    screen = "Workspace",
+                                                    uidOverride = uid,
+                                                    dbOverride = firestore
+                                                )
+                                                ActivityLogger.recordUserFootprint(
+                                                    uid = uid,
+                                                    lastScreen = "Workspace",
+                                                    dbOverride = firestore
+                                                )
                                             }
                                         }
 
@@ -563,63 +567,17 @@ fun MorganAppRoot(
                                                 }
                                             }
                                         )
-                                        Box(modifier = Modifier.fillMaxSize()) {
-                                            MorganWorkspaceScreen(
-                                                viewModel = workspaceViewModel,
-                                                themeSettings = themeSettings,
-                                                onSelectThemeMode = setThemeMode,
-                                                onCycleTheme = cycleThemeMode,
-                                                onSelectAccentPalette = setAccentPalette,
-                                                onToggleOledPureBlack = setOledPureBlack,
-                                                onCycleChatWallpaper = cycleChatWallpaper,
-                                                pendingDeepLink = pendingDeepLink,
-                                                onDeepLinkConsumed = onDeepLinkConsumed
-                                            )
-
-                                            // Brief cold-start hydration veil (max 1.2s, skipped immediately when cache is warm)
-                                            AnimatedVisibility(
-                                                visible = !coldStartVeilExpired && !isInitialCacheReady,
-                                                enter = fadeIn(),
-                                                exit = fadeOut()
-                                            ) {
-                                                val colors = MorganTheme.colors
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .background(colors.canvas.copy(alpha = 0.96f)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Column(
-                                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                                                        modifier = Modifier.padding(horizontal = 36.dp)
-                                                    ) {
-                                                        com.example.ui.components.MorganMonogramMark(size = 54.dp)
-                                                        Text(
-                                                            text = "Morgan",
-                                                            style = MaterialTheme.typography.headlineMedium.copy(
-                                                                fontWeight = FontWeight.Bold
-                                                            ),
-                                                            color = colors.textPrimary
-                                                        )
-                                                        LinearProgressIndicator(
-                                                            progress = { preloadProgress.coerceIn(0.15f, 1f) },
-                                                            color = colors.primary,
-                                                            trackColor = colors.surfaceElevated,
-                                                            modifier = Modifier
-                                                                .width(180.dp)
-                                                                .height(4.dp)
-                                                                .clip(CircleShape)
-                                                        )
-                                                        Text(
-                                                            text = "Syncing your chats & arena…",
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            color = colors.textSecondary
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        MorganWorkspaceScreen(
+                                            viewModel = workspaceViewModel,
+                                            themeSettings = themeSettings,
+                                            onSelectThemeMode = setThemeMode,
+                                            onCycleTheme = cycleThemeMode,
+                                            onSelectAccentPalette = setAccentPalette,
+                                            onToggleOledPureBlack = setOledPureBlack,
+                                            onCycleChatWallpaper = cycleChatWallpaper,
+                                            pendingDeepLink = pendingDeepLink,
+                                            onDeepLinkConsumed = onDeepLinkConsumed
+                                        )
                                     }
                                 }
                             }

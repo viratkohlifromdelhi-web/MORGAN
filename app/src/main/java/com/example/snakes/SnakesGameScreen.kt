@@ -2,6 +2,7 @@ package com.example.snakes
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -11,18 +12,14 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -51,6 +48,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -62,12 +62,13 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.HeadsetMic
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -88,13 +89,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -102,10 +107,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -120,7 +130,11 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.FeedbackManager
 import com.example.data.VoiceCallManager
-import com.example.ludo.ClassicArenaPawnSpriteCache
+import com.example.ludo.LudoSoundboardSting
+import com.example.ui.components.KineticStickerCard
+import com.example.ui.components.KineticStickerCategory
+import com.example.ui.components.KineticStickerMiniPill
+import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.theme.DisplayFontFamily
@@ -133,12 +147,12 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 private val QUICK_SNAKES_EMOJIS = listOf("🙏", "🔥", "💀", "😂", "😤", "👏")
-private val QUICK_SNAKES_STICKERS = listOf(
-    "🐍 Watch out!",
-    "🪜 Climb time!",
-    "🎲 Lucky 6!",
-    "🏆 Crown 100!",
-    "💥 Bumped!",
+private val QUICK_SNAKES_BANTER = listOf(
+    "Lucky 1! 🎲",
+    "Watch out! 🐍",
+    "Climb time! 🪜",
+    "So close! 😱",
+    "Crown 100! 🏆",
     "GG! 👏"
 )
 private const val TURN_TIMER_MS = 25_000L
@@ -149,7 +163,29 @@ private data class ActivePawnMotion(
     val yPx: Float,
     val liftPx: Float = 0f,
     val wobbleDeg: Float = 0f,
-    val scaleBoost: Float = 1f
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+    val showSharedHalo: Boolean = false
+)
+
+private data class TileBurstEffect(
+    val square: Int,
+    val isLadder: Boolean,
+    val progress: Float
+)
+
+private data class LadderSparkleTrail(
+    val startSq: Int,
+    val endSq: Int,
+    val progress: Float
+)
+
+private data class ActiveSpeechPopup(
+    val senderName: String,
+    val text: String,
+    val timestamp: Long,
+    val durationMs: Long = 6_000L,
+    val isSoundSting: Boolean = false
 )
 
 private data class ConfettiParticle(
@@ -163,9 +199,9 @@ private data class ConfettiParticle(
 )
 
 /**
- * Full-screen studio-grade Snakes & Ladders gameplay screen with zero-overlap vertical layout,
- * offscreen-cached 10×10 board, 2.5D sculpted pawns, 4-stage frame-synced animations,
- * Agora Live Voice (`snakes_${roomCode}`), emoji/speech-pill popups, and isolated chat drawer.
+ * Full-screen studio-grade Snakes & Ladders gameplay screen with maximized edge-to-edge 10×10 board,
+ * sculpted cubic-Bézier serpents, seat-matched 2.5D royal pawns, strict 4-stage sequential animations,
+ * Agora Live Voice pill, tappable 6s speech pills, and isolated Table Chat with Kinetic Stickers.
  */
 @Composable
 fun SnakesGameScreen(
@@ -176,19 +212,20 @@ fun SnakesGameScreen(
     onSendReaction: (String) -> Unit,
     onSendChatMessage: (String, Boolean) -> Unit,
     onToggleChatDrawer: (Boolean) -> Unit,
+    onTurnAnimationFinished: (String) -> Unit = {},
     onRematch: () -> Unit,
     onLeaveRoom: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val colors = MorganTheme.colors
+    val density = LocalDensity.current
     val room = uiState.room ?: return
     val meta = room.meta
     val game = room.game
     val orderedPlayers = room.orderedPlayers
     val effectiveTheme = uiState.effectiveTheme
     val preset = remember(meta.boardTheme, uiState.isSoloMode, effectiveTheme) {
-        // In solo mode allow changing preset freely; in online rooms lock gameplay paths to room.meta.boardTheme
         SnakesBoardPresets.forTheme(if (uiState.isSoloMode) effectiveTheme else meta.boardTheme)
     }
 
@@ -200,6 +237,16 @@ fun SnakesGameScreen(
         if (!uiState.isSoloMode && meta.roomCode.isNotBlank()) "snakes_${meta.roomCode}" else null
     }
     val isInVoice = snakesVoiceChannelId != null && voiceState.isInChannel(snakesVoiceChannelId)
+    val voiceParticipantCount = if (isInVoice) {
+        (voiceState.remoteAgoraUids.size + 1).coerceAtLeast(1)
+    } else {
+        0
+    }
+
+    // Automatically apply gentle SFX ducking whenever Live Voice is active
+    LaunchedEffect(isInVoice) {
+        FeedbackManager.setVoiceDucking(isInVoice)
+    }
 
     val myPlayer = room.players[currentUserId]
     val opponents = remember(orderedPlayers, currentUserId) {
@@ -213,22 +260,41 @@ fun SnakesGameScreen(
     var showLeaveDialog by remember { mutableStateOf(false) }
     var showThemeMenu by remember { mutableStateOf(false) }
     var boardSizePx by remember { mutableIntStateOf(0) }
+    var replyQuoteTarget by remember { mutableStateOf<String?>(null) }
 
-    // Visual display positions per UID (held back during animations so pawns never teleport)
-    val visualPositions = remember(meta.roomCode) { mutableStateMapOf<String, Int>() }
+    // Strict visual separation: pawns, HUD square numbers, and top ticker are driven ONLY by
+    // the 4-stage animation state machine — never spoiling or teleporting ahead of the motion!
+    val displayedPositions = remember(meta.roomCode) { mutableStateMapOf<String, Int>() }
     var activeMotion by remember { mutableStateOf<ActivePawnMotion?>(null) }
-    var isAnimatingRoll by remember { mutableStateOf(false) }
-    var displayedDiceValue by remember { mutableIntStateOf(game.diceValue.coerceIn(1, 6)) }
-    val diceShakeAnim = remember { Animatable(0f) }
+    var activeBurst by remember { mutableStateOf<TileBurstEffect?>(null) }
+    var activeSparkles by remember { mutableStateOf<LadderSparkleTrail?>(null) }
+    var isAnimatingTurn by remember { mutableStateOf(false) }
+    var displayedDiceValue by remember(meta.roomCode) { mutableIntStateOf(game.diceValue.coerceIn(1, 6)) }
+    val diceTiltAnim = remember { Animatable(0f) }
     val diceScaleAnim = remember { Animatable(1f) }
+    val boardShakeAnim = remember { Animatable(0f) }
+    var lockedShakeUid by remember { mutableStateOf<String?>(null) }
+    val lockedShakeAnim = remember { Animatable(0f) }
+
+    var displayedTickerText by remember(meta.roomCode) {
+        mutableStateOf(
+            if (isMyTurn) "Your Turn • Roll 1 to unlock"
+            else "${room.players[game.turnUid]?.bestName ?: "Player"}'s Turn"
+        )
+    }
+    var displayedEventType by remember(meta.roomCode) { mutableStateOf<SnakesEventType?>(SnakesEventType.NORMAL) }
     var lastAnimatedRollId by remember(meta.roomCode) { mutableStateOf("") }
     var showVictoryConfetti by remember(meta.roomCode) { mutableStateOf(false) }
     val confettiProgress = remember { Animatable(0f) }
 
-    // Speech-pill popups (auto-dismiss after 6 seconds)
-    val activeSpeechByUid = remember(meta.roomCode) { mutableStateMapOf<String, Pair<String, Long>>() }
+    // Tappable 6-second speech-pill popups per player UID
+    val activeSpeechByUid = remember(meta.roomCode) { mutableStateMapOf<String, ActiveSpeechPopup>() }
 
-    // Sync voice permission launcher
+    // Keep latest references available inside roll animation without restarting LaunchedEffect
+    val latestRoom by rememberUpdatedState(room)
+    val latestOnTurnAnimFinished by rememberUpdatedState(onTurnAnimationFinished)
+
+    // Voice permission launcher
     val startJoinVoice: () -> Unit = {
         val cid = snakesVoiceChannelId
         if (cid != null) {
@@ -247,257 +313,646 @@ fun SnakesGameScreen(
         if (granted) {
             startJoinVoice()
         } else {
-            Toast.makeText(context, "Microphone permission is required for live voice.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Microphone permission is required for Live Voice.", Toast.LENGTH_SHORT).show()
         }
     }
 
     val handleLeaveConfirmed: () -> Unit = {
+        FeedbackManager.setVoiceDucking(false)
         snakesVoiceChannelId?.let { VoiceCallManager.leaveIfInChannel(it) }
         onLeaveRoom()
     }
 
     DisposableEffect(snakesVoiceChannelId) {
         onDispose {
+            FeedbackManager.setVoiceDucking(false)
             snakesVoiceChannelId?.let { VoiceCallManager.leaveIfInChannel(it) }
         }
     }
 
     BackHandler(enabled = true) {
-        when {
-            uiState.isChatOpen -> onToggleChatDrawer(false)
-            isFinished || uiState.isSoloMode -> handleLeaveConfirmed()
-            else -> showLeaveDialog = true
+        if (uiState.isChatOpen) {
+            onToggleChatDrawer(false)
+        } else if (isFinished) {
+            handleLeaveConfirmed()
+        } else {
+            showLeaveDialog = true
         }
     }
 
-    // Initialize visual positions for any player not currently animating
-    LaunchedEffect(room.positions, isAnimatingRoll) {
-        if (!isAnimatingRoll) {
-            room.positions.forEach { (uid, pos) ->
-                visualPositions[uid] = pos
+    // Initialize visual positions for newly joined players or when idle
+    LaunchedEffect(room.positions, isAnimatingTurn, game.lastRoll?.rollId) {
+        if (!isAnimatingTurn && (game.lastRoll == null || game.lastRoll.rollId == lastAnimatedRollId)) {
+            room.orderedPlayers.forEach { p ->
+                displayedPositions[p.uid] = room.positionOf(p.uid)
             }
-        }
-    }
-
-    // Turn alert audio when turn switches to local player
-    var prevTurnUid by remember(meta.roomCode) { mutableStateOf("") }
-    LaunchedEffect(game.turnUid, meta.status) {
-        if (meta.status == SnakesRoomStatus.PLAYING &&
-            game.turnUid == currentUserId &&
-            prevTurnUid.isNotBlank() &&
-            prevTurnUid != currentUserId
-        ) {
-            FeedbackManager.playTurnAlert()
-        }
-        prevTurnUid = game.turnUid
-    }
-
-    // Watch reactions & chat messages for 6-second floating speech-pill popups
-    LaunchedEffect(room.reactions) {
-        val now = System.currentTimeMillis()
-        room.reactions.forEach { (uid, reaction) ->
-            if (now - reaction.timestamp <= 6_000L) {
-                val existing = activeSpeechByUid[uid]
-                if (existing == null || reaction.timestamp > existing.second) {
-                    activeSpeechByUid[uid] = reaction.emoji to reaction.timestamp
-                    if (uid != currentUserId) FeedbackManager.playEmojiPop()
+            if (game.lastRoll == null) {
+                val myPos = room.positionOf(currentUserId)
+                displayedTickerText = when {
+                    isFinished -> "🏆 ${room.players[game.winnerUid]?.bestName ?: "Winner"} Wins!"
+                    isMyTurn && myPos == 0 -> "Your Turn • Roll 1 to unlock"
+                    isMyTurn -> "Your Turn • Tap Dice"
+                    uiState.isSoloMode && game.turnUid == SnakesViewModel.BOT_VIPER_UID -> "Viper Bot is thinking..."
+                    else -> "${room.players[game.turnUid]?.bestName ?: "Player"}'s Turn"
                 }
             }
         }
     }
-    LaunchedEffect(room.chatMessages.lastOrNull()?.id) {
-        val latest = room.chatMessages.lastOrNull() ?: return@LaunchedEffect
-        val now = System.currentTimeMillis()
-        if (now - latest.timestamp <= 6_000L) {
-            activeSpeechByUid[latest.senderUid] = latest.text.take(36) to latest.timestamp
+
+    // Turn alert chime when turn hands over to local player after animations complete
+    var prevMyTurn by remember(meta.roomCode) { mutableStateOf(false) }
+    LaunchedEffect(isMyTurn, isAnimatingTurn) {
+        if (isMyTurn && !isAnimatingTurn && !prevMyTurn && game.turnNumber > 0) {
+            FeedbackManager.playTurnAlert()
+        }
+        prevMyTurn = isMyTurn && !isAnimatingTurn
+    }
+
+    // Turn timer countdown (paused while animating a turn)
+    var turnRemainingFraction by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(game.turnUid, game.turnStartedAt, game.phase, isAnimatingTurn) {
+        if (game.phase != SnakesGamePhase.ROLLING || isFinished) {
+            turnRemainingFraction = 0f
+            return@LaunchedEffect
+        }
+        if (isAnimatingTurn) {
+            turnRemainingFraction = 1f
+            return@LaunchedEffect
+        }
+        val startAt = if (game.turnStartedAt > 0L) game.turnStartedAt else System.currentTimeMillis()
+        while (true) {
+            val elapsed = (System.currentTimeMillis() - startAt).coerceAtLeast(0L)
+            turnRemainingFraction = (1f - elapsed.toFloat() / TURN_TIMER_MS.toFloat()).coerceIn(0f, 1f)
+            if (turnRemainingFraction <= 0f) break
+            delay(120L)
         }
     }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1_000L)
-            val now = System.currentTimeMillis()
+
+    // Victory fanfare + confetti once final animation lands
+    LaunchedEffect(isFinished, isAnimatingTurn) {
+        if (isFinished && !isAnimatingTurn && !showVictoryConfetti) {
+            showVictoryConfetti = true
+            if (game.winnerUid == currentUserId) {
+                FeedbackManager.playVictoryFanfare()
+                delay(420L)
+                FeedbackManager.playVictoryEncore()
+            } else {
+                FeedbackManager.playVictoryFanfare()
+            }
+            confettiProgress.snapTo(0f)
+            confettiProgress.animateTo(1f, animationSpec = tween(2200, easing = LinearEasing))
+        } else if (!isFinished) {
+            showVictoryConfetti = false
+        }
+    }
+
+    // Watch incoming chat messages -> show 6-second tappable speech pill above sender HUD pod
+    var lastPoppedChatId by remember(meta.roomCode) { mutableStateOf("") }
+    LaunchedEffect(room.chatMessages.lastOrNull()?.id) {
+        val last = room.chatMessages.lastOrNull() ?: return@LaunchedEffect
+        if (last.id.isNotBlank() && last.id != lastPoppedChatId) {
+            lastPoppedChatId = last.id
+            activeSpeechByUid[last.senderUid] = ActiveSpeechPopup(
+                senderName = last.senderName,
+                text = last.text,
+                timestamp = last.timestamp
+            )
+            if (last.senderUid != currentUserId) {
+                FeedbackManager.playEmojiPop()
+            }
+        }
+    }
+
+    // Warm audio mixer on room entry so dice, hops, and soundboard reactions fire with 0ms latency
+    LaunchedEffect(meta.roomCode) {
+        FeedbackManager.warmUpChatAudio()
+    }
+
+    // Watch incoming emoji & soundboard reactions -> show synced floating pill on HUD
+    val seenReactionTs = remember(meta.roomCode) { mutableStateMapOf<String, Long>() }
+    var reactionsInitialSeeded by remember(meta.roomCode) { mutableStateOf(false) }
+    LaunchedEffect(room.reactions) {
+        val nowMs = System.currentTimeMillis()
+        if (!reactionsInitialSeeded) {
+            reactionsInitialSeeded = true
+            room.reactions.forEach { (uid, rx) ->
+                if (rx.timestamp > 0L) {
+                    seenReactionTs[uid] = rx.timestamp
+                }
+            }
+            return@LaunchedEffect
+        }
+        room.reactions.forEach { (uid, rx) ->
+            val prev = seenReactionTs[uid] ?: 0L
+            if (rx.timestamp > prev && rx.emoji.isNotBlank()) {
+                seenReactionTs[uid] = rx.timestamp
+                // Local sender already fired audio + pill optimistically on tap — skip duplicate echo
+                if (uid == currentUserId) return@forEach
+                val senderName = room.players[uid]?.bestName ?: "Player"
+                val isSoundSting = rx.emoji.startsWith("sfx:")
+                val sting = if (isSoundSting) {
+                    LudoSoundboardSting.fromKey(rx.emoji.removePrefix("sfx:"))
+                } else null
+                if (sting != null) {
+                    FeedbackManager.playSoundboardSting(sting.key) {
+                        activeSpeechByUid[uid] = ActiveSpeechPopup(
+                            senderName = senderName,
+                            text = "${sting.emoji} ${sting.label}",
+                            timestamp = System.currentTimeMillis(),
+                            durationMs = (sting.durationMs + 450L).coerceIn(1_800L, 3_600L),
+                            isSoundSting = true
+                        )
+                    }
+                } else {
+                    FeedbackManager.playEmojiPop()
+                    activeSpeechByUid[uid] = ActiveSpeechPopup(
+                        senderName = senderName,
+                        text = rx.emoji,
+                        timestamp = nowMs,
+                        durationMs = 4_200L,
+                        isSoundSting = false
+                    )
+                }
+            }
+        }
+    }
+
+    // Auto-clear expired speech & soundboard pills based on each pill's exact clip duration
+    LaunchedEffect(activeSpeechByUid.size) {
+        while (activeSpeechByUid.isNotEmpty()) {
+            delay(180L)
+            val nowMs = System.currentTimeMillis()
             val expired = activeSpeechByUid.entries
-                .filter { now - it.value.second > 6_000L }
+                .filter { (_, popup) -> nowMs - popup.timestamp >= popup.durationMs }
                 .map { it.key }
             expired.forEach { activeSpeechByUid.remove(it) }
         }
     }
 
-    // 4-Stage Frame-Synced Roll -> Tile Hop -> Ladder/Snake Slide -> Crown Victory Pipeline
-    val latestRoll = game.lastRoll
-    LaunchedEffect(latestRoll?.rollId, boardSizePx) {
-        val roll = latestRoll ?: return@LaunchedEffect
+    // ============================================================================================
+    // 4-STAGE STRICT SEQUENTIAL TURN CHOREOGRAPHY (keyed strictly on `game.lastRoll?.rollId`)
+    // ============================================================================================
+    val currentRollId = game.lastRoll?.rollId.orEmpty()
+    LaunchedEffect(currentRollId) {
+        val roll = latestRoom.game.lastRoll ?: return@LaunchedEffect
         if (roll.rollId.isBlank() || roll.rollId == lastAnimatedRollId) return@LaunchedEffect
-        if (boardSizePx <= 0) return@LaunchedEffect
 
-        lastAnimatedRollId = roll.rollId
-        isAnimatingRoll = true
-        val boardF = boardSizePx.toFloat()
+        // Wait up to 15 frames if board measurement hasn't completed yet
+        var waitFrames = 0
+        while (boardSizePx <= 0 && waitFrames < 15) {
+            withFrameNanos { }
+            waitFrames++
+        }
+        val boardF = boardSizePx.coerceAtLeast(360).toFloat()
         val cellPx = boardF / 10f
 
-        try {
-            // Hold roller visually at fromPos while dice tumbles
-            visualPositions[roll.rollerUid] = roll.fromPos
+        lastAnimatedRollId = roll.rollId
+        isAnimatingTurn = true
 
-            // Stage 1: Dice Tumble (425ms)
-            FeedbackManager.playDiceRoll(isRemote = roll.rollerUid != currentUserId)
-            val tumbleFrames = 7
-            val frameMs = 425L / tumbleFrames
-            repeat(tumbleFrames - 1) { idx ->
-                displayedDiceValue = ((idx * 2 + roll.value) % 6) + 1
-                diceShakeAnim.animateTo(
-                    targetValue = if (idx % 2 == 0) 14f else -14f,
-                    animationSpec = tween(frameMs.toInt(), easing = LinearEasing)
-                )
+        val rollerName = latestRoom.players[roll.rollerUid]?.bestName ?: "Player"
+        val isMyRoll = roll.rollerUid == currentUserId
+
+        // Pin visual position to `fromPos` before Stage 1 begins so there is ZERO early teleport
+        displayedPositions[roll.rollerUid] = roll.fromPos
+
+        // Resolve exact diagonal corner anchor & scale for any square (so pawns glide cleanly out of
+        // and into shared squares with ZERO sudden center-to-corner snapping!)
+        fun slotForSquare(square: Int, moverUid: String): Pair<Offset, Float> {
+            if (square <= 0) {
+                return Offset(cellPx * 0.5f, boardF - cellPx * 0.08f) to 1.0f
+            }
+            val center = SnakesBoardGeometry.squareCenterPx(square, boardF)
+            val occupants = latestRoom.orderedPlayers.filter { p ->
+                val pPos = if (p.uid == moverUid) square else (displayedPositions[p.uid] ?: latestRoom.positionOf(p.uid))
+                pPos == square
+            }
+            val idx = occupants.indexOfFirst { it.uid == moverUid }.coerceAtLeast(0)
+            val (offset, slotScale) = SnakesBoardGeometry.pawnSlotLayout(idx, occupants.size.coerceAtLeast(1), cellPx)
+            return (center + offset) to slotScale
+        }
+
+        try {
+            // ------------------------------------------------------------------------------------
+            // STAGE 1: Frame-Synced Dice Tumble (390ms, strictly clipped inside dice pod)
+            // ------------------------------------------------------------------------------------
+            displayedTickerText = "$rollerName is rolling..."
+            displayedEventType = SnakesEventType.NORMAL
+            withFrameNanos { }
+            FeedbackManager.playDiceRoll(isRemote = !isMyRoll)
+
+            val tumbleStepMs = 55L
+            repeat(7) { step ->
+                displayedDiceValue = ((step * 2 + roll.value) % 6) + 1
+                val tilt = if (step % 2 == 0) 9f else -9f
+                val pulse = if (step % 2 == 0) 1.07f else 0.96f
+                diceTiltAnim.snapTo(tilt)
+                diceScaleAnim.snapTo(pulse)
+                delay(tumbleStepMs)
             }
             displayedDiceValue = roll.value.coerceIn(1, 6)
-            diceShakeAnim.animateTo(0f, animationSpec = spring(stiffness = Spring.StiffnessMedium))
-            diceScaleAnim.snapTo(1.20f)
-            diceScaleAnim.animateTo(1f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy))
-            if (roll.value == 6) {
-                FeedbackManager.playRollSix()
-            }
+            diceTiltAnim.snapTo(0f)
+            diceScaleAnim.animateTo(1.06f, animationSpec = tween(50))
+            diceScaleAnim.animateTo(1.0f, animationSpec = tween(60))
 
-            // Stage 2: Tile-by-Tile Parabolic Hops (180ms/tile)
-            val walkSteps = buildWalkSequence(roll)
-            var currentPos = roll.fromPos
-            walkSteps.forEachIndexed { stepIdx, nextSq ->
-                val startPt = if (currentPos <= 0) {
-                    val sq1 = SnakesBoardGeometry.squareCenterPx(1, boardF)
-                    Offset(sq1.x, boardF + cellPx * 0.20f)
-                } else {
-                    SnakesBoardGeometry.squareCenterPx(currentPos, boardF)
-                }
-                val endPt = SnakesBoardGeometry.squareCenterPx(nextSq, boardF)
-                val hopAnim = Animatable(0f)
-                FeedbackManager.playTokenHop(stepIndex = stepIdx)
-                hopAnim.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
-                ) {
-                    val t = value
-                    val px = startPt.x + (endPt.x - startPt.x) * t
-                    val py = startPt.y + (endPt.y - startPt.y) * t
-                    val arcLift = sin(PI * t.toDouble()).toFloat() * cellPx * 0.44f
-                    activeMotion = ActivePawnMotion(
-                        uid = roll.rollerUid,
-                        xPx = px,
-                        yPx = py,
-                        liftPx = arcLift,
-                        wobbleDeg = sin(PI * t.toDouble()).toFloat() * 6f
-                    )
-                }
-                currentPos = nextSq
-                visualPositions[roll.rollerUid] = nextSq
-            }
+            // Announce rolled face BEFORE walking begins
+            displayedTickerText = "$rollerName rolled ${roll.value}"
+            displayedEventType = SnakesEventType.NORMAL
 
-            // Stage 3: Ladder Climb (560ms) or Bézier Snake Slide (680ms) or Bump/Triple-6 feedback
-            when (roll.eventType) {
-                SnakesEventType.LADDER -> {
-                    FeedbackManager.playLadderClimb()
-                    val climbAnim = Animatable(0f)
-                    climbAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing)
-                    ) {
-                        val pt = SnakesBoardGeometry.evaluateLadderPoint(
-                            startSq = roll.walkEndPos,
-                            endSq = roll.finalPos,
-                            t = value,
-                            boardSizePx = boardF
-                        )
-                        val rungHop = kotlin.math.abs(sin(value * 5.0 * PI)).toFloat() * cellPx * 0.14f
-                        activeMotion = ActivePawnMotion(
-                            uid = roll.rollerUid,
-                            xPx = pt.x,
-                            yPx = pt.y,
-                            liftPx = rungHop,
-                            scaleBoost = 1.08f
-                        )
+            if (roll.eventType == SnakesEventType.LOCKED_NEED_ONE) {
+                displayedTickerText = "$rollerName rolled ${roll.value} • Need 1 to unlock!"
+                displayedEventType = SnakesEventType.LOCKED_NEED_ONE
+                FeedbackManager.playInvalidAction()
+                lockedShakeUid = roll.rollerUid
+                val shakePx = with(density) { 5.dp.toPx() }
+                for (amp in listOf(shakePx, -shakePx, shakePx * 0.6f, -shakePx * 0.6f, 0f)) {
+                    lockedShakeAnim.animateTo(amp, animationSpec = tween(70))
+                }
+                lockedShakeUid = null
+                delay(280L)
+            } else {
+                // Play bonus chime for rolling 1 (unlock chime when leaving Start, bonus chime otherwise)
+                if (roll.value == 1 && roll.eventType != SnakesEventType.TRIPLE_ONE) {
+                    if (roll.fromPos == 0 && roll.finalPos == 1) {
+                        FeedbackManager.playTokenUnlock()
+                        displayedTickerText = "$rollerName rolled 1! Unlocked onto Sq 1!"
+                    } else {
+                        FeedbackManager.playRollSix()
                     }
                 }
-                SnakesEventType.SNAKE -> {
-                    FeedbackManager.playSnakeSlide()
-                    val slideAnim = Animatable(0f)
-                    slideAnim.animateTo(
+
+                // --------------------------------------------------------------------------------
+                // STAGE 2: Butter-Smooth Continuous Parabolic Hop Chain (Zero Inter-Hop Stutter!)
+                // --------------------------------------------------------------------------------
+                val walkSteps: List<Int> = when {
+                    roll.eventType == SnakesEventType.TRIPLE_ONE ||
+                        roll.eventType == SnakesEventType.TRIPLE_SIX ||
+                        roll.eventType == SnakesEventType.OVERSHOOT -> emptyList()
+                    roll.fromPos == 0 && roll.walkEndPos == 1 -> listOf(1)
+                    roll.fromPos + roll.value > 100 && roll.walkEndPos != roll.fromPos -> {
+                        val forward = ((roll.fromPos + 1)..100).toList()
+                        val backward = (99 downTo roll.walkEndPos).toList()
+                        forward + backward
+                    }
+                    roll.walkEndPos > roll.fromPos -> ((roll.fromPos + 1)..roll.walkEndPos).toList()
+                    else -> emptyList()
+                }
+
+                val hasFollowUpSlideOrClimb = roll.eventType == SnakesEventType.LADDER ||
+                    roll.eventType == SnakesEventType.SNAKE
+                val startEntryPt = Offset(cellPx * 0.5f, boardF - cellPx * 0.08f)
+                var (currPt, currScale) = slotForSquare(roll.fromPos, roll.rollerUid)
+                val hopProgress = Animatable(0f)
+
+                walkSteps.forEachIndexed { stepIdx, targetSq ->
+                    val isFinalWalkStep = stepIdx == walkSteps.lastIndex
+                    val (endPt, endScale) = if (isFinalWalkStep && !hasFollowUpSlideOrClimb) {
+                        slotForSquare(targetSq, roll.rollerUid)
+                    } else {
+                        SnakesBoardGeometry.squareCenterPx(targetSq, boardF) to 1.0f
+                    }
+                    val startPt = currPt
+                    val startScale = currScale
+                    var hopSoundFired = false
+
+                    hopProgress.snapTo(0f)
+                    hopProgress.animateTo(
                         targetValue = 1f,
-                        animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 195, easing = FastOutSlowInEasing)
                     ) {
-                        val pt = SnakesBoardGeometry.evaluateSnakePoint(
-                            headSq = roll.walkEndPos,
-                            tailSq = roll.finalPos,
-                            t = value,
-                            boardSizePx = boardF
-                        )
-                        val wobble = sin(value * 6.0 * PI).toFloat() * 14f
+                        val t = value
+                        val x = startPt.x + (endPt.x - startPt.x) * t
+                        val y = startPt.y + (endPt.y - startPt.y) * t
+                        val arc = sin(t * PI).toFloat()
+                        val lift = arc * (cellPx * 0.52f)
+                        val baseScale = startScale + (endScale - startScale) * t
+                        // Subtle takeoff/landing squash & mid-air stretch for tactile board feel
+                        val stretchX = when {
+                            t < 0.14f -> 1.05f - (t / 0.14f) * 0.07f
+                            t > 0.86f -> 0.98f + ((t - 0.86f) / 0.14f) * 0.09f
+                            else -> 0.96f
+                        }
+                        val stretchY = when {
+                            t < 0.14f -> 0.94f + (t / 0.14f) * 0.10f
+                            t > 0.86f -> 1.04f - ((t - 0.86f) / 0.14f) * 0.12f
+                            else -> 1.05f
+                        }
+                        // Fire crisp wooden step click right as the pawn touches the target tile!
+                        if (!hopSoundFired && t >= 0.88f) {
+                            hopSoundFired = true
+                            FeedbackManager.playTokenHop(stepIdx)
+                            displayedPositions[roll.rollerUid] = targetSq
+                        }
                         activeMotion = ActivePawnMotion(
                             uid = roll.rollerUid,
-                            xPx = pt.x,
-                            yPx = pt.y,
-                            liftPx = cellPx * 0.08f,
-                            wobbleDeg = wobble,
-                            scaleBoost = 0.96f
+                            xPx = x,
+                            yPx = y,
+                            liftPx = lift,
+                            scaleX = baseScale * stretchX,
+                            scaleY = baseScale * stretchY,
+                            showSharedHalo = isFinalWalkStep && !hasFollowUpSlideOrClimb && endScale < 0.95f && t > 0.72f
                         )
                     }
+                    if (!hopSoundFired) {
+                        FeedbackManager.playTokenHop(stepIdx)
+                        displayedPositions[roll.rollerUid] = targetSq
+                    }
+                    currPt = endPt
+                    currScale = endScale
+                    // Keep activeMotion alive continuously into the next hop or climb/slide (ZERO vanish flicker!)
                 }
-                SnakesEventType.TRIPLE_SIX, SnakesEventType.OVERSHOOT -> {
+
+                if (roll.eventType == SnakesEventType.OVERSHOOT) {
+                    displayedTickerText = "$rollerName needs exact ${100 - roll.fromPos} to win!"
+                    displayedEventType = SnakesEventType.OVERSHOOT
                     FeedbackManager.playInvalidAction()
+                    delay(460L)
                 }
-                SnakesEventType.BUMP -> {
+
+                // --------------------------------------------------------------------------------
+                // STAGE 3: Audio-Locked Ladder Climb / Bézier Snake Slide / Triple-1 Burn / Bump
+                // --------------------------------------------------------------------------------
+                when (roll.eventType) {
+                    SnakesEventType.LADDER -> {
+                        val ladderBaseCenter = SnakesBoardGeometry.squareCenterPx(roll.walkEndPos, boardF)
+                        val (finalPt, finalScale) = slotForSquare(roll.finalPos, roll.rollerUid)
+                        val finalOffsetFromCenter = finalPt - SnakesBoardGeometry.squareCenterPx(roll.finalPos, boardF)
+
+                        // Brief 200ms golden aura at ladder base while keeping pawn seamlessly anchored
+                        val burstAnim = Animatable(0f)
+                        burstAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                        ) {
+                            activeMotion = ActivePawnMotion(
+                                uid = roll.rollerUid,
+                                xPx = ladderBaseCenter.x,
+                                yPx = ladderBaseCenter.y,
+                                liftPx = value * cellPx * 0.10f,
+                                scaleX = 1f + value * 0.06f,
+                                scaleY = 1f + value * 0.06f
+                            )
+                            activeBurst = TileBurstEffect(
+                                square = roll.walkEndPos,
+                                isLadder = true,
+                                progress = value
+                            )
+                        }
+                        activeBurst = null
+
+                        // Frame-locked climb start: ticker + marimba arpeggio + climb curve start together!
+                        displayedTickerText = "🪜 $rollerName climbing ${roll.walkEndPos} → ${roll.finalPos}!"
+                        displayedEventType = SnakesEventType.LADDER
+                        withFrameNanos { }
+                        FeedbackManager.playLadderClimb()
+
+                        val bobAmpPx = with(density) { 2.6.dp.toPx() }
+                        val climbAnim = Animatable(0f)
+                        climbAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing)
+                        ) {
+                            val t = value
+                            val pt = SnakesBoardGeometry.evaluateLadderPoint(
+                                startSq = roll.walkEndPos,
+                                endSq = roll.finalPos,
+                                t = t,
+                                boardSizePx = boardF
+                            )
+                            // Blend smoothly into the final diagonal slot over the last 30% of the climb
+                            val slotBlend = ((t - 0.70f) / 0.30f).coerceIn(0f, 1f)
+                            val x = pt.x + finalOffsetFromCenter.x * slotBlend
+                            val y = pt.y + finalOffsetFromCenter.y * slotBlend
+                            val bob = kotlin.math.abs(sin(t * PI * 6.0)).toFloat() * bobAmpPx * (1f - slotBlend * 0.8f)
+                            val curScale = 1.06f * (1f - slotBlend) + finalScale * slotBlend
+                            activeMotion = ActivePawnMotion(
+                                uid = roll.rollerUid,
+                                xPx = x,
+                                yPx = y,
+                                liftPx = bob + cellPx * 0.14f * (1f - slotBlend),
+                                scaleX = curScale,
+                                scaleY = curScale,
+                                showSharedHalo = finalScale < 0.95f && slotBlend > 0.5f
+                            )
+                            activeSparkles = LadderSparkleTrail(
+                                startSq = roll.walkEndPos,
+                                endSq = roll.finalPos,
+                                progress = t
+                            )
+                        }
+                        displayedPositions[roll.rollerUid] = roll.finalPos
+                        activeSparkles = null
+                        activeMotion = null
+                        delay(220L)
+                    }
+
+                    SnakesEventType.SNAKE -> {
+                        val snakeHeadCenter = SnakesBoardGeometry.squareCenterPx(roll.walkEndPos, boardF)
+                        val (finalPt, finalScale) = slotForSquare(roll.finalPos, roll.rollerUid)
+                        val finalOffsetFromCenter = finalPt - SnakesBoardGeometry.squareCenterPx(roll.finalPos, boardF)
+
+                        // Brief 240ms crimson bite tremor keeping pawn anchored seamlessly on serpent head
+                        val shakePx = with(density) { 4.dp.toPx() }
+                        val shakeSteps = listOf(shakePx, -shakePx, shakePx * 0.6f, -shakePx * 0.45f, 0f)
+                        shakeSteps.forEachIndexed { i, target ->
+                            activeMotion = ActivePawnMotion(
+                                uid = roll.rollerUid,
+                                xPx = snakeHeadCenter.x,
+                                yPx = snakeHeadCenter.y,
+                                liftPx = cellPx * 0.05f,
+                                wobbleDeg = if (i % 2 == 0) 9f else -9f,
+                                scaleX = 1.03f,
+                                scaleY = 0.96f
+                            )
+                            activeBurst = TileBurstEffect(
+                                square = roll.walkEndPos,
+                                isLadder = false,
+                                progress = ((i + 1f) / shakeSteps.size.toFloat())
+                            )
+                            boardShakeAnim.animateTo(target, animationSpec = tween(48))
+                        }
+                        activeBurst = null
+
+                        // Frame-locked snake slide start: ticker + slide-whistle SFX + Bézier glide!
+                        displayedTickerText = "🐍 Ouch! $rollerName slid ${roll.walkEndPos} → ${roll.finalPos}"
+                        displayedEventType = SnakesEventType.SNAKE
+                        withFrameNanos { }
+                        FeedbackManager.playSnakeSlide()
+
+                        val slideAnim = Animatable(0f)
+                        slideAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 660, easing = FastOutSlowInEasing)
+                        ) {
+                            val t = value
+                            val pt = SnakesBoardGeometry.evaluateSnakePoint(
+                                headSq = roll.walkEndPos,
+                                tailSq = roll.finalPos,
+                                t = t,
+                                boardSizePx = boardF
+                            )
+                            val normal = SnakesBoardGeometry.evaluateSnakeNormal(
+                                headSq = roll.walkEndPos,
+                                tailSq = roll.finalPos,
+                                t = t,
+                                boardSizePx = boardF
+                            )
+                            val slotBlend = ((t - 0.72f) / 0.28f).coerceIn(0f, 1f)
+                            val envelope = sin(t * PI).toFloat()
+                            val sway = sin(t * PI * 5.0).toFloat() * (cellPx * 0.07f) * envelope
+                            val x = pt.x + normal.x * sway + finalOffsetFromCenter.x * slotBlend
+                            val y = pt.y + normal.y * sway + finalOffsetFromCenter.y * slotBlend
+                            val curScale = 0.99f * (1f - slotBlend) + finalScale * slotBlend
+                            activeMotion = ActivePawnMotion(
+                                uid = roll.rollerUid,
+                                xPx = x,
+                                yPx = y,
+                                liftPx = cellPx * 0.08f * (1f - slotBlend),
+                                wobbleDeg = sin(t * PI * 5.0).toFloat() * 14f * envelope,
+                                scaleX = curScale,
+                                scaleY = curScale,
+                                showSharedHalo = finalScale < 0.95f && slotBlend > 0.5f
+                            )
+                        }
+                        displayedPositions[roll.rollerUid] = roll.finalPos
+                        activeMotion = null
+                        delay(220L)
+                    }
+
+                    SnakesEventType.TRIPLE_ONE, SnakesEventType.TRIPLE_SIX -> {
+                        val destText = if (roll.finalPos <= 0) "Start" else "Sq ${roll.finalPos}"
+                        displayedTickerText = "3 ONES! Turn burned • Back to $destText"
+                        displayedEventType = SnakesEventType.TRIPLE_ONE
+                        FeedbackManager.playInvalidAction()
+                        if (roll.fromPos != roll.finalPos && roll.fromPos > 0) {
+                            val (startPt, startScale) = slotForSquare(roll.fromPos, roll.rollerUid)
+                            val (endPt, endScale) = if (roll.finalPos <= 0) {
+                                startEntryPt to 1.0f
+                            } else {
+                                slotForSquare(roll.finalPos, roll.rollerUid)
+                            }
+                            val returnAnim = Animatable(0f)
+                            returnAnim.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+                            ) {
+                                val t = value
+                                val curScale = startScale + (endScale - startScale) * t
+                                activeMotion = ActivePawnMotion(
+                                    uid = roll.rollerUid,
+                                    xPx = startPt.x + (endPt.x - startPt.x) * t,
+                                    yPx = startPt.y + (endPt.y - startPt.y) * t,
+                                    liftPx = sin(t * PI).toFloat() * (cellPx * 0.35f),
+                                    scaleX = curScale,
+                                    scaleY = curScale
+                                )
+                            }
+                        }
+                        displayedPositions[roll.rollerUid] = roll.finalPos
+                        activeMotion = null
+                        delay(240L)
+                    }
+
+                    else -> {
+                        activeMotion = null
+                    }
+                }
+
+                // Rival Chaos Tile Bump notification + smooth victim knockback glide
+                if (roll.bumpedVictimUid.isNotBlank()) {
+                    val victimName = latestRoom.players[roll.bumpedVictimUid]?.bestName ?: "Rival"
+                    val victimFromSq = displayedPositions[roll.bumpedVictimUid] ?: roll.walkEndPos
                     FeedbackManager.playCaptureCut()
+                    displayedTickerText = "💥 $rollerName bumped $victimName to Sq ${roll.bumpedToPos}!"
+                    displayedEventType = SnakesEventType.BUMP
+                    if (victimFromSq in 1..100 && roll.bumpedToPos in 1..100 && victimFromSq != roll.bumpedToPos) {
+                        val vStart = SnakesBoardGeometry.squareCenterPx(victimFromSq, boardF)
+                        val (vEnd, vScale) = slotForSquare(roll.bumpedToPos, roll.bumpedVictimUid)
+                        val bumpAnim = Animatable(0f)
+                        bumpAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                        ) {
+                            val t = value
+                            activeMotion = ActivePawnMotion(
+                                uid = roll.bumpedVictimUid,
+                                xPx = vStart.x + (vEnd.x - vStart.x) * t,
+                                yPx = vStart.y + (vEnd.y - vStart.y) * t,
+                                liftPx = sin(t * PI).toFloat() * (cellPx * 0.42f),
+                                wobbleDeg = sin(t * PI * 3.0).toFloat() * 14f,
+                                scaleX = 1f + (vScale - 1f) * t,
+                                scaleY = 1f + (vScale - 1f) * t
+                            )
+                        }
+                        activeMotion = null
+                    }
+                    displayedPositions[roll.bumpedVictimUid] = roll.bumpedToPos
+                    delay(240L)
                 }
-                else -> Unit
             }
 
-            // If a rival was bumped in Rival Chaos, animate/update victim cleanly
-            if (roll.bumpedVictimUid.isNotBlank()) {
-                if (roll.eventType != SnakesEventType.BUMP) {
-                    FeedbackManager.playCaptureCut()
-                }
-                visualPositions[roll.bumpedVictimUid] = roll.bumpedToPos
+            // ------------------------------------------------------------------------------------
+            // STAGE 4: Calm Turn Handoff (340ms hold) -> Release UI & Trigger AI Bot Breathing Gap
+            // ------------------------------------------------------------------------------------
+            latestRoom.orderedPlayers.forEach { p ->
+                displayedPositions[p.uid] = latestRoom.positionOf(p.uid)
             }
+            delay(340L)
 
-            visualPositions[roll.rollerUid] = roll.finalPos
+            val freshRoom = latestRoom
+            val freshGame = freshRoom.game
+            val freshFinished = freshRoom.meta.status == SnakesRoomStatus.FINISHED ||
+                freshGame.phase == SnakesGamePhase.FINISHED
+            val nextUid = freshGame.turnUid
+            val nextPlayerName = freshRoom.players[nextUid]?.bestName ?: "Player"
+            val myPosNow = displayedPositions[currentUserId] ?: freshRoom.positionOf(currentUserId)
 
-            // Stage 4: Square 100 Victory Fanfare + Confetti
-            if (roll.finalPos >= 100) {
-                showVictoryConfetti = true
-                FeedbackManager.playVictoryFanfare()
-                confettiProgress.snapTo(0f)
-                confettiProgress.animateTo(1f, animationSpec = tween(2_200, easing = LinearEasing))
-                FeedbackManager.playVictoryEncore()
+            displayedTickerText = when {
+                freshFinished -> "🏆 ${freshRoom.players[freshGame.winnerUid]?.bestName ?: "Winner"} Wins!"
+                nextUid == currentUserId && roll.rollerUid == currentUserId ->
+                    "Bonus Roll! • Tap Dice"
+                nextUid == currentUserId && myPosNow == 0 ->
+                    "Your Turn • Roll 1 to unlock"
+                nextUid == currentUserId ->
+                    "Your Turn • Tap Dice"
+                uiState.isSoloMode && nextUid == SnakesViewModel.BOT_VIPER_UID ->
+                    "Viper Bot is thinking..."
+                else -> "$nextPlayerName's Turn"
             }
+            displayedEventType = SnakesEventType.NORMAL
         } finally {
-            // Critical safety net: never leave any pawn frozen mid-air on recomposition/cancellation
             activeMotion = null
-            isAnimatingRoll = false
-            room.positions.forEach { (uid, pos) ->
-                visualPositions[uid] = pos
+            activeBurst = null
+            activeSparkles = null
+            lockedShakeUid = null
+            boardShakeAnim.snapTo(0f)
+            diceTiltAnim.snapTo(0f)
+            diceScaleAnim.snapTo(1f)
+            latestRoom.orderedPlayers.forEach { p ->
+                displayedPositions[p.uid] = latestRoom.positionOf(p.uid)
             }
+            isAnimatingTurn = false
+            latestOnTurnAnimFinished(roll.rollId)
         }
     }
 
-    // Turn Countdown Timer (0f..1f remaining fraction)
-    var turnRemainingFraction by remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(game.turnUid, game.turnStartedAt, meta.status) {
-        if (meta.status != SnakesRoomStatus.PLAYING) {
-            turnRemainingFraction = 1f
-            return@LaunchedEffect
-        }
-        while (true) {
-            val elapsed = (System.currentTimeMillis() - game.turnStartedAt).coerceAtLeast(0L)
-            turnRemainingFraction = (1f - elapsed.toFloat() / TURN_TIMER_MS.toFloat()).coerceIn(0f, 1f)
-            delay(80L)
-        }
+    val openChatWithReply: (String?) -> Unit = { quote ->
+        replyQuoteTarget = quote
+        onToggleChatDrawer(true)
     }
 
+    // Root container STRICTLY consumes all background taps so ZERO events ever bleed through
+    // to the underlying Home/Chats FloatingPillNavDock (+) FAB!
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
             .testTag("snakes_game_screen")
     ) {
-        // Main Non-Overlapping Vertical Layout
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -505,23 +960,28 @@ fun SnakesGameScreen(
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 1. Compact Top App Bar (48dp)
+            // 1. Slim Top App Bar (46.dp) with Agora Live Voice Pill
             SnakesTopAppBar(
                 roomCode = meta.roomCode,
                 mode = meta.mode,
                 isSoloMode = uiState.isSoloMode,
                 isInVoice = isInVoice,
                 isVoiceMuted = voiceState.isMuted,
+                voiceParticipantCount = voiceParticipantCount,
                 soundEnabled = soundEnabled,
                 hapticsEnabled = hapticsEnabled,
                 showThemeMenu = showThemeMenu,
                 selectedTheme = effectiveTheme,
                 onBack = {
-                    if (isFinished || uiState.isSoloMode) handleLeaveConfirmed() else showLeaveDialog = true
+                    if (isFinished) handleLeaveConfirmed() else showLeaveDialog = true
                 },
                 onVoiceClick = {
                     if (uiState.isSoloMode) {
-                        Toast.makeText(context, "Voice chat is available in multiplayer rooms.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            context,
+                            "Live Voice is available in Multiplayer rooms with friends",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     } else if (isInVoice) {
                         VoiceCallManager.toggleMute()
                     } else {
@@ -529,7 +989,8 @@ fun SnakesGameScreen(
                             context,
                             Manifest.permission.RECORD_AUDIO
                         ) == PackageManager.PERMISSION_GRANTED
-                        if (hasMic) startJoinVoice() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        if (hasMic) startJoinVoice()
+                        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 },
                 onThemeMenuToggle = { showThemeMenu = it },
@@ -542,370 +1003,448 @@ fun SnakesGameScreen(
                 onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) }
             )
 
-            // 2. Fixed 38.dp Out-of-Board Status Ticker
+            // 2. Slim Synced Status Ticker (30.dp)
             SnakesStatusTicker(
-                statusText = game.statusText.ifBlank {
-                    val activeName = room.players[game.turnUid]?.bestName ?: "Player"
-                    "$activeName's turn"
-                },
-                eventType = game.lastRoll?.eventType,
+                statusText = displayedTickerText,
+                eventType = displayedEventType,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
             )
 
-            // 3. Opponent HUD Row (cleanly separated above the board)
+            // 3. Compact Opponents Row (50.dp) — Start badge lives inside pod when pos == 0
             if (opponents.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 560.dp)
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     opponents.forEach { opp ->
-                        val oppPos = visualPositions[opp.uid] ?: room.positionOf(opp.uid)
-                        val isOppTurn = meta.status == SnakesRoomStatus.PLAYING && game.turnUid == opp.uid
-                        val isSpeaking = isInVoice && voiceState.speakingAgoraUids.contains(
-                            VoiceCallManager.toAgoraUid(opp.uid)
-                        )
+                        val oppSpeaking = isInVoice &&
+                            VoiceCallManager.toAgoraUid(opp.uid) in voiceState.speakingAgoraUids
+                        val oppTurn = !isFinished && game.turnUid == opp.uid
                         SnakesPlayerHudPod(
                             player = opp,
-                            position = oppPos,
-                            isTurn = isOppTurn,
-                            timerFraction = if (isOppTurn) turnRemainingFraction else 0f,
-                            isSpeaking = isSpeaking,
-                            speechText = activeSpeechByUid[opp.uid]?.first,
+                            position = displayedPositions[opp.uid] ?: room.positionOf(opp.uid),
+                            isTurn = oppTurn,
+                            timerFraction = if (oppTurn && !isAnimatingTurn) turnRemainingFraction else 0f,
+                            isSpeaking = oppSpeaking,
+                            speechPopup = activeSpeechByUid[opp.uid],
+                            startBadgeShakePx = if (lockedShakeUid == opp.uid) lockedShakeAnim.value else 0f,
+                            onTapSpeechPill = { popup ->
+                                FeedbackManager.playUiTap()
+                                openChatWithReply("${popup.senderName}: ${popup.text.take(40)}")
+                            },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
 
-            // 4. Centered 10×10 Illustrated Board + Attached Start Tray
+            // 4. MAXIMIZED Ludo-King-Scale 10×10 Board (nearly edge-to-edge, zero wasted bottom bar!)
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .padding(horizontal = 3.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
-                val maxBoardDp = minOf(maxWidth, (maxHeight - 36.dp).coerceAtLeast(220.dp), 480.dp)
-                val density = LocalDensity.current
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    // Square 10x10 Illustrated Board
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        shadowElevation = 10.dp,
-                        border = BorderStroke(2.dp, colors.hairline.copy(alpha = 0.75f)),
-                        modifier = Modifier
-                            .size(maxBoardDp)
-                            .onSizeChanged { boardSizePx = it.width }
-                            .testTag("snakes_board_canvas")
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            val cachedBitmap = remember(boardSizePx, effectiveTheme) {
-                                if (boardSizePx > 0) {
-                                    SnakesBoardCache.getOrRender(boardSizePx, effectiveTheme)
-                                } else {
-                                    null
-                                }
+                val boardDim = minOf(maxWidth, maxHeight)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = effectiveTheme.swatchPrimary,
+                    shadowElevation = 10.dp,
+                    border = BorderStroke(
+                        width = 1.6.dp,
+                        color = effectiveTheme.swatchAccent.copy(alpha = 0.55f)
+                    ),
+                    modifier = Modifier
+                        .size(boardDim)
+                        .aspectRatio(1f)
+                        .graphicsLayer {
+                            translationX = boardShakeAnim.value
+                        }
+                        .onSizeChanged { sz ->
+                            val dim = minOf(sz.width, sz.height)
+                            if (dim > 0 && dim != boardSizePx) {
+                                boardSizePx = dim
                             }
+                        }
+                        .testTag("snakes_board_canvas")
+                ) {
+                    val boardBitmap = remember(boardSizePx, effectiveTheme) {
+                        if (boardSizePx > 0) SnakesBoardCache.getOrRender(boardSizePx, effectiveTheme) else null
+                    }
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val bSize = size.minDimension
+                        if (boardBitmap != null) {
+                            drawImage(
+                                image = boardBitmap,
+                                dstOffset = IntOffset.Zero,
+                                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                                filterQuality = FilterQuality.High
+                            )
+                        }
 
-                            // Static Pre-Rendered 10x10 Illustrated Board
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                cachedBitmap?.let { bmp ->
-                                    drawImage(
-                                        image = bmp,
-                                        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                                        filterQuality = FilterQuality.High
+                        val cell = bSize / 10f
+
+                        // Golden ladder glow ring OR crimson snake bite pulse
+                        activeBurst?.let { burst ->
+                            val center = SnakesBoardGeometry.squareCenterPx(burst.square, bSize)
+                            val ringColor = if (burst.isLadder) Color(0xFFFFD166) else Color(0xFFE63946)
+                            val radius = cell * (0.34f + burst.progress * 0.42f)
+                            val alpha = (1f - burst.progress * 0.75f).coerceIn(0.15f, 0.9f)
+                            drawCircle(
+                                color = ringColor.copy(alpha = alpha * 0.25f),
+                                radius = radius,
+                                center = center
+                            )
+                            drawCircle(
+                                color = ringColor.copy(alpha = alpha),
+                                radius = radius,
+                                center = center,
+                                style = Stroke(width = (cell * 0.08f).coerceAtLeast(2.5f))
+                            )
+                        }
+
+                        // Rising golden sparkle dots during ladder climb
+                        activeSparkles?.let { trail ->
+                            for (i in 0 until 6) {
+                                val t = (trail.progress - i * 0.065f).coerceIn(0f, 1f)
+                                if (t > 0.02f) {
+                                    val pt = SnakesBoardGeometry.evaluateLadderPoint(trail.startSq, trail.endSq, t, bSize)
+                                    val jitterX = sin((i * 1.9 + trail.progress * 12.0)).toFloat() * cell * 0.16f
+                                    val sparkAlpha = ((1f - i * 0.15f) * (1f - trail.progress * 0.3f)).coerceIn(0.15f, 0.95f)
+                                    drawCircle(
+                                        color = Color(0xFFFFE588).copy(alpha = sparkAlpha),
+                                        radius = (cell * (0.09f - i * 0.01f)).coerceAtLeast(2f),
+                                        center = Offset(pt.x + jitterX, pt.y)
                                     )
                                 }
                             }
+                        }
 
-                            // Dynamic 2.5D Sculpted Pawns Layer
-                            if (boardSizePx > 0) {
-                                val boardF = boardSizePx.toFloat()
-                                val cellPx = boardF / 10f
+                        // Group stationary on-board pawns (`pos in 1..100`) by square so shared tiles offset neatly
+                        val stationaryBySquare = linkedMapOf<Int, MutableList<SnakesPlayer>>()
+                        orderedPlayers.forEach { p ->
+                            if (activeMotion?.uid == p.uid) return@forEach
+                            val pos = displayedPositions[p.uid] ?: room.positionOf(p.uid)
+                            if (pos in 1..100) {
+                                stationaryBySquare.getOrPut(pos) { mutableListOf() }.add(p)
+                            }
+                        }
 
-                                // Group stationary on-board pawns (`1..100`) by tile for quadrant mini-clusters
-                                val stationaryOnBoard = orderedPlayers
-                                    .filter { p -> activeMotion?.uid != p.uid }
-                                    .mapNotNull { p ->
-                                        val sq = (visualPositions[p.uid] ?: room.positionOf(p.uid))
-                                        if (sq in 1..100) p to sq else null
-                                    }
-                                    .groupBy { it.second }
-
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    stationaryOnBoard.forEach { (square, entries) ->
-                                        val center = SnakesBoardGeometry.squareCenterPx(square, boardF)
-                                        val count = entries.size
-                                        val clusterOffsets = clusterOffsetsFor(count, cellPx)
-                                        val scale = when (count) {
-                                            1 -> 1.0f
-                                            2 -> 0.78f
-                                            else -> 0.68f
-                                        }
-                                        entries.forEachIndexed { idx, (player, _) ->
-                                            val off = clusterOffsets[idx.coerceAtMost(clusterOffsets.lastIndex)]
-                                            drawSculptedSnakesPawn(
-                                                seat = player.seat,
-                                                center = center + off,
-                                                cellPx = cellPx,
-                                                scale = scale,
-                                                liftPx = 0f,
-                                                isTurn = game.turnUid == player.uid && meta.status == SnakesRoomStatus.PLAYING
-                                            )
-                                        }
-                                    }
-
-                                    // Draw actively animating pawn on top
-                                    activeMotion?.let { motion ->
-                                        val player = room.players[motion.uid]
-                                        if (player != null) {
-                                            drawSculptedSnakesPawn(
-                                                seat = player.seat,
-                                                center = Offset(motion.xPx, motion.yPx),
-                                                cellPx = cellPx,
-                                                scale = 1.05f * motion.scaleBoost,
-                                                liftPx = motion.liftPx,
-                                                isTurn = true
-                                            )
-                                        }
-                                    }
+                        // Subtle active-turn floor halo beneath stationary active player
+                        orderedPlayers.forEach { p ->
+                            if (!isFinished && game.turnUid == p.uid && activeMotion?.uid != p.uid) {
+                                val pos = displayedPositions[p.uid] ?: room.positionOf(p.uid)
+                                if (pos in 1..100) {
+                                    val center = SnakesBoardGeometry.squareCenterPx(pos, bSize)
+                                    drawCircle(
+                                        color = p.seatEnum.accentColor.copy(alpha = 0.30f),
+                                        radius = cell * 0.44f,
+                                        center = center
+                                    )
                                 }
                             }
+                        }
 
-                            // Confetti Cannon Overlay on Square 100 Victory
-                            if (showVictoryConfetti && confettiProgress.value < 0.99f) {
-                                VictoryConfettiLayer(
-                                    progress = confettiProgress.value,
-                                    modifier = Modifier.fillMaxSize()
+                        // Render stationary 3D sculpted pawns in diagonal corners with crisp separation halos
+                        stationaryBySquare.forEach { (sq, group) ->
+                            val baseCenter = SnakesBoardGeometry.squareCenterPx(sq, bSize)
+                            val count = group.size
+                            // Draw back-to-front by Y so lower-left pawn overlaps upper-right cleanly
+                            val positioned = group.mapIndexed { idx, player ->
+                                val (slotOffset, slotScale) = SnakesBoardGeometry.pawnSlotLayout(idx, count, cell)
+                                Triple(player, baseCenter + slotOffset, slotScale)
+                            }.sortedBy { it.second.y }
+
+                            positioned.forEach { (player, centerPt, slotScale) ->
+                                drawSculptedSnakesPawn(
+                                    seat = player.seatEnum,
+                                    center = centerPt,
+                                    cellSizePx = cell,
+                                    liftPx = 0f,
+                                    scaleX = slotScale,
+                                    scaleY = slotScale,
+                                    wobbleDeg = 0f,
+                                    showSharedHalo = count >= 2
+                                )
+                            }
+                        }
+
+                        // Render actively hopping / climbing / sliding pawn on top with sub-pixel smoothness
+                        activeMotion?.let { motion ->
+                            val player = room.players[motion.uid]
+                            if (player != null) {
+                                drawSculptedSnakesPawn(
+                                    seat = player.seatEnum,
+                                    center = Offset(motion.xPx, motion.yPx),
+                                    cellSizePx = cell,
+                                    liftPx = motion.liftPx,
+                                    scaleX = motion.scaleX,
+                                    scaleY = motion.scaleY,
+                                    wobbleDeg = motion.wobbleDeg,
+                                    showSharedHalo = motion.showSharedHalo
                                 )
                             }
                         }
                     }
+                }
+            }
 
-                    // Compact Attached "Start" Tray directly underneath Square 1 (for off-board pawns at position 0)
-                    val waitingAtStart = orderedPlayers.filter { p ->
-                        activeMotion?.uid != p.uid && (visualPositions[p.uid] ?: room.positionOf(p.uid)) == 0
-                    }
-                    Row(
-                        modifier = Modifier
-                            .width(maxBoardDp)
-                            .height(30.dp)
-                            .padding(top = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Start
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.surfaceElevated,
-                            border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f))
+            // 5. Compact Local Player HUD + Clipped 3D Dice Bar (62.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val me = myPlayer ?: orderedPlayers.firstOrNull()
+                if (me != null) {
+                    SnakesPlayerHudPod(
+                        player = me,
+                        position = displayedPositions[me.uid] ?: room.positionOf(me.uid),
+                        isTurn = isMyTurn && !isFinished,
+                        timerFraction = if (isMyTurn && !isAnimatingTurn) turnRemainingFraction else 0f,
+                        isSpeaking = isInVoice && !voiceState.isMuted &&
+                            (voiceState.localAgoraUid in voiceState.speakingAgoraUids || 0 in voiceState.speakingAgoraUids),
+                        speechPopup = activeSpeechByUid[me.uid],
+                        startBadgeShakePx = if (lockedShakeUid == me.uid) lockedShakeAnim.value else 0f,
+                        onTapSpeechPill = { popup ->
+                            FeedbackManager.playUiTap()
+                            openChatWithReply("${popup.senderName}: ${popup.text.take(40)}")
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Strictly clipped Dice container so roll animation NEVER overflows the pod border!
+                val canTapDice = isMyTurn && !isAnimatingTurn && !uiState.isSubmittingRoll && !isFinished
+                Box(
+                    modifier = Modifier
+                        .size(62.dp)
+                        .clipToBounds(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Snakes3DDiceButton(
+                        value = displayedDiceValue,
+                        canRoll = canTapDice,
+                        tiltDeg = diceTiltAnim.value,
+                        scale = diceScaleAnim.value,
+                        accentColor = myPlayer?.seatEnum?.accentColor ?: colors.primary,
+                        onClick = {
+                            if (canTapDice) {
+                                onRollDice()
+                            } else if (!isFinished && !isAnimatingTurn) {
+                                FeedbackManager.playInvalidAction()
+                            }
+                        }
+                    )
+                }
+            }
+
+            // 6. Compact Floating Emoji + Soundboard + Table Chat Dock (50.dp)
+            var showSnakesSoundboard by remember { mutableStateOf(false) }
+            var lastSnakesStingMs by remember { mutableLongStateOf(0L) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surface,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (showSnakesSoundboard) {
+                            Color(0xFFF59E0B).copy(alpha = 0.65f)
+                        } else {
+                            colors.hairline.copy(alpha = 0.65f)
+                        }
+                    ),
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                ) {
+                    if (showSnakesSoundboard) {
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "START",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 0.8.sp,
-                                        fontSize = 10.sp
-                                    ),
-                                    color = colors.textSecondary
-                                )
-                                if (waitingAtStart.isEmpty()) {
-                                    Text(
-                                        text = "All pawns on board",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = colors.textSecondary.copy(alpha = 0.7f)
-                                    )
-                                } else {
-                                    waitingAtStart.forEach { p ->
-                                        Box(
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clip(CircleShape)
-                                                .background(p.seatEnum.accentColor)
-                                                .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                            items(LudoSoundboardSting.entries, key = { it.key }) { sting ->
+                                Surface(
+                                    onClick = {
+                                        val now = SystemClock.elapsedRealtime()
+                                        if (now - lastSnakesStingMs >= 1_200L) {
+                                            lastSnakesStingMs = now
+                                            val senderName = myPlayer?.bestName ?: "You"
+                                            // Fire audio & local reaction pill in exact same-frame lockstep!
+                                            FeedbackManager.playSoundboardSting(sting.key) {
+                                                activeSpeechByUid[currentUserId] = ActiveSpeechPopup(
+                                                    senderName = senderName,
+                                                    text = "${sting.emoji} ${sting.label}",
+                                                    timestamp = System.currentTimeMillis(),
+                                                    durationMs = (sting.durationMs + 450L).coerceIn(1_800L, 3_600L),
+                                                    isSoundSting = true
+                                                )
+                                            }
+                                            onSendReaction("sfx:${sting.key}")
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .testTag("snakes_soundboard_${sting.key}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(text = sting.emoji, fontSize = 14.sp)
+                                        Text(
+                                            text = sting.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 11.sp
+                                            ),
+                                            color = colors.textPrimary,
+                                            maxLines = 1
                                         )
                                     }
                                 }
                             }
                         }
-                    }
-                }
-            }
-
-            // 5. Local Player HUD + Tappable 3D Dice
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp)
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (myPlayer != null) {
-                    val myPos = visualPositions[myPlayer.uid] ?: room.positionOf(myPlayer.uid)
-                    val isMeSpeaking = isInVoice && voiceState.speakingAgoraUids.contains(
-                        VoiceCallManager.toAgoraUid(myPlayer.uid)
-                    )
-                    SnakesPlayerHudPod(
-                        player = myPlayer,
-                        position = myPos,
-                        isTurn = isMyTurn,
-                        timerFraction = if (isMyTurn) turnRemainingFraction else 0f,
-                        isSpeaking = isMeSpeaking,
-                        speechText = activeSpeechByUid[myPlayer.uid]?.first,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                // Tappable 3D Rounded Dice
-                Snakes3DDiceButton(
-                    value = displayedDiceValue,
-                    canRoll = isMyTurn && !isAnimatingRoll && !uiState.isSubmittingRoll,
-                    tiltDeg = diceShakeAnim.value,
-                    scale = diceScaleAnim.value,
-                    accentColor = myPlayer?.seatEnum?.accentColor ?: colors.primary,
-                    onClick = {
-                        if (isMyTurn && !isAnimatingRoll && !uiState.isSubmittingRoll) {
-                            onRollDice()
-                        } else {
-                            FeedbackManager.playInvalidAction()
-                        }
-                    }
-                )
-            }
-
-            // 6. Floating Bottom Dock (54.dp): 6 Emoji Quick-Reactions + Terracotta Chat Button
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = colors.surfaceElevated,
-                border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.75f)),
-                shadowElevation = 6.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp)
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                    .height(54.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        QUICK_SNAKES_EMOJIS.forEach { emoji ->
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        FeedbackManager.playEmojiPop()
-                                        onSendReaction(emoji)
-                                    }
-                                    .testTag("snakes_emoji_$emoji"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(text = emoji, fontSize = 20.sp)
-                            }
-                        }
-                    }
-
-                    // Terracotta Chat Drawer Trigger with Unread Badge
-                    Box {
-                        Surface(
-                            onClick = {
-                                FeedbackManager.playUiTap()
-                                onToggleChatDrawer(true)
-                            },
-                            shape = CircleShape,
-                            color = colors.primary,
+                    } else {
+                        Row(
                             modifier = Modifier
-                                .height(40.dp)
-                                .testTag("snakes_open_chat_button")
+                                .fillMaxSize()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ChatBubble,
-                                    contentDescription = "Open game chat",
-                                    tint = colors.onPrimary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Chat",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.onPrimary
-                                )
+                            QUICK_SNAKES_EMOJIS.forEach { emoji ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            FeedbackManager.playEmojiPop()
+                                            activeSpeechByUid[currentUserId] = ActiveSpeechPopup(
+                                                senderName = myPlayer?.bestName ?: "You",
+                                                text = emoji,
+                                                timestamp = System.currentTimeMillis(),
+                                                durationMs = 4_200L,
+                                                isSoundSting = false
+                                            )
+                                            onSendReaction(emoji)
+                                        }
+                                        .testTag("snakes_quick_emoji_$emoji"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(text = emoji, fontSize = 19.sp)
+                                }
                             }
                         }
-                        if (uiState.unreadChatCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 3.dp, y = (-3).dp)
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.danger),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = uiState.unreadChatCount.coerceAtMost(9).toString(),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    ),
-                                    color = Color.White
-                                )
-                            }
+                    }
+                }
+
+                // Soundboard toggle button (🔊 / 😀)
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        showSnakesSoundboard = !showSnakesSoundboard
+                    },
+                    shape = CircleShape,
+                    color = if (showSnakesSoundboard) {
+                        Color(0xFFF59E0B).copy(alpha = 0.25f)
+                    } else {
+                        colors.surface
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (showSnakesSoundboard) Color(0xFFF59E0B) else colors.hairline.copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("snakes_soundboard_toggle_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (showSnakesSoundboard) "😀" else "🔊",
+                            fontSize = 16.sp
+                        )
+                    }
+                }
+
+                // Table Chat button with unread badge
+                Box {
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            openChatWithReply(null)
+                        },
+                        shape = CircleShape,
+                        color = colors.primary,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("snakes_open_chat_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChatBubble,
+                                contentDescription = "Open table chat",
+                                tint = colors.onPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    if (uiState.unreadChatCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 2.dp, y = (-2).dp)
+                                .size(17.dp)
+                                .clip(CircleShape)
+                                .background(colors.danger),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = uiState.unreadChatCount.coerceAtMost(9).toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 9.sp
+                                ),
+                                color = Color.White
+                            )
                         }
                     }
                 }
             }
         }
 
-        // Isolated Scrim Chat Drawer Overlay
-        AnimatedVisibility(
-            visible = uiState.isChatOpen,
-            enter = fadeIn(tween(180)) + slideInVertically(initialOffsetY = { it / 2 }),
-            exit = fadeOut(tween(160)) + slideOutVertically(targetOffsetY = { it / 2 }),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            SnakesChatDrawerOverlay(
-                messages = room.chatMessages,
-                currentUserId = currentUserId,
-                onSendText = { text -> onSendChatMessage(text, false) },
-                onSendSticker = { sticker -> onSendChatMessage(sticker, true) },
-                onClose = { onToggleChatDrawer(false) }
+        // Victory Confetti Overlay
+        if (showVictoryConfetti && confettiProgress.value < 0.99f) {
+            VictoryConfettiLayer(
+                progress = confettiProgress.value,
+                modifier = Modifier.fillMaxSize()
             )
         }
 
-        // Victory Podium Overlay (after Crown 100 reached)
-        AnimatedVisibility(
-            visible = isFinished && !isAnimatingRoll,
-            enter = fadeIn(tween(260)) + scaleIn(initialScale = 0.90f),
-            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.95f),
-            modifier = Modifier.fillMaxSize()
-        ) {
+        // Victory Podium Overlay
+        if (isFinished && !isAnimatingTurn) {
             SnakesVictoryPodiumOverlay(
                 room = room,
                 currentUserId = currentUserId,
@@ -913,100 +1452,139 @@ fun SnakesGameScreen(
                 onBackToLobby = handleLeaveConfirmed
             )
         }
-    }
 
-    if (showLeaveDialog) {
-        AlertDialog(
-            onDismissRequest = { showLeaveDialog = false },
-            title = { Text("Leave Match?") },
-            text = { Text("Leave Snakes & Ladders room #${meta.roomCode}? If everyone leaves, the room closes automatically.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
+        // Isolated Table Chat Drawer Overlay (scrim prevents board resize on keyboard open!)
+        if (uiState.isChatOpen) {
+            SnakesChatDrawerOverlay(
+                messages = room.chatMessages,
+                currentUserId = currentUserId,
+                replyQuote = replyQuoteTarget,
+                onClearReplyQuote = { replyQuoteTarget = null },
+                onSendText = { txt ->
+                    val payload = if (!replyQuoteTarget.isNullOrBlank()) {
+                        "↩️ ${replyQuoteTarget}\n$txt"
+                    } else {
+                        txt
+                    }
+                    replyQuoteTarget = null
+                    onSendChatMessage(payload, false)
+                },
+                onSendSticker = { stickerPayload ->
+                    replyQuoteTarget = null
+                    onSendChatMessage(stickerPayload, true)
+                },
+                onClose = {
+                    replyQuoteTarget = null
+                    onToggleChatDrawer(false)
+                }
+            )
+        }
+
+        // Leave Confirmation Dialog
+        if (showLeaveDialog) {
+            AlertDialog(
+                onDismissRequest = { showLeaveDialog = false },
+                title = { Text("Leave Match?") },
+                text = {
+                    Text(
+                        if (uiState.isSoloMode) "Exit your solo Snakes & Ladders game vs Viper Bot?"
+                        else "Leave room #${meta.roomCode}? You can start or join a new match anytime."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
                         showLeaveDialog = false
                         handleLeaveConfirmed()
+                    }) {
+                        Text("Leave", color = colors.danger, fontWeight = FontWeight.Bold)
                     }
-                ) {
-                    Text("Leave", color = colors.danger, fontWeight = FontWeight.Bold)
+                },
+                dismissButton = {
+                    TextButton(onClick = { showLeaveDialog = false }) {
+                        Text("Stay")
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLeaveDialog = false }) {
-                    Text("Stay")
-                }
-            }
-        )
+            )
+        }
     }
 }
 
-private fun buildWalkSequence(roll: SnakesLastRoll): List<Int> {
-    if (roll.eventType == SnakesEventType.OVERSHOOT || roll.eventType == SnakesEventType.TRIPLE_SIX) {
-        return emptyList()
-    }
-    val rawTarget = roll.fromPos + roll.value
-    if (rawTarget <= 100) {
-        if (roll.walkEndPos <= roll.fromPos) return emptyList()
-        return ((roll.fromPos + 1)..roll.walkEndPos).toList()
-    }
-    // Rival Chaos bounce off 100: walk up to 100, then bounce backward to walkEndPos
-    val up = ((roll.fromPos + 1)..100).toList()
-    val down = if (roll.walkEndPos < 100) (99 downTo roll.walkEndPos).toList() else emptyList()
-    return up + down
-}
-
-private fun clusterOffsetsFor(count: Int, cellPx: Float): List<Offset> {
-    val d = cellPx * 0.21f
-    return when (count) {
-        1 -> listOf(Offset.Zero)
-        2 -> listOf(Offset(-d, -d * 0.35f), Offset(d, d * 0.35f))
-        3 -> listOf(Offset(0f, -d), Offset(-d, d * 0.75f), Offset(d, d * 0.75f))
-        else -> listOf(Offset(-d, -d), Offset(d, -d), Offset(-d, d), Offset(d, d))
-    }
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSculptedSnakesPawn(
-    seat: Int,
+private fun DrawScope.drawSculptedSnakesPawn(
+    seat: SnakesSeat,
     center: Offset,
-    cellPx: Float,
-    scale: Float,
+    cellSizePx: Float,
     liftPx: Float,
-    isTurn: Boolean
+    scaleX: Float = 1f,
+    scaleY: Float = 1f,
+    wobbleDeg: Float = 0f,
+    showSharedHalo: Boolean = false
 ) {
-    val sprite = ClassicArenaPawnSpriteCache.getSprite(seat)
-    val floorY = center.y + cellPx * 0.24f * scale
+    // Supersampled seat-matched 2.5D sculpted royal pawn with sub-pixel smooth transform & shared-tile halo
+    val sprite = SnakesPawnSpriteCache.getSprite(seat)
+    val baseW = cellSizePx * 0.96f
+    val baseH = cellSizePx * 1.22f
+    val avgScale = ((scaleX + scaleY) * 0.5f).coerceIn(0.55f, 1.35f)
 
-    // Highlight floor halo on active player's turn
-    if (isTurn) {
-        val seatColor = SnakesSeat.fromIndex(seat).accentColor
+    // Crisp espresso cutout + vivid seat-accented halo ring when 2+ pawns share a square
+    if (showSharedHalo) {
+        val haloCenter = Offset(center.x, center.y + cellSizePx * 0.10f)
+        val haloRx = cellSizePx * 0.34f * avgScale
+        val haloRy = cellSizePx * 0.165f * avgScale
         drawOval(
-            color = seatColor.copy(alpha = 0.28f),
-            topLeft = Offset(center.x - cellPx * 0.42f * scale, floorY - cellPx * 0.19f * scale),
-            size = Size(cellPx * 0.84f * scale, cellPx * 0.38f * scale)
+            color = Color(0xCC120D0A),
+            topLeft = Offset(haloCenter.x - haloRx * 1.16f, haloCenter.y - haloRy * 1.18f),
+            size = Size(haloRx * 2.32f, haloRy * 2.36f)
+        )
+        drawOval(
+            color = seat.accentColor.copy(alpha = 0.28f),
+            topLeft = Offset(haloCenter.x - haloRx, haloCenter.y - haloRy),
+            size = Size(haloRx * 2f, haloRy * 2f)
+        )
+        drawOval(
+            color = seat.accentColor.copy(alpha = 0.96f),
+            topLeft = Offset(haloCenter.x - haloRx, haloCenter.y - haloRy),
+            size = Size(haloRx * 2f, haloRy * 2f),
+            style = Stroke(width = (cellSizePx * 0.052f).coerceAtLeast(1.8f))
         )
     }
 
-    // Decoupled Ground Shadow
-    val liftFrac = (liftPx / (cellPx * 0.5f)).coerceIn(0f, 1f)
-    val shadowScale = (1f - 0.35f * liftFrac).coerceIn(0.62f, 1f)
-    val shadowRx = cellPx * 0.30f * scale * shadowScale
-    val shadowRy = cellPx * 0.12f * scale * shadowScale
-    drawOval(
-        color = Color.Black.copy(alpha = 0.38f * shadowScale),
-        topLeft = Offset(center.x - shadowRx, floorY - shadowRy * 0.4f),
-        size = Size(shadowRx * 2f, shadowRy * 2f)
-    )
+    // Grounded elliptical shadow shrinks dynamically with jump lift height
+    val shadowScale = (1f - (liftPx / (cellSizePx * 1.35f))).coerceIn(0.42f, 1f) * avgScale
+    if (liftPx > 0.5f || showSharedHalo) {
+        drawOval(
+            color = Color(if (showSharedHalo) 0x62000000 else 0x52000000),
+            topLeft = Offset(
+                center.x - cellSizePx * 0.29f * shadowScale,
+                center.y + cellSizePx * 0.13f - cellSizePx * 0.08f * shadowScale
+            ),
+            size = Size(cellSizePx * 0.58f * shadowScale, cellSizePx * 0.20f * shadowScale)
+        )
+    }
 
-    // 2.5D Sculpted Royal Pawn Sprite
-    val spriteW = (cellPx * 0.78f * scale).roundToInt().coerceAtLeast(12)
-    val spriteH = (cellPx * 0.98f * scale).roundToInt().coerceAtLeast(15)
-    val dstLeft = (center.x - spriteW / 2f).roundToInt()
-    val dstTop = (floorY - spriteH * 0.92f - liftPx).roundToInt()
-    drawImage(
-        image = sprite,
-        dstOffset = IntOffset(dstLeft, dstTop),
-        dstSize = IntSize(spriteW, spriteH),
-        filterQuality = FilterQuality.High
-    )
+    val dstW = baseW.roundToInt().coerceAtLeast(1)
+    val dstH = baseH.roundToInt().coerceAtLeast(1)
+    val pivotX = center.x
+    val pivotY = center.y + cellSizePx * 0.10f - liftPx
+
+    // Sub-pixel floating-point translate + elastic squash/stretch + slide wobble (zero 1px staircase jitter!)
+    withTransform({
+        translate(left = center.x - baseW * 0.5f, top = center.y - baseH * 0.72f - liftPx)
+        scale(
+            scaleX = scaleX,
+            scaleY = scaleY,
+            pivot = Offset(baseW * 0.5f, baseH * 0.82f)
+        )
+        if (kotlin.math.abs(wobbleDeg) > 0.15f) {
+            rotate(degrees = wobbleDeg, pivot = Offset(baseW * 0.5f, baseH * 0.72f))
+        }
+    }) {
+        drawImage(
+            image = sprite,
+            dstOffset = IntOffset.Zero,
+            dstSize = IntSize(dstW, dstH),
+            filterQuality = FilterQuality.High
+        )
+    }
 }
 
 @Composable
@@ -1016,6 +1594,7 @@ private fun SnakesTopAppBar(
     isSoloMode: Boolean,
     isInVoice: Boolean,
     isVoiceMuted: Boolean,
+    voiceParticipantCount: Int,
     soundEnabled: Boolean,
     hapticsEnabled: Boolean,
     showThemeMenu: Boolean,
@@ -1031,21 +1610,22 @@ private fun SnakesTopAppBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(50.dp)
-            .padding(horizontal = 8.dp),
+            .height(46.dp)
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         IconButton(
             onClick = onBack,
             modifier = Modifier
-                .size(48.dp)
+                .size(44.dp)
                 .testTag("snakes_back_button")
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Back",
-                tint = colors.textPrimary
+                tint = colors.textPrimary,
+                modifier = Modifier.size(21.dp)
             )
         }
 
@@ -1056,22 +1636,19 @@ private fun SnakesTopAppBar(
             border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f))
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
                     text = if (isSoloMode) "SOLO" else "#$roomCode",
-                    style = MaterialTheme.typography.labelMedium.copy(
+                    style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.ExtraBold,
                         fontFamily = FontFamily.Monospace
                     ),
                     color = colors.textPrimary
                 )
-                Text(
-                    text = "•",
-                    color = colors.textSecondary
-                )
+                Text(text = "•", color = colors.textSecondary, fontSize = 11.sp)
                 Text(
                     text = mode.label,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
@@ -1082,29 +1659,66 @@ private fun SnakesTopAppBar(
 
         Spacer(modifier = Modifier.weight(1f))
 
-        // Agora Live Voice Button
-        if (!isSoloMode) {
-            IconButton(
-                onClick = onVoiceClick,
-                modifier = Modifier
-                    .size(44.dp)
-                    .testTag("snakes_voice_button")
-            ) {
-                val tint = when {
+        // Agora Live Voice Pill (always visible: interactive in multiplayer, subtle info hint in Solo)
+        Surface(
+            onClick = onVoiceClick,
+            shape = CircleShape,
+            color = when {
+                isSoloMode -> colors.surfaceElevated.copy(alpha = 0.55f)
+                isInVoice && !isVoiceMuted -> colors.secondary.copy(alpha = 0.18f)
+                isInVoice && isVoiceMuted -> colors.danger.copy(alpha = 0.18f)
+                else -> colors.surfaceElevated
+            },
+            border = BorderStroke(
+                width = 1.dp,
+                color = when {
+                    isSoloMode -> colors.hairline.copy(alpha = 0.45f)
                     isInVoice && !isVoiceMuted -> colors.secondary
                     isInVoice && isVoiceMuted -> colors.danger
-                    else -> colors.textSecondary
+                    else -> colors.hairline.copy(alpha = 0.75f)
+                }
+            ),
+            modifier = Modifier
+                .height(34.dp)
+                .testTag("snakes_voice_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val tint = when {
+                    isSoloMode -> colors.textSecondary.copy(alpha = 0.48f)
+                    isInVoice && !isVoiceMuted -> colors.secondary
+                    isInVoice && isVoiceMuted -> colors.danger
+                    else -> colors.textPrimary
                 }
                 Icon(
                     imageVector = when {
-                        isInVoice && isVoiceMuted -> Icons.Rounded.MicOff
-                        isInVoice -> Icons.Rounded.Mic
+                        !isSoloMode && isInVoice && isVoiceMuted -> Icons.Rounded.MicOff
+                        !isSoloMode && isInVoice -> Icons.Rounded.Mic
                         else -> Icons.Rounded.HeadsetMic
                     },
-                    contentDescription = if (isInVoice) "Toggle voice mute" else "Join live voice",
+                    contentDescription = if (isSoloMode) {
+                        "Live Voice available in Multiplayer"
+                    } else if (isInVoice) {
+                        "Toggle voice mute"
+                    } else {
+                        "Join live voice"
+                    },
                     tint = tint,
-                    modifier = Modifier.size(21.dp)
+                    modifier = Modifier.size(16.dp)
                 )
+                if (!isSoloMode) {
+                    Text(
+                        text = if (isInVoice) "Live • $voiceParticipantCount" else "Voice",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.5.sp
+                        ),
+                        color = tint
+                    )
+                }
             }
         }
 
@@ -1113,14 +1727,14 @@ private fun SnakesTopAppBar(
             IconButton(
                 onClick = { onThemeMenuToggle(true) },
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(40.dp)
                     .testTag("snakes_theme_switcher")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Palette,
                     contentDescription = "Switch board theme",
                     tint = colors.accentGold,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
             DropdownMenu(
@@ -1155,25 +1769,25 @@ private fun SnakesTopAppBar(
 
         IconButton(
             onClick = onToggleSound,
-            modifier = Modifier.size(42.dp)
+            modifier = Modifier.size(38.dp)
         ) {
             Icon(
                 imageVector = if (soundEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
                 contentDescription = "Toggle sound",
-                tint = if (soundEnabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.55f),
-                modifier = Modifier.size(20.dp)
+                tint = if (soundEnabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.5f),
+                modifier = Modifier.size(19.dp)
             )
         }
 
         IconButton(
             onClick = onToggleHaptics,
-            modifier = Modifier.size(42.dp)
+            modifier = Modifier.size(38.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Vibration,
                 contentDescription = "Toggle haptics",
-                tint = if (hapticsEnabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.55f),
-                modifier = Modifier.size(19.dp)
+                tint = if (hapticsEnabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.5f),
+                modifier = Modifier.size(18.dp)
             )
         }
     }
@@ -1188,26 +1802,28 @@ private fun SnakesStatusTicker(
     val colors = MorganTheme.colors
     val accent = when (eventType) {
         SnakesEventType.LADDER -> colors.secondary
-        SnakesEventType.SNAKE -> colors.danger
-        SnakesEventType.BUMP, SnakesEventType.BOUNCE -> colors.accentGold
-        SnakesEventType.TRIPLE_SIX -> colors.danger
+        SnakesEventType.SNAKE, SnakesEventType.TRIPLE_ONE, SnakesEventType.TRIPLE_SIX -> colors.danger
+        SnakesEventType.BUMP, SnakesEventType.BOUNCE, SnakesEventType.LOCKED_NEED_ONE -> colors.accentGold
         else -> colors.primary
     }
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = colors.surfaceElevated,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.38f)),
-        modifier = modifier.height(38.dp)
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
+        modifier = modifier.height(30.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = statusText,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.5.sp
+                ),
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1224,35 +1840,40 @@ private fun SnakesPlayerHudPod(
     isTurn: Boolean,
     timerFraction: Float,
     isSpeaking: Boolean,
-    speechText: String?,
+    speechPopup: ActiveSpeechPopup?,
+    startBadgeShakePx: Float,
+    onTapSpeechPill: (ActiveSpeechPopup) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
     val seatColor = player.seatEnum.accentColor
     Box(modifier = modifier) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(14.dp),
             color = if (isTurn) colors.surfaceElevated else colors.surface,
             border = BorderStroke(
                 width = if (isTurn) 1.6.dp else 1.dp,
                 color = if (isTurn) seatColor else colors.hairline.copy(alpha = 0.65f)
             ),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
+                        .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .border(
-                                width = if (isSpeaking) 2.2.dp else 1.5.dp,
+                                width = if (isSpeaking) 2.2.dp else 1.6.dp,
                                 color = if (isSpeaking) colors.secondary else seatColor,
                                 shape = CircleShape
                             ),
@@ -1265,13 +1886,13 @@ private fun SnakesPlayerHudPod(
                                     .background(seatColor.copy(alpha = 0.22f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(text = "🐍", fontSize = 16.sp)
+                                Text(text = "🐍", fontSize = 15.sp)
                             }
                         } else {
                             MorganSquircleAvatar(
                                 name = player.bestName,
                                 photoUrl = player.photoUrl,
-                                size = 30.dp
+                                size = 28.dp
                             )
                         }
                     }
@@ -1279,66 +1900,130 @@ private fun SnakesPlayerHudPod(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = player.bestName,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            ),
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = if (position <= 0) "At Start" else "Sq $position / 100",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = if (isTurn) seatColor else colors.textSecondary,
-                            maxLines = 1
-                        )
+                        if (position <= 0) {
+                            Surface(
+                                shape = CircleShape,
+                                color = seatColor.copy(alpha = 0.16f),
+                                border = BorderStroke(0.8.dp, seatColor.copy(alpha = 0.55f)),
+                                modifier = Modifier.graphicsLayer {
+                                    translationX = startBadgeShakePx
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(seatColor)
+                                    )
+                                    Text(
+                                        text = "Start • Need 1",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 9.5.sp
+                                        ),
+                                        color = seatColor,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Sq $position / 100",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.5.sp
+                                ),
+                                color = if (isTurn) seatColor else colors.textSecondary,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 
-                // Full-width bottom countdown bar on active turn
+                // Slim bottom countdown bar
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp)
-                        .background(colors.hairline.copy(alpha = 0.4f))
+                        .background(colors.hairline.copy(alpha = 0.35f))
                 ) {
                     if (isTurn) {
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .fillMaxWidth(timerFraction.coerceIn(0f, 1f))
-                                .background(
-                                    if (timerFraction < 0.28f) colors.danger else seatColor
-                                )
+                                .background(if (timerFraction < 0.28f) colors.danger else seatColor)
                         )
                     }
                 }
             }
         }
 
-        // Floating 6s Speech-Pill Popup
+        // Tappable Speech & Soundboard Pill Popup (pulses in lockstep during sound reactions!)
         AnimatedVisibility(
-            visible = !speechText.isNullOrBlank(),
-            enter = fadeIn() + scaleIn(initialScale = 0.8f),
-            exit = fadeOut() + scaleOut(targetScale = 0.85f),
+            visible = speechPopup != null && speechPopup.text.isNotBlank(),
+            enter = fadeIn(tween(110)) + scaleIn(initialScale = 0.78f, animationSpec = tween(140)),
+            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.86f, animationSpec = tween(180)),
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .offset(x = (-4).dp, y = (-12).dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.primary,
-                shadowElevation = 6.dp
-            ) {
-                Text(
-                    text = speechText.orEmpty(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.onPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
+            speechPopup?.let { popup ->
+                val resolvedSticker = KineticStickerPack.resolveByUrl(popup.text)
+                if (resolvedSticker != null) {
+                    KineticStickerMiniPill(
+                        sticker = resolvedSticker,
+                        modifier = Modifier.clickable { onTapSpeechPill(popup) }
+                    )
+                } else {
+                    val pulseAnim = rememberInfiniteTransition(label = "snakes_sting_pill_pulse")
+                    val stingPulse by pulseAnim.animateFloat(
+                        initialValue = 1.0f,
+                        targetValue = 1.08f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(260, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "snakes_sting_pill_scale"
+                    )
+                    Surface(
+                        onClick = { onTapSpeechPill(popup) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (popup.isSoundSting) Color(0xFFF59E0B) else colors.primary,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.graphicsLayer {
+                            if (popup.isSoundSting) {
+                                scaleX = stingPulse
+                                scaleY = stingPulse
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = popup.text,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (popup.isSoundSting) Color(0xFF1A1208) else colors.onPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .widthIn(min = 36.dp, max = 180.dp)
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -1355,50 +2040,52 @@ private fun Snakes3DDiceButton(
 ) {
     val pulseTransition = rememberInfiniteTransition(label = "snakes_dice_pulse")
     val pulseScale by pulseTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.06f,
+        initialValue = 0.98f,
+        targetValue = 1.04f,
         animationSpec = infiniteRepeatable(
-            animation = tween(720, easing = FastOutSlowInEasing),
+            animation = tween(700, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "snakes_dice_scale"
     )
-    val effectiveScale = scale * if (canRoll) pulseScale else 1f
+    // Strictly cap effectiveScale <= 1.08f so rolling dice stays cleanly inside its clipped pod
+    val effectiveScale = (scale * if (canRoll) pulseScale else 1f).coerceIn(0.92f, 1.08f)
 
     Box(
         modifier = Modifier
-            .size(64.dp)
+            .size(54.dp)
             .graphicsLayer {
-                rotationZ = tiltDeg
+                rotationZ = tiltDeg.coerceIn(-10f, 10f)
                 scaleX = effectiveScale
                 scaleY = effectiveScale
             }
             .shadow(
-                elevation = if (canRoll) 12.dp else 4.dp,
-                shape = RoundedCornerShape(16.dp),
+                elevation = if (canRoll) 8.dp else 3.dp,
+                shape = RoundedCornerShape(14.dp),
                 ambientColor = accentColor,
                 spotColor = accentColor
             )
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(
                 Brush.linearGradient(
                     colors = listOf(Color(0xFFFFFDF7), Color(0xFFF2E5CE))
                 )
             )
             .border(
-                width = if (canRoll) 2.5.dp else 1.2.dp,
+                width = if (canRoll) 2.2.dp else 1.1.dp,
                 color = if (canRoll) accentColor else Color(0x558B7355),
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(14.dp)
             )
             .clickable(onClick = onClick)
             .testTag("snakes_roll_dice_button"),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(11.dp)) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(9.dp)) {
             val w = size.width
             val h = size.height
-            val pipR = (size.minDimension * 0.115f).coerceAtLeast(3f)
-            val pipColor = if (value == 6) Color(0xFFD93829) else Color(0xFF1F1711)
+            val pipR = (size.minDimension * 0.12f).coerceAtLeast(3f)
+            // Highlight 1 in rich crimson-terracotta since 1 is the Unlock + Bonus Roll face!
+            val pipColor = if (value == 1) Color(0xFFD93829) else Color(0xFF1F1711)
             val positions = when (value.coerceIn(1, 6)) {
                 1 -> listOf(Offset(w * 0.5f, h * 0.5f))
                 2 -> listOf(Offset(w * 0.22f, h * 0.22f), Offset(w * 0.78f, h * 0.78f))
@@ -1419,7 +2106,11 @@ private fun Snakes3DDiceButton(
                 )
             }
             positions.forEach { pos ->
-                drawCircle(color = pipColor, radius = pipR, center = pos)
+                drawCircle(
+                    color = pipColor,
+                    radius = if (value == 1) pipR * 1.35f else pipR,
+                    center = pos
+                )
             }
         }
     }
@@ -1429,13 +2120,36 @@ private fun Snakes3DDiceButton(
 private fun SnakesChatDrawerOverlay(
     messages: List<SnakesChatMessage>,
     currentUserId: String,
+    replyQuote: String?,
+    onClearReplyQuote: () -> Unit,
     onSendText: (String) -> Unit,
     onSendSticker: (String) -> Unit,
     onClose: () -> Unit
 ) {
     val colors = MorganTheme.colors
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var draft by remember { mutableStateOf("") }
+    var showStickerPicker by remember { mutableStateOf(false) }
+    var selectedStickerCategory by remember { mutableStateOf(KineticStickerCategory.LUDO_BANTER) }
     val listState = rememberLazyListState()
+
+    val dismissDrawer: () -> Unit = {
+        keyboardController?.hide()
+        focusManager.clearFocus(force = true)
+        onClose()
+    }
+
+    val submitDraft: () -> Unit = {
+        val clean = draft.trim()
+        if (clean.isNotBlank()) {
+            FeedbackManager.playMessageSent()
+            onSendText(clean)
+            draft = ""
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
+        }
+    }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -1446,21 +2160,22 @@ private fun SnakesChatDrawerOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.56f))
+            .background(Color.Black.copy(alpha = 0.68f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onClose
+                onClick = dismissDrawer
             ),
         contentAlignment = Alignment.BottomCenter
     ) {
         Surface(
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             color = colors.surface,
+            border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.55f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
-                .fillMaxHeight(0.56f)
+                .fillMaxHeight(if (showStickerPicker) 0.68f else 0.56f)
                 .imePadding()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -1474,7 +2189,7 @@ private fun SnakesChatDrawerOverlay(
                     .fillMaxSize()
                     .navigationBarsPadding()
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1489,7 +2204,12 @@ private fun SnakesChatDrawerOverlay(
                         ),
                         color = colors.textPrimary
                     )
-                    IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                    IconButton(
+                        onClick = dismissDrawer,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("snakes_close_chat_button")
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close chat",
@@ -1498,20 +2218,20 @@ private fun SnakesChatDrawerOverlay(
                     }
                 }
 
-                // Quick Sticker Chips
+                // Quick Banter Chips (Lucky 1! instead of Lucky 6!)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(QUICK_SNAKES_STICKERS) { sticker ->
+                    items(QUICK_SNAKES_BANTER) { banter ->
                         Surface(
                             onClick = {
                                 FeedbackManager.playEmojiPop()
-                                onSendSticker(sticker)
+                                onSendSticker(banter)
                             },
                             shape = CircleShape,
                             color = colors.surfaceElevated,
                             border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.65f))
                         ) {
                             Text(
-                                text = sticker,
+                                text = banter,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
@@ -1520,13 +2240,13 @@ private fun SnakesChatDrawerOverlay(
                     }
                 }
 
-                // Messages List
+                // Messages Feed
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
                     if (messages.isEmpty()) {
@@ -1536,21 +2256,24 @@ private fun SnakesChatDrawerOverlay(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
                                 textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 22.dp)
                             )
                         }
                     } else {
                         items(messages, key = { it.id }) { msg ->
                             val isMine = msg.senderUid == currentUserId
+                            val sticker = KineticStickerPack.resolveByUrl(msg.text)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (isMine) colors.primary else colors.surfaceElevated
-                                ) {
-                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+                                if (sticker != null) {
+                                    Column(
+                                        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
                                         if (!isMine) {
                                             Text(
                                                 text = msg.senderName,
@@ -1558,11 +2281,27 @@ private fun SnakesChatDrawerOverlay(
                                                 color = SnakesSeat.fromIndex(msg.seat).accentColor
                                             )
                                         }
-                                        Text(
-                                            text = msg.text,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (isMine) colors.onPrimary else colors.textPrimary
-                                        )
+                                        KineticStickerMiniPill(sticker = sticker)
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (isMine) colors.primary else colors.surfaceElevated
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+                                            if (!isMine) {
+                                                Text(
+                                                    text = msg.senderName,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = SnakesSeat.fromIndex(msg.seat).accentColor
+                                                )
+                                            }
+                                            Text(
+                                                text = msg.text,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = if (isMine) colors.onPrimary else colors.textPrimary
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1570,46 +2309,167 @@ private fun SnakesChatDrawerOverlay(
                     }
                 }
 
-                // Composer Row
+                // Reply Quote Chip (when opened by tapping a player's HUD speech pill)
+                if (!replyQuote.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceElevated,
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Replying to $replyQuote",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = onClearReplyQuote,
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear reply",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Inline Kinetic Sticker Picker Grid
+                if (showStickerPicker) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(178.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(KineticStickerCategory.entries) { cat ->
+                                val active = cat == selectedStickerCategory
+                                Surface(
+                                    onClick = { selectedStickerCategory = cat },
+                                    shape = CircleShape,
+                                    color = if (active) colors.primary else colors.surfaceElevated
+                                ) {
+                                    Text(
+                                        text = "${cat.iconEmoji} ${cat.label}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (active) colors.onPrimary else colors.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                        val stickers = remember(selectedStickerCategory) {
+                            KineticStickerPack.byCategory(selectedStickerCategory)
+                        }
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            items(stickers, key = { it.id }) { sticker ->
+                                KineticStickerCard(
+                                    sticker = sticker,
+                                    compact = true,
+                                    modifier = Modifier.clickable {
+                                        FeedbackManager.playEmojiPop()
+                                        onSendSticker(sticker.stickerUrl)
+                                        showStickerPicker = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // High-Contrast Composer Row (Explicit textPrimary + primary cursor fixes invisible typing!)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            if (!showStickerPicker) {
+                                keyboardController?.hide()
+                                focusManager.clearFocus(force = true)
+                            }
+                            showStickerPicker = !showStickerPicker
+                        },
+                        shape = CircleShape,
+                        color = if (showStickerPicker) colors.primary.copy(alpha = 0.22f) else colors.surfaceElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            if (showStickerPicker) colors.primary else colors.hairline.copy(alpha = 0.65f)
+                        ),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("snakes_sticker_toggle_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (showStickerPicker) Icons.Rounded.Keyboard else Icons.Rounded.EmojiEmotions,
+                                contentDescription = "Toggle stickers",
+                                tint = if (showStickerPicker) colors.primary else colors.textSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it.take(200) },
-                        placeholder = { Text("Say something…") },
+                        placeholder = {
+                            Text(
+                                text = "Say something…",
+                                color = colors.textSecondary,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = colors.textPrimary,
+                            fontSize = 15.sp
+                        ),
                         singleLine = true,
                         shape = RoundedCornerShape(22.dp),
                         colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary,
+                            cursorColor = colors.primary,
+                            focusedContainerColor = colors.surfaceElevated,
+                            unfocusedContainerColor = colors.surfaceElevated,
                             focusedBorderColor = colors.primary,
-                            unfocusedBorderColor = colors.hairline.copy(alpha = 0.7f)
+                            unfocusedBorderColor = colors.hairline.copy(alpha = 0.7f),
+                            focusedPlaceholderColor = colors.textSecondary,
+                            unfocusedPlaceholderColor = colors.textSecondary
                         ),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(
-                            onSend = {
-                                val clean = draft.trim()
-                                if (clean.isNotBlank()) {
-                                    onSendText(clean)
-                                    draft = ""
-                                }
-                            }
-                        ),
-                        modifier = Modifier.weight(1f)
+                        keyboardActions = KeyboardActions(onSend = { submitDraft() }),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("snakes_chat_input")
                     )
+
                     Surface(
-                        onClick = {
-                            val clean = draft.trim()
-                            if (clean.isNotBlank()) {
-                                FeedbackManager.playMessageSent()
-                                onSendText(clean)
-                                draft = ""
-                            }
-                        },
+                        onClick = submitDraft,
                         shape = CircleShape,
                         color = colors.primary,
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("snakes_chat_send_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -1643,7 +2503,12 @@ private fun SnakesVictoryPodiumOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.70f))
+            .background(Color.Black.copy(alpha = 0.72f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
             .padding(22.dp),
         contentAlignment = Alignment.Center
     ) {

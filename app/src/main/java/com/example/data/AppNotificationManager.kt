@@ -76,6 +76,8 @@ data class InAppNotificationBanner(
 object AppNotificationManager {
     const val CHANNEL_CHAT_MESSAGES = "morgan_chat_messages"
     const val CHANNEL_LUDO_REQUESTS = "morgan_ludo_requests"
+    const val CHANNEL_LIVE_SYNC = "morgan_live_sync"
+    const val LIVE_SYNC_NOTIFICATION_ID = 9_101
 
     const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
     const val EXTRA_OPEN_LUDO_ROOM = "open_ludo_room"
@@ -167,9 +169,50 @@ object AppNotificationManager {
                 lightColor = MORGAN_LUDO_GOLD_COLOR
                 setShowBadge(true)
             }
+            val liveSyncChannel = NotificationChannel(
+                CHANNEL_LIVE_SYNC,
+                "Live Message Sync",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = "Keeps Morgan messages and double-tick receipts synced in the background"
+                enableVibration(false)
+                enableLights(false)
+                setSound(null, null)
+                setShowBadge(false)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_SECRET
+            }
             manager.createNotificationChannel(chatChannel)
             manager.createNotificationChannel(ludoChannel)
+            manager.createNotificationChannel(liveSyncChannel)
         }
+    }
+
+    fun buildLiveSyncForegroundNotification(context: Context): android.app.Notification {
+        val ctx = context.applicationContext
+        init(ctx)
+        val openIntent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            ctx,
+            LIVE_SYNC_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(ctx, CHANNEL_LIVE_SYNC)
+            .setSmallIcon(R.drawable.ic_stat_morgan)
+            .setColor(MORGAN_TERRACOTTA_COLOR)
+            .setContentTitle("Morgan")
+            .setContentText("Live messages & delivery receipts active")
+            .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
+            .setContentIntent(pendingIntent)
+            .build()
     }
 
     fun setAppInForeground(inForeground: Boolean) {

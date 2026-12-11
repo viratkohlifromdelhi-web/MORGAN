@@ -10,7 +10,9 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.tasks.await
 
 /**
  * App-scoped real-time listener that watches:
@@ -21,6 +23,12 @@ import java.util.concurrent.ConcurrentHashMap
 object NotificationWatcher {
     private const val TAG = "NotificationWatcher"
     private const val STALE_INVITE_MS = 120_000L
+    private const val WATERMARK_PREFS = "morgan_notif_watermarks_v1"
+    private const val KEY_BASELINE_PREFIX = "baseline_ready_"
+    private const val MISSED_MESSAGE_WINDOW_MS = 12L * 60L * 60L * 1_000L
+
+    @Volatile
+    private var appContextRef: Context? = null
 
     @Volatile
     private var activeUid: String? = null
@@ -55,13 +63,16 @@ object NotificationWatcher {
     fun start(context: Context, uid: String) {
         val cleanUid = uid.trim()
         if (cleanUid.isBlank()) return
-        AppNotificationManager.init(context)
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        AppNotificationManager.init(appCtx)
         if (activeUid == cleanUid && chatsRegistration != null && invitesListener != null) {
             return
         }
-        stop()
+        stop(clearPersistedWatermarks = false, context = appCtx)
         activeUid = cleanUid
-        startChatsWatcher(cleanUid)
+        loadPersistedWatermarks(appCtx, cleanUid)
+        startChatsWatcher(appCtx, cleanUid)
         startLudoInvitesWatcher(cleanUid)
         startSnakesInvitesWatcher(cleanUid)
         startChessInvitesWatcher(cleanUid)
@@ -69,12 +80,16 @@ object NotificationWatcher {
     }
 
     @Synchronized
-    fun stop() {
+    fun stop(clearPersistedWatermarks: Boolean = false, context: Context? = appContextRef) {
+        val prevUid = activeUid
         chatsRegistration?.remove()
         chatsRegistration = null
         chatsHydrated = false
         lastNotifiedChatTs.clear()
         lastDeliveryAckSignature.clear()
+        if (clearPersistedWatermarks && context != null && !prevUid.isNullOrBlank()) {
+            clearWatermarksForUser(context.applicationContext, prevUid)
+        }
 
         val invRef = invitesRef
         val invListener = invitesListener
@@ -175,11 +190,67 @@ object NotificationWatcher {
         seenHostedPlayerUids.clear()
     }
 
-    private fun startChatsWatcher(myUid: String) {
-        val db = FirebaseProvider.getFirestore().getOrNull() ?: return
+    /**
+     * Guaranteed one-shot background sweep executed by `MorganSyncWatchdogJobService`.
+     * Queries live chats directly from Firestore, commits `deliveredTo` / `status = "delivered"` (✓✓)
+     * batches before returning, and fires rich notifications for any unread incoming messages that
+     * arrived while the process was stopped.
+     */
+    suspend fun runOneShotBackgroundSweep(context: Context, uid: String) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        FirebaseProvider.ensureInitialized(appCtx)
+        AppNotificationManager.init(appCtx)
+
+        val authUid = FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser?.uid
+        if (!authUid.isNullOrBlank() && authUid != cleanUid) return
+
+        val db = FirebaseProvider.getFirestore(appCtx).getOrNull() ?: return
+        loadPersistedWatermarks(appCtx, cleanUid)
+        val hasBaseline = hasPersistedBaseline(appCtx, cleanUid)
+
+        val snapshot = runCatching {
+            db.collection("chats")
+                .whereArrayContains("participantIds", cleanUid)
+                .get(Source.SERVER)
+                .await()
+        }.getOrElse {
+            runCatching {
+                db.collection("chats")
+                    .whereArrayContains("participantIds", cleanUid)
+                    .get(Source.DEFAULT)
+                    .await()
+            }.getOrNull()
+        } ?: return
+
+        val now = System.currentTimeMillis()
+        snapshot.documents.forEach { doc ->
+            val msgTs = extractChatLastMessageTs(doc)
+            runCatching {
+                acknowledgePendingDeliveryForChatBlocking(db, doc, cleanUid, msgTs)
+            }
+            val prevTs = lastNotifiedChatTs[doc.id] ?: 0L
+            if (!hasBaseline) {
+                if (msgTs > prevTs) {
+                    recordWatermark(appCtx, cleanUid, doc.id, msgTs)
+                }
+            } else if (msgTs > prevTs) {
+                recordWatermark(appCtx, cleanUid, doc.id, msgTs)
+                maybeNotifyIncomingChatDoc(doc, cleanUid, msgTs, now)
+            }
+        }
+        if (!hasBaseline) {
+            markPersistedBaselineReady(appCtx, cleanUid)
+        }
+    }
+
+    private fun startChatsWatcher(appCtx: Context, myUid: String) {
+        val db = FirebaseProvider.getFirestore(appCtx).getOrNull() ?: return
         chatsHydrated = false
-        lastNotifiedChatTs.clear()
         lastDeliveryAckSignature.clear()
+        val hadPersistedBaseline = hasPersistedBaseline(appCtx, myUid)
 
         chatsRegistration = db.collection("chats")
             .whereArrayContains("participantIds", myUid)
@@ -188,16 +259,25 @@ object NotificationWatcher {
                     if (error != null) Log.w(TAG, "Chats notification listener error: ${error.message}")
                     return@addSnapshotListener
                 }
+                val now = System.currentTimeMillis()
                 if (!chatsHydrated) {
                     chatsHydrated = true
                     snapshot.documents.forEach { doc ->
-                        val ts = doc.getTimestamp("lastMessageAt")?.toDate()?.time
-                            ?: doc.getTimestamp("lastMessageTime")?.toDate()?.time
-                            ?: doc.getLong("lastMessageTimestampMs")
-                            ?: 0L
-                        lastNotifiedChatTs[doc.id] = ts
-                        // Acknowledge any undelivered incoming messages globally on initial sync
+                        val ts = extractChatLastMessageTs(doc)
+                        val prevTs = lastNotifiedChatTs[doc.id] ?: 0L
+                        // Always acknowledge any undelivered incoming messages globally on sync (✓✓)
                         acknowledgePendingDeliveryForChat(db, doc, myUid, ts)
+
+                        if (hadPersistedBaseline && ts > prevTs) {
+                            recordWatermark(appCtx, myUid, doc.id, ts)
+                            // Fire notifications for unread messages that arrived while app was killed
+                            maybeNotifyIncomingChatDoc(doc, myUid, ts, now)
+                        } else if (ts > prevTs) {
+                            recordWatermark(appCtx, myUid, doc.id, ts)
+                        }
+                    }
+                    if (!hadPersistedBaseline) {
+                        markPersistedBaselineReady(appCtx, myUid)
                     }
                     return@addSnapshotListener
                 }
@@ -205,52 +285,223 @@ object NotificationWatcher {
                 snapshot.documentChanges.forEach { change ->
                     val doc = change.document
                     val chatId = doc.id
-                    val senderId = doc.getString("lastMessageSenderId").orEmpty()
-                    val msgTs = doc.getTimestamp("lastMessageAt")?.toDate()?.time
-                        ?: doc.getTimestamp("lastMessageTime")?.toDate()?.time
-                        ?: doc.getLong("lastMessageTimestampMs")
-                        ?: System.currentTimeMillis()
+                    val msgTs = extractChatLastMessageTs(doc).let { if (it > 0L) it else now }
 
-                    // Always acknowledge delivery globally (Home, World, Profile, Ludo) even if muted
+                    // Always acknowledge delivery globally (Home, World, Profile, Ludo, Closed) even if muted
                     acknowledgePendingDeliveryForChat(db, doc, myUid, msgTs)
 
                     val prevTs = lastNotifiedChatTs[chatId] ?: 0L
                     if (msgTs <= prevTs) return@forEach
-                    lastNotifiedChatTs[chatId] = msgTs
-
-                    if (doc.getBoolean("deletedForEveryone") == true) return@forEach
-                    val mutedList = (doc.get("mutedBy") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
-                    if (myUid in mutedList) return@forEach
-
-                    if (senderId.isBlank() || senderId == myUid || senderId == ChatSchemaConstants.SYSTEM_SENDER_ID) return@forEach
-
-                    val preview = doc.getString("lastMessageText")?.trim()
-                        ?.takeIf { it.isNotBlank() }
-                        ?: "New message"
-                    val isGroup = doc.getBoolean("isGroup") == true
-                    val groupName = doc.getString("groupName")?.trim().orEmpty()
-                    @Suppress("UNCHECKED_CAST")
-                    val participantInfo = doc.get("participantInfo") as? Map<String, Any?>
-                    @Suppress("UNCHECKED_CAST")
-                    val senderMap = participantInfo?.get(senderId) as? Map<String, Any?>
-                    val senderDisplay = (senderMap?.get("displayName") as? String)?.trim()
-                        ?.takeIf { it.isNotBlank() }
-                        ?: (senderMap?.get("username") as? String)?.trim()?.takeIf { it.isNotBlank() }
-                        ?: "Morgan Friend"
-                    val senderPhotoUrl = (senderMap?.get("photoURL") as? String)?.trim().orEmpty()
-
-                    AppNotificationManager.showMessageNotification(
-                        chatId = chatId,
-                        senderName = senderDisplay,
-                        previewText = preview,
-                        senderUid = senderId,
-                        senderPhotoUrl = senderPhotoUrl,
-                        isGroup = isGroup,
-                        groupName = groupName,
-                        timestampMs = msgTs
-                    )
+                    recordWatermark(appCtx, myUid, chatId, msgTs)
+                    maybeNotifyIncomingChatDoc(doc, myUid, msgTs, now)
                 }
             }
+    }
+
+    private fun extractChatLastMessageTs(doc: DocumentSnapshot): Long {
+        return doc.getTimestamp("lastMessageAt")?.toDate()?.time
+            ?: doc.getTimestamp("lastMessageTime")?.toDate()?.time
+            ?: doc.getLong("lastMessageTimestampMs")
+            ?: 0L
+    }
+
+    private fun maybeNotifyIncomingChatDoc(
+        doc: DocumentSnapshot,
+        myUid: String,
+        msgTs: Long,
+        nowMs: Long
+    ) {
+        if (doc.getBoolean("deletedForEveryone") == true) return
+        val mutedList = (doc.get("mutedBy") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+        if (myUid in mutedList) return
+
+        val senderId = doc.getString("lastMessageSenderId").orEmpty()
+        if (senderId.isBlank() || senderId == myUid || senderId == ChatSchemaConstants.SYSTEM_SENDER_ID) return
+        if (msgTs > 0L && nowMs - msgTs > MISSED_MESSAGE_WINDOW_MS) return
+
+        @Suppress("UNCHECKED_CAST")
+        val unreadMap = doc.get("unreadCount") as? Map<String, Any?>
+        val myUnread = (unreadMap?.get(myUid) as? Number)?.toInt()
+        if (myUnread != null && myUnread <= 0 && !AppNotificationManager.isAppInForeground) {
+            return
+        }
+
+        val preview = doc.getString("lastMessageText")?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: "New message"
+        val isGroup = doc.getBoolean("isGroup") == true
+        val groupName = doc.getString("groupName")?.trim().orEmpty()
+        @Suppress("UNCHECKED_CAST")
+        val participantInfo = doc.get("participantInfo") as? Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val senderMap = participantInfo?.get(senderId) as? Map<String, Any?>
+        val senderDisplay = (senderMap?.get("displayName") as? String)?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: (senderMap?.get("username") as? String)?.trim()?.takeIf { it.isNotBlank() }
+            ?: "Morgan Friend"
+        val senderPhotoUrl = (senderMap?.get("photoURL") as? String)?.trim().orEmpty()
+
+        AppNotificationManager.showMessageNotification(
+            chatId = doc.id,
+            senderName = senderDisplay,
+            previewText = preview,
+            senderUid = senderId,
+            senderPhotoUrl = senderPhotoUrl,
+            isGroup = isGroup,
+            groupName = groupName,
+            timestampMs = msgTs
+        )
+    }
+
+    private fun loadPersistedWatermarks(context: Context, uid: String) {
+        val prefs = runCatching {
+            context.getSharedPreferences(WATERMARK_PREFS, Context.MODE_PRIVATE)
+        }.getOrNull() ?: return
+        val prefix = "$uid:"
+        prefs.all.forEach { (key, value) ->
+            if (key.startsWith(prefix) && value is Long) {
+                val chatId = key.removePrefix(prefix)
+                if (chatId.isNotBlank()) {
+                    val existing = lastNotifiedChatTs[chatId] ?: 0L
+                    if (value > existing) lastNotifiedChatTs[chatId] = value
+                }
+            }
+        }
+    }
+
+    private fun recordWatermark(context: Context, uid: String, chatId: String, ts: Long) {
+        if (chatId.isBlank() || ts <= 0L) return
+        lastNotifiedChatTs[chatId] = ts
+        runCatching {
+            context.getSharedPreferences(WATERMARK_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putLong("$uid:$chatId", ts)
+                .apply()
+        }
+    }
+
+    private fun hasPersistedBaseline(context: Context, uid: String): Boolean = runCatching {
+        context.getSharedPreferences(WATERMARK_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BASELINE_PREFIX + uid, false)
+    }.getOrDefault(false)
+
+    private fun markPersistedBaselineReady(context: Context, uid: String) {
+        runCatching {
+            context.getSharedPreferences(WATERMARK_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_BASELINE_PREFIX + uid, true)
+                .apply()
+        }
+    }
+
+    private fun clearWatermarksForUser(context: Context, uid: String) {
+        runCatching {
+            val prefs = context.getSharedPreferences(WATERMARK_PREFS, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            val prefix = "$uid:"
+            prefs.all.keys.forEach { key ->
+                if (key.startsWith(prefix) || key == KEY_BASELINE_PREFIX + uid) {
+                    editor.remove(key)
+                }
+            }
+            editor.apply()
+        }
+    }
+
+    private suspend fun acknowledgePendingDeliveryForChatBlocking(
+        db: FirebaseFirestore,
+        chatDoc: DocumentSnapshot,
+        myUid: String,
+        lastMsgTsMs: Long
+    ) {
+        if (chatDoc.getBoolean("deletedForEveryone") == true) return
+        val chatId = chatDoc.id
+        val lastSenderId = chatDoc.getString("lastMessageSenderId").orEmpty()
+        @Suppress("UNCHECKED_CAST")
+        val unreadMap = chatDoc.get("unreadCount") as? Map<String, Any?>
+        val myUnread = (unreadMap?.get(myUid) as? Number)?.toInt() ?: 0
+        val isIncomingLast = lastSenderId.isNotBlank() &&
+            lastSenderId != myUid &&
+            lastSenderId != ChatSchemaConstants.SYSTEM_SENDER_ID
+        if (!isIncomingLast && myUnread <= 0) return
+
+        @Suppress("UNCHECKED_CAST")
+        val deliveryCursors = chatDoc.get("deliveryCursors") as? Map<String, Any?>
+        val existingCursor = (deliveryCursors?.get(myUid) as? Number)?.toLong() ?: 0L
+        val lastStatus = chatDoc.getString("lastMessageStatus").orEmpty()
+        val isGroup = chatDoc.getBoolean("isGroup") == true
+        val participantIds = (chatDoc.get("participantIds") as? List<*>)
+            ?.mapNotNull { it as? String }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+
+        val msgSnapshot = db.collection("chats")
+            .document(chatId)
+            .collection("messages")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(20)
+            .get(Source.SERVER)
+            .await()
+
+        val now = System.currentTimeMillis()
+        val batch = db.batch()
+        var hasWrites = false
+        var newestIncomingTs = lastMsgTsMs
+
+        msgSnapshot.documents.forEach { msgDoc ->
+            val senderId = msgDoc.getString("senderId").orEmpty()
+            if (senderId.isBlank() || senderId == myUid || senderId == ChatSchemaConstants.SYSTEM_SENDER_ID) {
+                return@forEach
+            }
+            val createdMs = msgDoc.getTimestamp("createdAt")?.toDate()?.time ?: 0L
+            if (createdMs > newestIncomingTs) newestIncomingTs = createdMs
+
+            @Suppress("UNCHECKED_CAST")
+            val deliveredTo = msgDoc.get("deliveredTo") as? Map<String, Any?>
+            @Suppress("UNCHECKED_CAST")
+            val readBy = msgDoc.get("readBy") as? Map<String, Any?>
+            val alreadyDelivered = ((deliveredTo?.get(myUid) as? Number)?.toLong() ?: 0L) > 0L
+            val alreadyRead = ((readBy?.get(myUid) as? Number)?.toLong() ?: 0L) > 0L
+            if (!alreadyDelivered && !alreadyRead) {
+                val updates = mutableMapOf<String, Any>("deliveredTo.$myUid" to now)
+                val existingDeliveredAt = (msgDoc.get("deliveredAt") as? Number)?.toLong() ?: 0L
+                if (existingDeliveredAt <= 0L) {
+                    updates["deliveredAt"] = now
+                }
+                val currentStatus = msgDoc.getString("status").orEmpty()
+                val otherRecipients = participantIds.filter { it != senderId }
+                val allRecipientsDeliveredAfter = if (!isGroup) {
+                    true
+                } else {
+                    otherRecipients.isNotEmpty() && otherRecipients.all { uid ->
+                        uid == myUid ||
+                            ((deliveredTo?.get(uid) as? Number)?.toLong() ?: 0L) > 0L ||
+                            ((readBy?.get(uid) as? Number)?.toLong() ?: 0L) > 0L
+                    }
+                }
+                if ((currentStatus.isBlank() || currentStatus.equals("sent", ignoreCase = true)) && allRecipientsDeliveredAfter) {
+                    updates["status"] = "delivered"
+                }
+                batch.update(msgDoc.reference, updates)
+                hasWrites = true
+            }
+        }
+
+        val targetCursor = maxOf(newestIncomingTs, now)
+        if (targetCursor > existingCursor || (isIncomingLast && !isGroup && (lastStatus.isBlank() || lastStatus.equals("sent", ignoreCase = true)))) {
+            val chatUpdates = mutableMapOf<String, Any>(
+                "deliveryCursors.$myUid" to maxOf(targetCursor, existingCursor)
+            )
+            if (isIncomingLast && !isGroup && (lastStatus.isBlank() || lastStatus.equals("sent", ignoreCase = true))) {
+                chatUpdates["lastMessageStatus"] = "delivered"
+            }
+            batch.update(db.collection("chats").document(chatId), chatUpdates)
+            hasWrites = true
+        }
+
+        if (hasWrites) {
+            batch.commit().await()
+        }
     }
 
     /**

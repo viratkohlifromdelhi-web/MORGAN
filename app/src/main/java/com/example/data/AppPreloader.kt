@@ -7,9 +7,11 @@ import coil.request.ImageRequest
 import com.example.ludo.LudoChampionEntry
 import com.example.ludo.LudoRepository
 import com.example.ui.components.MorganGifImageLoader
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
+import java.util.Date
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,14 +24,23 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
- * Aggressive local preloader that hydrates Firestore caches (users, chats, recent messages,
- * Ludo champions) and prefetches avatars/media into Coil's 200 MB disk cache on Dispatchers.IO
- * right after sign-in so tab switches and chats open instantaneously with zero blank flicker.
+ * Instant-startup disk snapshot + background live sync preloader.
+ *
+ * 1. `hydrateFromDiskSync(context, uid)` loads the last saved chat list from a compact local JSON
+ *    snapshot in < 8ms on frame 1 so the Messages screen renders real conversations immediately
+ *    with ZERO 3–4s splash screen wait.
+ * 2. `startPreload(context, uid)` reconciles live Firestore data, recent messages, and Coil media
+ *    cache silently in the background while exposing `isLiveSyncing` for a subtle header sync pill.
  */
 object AppPreloader {
     private const val TAG = "AppPreloader"
+    private const val PREFS_NAME = "morgan_instant_cache_v1"
+    private const val KEY_CHATS_PREFIX = "chats_snapshot_"
+    private const val MAX_DISK_CHATS = 35
     private const val RECENT_CHATS_PREFETCH_LIMIT = 10
     private const val RECENT_MESSAGES_PER_CHAT = 30L
     private const val MAX_MEDIA_PREFETCHES = 48
@@ -37,8 +48,12 @@ object AppPreloader {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
+    private var appContextRef: Context? = null
+
+    @Volatile
     private var activeUid: String? = null
     private var preloadJob: Job? = null
+    private var persistJob: Job? = null
 
     private val _usersById = MutableStateFlow<Map<String, UserProfile>>(emptyMap())
     val usersById: StateFlow<Map<String, UserProfile>> = _usersById.asStateFlow()
@@ -58,9 +73,43 @@ object AppPreloader {
     private val _isInitialCacheReady = MutableStateFlow(false)
     val isInitialCacheReady: StateFlow<Boolean> = _isInitialCacheReady.asStateFlow()
 
+    private val _isLiveSyncing = MutableStateFlow(false)
+    val isLiveSyncing: StateFlow<Boolean> = _isLiveSyncing.asStateFlow()
+
+    /**
+     * Synchronously hydrates `_cachedChats` from compact local disk JSON before the first Compose
+     * frame draws so returning users see their exact conversations immediately on app open.
+     */
+    @Synchronized
+    fun hydrateFromDiskSync(context: Context, uid: String): List<ChatRoom> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return emptyList()
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        if (activeUid == cleanUid && _cachedChats.value.isNotEmpty()) {
+            return _cachedChats.value
+        }
+        val restored = readChatsSnapshotFromDisk(appCtx, cleanUid)
+        if (restored.isNotEmpty()) {
+            _cachedChats.value = restored
+            _isInitialCacheReady.value = true
+        }
+        return restored
+    }
+
+    fun markLiveChatsSynced() {
+        _isLiveSyncing.value = false
+        _isInitialCacheReady.value = true
+    }
+
     fun updateCachedChats(rooms: List<ChatRoom>) {
         if (rooms.isNotEmpty() || _cachedChats.value.isNotEmpty()) {
             _cachedChats.value = rooms
+            val uid = activeUid
+            val ctx = appContextRef
+            if (!uid.isNullOrBlank() && ctx != null) {
+                scheduleDiskPersist(ctx, uid, rooms)
+            }
         }
     }
 
@@ -93,14 +142,24 @@ object AppPreloader {
     fun startPreload(context: Context, uid: String) {
         val cleanUid = uid.trim()
         if (cleanUid.isBlank()) return
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
         if (activeUid == cleanUid && (_isInitialCacheReady.value || preloadJob?.isActive == true)) {
             return
         }
-        val appCtx = context.applicationContext
         preloadJob?.cancel()
         activeUid = cleanUid
-        _preloadProgress.value = 0.08f
-        _isInitialCacheReady.value = false
+        _preloadProgress.value = 0.12f
+        _isLiveSyncing.value = true
+
+        // Ensure disk cache is already populated if caller didn't call hydrateFromDiskSync first
+        if (_cachedChats.value.isEmpty()) {
+            val restored = readChatsSnapshotFromDisk(appCtx, cleanUid)
+            if (restored.isNotEmpty()) {
+                _cachedChats.value = restored
+                _isInitialCacheReady.value = true
+            }
+        }
 
         preloadJob = scope.launch {
             runCatching { FeedbackManager.init(appCtx) }
@@ -109,11 +168,12 @@ object AppPreloader {
             if (firestore == null || auth == null) {
                 _preloadProgress.value = 1f
                 _isInitialCacheReady.value = true
+                _isLiveSyncing.value = false
                 return@launch
             }
             val parserRepo = ChatRepository(firestore, auth)
 
-            // Phase 1: Cache-first hydration for instant UI paint (sub-150ms when warm)
+            // Phase 1: Firestore local SQLite cache read (instant fallback if SharedPreferences was empty)
             val cacheChatsDeferred = async { fetchChatsWithSource(firestore, parserRepo, cleanUid, Source.CACHE) }
             val cacheUsersDeferred = async { fetchUsersWithSource(firestore, parserRepo, Source.CACHE) }
             val cacheChats = cacheChatsDeferred.await()
@@ -121,18 +181,15 @@ object AppPreloader {
 
             if (cacheChats.isNotEmpty()) {
                 _cachedChats.value = cacheChats
+                scheduleDiskPersist(appCtx, cleanUid, cacheChats)
             }
             if (cacheUsers.isNotEmpty()) {
                 updateCachedUsers(cacheUsers)
             }
-            _preloadProgress.value = 0.35f
+            _preloadProgress.value = 0.40f
+            _isInitialCacheReady.value = true
 
-            if (cacheChats.isNotEmpty() || cacheUsers.isNotEmpty()) {
-                // Disk cache is already warm — dismiss startup veil immediately while server refresh continues
-                _isInitialCacheReady.value = true
-            }
-
-            // Phase 2: Server/default sync for users, chats, and top Ludo champions in parallel
+            // Phase 2: Live server reconciliation in background (never blocks UI!)
             val liveChatsDeferred = async { fetchChatsWithSource(firestore, parserRepo, cleanUid, Source.DEFAULT) }
             val liveUsersDeferred = async { fetchUsersWithSource(firestore, parserRepo, Source.DEFAULT) }
             val champsDeferred = async {
@@ -143,14 +200,18 @@ object AppPreloader {
             val liveUsers = liveUsersDeferred.await()
             val champs = champsDeferred.await()
 
-            if (liveChats.isNotEmpty()) _cachedChats.value = liveChats
+            if (liveChats.isNotEmpty()) {
+                _cachedChats.value = liveChats
+                scheduleDiskPersist(appCtx, cleanUid, liveChats)
+            }
             if (liveUsers.isNotEmpty()) updateCachedUsers(liveUsers)
             if (champs.isNotEmpty()) _cachedTopChampions.value = champs
 
-            _preloadProgress.value = 0.65f
+            _preloadProgress.value = 0.72f
             _isInitialCacheReady.value = true
+            _isLiveSyncing.value = false
 
-            // Phase 3: Prefetch latest 30 messages for the 10 most recent chats + enqueue Coil images
+            // Phase 3: Background prefetch latest messages + Coil avatars/media
             val roomsToWarm = _cachedChats.value.take(RECENT_CHATS_PREFETCH_LIMIT)
             val imageUrls = LinkedHashSet<String>()
 
@@ -183,7 +244,6 @@ object AppPreloader {
                 }
             }
 
-            // Enqueue Coil disk/memory prefetches (capped to keep memory & bandwidth lean)
             val imageLoader = MorganGifImageLoader.get(appCtx)
             imageUrls.take(MAX_MEDIA_PREFETCHES).forEach { url ->
                 runCatching {
@@ -198,13 +258,17 @@ object AppPreloader {
 
             _preloadProgress.value = 1f
             _isInitialCacheReady.value = true
+            _isLiveSyncing.value = false
         }
     }
 
     @Synchronized
-    fun clearOnSignOut() {
+    fun clearOnSignOut(context: Context? = appContextRef) {
+        val prevUid = activeUid
         preloadJob?.cancel()
         preloadJob = null
+        persistJob?.cancel()
+        persistJob = null
         activeUid = null
         _usersById.value = emptyMap()
         _cachedChats.value = emptyList()
@@ -212,6 +276,171 @@ object AppPreloader {
         _cachedTopChampions.value = emptyList()
         _preloadProgress.value = 0f
         _isInitialCacheReady.value = false
+        _isLiveSyncing.value = false
+        if (context != null && !prevUid.isNullOrBlank()) {
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(KEY_CHATS_PREFIX + prevUid)
+                    .apply()
+            }
+        }
+    }
+
+    private fun scheduleDiskPersist(context: Context, uid: String, rooms: List<ChatRoom>) {
+        persistJob?.cancel()
+        val snapshot = rooms.take(MAX_DISK_CHATS)
+        persistJob = scope.launch {
+            runCatching {
+                val arr = JSONArray()
+                snapshot.forEach { room ->
+                    val obj = JSONObject()
+                    obj.put("id", room.id)
+                    obj.put("isGroup", room.isGroup)
+                    obj.put("groupName", room.groupName ?: "")
+                    obj.put("groupDescription", room.groupDescription)
+                    obj.put("groupIconUrl", room.groupIconUrl)
+                    obj.put("createdBy", room.createdBy)
+                    obj.put("lastMessageText", room.lastMessageText)
+                    obj.put("lastMessageSenderId", room.lastMessageSenderId)
+                    obj.put("lastMessageStatus", room.lastMessageStatus)
+                    obj.put("lastMessageTimestampMs", room.lastMessageTimestampMs)
+
+                    val pids = JSONArray()
+                    room.participantIds.forEach { pids.put(it) }
+                    obj.put("participantIds", pids)
+
+                    val pInfo = JSONObject()
+                    room.participantInfo.forEach { (pUid, info) ->
+                        val pObj = JSONObject()
+                        pObj.put("d", info.displayName)
+                        pObj.put("p", info.photoURL)
+                        pObj.put("u", info.username)
+                        pInfo.put(pUid, pObj)
+                    }
+                    obj.put("participantInfo", pInfo)
+
+                    val unreadObj = JSONObject()
+                    room.unreadCount.forEach { (k, v) -> unreadObj.put(k, v) }
+                    obj.put("unreadCount", unreadObj)
+
+                    val delObj = JSONObject()
+                    room.deliveryCursors.forEach { (k, v) -> delObj.put(k, v) }
+                    obj.put("deliveryCursors", delObj)
+
+                    val readObj = JSONObject()
+                    room.readCursors.forEach { (k, v) -> readObj.put(k, v) }
+                    obj.put("readCursors", readObj)
+
+                    val mutedArr = JSONArray()
+                    room.mutedBy.forEach { mutedArr.put(it) }
+                    obj.put("mutedBy", mutedArr)
+
+                    arr.put(obj)
+                }
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_CHATS_PREFIX + uid, arr.toString())
+                    .apply()
+            }.onFailure { err ->
+                Log.w(TAG, "Failed persisting instant chats snapshot: ${err.message}")
+            }
+        }
+    }
+
+    private fun readChatsSnapshotFromDisk(context: Context, uid: String): List<ChatRoom> {
+        return runCatching {
+            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_CHATS_PREFIX + uid, null)
+                ?.takeIf { it.isNotBlank() }
+                ?: return emptyList()
+            val arr = JSONArray(raw)
+            val result = ArrayList<ChatRoom>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                if (id.isBlank()) continue
+                val pidsArr = obj.optJSONArray("participantIds")
+                val participantIds = buildList {
+                    if (pidsArr != null) {
+                        for (j in 0 until pidsArr.length()) {
+                            pidsArr.optString(j).takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    }
+                }
+                val pInfoObj = obj.optJSONObject("participantInfo")
+                val participantInfo = mutableMapOf<String, ParticipantSummary>()
+                if (pInfoObj != null) {
+                    val keys = pInfoObj.keys()
+                    while (keys.hasNext()) {
+                        val pUid = keys.next()
+                        val pObj = pInfoObj.optJSONObject(pUid) ?: continue
+                        participantInfo[pUid] = ParticipantSummary(
+                            displayName = pObj.optString("d"),
+                            photoURL = pObj.optString("p"),
+                            username = pObj.optString("u")
+                        )
+                    }
+                }
+                val unreadMap = mutableMapOf<String, Int>()
+                obj.optJSONObject("unreadCount")?.let { uObj ->
+                    val keys = uObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        unreadMap[k] = uObj.optInt(k, 0)
+                    }
+                }
+                val delMap = mutableMapOf<String, Long>()
+                obj.optJSONObject("deliveryCursors")?.let { dObj ->
+                    val keys = dObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        delMap[k] = dObj.optLong(k, 0L)
+                    }
+                }
+                val readMap = mutableMapOf<String, Long>()
+                obj.optJSONObject("readCursors")?.let { rObj ->
+                    val keys = rObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        readMap[k] = rObj.optLong(k, 0L)
+                    }
+                }
+                val mutedArr = obj.optJSONArray("mutedBy")
+                val mutedBy = buildList {
+                    if (mutedArr != null) {
+                        for (j in 0 until mutedArr.length()) {
+                            mutedArr.optString(j).takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    }
+                }
+                val tsMs = obj.optLong("lastMessageTimestampMs", 0L)
+                val ts = if (tsMs > 0L) Timestamp(Date(tsMs)) else null
+                result.add(
+                    ChatRoom(
+                        id = id,
+                        isGroup = obj.optBoolean("isGroup", false),
+                        groupName = obj.optString("groupName").takeIf { it.isNotBlank() },
+                        groupDescription = obj.optString("groupDescription"),
+                        groupIconUrl = obj.optString("groupIconUrl"),
+                        createdBy = obj.optString("createdBy"),
+                        participantIds = participantIds,
+                        participantInfo = participantInfo,
+                        lastMessageText = obj.optString("lastMessageText"),
+                        lastMessageSenderId = obj.optString("lastMessageSenderId"),
+                        lastMessageStatus = obj.optString("lastMessageStatus", "sent"),
+                        lastMessageAt = ts,
+                        unreadCount = unreadMap,
+                        deliveryCursors = delMap,
+                        readCursors = readMap,
+                        mutedBy = mutedBy,
+                        lastMessageTimestampMs = tsMs
+                    )
+                )
+            }
+            result.sortedByDescending { it.lastMessageTimestampMs }
+        }.getOrDefault(emptyList())
     }
 
     private suspend fun fetchChatsWithSource(

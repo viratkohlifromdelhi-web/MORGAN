@@ -332,6 +332,7 @@ class ChatWorkspaceViewModel(
             }
         }
         com.example.data.AppPreloader.updateCachedChats(resolved)
+        com.example.data.AppPreloader.markLiveChatsSynced()
         UiState.Success(resolved) as UiState<List<ChatRoom>>
     }
         .catch { error ->

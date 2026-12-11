@@ -1117,32 +1117,33 @@ class LudoViewModel(
         val state = _boardState.value
         val roomCode = state.activeRoomCode ?: return
         val nowElapsed = SystemClock.elapsedRealtime()
-        if (nowElapsed - lastSoundboardSentAtMs < 3_000L) return
+        if (nowElapsed - lastSoundboardSentAtMs < 1_200L) return
         lastSoundboardSentAtMs = nowElapsed
 
         val activeUid = effectiveUserId()
         val me = state.playerByUid(activeUid)
         val senderHandle = me?.username?.ifBlank { me.displayName }?.ifBlank { "Player" } ?: "Player"
-        val eventId = "sb_${activeUid.take(6)}_${System.currentTimeMillis()}"
+        val eventId = "sb_${activeUid.take(6)}_${System.currentTimeMillis()}_${sting.key}"
         lastProcessedSoundboardId = eventId
 
-        FeedbackManager.playSoundboardSting(sting.key)
-        showSoundboardPill(
-            LudoSoundboardEvent(
-                id = eventId,
-                uid = activeUid,
-                username = senderHandle,
-                stingKey = sting.key,
-                timestamp = System.currentTimeMillis()
-            )
+        val localEvent = LudoSoundboardEvent(
+            id = eventId,
+            uid = activeUid,
+            username = senderHandle,
+            stingKey = sting.key,
+            timestamp = System.currentTimeMillis()
         )
+        FeedbackManager.playSoundboardSting(sting.key) {
+            showSoundboardPill(localEvent)
+        }
 
         viewModelScope.launch {
             repository.sendSoundboardSting(
                 roomCode = roomCode,
                 uid = activeUid,
                 username = senderHandle,
-                stingKey = sting.key
+                stingKey = sting.key,
+                eventId = eventId
             ).onFailure { err ->
                 reportDebugError("Soundboard", err)
             }
@@ -1152,8 +1153,9 @@ class LudoViewModel(
     private fun showSoundboardPill(event: LudoSoundboardEvent) {
         soundboardClearJob?.cancel()
         _activeSoundboardEvent.value = event
+        val visibleMs = ((event.sting?.durationMs ?: 2_000L) + 350L).coerceIn(1_650L, 3_400L)
         soundboardClearJob = viewModelScope.launch {
-            delay(2_500L)
+            delay(visibleMs)
             if (_activeSoundboardEvent.value?.id == event.id) {
                 _activeSoundboardEvent.value = null
             }
@@ -1411,20 +1413,27 @@ class LudoViewModel(
 
         // 2c. Decoupled Mini Soundboard Stings listener (`ludoRooms/{code}/soundboard`)
         soundboardJob = viewModelScope.launch {
+            var initialSnapshotConsumed = false
             repository.observeSoundboard(code)
                 .catch { Log.w(TAG, "Soundboard flow error: ${it.message}") }
                 .collect { incoming ->
-                    val event = incoming ?: return@collect
-                    if (event.id.isBlank() || event.id == lastProcessedSoundboardId) return@collect
-                    // Ignore stale stings older than 5s on room join
-                    if (event.timestamp > 0L) {
-                        val ageMs = serverNowMs() - event.timestamp
-                        if (ageMs > 5_000L || event.timestamp < reactionsAttachedAtMs - 5_000L) return@collect
+                    val event = incoming
+                    if (!initialSnapshotConsumed) {
+                        initialSnapshotConsumed = true
+                        // Ignore pre-existing soundboard event already sitting in RTDB on room join
+                        if (event != null && event.id.isNotBlank()) {
+                            lastProcessedSoundboardId = event.id
+                        }
+                        return@collect
+                    }
+                    if (event == null || event.id.isBlank() || event.id == lastProcessedSoundboardId) {
+                        return@collect
                     }
                     lastProcessedSoundboardId = event.id
                     if (event.uid == effectiveUserId()) return@collect
-                    FeedbackManager.playSoundboardSting(event.stingKey)
-                    showSoundboardPill(event)
+                    FeedbackManager.playSoundboardSting(event.stingKey) {
+                        showSoundboardPill(event)
+                    }
                 }
         }
 

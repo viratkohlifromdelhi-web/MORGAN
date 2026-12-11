@@ -1029,6 +1029,7 @@ fun MorganWorkspaceScreen(
                     onSendReaction = snakesViewModel::sendReaction,
                     onSendChatMessage = snakesViewModel::sendChatMessage,
                     onToggleChatDrawer = snakesViewModel::toggleChatDrawer,
+                    onTurnAnimationFinished = snakesViewModel::onTurnAnimationFinished,
                     onRematch = {
                         snakesViewModel.rematch(currentUser?.username.orEmpty())
                     },
@@ -1530,7 +1531,19 @@ fun MorganWorkspaceScreen(
         )
     }
 
-    if (newChatModalState.isOpen) {
+    val isAnyGameActive = isLudoOverlayOpen ||
+        isLocalLudoActive ||
+        isSnakesBoardActive ||
+        chessUiState.activeRoomCode != null ||
+        dotsUiState.activeRoomCode != null
+
+    LaunchedEffect(isAnyGameActive) {
+        if (isAnyGameActive && newChatModalState.isOpen) {
+            viewModel.closeNewChatModal()
+        }
+    }
+
+    if (newChatModalState.isOpen && !isAnyGameActive) {
         NewChatModalSheet(
             state = newChatModalState,
             onDismiss = viewModel::closeNewChatModal,

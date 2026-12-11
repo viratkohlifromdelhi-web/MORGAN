@@ -304,20 +304,31 @@ fun LudoLobbyScreen(
                 modifier = Modifier.testTag("ludo_lobby_back_button")
             )
             LudoTopBarEmblem(hasActiveRoom = isInWaitingRoom, size = 26.dp)
+            val activeHubHeaderIdx = if (isInWaitingRoom || hasRoomError || isLoadingActiveRoom) 0 else selectedGameHub
+            val hubHeaderTitle = when (activeHubHeaderIdx) {
+                1 -> "Snakes & Ladders"
+                2 -> "Chess Arena"
+                3 -> "Dots & Boxes"
+                else -> "Ludo Arena"
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.ludo_lobby_title),
+                    text = hubHeaderTitle,
                     style = MaterialTheme.typography.titleLarge.copy(
                         fontFamily = DisplayFontFamily,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 24.sp
                     ),
-                    color = colors.textPrimary
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = stringResource(R.string.ludo_lobby_subtitle),
+                    text = "Real-time multiplayer rooms",
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Surface(

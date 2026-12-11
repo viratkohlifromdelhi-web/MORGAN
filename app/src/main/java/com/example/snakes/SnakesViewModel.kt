@@ -25,7 +25,8 @@ class SnakesViewModel(
         const val BOT_VIPER_UID = "bot_viper"
         const val BOT_VIPER_USERNAME = "bot_viper"
         const val BOT_VIPER_DISPLAY = "Viper Bot"
-        private const val BOT_ROLL_DELAY_MS = 1_200L
+        private const val BOT_BREATHING_GAP_MS = 1_300L
+        private const val BOT_WATCHDOG_MS = 7_500L
     }
 
     private val _lobbyState = MutableStateFlow(
@@ -38,6 +39,8 @@ class SnakesViewModel(
 
     private var roomObserverJob: Job? = null
     private var botTurnJob: Job? = null
+    private var botWatchdogJob: Job? = null
+    private var lastCompletedRollId: String? = null
     private var lastSeenChatCount = 0
 
     fun ensureDiceEngineListening() {
@@ -201,12 +204,13 @@ class SnakesViewModel(
                 diceValue = 0,
                 consecutiveSixes = 0,
                 turnStartPos = 0,
-                statusText = "Your turn vs @bot_viper — tap dice to roll!",
+                statusText = "Your turn vs Viper Bot — roll 1 to unlock!",
                 turnStartedAt = nowMs,
                 turnNumber = 0
             )
         )
         SnakesLaddersDiceEngine.clearRoomState(roomCode)
+        lastCompletedRollId = null
         lastSeenChatCount = 0
         _uiState.value = SnakesUiState(
             activeRoomCode = roomCode,
@@ -300,26 +304,58 @@ class SnakesViewModel(
         )
         _uiState.update { it.copy(room = updatedRoom) }
 
-        // Schedule @bot_viper auto-roll if it's the bot's turn
+        // Do NOT roll for Viper Bot yet — wait for UI's 4-stage turn animation to finish
+        // and call `onTurnAnimationFinished(rollId)`. Keep a gentle safety watchdog so the
+        // bot can never stall if the composable leaves/re-enters composition mid-turn.
+        botTurnJob?.cancel()
+        botWatchdogJob?.cancel()
         if (updatedRoom.meta.status == SnakesRoomStatus.PLAYING && updatedRoom.game.turnUid == BOT_VIPER_UID) {
-            scheduleBotTurn(updatedRoom)
+            val expectedRollId = res.lastRoll.rollId
+            botWatchdogJob = viewModelScope.launch {
+                delay(BOT_WATCHDOG_MS)
+                val latest = _uiState.value.room ?: return@launch
+                if (_uiState.value.isSoloMode &&
+                    latest.meta.status == SnakesRoomStatus.PLAYING &&
+                    latest.game.turnUid == BOT_VIPER_UID &&
+                    latest.game.lastRoll?.rollId == expectedRollId &&
+                    lastCompletedRollId != expectedRollId
+                ) {
+                    onTurnAnimationFinished(expectedRollId)
+                }
+            }
         }
     }
 
-    private fun scheduleBotTurn(currentRoom: SnakesRoom) {
+    /**
+     * Called by [SnakesGameScreen] strictly AFTER Stage 4 of the current roll's animation
+     * (dice tumble -> tile hops -> ladder/snake glide -> handoff hold) has finished.
+     */
+    fun onTurnAnimationFinished(animatedRollId: String) {
+        if (animatedRollId.isNotBlank() && lastCompletedRollId == animatedRollId) return
+        lastCompletedRollId = animatedRollId
+        botWatchdogJob?.cancel()
+
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (!state.isSoloMode ||
+            room.meta.status != SnakesRoomStatus.PLAYING ||
+            room.game.turnUid != BOT_VIPER_UID
+        ) {
+            return
+        }
+
+        scheduleBotTurnAfterBreathingGap(expectedTurnNumber = room.game.turnNumber)
+    }
+
+    private fun scheduleBotTurnAfterBreathingGap(expectedTurnNumber: Int) {
         botTurnJob?.cancel()
         botTurnJob = viewModelScope.launch {
-            // Give time for any player hop + ladder/snake animation + natural 1.2s pacing
-            val lastEvent = currentRoom.game.lastRoll?.eventType
-            val extraAnimWait = when (lastEvent) {
-                SnakesEventType.LADDER, SnakesEventType.SNAKE -> 1_050L
-                else -> 450L
-            }
-            delay(BOT_ROLL_DELAY_MS + extraAnimWait)
+            delay(BOT_BREATHING_GAP_MS)
             val latest = _uiState.value.room ?: return@launch
             if (!_uiState.value.isSoloMode ||
                 latest.meta.status != SnakesRoomStatus.PLAYING ||
-                latest.game.turnUid != BOT_VIPER_UID
+                latest.game.turnUid != BOT_VIPER_UID ||
+                latest.game.turnNumber != expectedTurnNumber
             ) {
                 return@launch
             }
@@ -330,7 +366,6 @@ class SnakesViewModel(
                 room = latest,
                 preset = preset
             )
-            // Occasionally drop a playful bot emoji reaction on ladders/snakes
             applySoloRoll(latest, BOT_VIPER_UID, botRoll, preset)
             val afterBot = _uiState.value.room ?: return@launch
             val ev = afterBot.game.lastRoll?.eventType
@@ -513,6 +548,8 @@ class SnakesViewModel(
         roomObserverJob = null
         botTurnJob?.cancel()
         botTurnJob = null
+        botWatchdogJob?.cancel()
+        botWatchdogJob = null
     }
 
     override fun onCleared() {

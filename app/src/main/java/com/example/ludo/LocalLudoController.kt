@@ -100,9 +100,8 @@ class LocalLudoController(
 
     fun triggerSoundboardSting(sting: LudoSoundboardSting) {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastSoundboardSentAtMs < 3_000L) return
+        if (now - lastSoundboardSentAtMs < 1_200L) return
         lastSoundboardSentAtMs = now
-        FeedbackManager.playSoundboardSting(sting.key)
         val handle = humanUsername.ifBlank { humanDisplayName.ifBlank { "You" } }
         val event = LudoSoundboardEvent(
             id = "local_${now}_${sting.key}",
@@ -111,12 +110,15 @@ class LocalLudoController(
             stingKey = sting.key,
             timestamp = System.currentTimeMillis()
         )
-        _activeSoundboardEvent.value = event
-        soundboardPillJob?.cancel()
-        soundboardPillJob = scope.launch {
-            delay(2_500L)
-            if (_activeSoundboardEvent.value?.id == event.id) {
-                _activeSoundboardEvent.value = null
+        val visibleMs = (sting.durationMs + 350L).coerceIn(1_650L, 3_400L)
+        FeedbackManager.playSoundboardSting(sting.key) {
+            _activeSoundboardEvent.value = event
+            soundboardPillJob?.cancel()
+            soundboardPillJob = scope.launch {
+                delay(visibleMs)
+                if (_activeSoundboardEvent.value?.id == event.id) {
+                    _activeSoundboardEvent.value = null
+                }
             }
         }
     }

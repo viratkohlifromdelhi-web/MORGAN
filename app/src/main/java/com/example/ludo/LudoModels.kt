@@ -214,12 +214,23 @@ data class LudoMatchStats(
 enum class LudoSoundboardSting(
     val key: String,
     val emoji: String,
-    val label: String
+    val label: String,
+    val durationMs: Long
 ) {
-    DRUMROLL("drumroll", "🥁", "Drumroll"),
-    SAD_TROMBONE("sad_trombone", "🎺", "Sad Trombone"),
-    SLOW_CLAP("slow_clap", "👏", "Slow Clap"),
-    DRAMATIC("dramatic", "😱", "Dramatic");
+    LAUGH("laugh", "🤣", "Haha!", 2_600L),
+    CHEER("cheer", "🎉", "Cheer!", 2_500L),
+    CLOWN_HORN("clown_horn", "🤡", "Honk!", 1_800L),
+    BOING("boing", "🦘", "Boing!", 2_000L),
+    BONK("bonk", "💥", "Bonk!", 2_200L),
+    SLIDE_WHISTLE("slide_whistle", "😗", "Oops!", 2_500L),
+    DRUMROLL("drumroll", "🥁", "Drumroll", 1_650L),
+    SAD_TROMBONE("sad_trombone", "🎺", "Sad Trombone", 2_100L),
+    SLOW_CLAP("slow_clap", "👏", "Slow Clap", 2_000L),
+    DRAMATIC("dramatic", "😱", "Dramatic", 1_800L),
+    CHARGE("charge", "📣", "Charge!", 2_800L),
+    SIREN("siren", "🚨", "Alert!", 2_200L),
+    COWBELL("cowbell", "🔔", "Cowbell", 1_600L),
+    POP("pop", "🫧", "Pop!", 1_400L);
 
     companion object {
         fun fromKey(raw: String?): LudoSoundboardSting? =

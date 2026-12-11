@@ -27,11 +27,19 @@ class App : Application(), ImageLoaderFactory {
         if (isCrashProcess()) return
 
         FirebaseProvider.bindContext(this)
-        FeedbackManager.init(this)
         AppNotificationManager.init(this)
-        VoiceCallManager.init(this)
         LudoBoardThemePrefs.init(this)
         installCrashHandler()
+
+        // Defer audio SoundPool + Agora Voice SDK warm-up off the UI thread so cold launch paints frame 1 instantly
+        Thread {
+            runCatching { FeedbackManager.init(applicationContext) }
+            runCatching { VoiceCallManager.init(applicationContext) }
+        }.apply {
+            name = "morgan-bg-warmup"
+            isDaemon = true
+            start()
+        }
     }
 
     override fun newImageLoader(): ImageLoader = MorganGifImageLoader.get(this)

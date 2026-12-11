@@ -990,15 +990,20 @@ fun LudoGameScreen(
             )
         }
 
-        // Animated Floating Mini Soundboard Sting Pill (2.5s auto-dismiss, non-blocking)
+        // Warm audio mixer on room entry so dice & soundboard reactions trigger with 0ms latency
+        LaunchedEffect(Unit) {
+            FeedbackManager.warmUpChatAudio()
+        }
+
+        // Animated Floating Mini Soundboard Sting Pill (synced to clip duration with rhythmic emoji pulse)
         var lastSoundboardEvent by remember { mutableStateOf<LudoSoundboardEvent?>(null) }
         if (activeSoundboardEvent != null) {
             lastSoundboardEvent = activeSoundboardEvent
         }
         AnimatedVisibility(
             visible = activeSoundboardEvent != null,
-            enter = fadeIn(tween(140)) + slideInVertically(tween(200)) { -it / 2 } + scaleIn(initialScale = 0.86f),
-            exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 2 },
+            enter = fadeIn(tween(110)) + slideInVertically(tween(150)) { -it / 2 } + scaleIn(initialScale = 0.84f, animationSpec = tween(140)),
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 2 },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
@@ -1007,6 +1012,16 @@ fun LudoGameScreen(
             val ev = activeSoundboardEvent ?: lastSoundboardEvent
             val sting = ev?.let { LudoSoundboardSting.fromKey(it.stingKey) }
             if (ev != null && sting != null) {
+                val stingPulseTransition = rememberInfiniteTransition(label = "ludo_sting_emoji_pulse")
+                val emojiBounce by stingPulseTransition.animateFloat(
+                    initialValue = 0.96f,
+                    targetValue = 1.18f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(240, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "ludo_sting_emoji_scale"
+                )
                 Surface(
                     shape = CircleShape,
                     color = Color(0xF0151828),
@@ -1014,17 +1029,27 @@ fun LudoGameScreen(
                     shadowElevation = 10.dp,
                     modifier = Modifier.testTag("ludo_soundboard_pill")
                 ) {
-                    Text(
-                        text = "${sting.emoji} @${ev.username.ifBlank { "Player" }} · ${sting.label}",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 12.sp
-                        ),
-                        color = Color(0xFFFFE58F),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = sting.emoji,
+                            fontSize = 15.sp,
+                            modifier = Modifier.scale(emojiBounce)
+                        )
+                        Text(
+                            text = "@${ev.username.ifBlank { "Player" }} · ${sting.label}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp
+                            ),
+                            color = Color(0xFFFFE58F),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

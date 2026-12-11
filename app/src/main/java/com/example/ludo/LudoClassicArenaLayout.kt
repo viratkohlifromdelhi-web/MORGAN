@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -36,6 +37,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -344,22 +347,23 @@ internal fun LudoClassicArenaPanel(
                             }
                         }
                     }
-                    // Compact 4-button Mini Soundboard Stings Strip (🥁 🎺 👏 😱)
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    // Scrollable 14-sound Google + Arcade Soundboard Strip
+                    LazyRow(
+                        modifier = Modifier.widthIn(max = 316.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LudoSoundboardSting.entries.forEach { sting ->
+                        items(LudoSoundboardSting.entries, key = { it.key }) { sting ->
                             Surface(
                                 onClick = {
                                     val now = SystemClock.elapsedRealtime()
-                                    if (now - lastStingSentMs >= 3_000L) {
+                                    if (now - lastStingSentMs >= 1_200L) {
                                         lastStingSentMs = now
                                         onSendSoundboardSting(sting)
-                                        showEmojiPopover = false
                                     }
                                 },
-                                shape = CircleShape,
+                                shape = RoundedCornerShape(17.dp),
                                 color = Color(0xFF1B3A75),
                                 border = BorderStroke(1.dp, Color(0xFFE5C158).copy(alpha = 0.72f)),
                                 modifier = Modifier
@@ -367,11 +371,18 @@ internal fun LudoClassicArenaPanel(
                                     .testTag("classic_arena_soundboard_${sting.key}")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Text(text = sting.emoji, fontSize = 16.sp)
+                                    Text(text = sting.emoji, fontSize = 14.sp)
+                                    Text(
+                                        text = sting.label,
+                                        color = Color(0xFFFFF8E1),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
                                 }
                             }
                         }

@@ -49,11 +49,68 @@ object SnakesRulesEngine {
         val ordered = room.orderedPlayers
         val currentPositions = room.positions.toMutableMap()
         val fromPos = (currentPositions[rollerUid] ?: 0).coerceIn(0, 100)
-        val turnStartPos = if (room.game.consecutiveSixes == 0) fromPos else room.game.turnStartPos.coerceIn(0, 100)
+        val consecutiveOnes = room.game.consecutiveSixes.coerceAtLeast(0)
+        val turnStartPos = if (consecutiveOnes == 0) fromPos else room.game.turnStartPos.coerceIn(0, 100)
         val rollId = "${nowMs}_${UUID.randomUUID().toString().take(6)}"
 
-        // 1. Triple-6 burn rule (always enforced in both modes)
-        if (diceValue == 6 && room.game.consecutiveSixes + 1 >= 3) {
+        // 1. Home Unlock Rule: while at Start (pos == 0), ONLY rolling 1 unlocks onto Sq 1 (+ extra roll).
+        if (fromPos == 0) {
+            if (diceValue != 1) {
+                val nextUid = nextPlayerUid(ordered, rollerUid)
+                val nextStart = currentPositions[nextUid] ?: 0
+                val lastRoll = SnakesLastRoll(
+                    rollId = rollId,
+                    rollerUid = rollerUid,
+                    value = diceValue,
+                    fromPos = 0,
+                    walkEndPos = 0,
+                    finalPos = 0,
+                    eventType = SnakesEventType.LOCKED_NEED_ONE,
+                    timestamp = nowMs
+                )
+                return SnakesRollResolution(
+                    lastRoll = lastRoll,
+                    updatedPositions = currentPositions,
+                    nextTurnUid = nextUid,
+                    nextConsecutiveSixes = 0,
+                    nextTurnStartPos = nextStart,
+                    nextPhase = SnakesGamePhase.ROLLING,
+                    nextStatus = SnakesRoomStatus.PLAYING,
+                    winnerUid = room.game.winnerUid,
+                    finishOrder = room.game.finishOrder,
+                    statusText = "$rollerName rolled $diceValue • Need 1 to unlock!",
+                    grantedExtraTurn = false
+                )
+            } else {
+                currentPositions[rollerUid] = 1
+                val lastRoll = SnakesLastRoll(
+                    rollId = rollId,
+                    rollerUid = rollerUid,
+                    value = 1,
+                    fromPos = 0,
+                    walkEndPos = 1,
+                    finalPos = 1,
+                    eventType = SnakesEventType.NORMAL,
+                    timestamp = nowMs
+                )
+                return SnakesRollResolution(
+                    lastRoll = lastRoll,
+                    updatedPositions = currentPositions,
+                    nextTurnUid = rollerUid,
+                    nextConsecutiveSixes = 1,
+                    nextTurnStartPos = 0,
+                    nextPhase = SnakesGamePhase.ROLLING,
+                    nextStatus = SnakesRoomStatus.PLAYING,
+                    winnerUid = room.game.winnerUid,
+                    finishOrder = room.game.finishOrder,
+                    statusText = "$rollerName rolled 1! Unlocked onto Sq 1 • Roll again!",
+                    grantedExtraTurn = true
+                )
+            }
+        }
+
+        // 2. Triple-1 burn rule (rolling 1 three times in a row burns the 3rd roll and restores turnStartPos)
+        if (diceValue == 1 && consecutiveOnes + 1 >= 3) {
             currentPositions[rollerUid] = turnStartPos
             val nextUid = nextPlayerUid(ordered, rollerUid)
             val nextStart = currentPositions[nextUid] ?: 0
@@ -64,9 +121,10 @@ object SnakesRulesEngine {
                 fromPos = fromPos,
                 walkEndPos = fromPos,
                 finalPos = turnStartPos,
-                eventType = SnakesEventType.TRIPLE_SIX,
+                eventType = SnakesEventType.TRIPLE_ONE,
                 timestamp = nowMs
             )
+            val destLabel = if (turnStartPos <= 0) "Start" else "Sq $turnStartPos"
             return SnakesRollResolution(
                 lastRoll = lastRoll,
                 updatedPositions = currentPositions,
@@ -77,7 +135,7 @@ object SnakesRulesEngine {
                 nextStatus = SnakesRoomStatus.PLAYING,
                 winnerUid = room.game.winnerUid,
                 finishOrder = room.game.finishOrder,
-                statusText = "$rollerName rolled three 6s! Back to Sq $turnStartPos",
+                statusText = "$rollerName rolled 3 ONES! Turn burned • Back to $destLabel",
                 grantedExtraTurn = false
             )
         }
@@ -216,31 +274,36 @@ object SnakesRulesEngine {
             )
         }
 
-        val extraRollForSix = diceValue == 6
+        // Bonus roll ONLY on rolling 1 (and ladder climb in Rival Chaos) — NEVER on rolling 6!
+        val extraRollForOne = diceValue == 1
         val extraRollForLadder = room.meta.mode == SnakesMode.RIVAL_CHAOS && eventType == SnakesEventType.LADDER
-        val grantedExtraTurn = extraRollForSix || extraRollForLadder
+        val grantedExtraTurn = extraRollForOne || extraRollForLadder
 
         val nextUid = if (grantedExtraTurn) rollerUid else nextPlayerUid(ordered, rollerUid)
-        val nextSixes = if (extraRollForSix) room.game.consecutiveSixes + 1 else 0
-        val nextStart = if (extraRollForSix) turnStartPos else (currentPositions[nextUid] ?: 0)
+        val nextOnes = if (extraRollForOne) consecutiveOnes + 1 else 0
+        val nextStart = if (extraRollForOne) turnStartPos else (currentPositions[nextUid] ?: 0)
 
         val statusText = when {
-            eventType == SnakesEventType.LADDER && extraRollForLadder ->
+            eventType == SnakesEventType.LADDER && grantedExtraTurn ->
                 "$rollerName climbed $walkEndPos → $finalPos! Bonus roll!"
             eventType == SnakesEventType.LADDER ->
                 "$rollerName climbed ladder $walkEndPos → $finalPos!"
             eventType == SnakesEventType.SNAKE && bouncedOff100 ->
                 "$rollerName bounced to $walkEndPos & slid down to $finalPos!"
+            eventType == SnakesEventType.SNAKE && extraRollForOne ->
+                "Ouch! $rollerName slid $walkEndPos → $finalPos • Bonus 1 roll!"
             eventType == SnakesEventType.SNAKE ->
-                "Oh no! $rollerName slid from $walkEndPos down to $finalPos"
+                "Ouch! $rollerName slid $walkEndPos → $finalPos"
+            eventType == SnakesEventType.BUMP && extraRollForOne ->
+                "$rollerName bumped $bumpedVictimName to Sq $bumpedToPos • Roll again!"
             eventType == SnakesEventType.BUMP ->
                 "$rollerName bumped $bumpedVictimName back to Sq $bumpedToPos!"
             eventType == SnakesEventType.BOUNCE ->
                 "$rollerName bounced off 100 back to Sq $finalPos"
             bumpedVictimUid.isNotBlank() ->
                 "$rollerName hit Sq $finalPos & bumped $bumpedVictimName to $bumpedToPos!"
-            extraRollForSix ->
-                "$rollerName rolled a 6 → Sq $finalPos! Roll again!"
+            extraRollForOne ->
+                "$rollerName rolled 1 → Sq $finalPos • Roll again!"
             else ->
                 "$rollerName rolled $diceValue → Sq $finalPos"
         }
@@ -249,7 +312,7 @@ object SnakesRulesEngine {
             lastRoll = lastRoll,
             updatedPositions = currentPositions,
             nextTurnUid = nextUid,
-            nextConsecutiveSixes = nextSixes,
+            nextConsecutiveSixes = nextOnes,
             nextTurnStartPos = nextStart,
             nextPhase = SnakesGamePhase.ROLLING,
             nextStatus = SnakesRoomStatus.PLAYING,
@@ -462,7 +525,7 @@ class SnakesRepository(
                     "turnStartPos" to 0,
                     "winnerUid" to "",
                     "finishOrder" to emptyList<String>(),
-                    "statusText" to "${firstPlayer.bestName}'s turn — tap dice to roll!",
+                    "statusText" to "${firstPlayer.bestName}'s turn — roll 1 to unlock!",
                     "turnStartedAt" to nowMs,
                     "turnNumber" to 0
                 )
