@@ -55,6 +55,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Add
@@ -134,6 +135,8 @@ fun FloatingPillComposer(
     onToggleQuickMediaStrip: () -> Unit,
     onQuickPickPhoto: () -> Unit,
     onQuickPickVideo: () -> Unit,
+    onTakePhoto: () -> Unit = {},
+    onRecordVideo: () -> Unit = {},
     onQuickOpenDoodle: () -> Unit,
     onQuickOpenPoll: () -> Unit = {},
     onOpenPhotoPreview: (String) -> Unit,
@@ -231,10 +234,34 @@ fun FloatingPillComposer(
                         .fillMaxWidth()
                         .testTag("quick_media_strip")
                 ) {
+                    item(key = "quick_camera_photo") {
+                        QuickMediaActionTile(
+                            icon = Icons.Outlined.PhotoCamera,
+                            label = "Camera",
+                            tint = colors.primary,
+                            onClick = {
+                                onToggleQuickMediaStrip()
+                                onTakePhoto()
+                            },
+                            modifier = Modifier.testTag("quick_media_camera_tile")
+                        )
+                    }
+                    item(key = "quick_record_video") {
+                        QuickMediaActionTile(
+                            icon = Icons.Outlined.Videocam,
+                            label = "Rec Video",
+                            tint = colors.danger,
+                            onClick = {
+                                onToggleQuickMediaStrip()
+                                onRecordVideo()
+                            },
+                            modifier = Modifier.testTag("quick_media_record_video_tile")
+                        )
+                    }
                     item(key = "quick_photo") {
                         QuickMediaActionTile(
                             icon = Icons.Outlined.PhotoLibrary,
-                            label = "Photo",
+                            label = "Gallery",
                             tint = colors.primary,
                             onClick = onQuickPickPhoto,
                             modifier = Modifier.testTag("quick_media_photo_tile")
@@ -549,10 +576,25 @@ fun FloatingPillComposer(
                             }
 
                             IconButton(
+                                onClick = onTakePhoto,
+                                enabled = !isUploading,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .testTag("camera_capture_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoCamera,
+                                    contentDescription = "Take photo",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+
+                            IconButton(
                                 onClick = onToggleQuickMediaStrip,
                                 enabled = !isUploading,
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(42.dp)
                                     .testTag("quick_media_strip_toggle")
                             ) {
                                 Icon(
@@ -567,7 +609,7 @@ fun FloatingPillComposer(
                                 onClick = onOpenGifPicker,
                                 enabled = !isUploading,
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(42.dp)
                                     .testTag("gif_picker_button")
                             ) {
                                 Icon(

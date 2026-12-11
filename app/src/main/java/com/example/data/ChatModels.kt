@@ -104,7 +104,9 @@ data class UserProfile(
     @PropertyName("isSuperAdmin")
     val isSuperAdmin: Boolean = false,
     val hiddenFromWorld: Boolean = false,
-    val hasPasswordLinked: Boolean = false
+    val hasPasswordLinked: Boolean = false,
+    val fcmToken: String = "",
+    val fcmTokens: List<String> = emptyList()
 ) {
     @get:Exclude
     val handleLabel: String
@@ -440,6 +442,26 @@ data class PollData(
 @Immutable
 @Keep
 @IgnoreExtraProperties
+data class MediaItem(
+    val url: String = "",
+    val thumbnailUrl: String = "",
+    val type: String = "image",
+    val width: Int = 0,
+    val height: Int = 0,
+    val durationMs: Long = 0L
+) {
+    @get:Exclude
+    val isVideo: Boolean
+        get() = type.equals("video", ignoreCase = true)
+
+    @get:Exclude
+    val effectiveDurationSec: Int
+        get() = ((durationMs + 500L) / 1000L).toInt().coerceAtLeast(0)
+}
+
+@Immutable
+@Keep
+@IgnoreExtraProperties
 data class ChatMessage(
     @DocumentId val id: String = "",
     val senderId: String = "",
@@ -448,7 +470,11 @@ data class ChatMessage(
     val text: String = "",
     val mediaUrl: String? = null,
     val mediaUrls: List<String> = emptyList(),
+    val mediaItems: List<MediaItem> = emptyList(),
     val thumbnailUrl: String? = null,
+    val mediaThumbnailUrl: String = "",
+    val mediaDurationMs: Long = 0L,
+    val albumId: String = "",
     val fileName: String? = null,
     val fileSize: Long? = null,
     val durationSec: Long? = null,
@@ -500,10 +526,48 @@ data class ChatMessage(
     @get:Exclude
     val resolvedImageUrls: List<String>
         get() = when {
+            mediaItems.isNotEmpty() -> mediaItems.mapNotNull { it.url.takeIf(String::isNotBlank) }
             mediaUrls.isNotEmpty() -> mediaUrls
             !mediaUrl.isNullOrBlank() -> listOf(mediaUrl)
             else -> emptyList()
         }
+
+    fun resolvedMediaItems(): List<MediaItem> {
+        if (mediaItems.isNotEmpty()) return mediaItems.filter { it.url.isNotBlank() }
+        val effectiveThumb = mediaThumbnailUrl.ifBlank { thumbnailUrl.orEmpty() }
+        val effectiveDuration = when {
+            mediaDurationMs > 0L -> mediaDurationMs
+            (durationSec ?: 0L) > 0L -> (durationSec ?: 0L) * 1000L
+            else -> 0L
+        }
+        if (messageType == MessageType.VIDEO) {
+            val url = mediaUrl.orEmpty().ifBlank { mediaUrls.firstOrNull().orEmpty() }
+            return if (url.isNotBlank()) {
+                listOf(
+                    MediaItem(
+                        url = url,
+                        thumbnailUrl = effectiveThumb,
+                        type = "video",
+                        durationMs = effectiveDuration
+                    )
+                )
+            } else {
+                emptyList()
+            }
+        }
+        val urls = when {
+            mediaUrls.isNotEmpty() -> mediaUrls
+            !mediaUrl.isNullOrBlank() -> listOf(mediaUrl)
+            else -> emptyList()
+        }
+        return urls.filter { it.isNotBlank() }.map { url ->
+            MediaItem(
+                url = url,
+                thumbnailUrl = effectiveThumb,
+                type = "image"
+            )
+        }
+    }
 
     fun canBeEditedBy(uid: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (isDeletedEffective || isSystemMessage || isSendingLocal || isFailedLocal) return false

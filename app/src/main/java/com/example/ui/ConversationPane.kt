@@ -1,11 +1,16 @@
 package com.example.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -130,10 +135,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.AudioPlaybackUiState
 import com.example.data.ChatMessage
@@ -141,6 +148,7 @@ import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.ChatWallpaper
 import com.example.data.FeedbackManager
+import com.example.data.MediaItem
 import com.example.data.MessageDeliveryStatus
 import com.example.data.MessageType
 import com.example.data.ReplyPreview
@@ -158,11 +166,13 @@ import com.example.ludo.LudoTopBarEmblem
 import com.example.ui.components.AudioMessageBlock
 import com.example.ui.components.FileMessageBlock
 import com.example.ui.components.FloatingPillComposer
+import com.example.ui.components.FullScreenMediaViewer
 import com.example.ui.components.GifMessageBlock
 import com.example.ui.components.GlowingVoiceOrb
 import com.example.ui.components.ImageMessageBlock
 import com.example.ui.components.InlineChatTextWithMeta
 import com.example.ui.components.MarkdownMessageContent
+import com.example.ui.components.MediaComposerOverlay
 import com.example.ui.components.MessageContextOverlay
 import com.example.ui.components.MessageFeedSkeleton
 import com.example.ui.components.NoirMoodyWallpaperBackdrop
@@ -172,6 +182,7 @@ import com.example.ui.components.MorganSquircleShape
 import com.example.ui.components.UploadingMediaBubble
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VideoMessageBlock
+import com.example.ui.components.WhatsAppMediaGrid
 import com.example.ui.components.canRenderInlineTimestamp
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
@@ -235,6 +246,7 @@ fun ConversationPane(
     onOpenGroupInfo: () -> Unit = {},
     onDeleteMessageForMe: (ChatMessage) -> Unit = {},
     onForwardMessage: (ChatMessage, ChatRoom) -> Unit = { _, _ -> },
+    onSendMediaBatch: (List<PendingMediaDraft>, String) -> Unit = { _, _ -> },
     openSearchTrigger: Int = 0,
     startVoiceTrigger: Int = 0,
     modifier: Modifier = Modifier
@@ -323,17 +335,102 @@ fun ConversationPane(
         }
     }
 
-    // Zero-permission PickMultipleVisualMedia (1-4 photos for mosaic grid), Video Picker, SAF Document Picker
+    // Direct Camera capture + Multi-select Gallery review overlay + Full-screen viewer state
+    var pendingMediaDrafts by remember(chat.id) { mutableStateOf<List<PendingMediaDraft>>(emptyList()) }
+    var mediaViewerPayload by remember(chat.id) { mutableStateOf<MediaViewerPayload?>(null) }
+    var activeCaptureUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraAction by remember { mutableStateOf<String?>(null) }
+
+    // Zero-permission PickMultipleVisualMedia (up to 10 photos/videos), Video Picker, SAF Document Picker
     val multiPhotoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4)
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
     ) { uris ->
-        if (uris.isNotEmpty()) onPickPhotoUris(uris)
+        if (uris.isNotEmpty()) {
+            val picked = uris.map { uri ->
+                val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+                PendingMediaDraft(uri = uri, isVideo = mime.startsWith("video/", ignoreCase = true))
+            }
+            pendingMediaDrafts = (pendingMediaDrafts + picked).distinctBy { it.uri.toString() }.take(10)
+        }
     }
 
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) onPickVideoUri(uri)
+        if (uri != null) {
+            pendingMediaDrafts = (pendingMediaDrafts + PendingMediaDraft(uri = uri, isVideo = true))
+                .distinctBy { it.uri.toString() }
+                .take(10)
+        }
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { saved ->
+        val captured = activeCaptureUri
+        activeCaptureUri = null
+        if (saved && captured != null) {
+            pendingMediaDrafts = (pendingMediaDrafts + PendingMediaDraft(uri = captured, isVideo = false))
+                .distinctBy { it.uri.toString() }
+                .take(10)
+        }
+    }
+
+    val captureVideoLauncher = rememberLauncherForActivityResult(
+        contract = CaptureVideoWithLimits()
+    ) { saved ->
+        val captured = activeCaptureUri
+        activeCaptureUri = null
+        if (saved && captured != null) {
+            pendingMediaDrafts = (pendingMediaDrafts + PendingMediaDraft(uri = captured, isVideo = true))
+                .distinctBy { it.uri.toString() }
+                .take(10)
+        }
+    }
+
+    val launchCameraPhotoNow: () -> Unit = {
+        runCatching {
+            val uri = createCameraTempUri(context, isVideo = false)
+            activeCaptureUri = uri
+            takePictureLauncher.launch(uri)
+        }.onFailure { err ->
+            onShowSnackbar("Camera unavailable: ${err.localizedMessage ?: "error"}")
+        }
+    }
+
+    val launchCameraVideoNow: () -> Unit = {
+        runCatching {
+            val uri = createCameraTempUri(context, isVideo = true)
+            activeCaptureUri = uri
+            captureVideoLauncher.launch(uri)
+        }.onFailure { err ->
+            onShowSnackbar("Video camera unavailable: ${err.localizedMessage ?: "error"}")
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingCameraAction
+        pendingCameraAction = null
+        if (granted) {
+            if (action == "video") launchCameraVideoNow() else launchCameraPhotoNow()
+        } else {
+            onShowSnackbar("Camera permission is needed to capture photos and videos.")
+        }
+    }
+
+    val ensureCameraAndLaunch: (Boolean) -> Unit = { isVideo ->
+        val hasCam = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCam) {
+            if (isVideo) launchCameraVideoNow() else launchCameraPhotoNow()
+        } else {
+            pendingCameraAction = if (isVideo) "video" else "photo"
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
     }
 
     val documentPickerLauncher = rememberLauncherForActivityResult(
@@ -441,6 +538,12 @@ fun ConversationPane(
 
     val dayKeys = remember(filteredMessages) {
         filteredMessages.map { ChatSchemaConstants.dayBucketKey(it.createdAt) }
+    }
+    val displayItems = remember(filteredMessages, dayKeys) {
+        buildChatDisplayItems(filteredMessages, dayKeys)
+    }
+    val reversedDisplayItems = remember(displayItems) {
+        displayItems.asReversed()
     }
 
     val title = chat.displayTitle(currentUserId)
@@ -1139,33 +1242,38 @@ fun ConversationPane(
                                 }
                             }
 
-                            // Reversed items: index 0 = newest message at bottom
+                            // Reversed display items: index 0 = newest message or clustered media album at bottom
                             items(
-                                count = reversedMessages.size,
-                                key = { revIdx -> reversedMessages[revIdx].id },
+                                count = reversedDisplayItems.size,
+                                key = { revIdx -> reversedDisplayItems[revIdx].key },
                                 contentType = { revIdx ->
-                                    val m = reversedMessages[revIdx]
-                                    "${m.type}_${m.senderId == currentUserId}"
+                                    val entry = reversedDisplayItems[revIdx]
+                                    val m = entry.representative
+                                    "${entry.kindTag}_${m.type}_${m.senderId == currentUserId}"
                                 }
                             ) { revIdx ->
-                                val chronoIndex = filteredMessages.size - 1 - revIdx
-                                val msg = reversedMessages[revIdx]
-                                val prev = filteredMessages.getOrNull(chronoIndex - 1)
-                                val next = filteredMessages.getOrNull(chronoIndex + 1)
+                                val chronoIndex = displayItems.size - 1 - revIdx
+                                val entry = reversedDisplayItems[revIdx]
+                                val msg = entry.representative
+                                val firstMsg = entry.firstMessage
+                                val prevEntry = displayItems.getOrNull(chronoIndex - 1)
+                                val nextEntry = displayItems.getOrNull(chronoIndex + 1)
+                                val prev = prevEntry?.representative
+                                val next = nextEntry?.firstMessage
 
                                 // Deduplicate date headers strictly by calendar day (yyyy-MM-dd)
-                                val currentDay = dayKeys[chronoIndex]
-                                val prevDay = if (chronoIndex > 0) dayKeys[chronoIndex - 1] else null
-                                val nextDay = if (chronoIndex + 1 < dayKeys.size) dayKeys[chronoIndex + 1] else null
+                                val currentDay = entry.dayKey
+                                val prevDay = prevEntry?.dayKey
+                                val nextDay = nextEntry?.dayKey
                                 val showDayDivider = chronoIndex == 0 || currentDay != prevDay
 
                                 // Smart 3-minute consecutive same-sender message grouping (never group system pills)
                                 val groupedWithPrev = !showDayDivider &&
-                                    !msg.isSystemMessage &&
+                                    !firstMsg.isSystemMessage &&
                                     prev != null &&
                                     !prev.isSystemMessage &&
-                                    prev.senderId == msg.senderId &&
-                                    ChatSchemaConstants.isWithinGroupingWindow(prev.createdAt, msg.createdAt, maxGapMillis = 180_000L)
+                                    prev.senderId == firstMsg.senderId &&
+                                    ChatSchemaConstants.isWithinGroupingWindow(prev.createdAt, firstMsg.createdAt, maxGapMillis = 180_000L)
                                 val groupedWithNext = !msg.isSystemMessage &&
                                     next != null &&
                                     !next.isSystemMessage &&
@@ -1180,11 +1288,12 @@ fun ConversationPane(
                                 } else {
                                     MessageDeliveryStatus.SENT
                                 }
+                                val clusteredMediaItems = (entry as? ChatDisplayItem.MediaAlbumCluster)?.items
 
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     if (showDayDivider) {
                                         DayDividerPill(
-                                            label = ChatSchemaConstants.formatDayHeader(msg.createdAt),
+                                            label = ChatSchemaConstants.formatDayHeader(firstMsg.createdAt),
                                             modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
                                         )
                                     }
@@ -1197,6 +1306,7 @@ fun ConversationPane(
                                     } else {
                                         SwipeableMessageBubbleRow(
                                             message = msg,
+                                            overrideMediaItems = clusteredMediaItems,
                                             currentUserId = currentUserId,
                                             senderPhotoUrl = senderPhoto,
                                             isGroupChat = chat.isGroup,
@@ -1213,9 +1323,18 @@ fun ConversationPane(
                                             onViewPollVotes = { poll -> pollVotesTarget = poll },
                                             onOpenPhotoLightbox = onOpenPhotoLightbox,
                                             onOpenVideoPlayer = onOpenVideoPlayer,
+                                            onOpenMediaViewer = { mediaList, tappedIndex, sourceMsg ->
+                                                mediaViewerPayload = MediaViewerPayload(
+                                                    items = mediaList,
+                                                    initialIndex = tappedIndex,
+                                                    senderName = if (sourceMsg.senderId == currentUserId) "You" else sourceMsg.senderName.ifBlank { title },
+                                                    timestampLabel = ChatSchemaConstants.formatMessageTime(sourceMsg.createdAt),
+                                                    caption = if (clusteredMediaItems != null) "" else sourceMsg.text
+                                                )
+                                            },
                                             onCopyCode = { onCopyCode() },
                                             onJumpToQuotedMessage = { quotedId ->
-                                                val targetIdx = reversedMessages.indexOfFirst { it.id == quotedId }
+                                                val targetIdx = reversedDisplayItems.indexOfFirst { it.containsMessageId(quotedId) }
                                                 if (targetIdx >= 0) {
                                                     scope.launch { listState.animateScrollToItem(targetIdx) }
                                                 }
@@ -1550,7 +1669,7 @@ fun ConversationPane(
                     onQuickPickPhoto = {
                         showQuickMediaStrip = false
                         multiPhotoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                         )
                     },
                     onQuickPickVideo = {
@@ -1558,6 +1677,14 @@ fun ConversationPane(
                         videoPickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                         )
+                    },
+                    onTakePhoto = {
+                        showQuickMediaStrip = false
+                        ensureCameraAndLaunch(false)
+                    },
+                    onRecordVideo = {
+                        showQuickMediaStrip = false
+                        ensureCameraAndLaunch(true)
                     },
                     onQuickOpenDoodle = {
                         showQuickMediaStrip = false
@@ -1674,9 +1801,11 @@ fun ConversationPane(
     if (isAttachSheetOpen) {
         AttachmentPickerSheet(
             onDismiss = { isAttachSheetOpen = false },
+            onTakePhoto = { ensureCameraAndLaunch(false) },
+            onRecordVideo = { ensureCameraAndLaunch(true) },
             onPickPhoto = {
                 multiPhotoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                 )
             },
             onPickVideo = {
@@ -1697,6 +1826,38 @@ fun ConversationPane(
             },
             onCreatePoll = onOpenPollModal,
             onOpenDoodle = onOpenDoodleModal
+        )
+    }
+
+    if (pendingMediaDrafts.isNotEmpty()) {
+        MediaComposerOverlay(
+            items = pendingMediaDrafts,
+            recipientTitle = title,
+            initialCaption = composerText,
+            onRemoveAt = { idx ->
+                pendingMediaDrafts = pendingMediaDrafts.filterIndexed { i, _ -> i != idx }
+            },
+            onAddMore = {
+                multiPhotoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                )
+            },
+            onDismiss = { pendingMediaDrafts = emptyList() },
+            onSend = { drafts, caption ->
+                pendingMediaDrafts = emptyList()
+                onSendMediaBatch(drafts, caption)
+            }
+        )
+    }
+
+    mediaViewerPayload?.let { payload ->
+        FullScreenMediaViewer(
+            items = payload.items,
+            initialIndex = payload.initialIndex,
+            senderName = payload.senderName,
+            timestampLabel = payload.timestampLabel,
+            caption = payload.caption,
+            onDismiss = { mediaViewerPayload = null }
         )
     }
 }
@@ -1774,6 +1935,7 @@ private fun SystemEventPill(
 @Composable
 private fun SwipeableMessageBubbleRow(
     message: ChatMessage,
+    overrideMediaItems: List<MediaItem>? = null,
     currentUserId: String,
     senderPhotoUrl: String,
     isGroupChat: Boolean,
@@ -1790,6 +1952,7 @@ private fun SwipeableMessageBubbleRow(
     onViewPollVotes: (com.example.data.PollData) -> Unit = {},
     onOpenPhotoLightbox: (String) -> Unit,
     onOpenVideoPlayer: (String) -> Unit,
+    onOpenMediaViewer: (List<MediaItem>, Int, ChatMessage) -> Unit = { _, _, _ -> },
     onCopyCode: (String) -> Unit,
     onSwipeReply: () -> Unit,
     onJumpToQuotedMessage: (String) -> Unit = {},
@@ -1835,11 +1998,22 @@ private fun SwipeableMessageBubbleRow(
         null
     }
 
+    val resolvedMedia = remember(message.id, message.mediaItems, message.mediaUrls, message.mediaUrl, overrideMediaItems) {
+        overrideMediaItems ?: if (message.messageType == MessageType.IMAGE || message.messageType == MessageType.VIDEO) {
+            message.resolvedMediaItems()
+        } else {
+            emptyList()
+        }
+    }
+    val isCompactMediaGrid = !isDeleted && resolvedMedia.isNotEmpty()
+    val isCaptionlessMedia = isCompactMediaGrid && (overrideMediaItems != null || message.text.isBlank())
+
     val isRichMediaBubble = message.messageType != MessageType.TEXT || isDeleted
-    val minWidth = when (message.messageType) {
-        MessageType.POLL, MessageType.AUDIO, MessageType.FILE, MessageType.VIDEO -> 244.dp
-        MessageType.IMAGE, MessageType.GIF -> 196.dp
-        MessageType.TEXT, MessageType.SYSTEM -> 52.dp
+    val minWidth = when {
+        isCompactMediaGrid -> 184.dp
+        message.messageType in setOf(MessageType.POLL, MessageType.AUDIO, MessageType.FILE, MessageType.VIDEO) -> 244.dp
+        message.messageType in setOf(MessageType.IMAGE, MessageType.GIF) -> 196.dp
+        else -> 52.dp
     }
 
     val swipeProgress = (abs(dragOffsetX.value) / triggerThresholdPx).coerceIn(0f, 1f)
@@ -2024,15 +2198,27 @@ private fun SwipeableMessageBubbleRow(
                         } else {
                             Column(
                                 modifier = Modifier.padding(
-                                    horizontal = if (isRichMediaBubble) 9.dp else 14.dp,
-                                    vertical = if (isRichMediaBubble) 8.dp else 9.dp
+                                    horizontal = when {
+                                        isCompactMediaGrid -> 3.dp
+                                        isRichMediaBubble -> 9.dp
+                                        else -> 14.dp
+                                    },
+                                    vertical = when {
+                                        isCompactMediaGrid -> 3.dp
+                                        isRichMediaBubble -> 8.dp
+                                        else -> 9.dp
+                                    }
                                 )
                             ) {
                                 if (message.forwarded && !isDeleted) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.padding(bottom = 3.dp)
+                                        modifier = Modifier.padding(
+                                            start = if (isCompactMediaGrid) 7.dp else 0.dp,
+                                            top = if (isCompactMediaGrid) 3.dp else 0.dp,
+                                            bottom = 3.dp
+                                        )
                                     ) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.Forward,
@@ -2057,7 +2243,10 @@ private fun SwipeableMessageBubbleRow(
                                         reply = message.replyTo,
                                         isOwnMessage = isOwnMessage,
                                         onClick = { onJumpToQuotedMessage(message.replyTo.messageId) },
-                                        modifier = Modifier.padding(bottom = 5.dp)
+                                        modifier = Modifier.padding(
+                                            horizontal = if (isCompactMediaGrid) 4.dp else 0.dp,
+                                            vertical = 3.dp
+                                        )
                                     )
                                 }
 
@@ -2081,6 +2270,37 @@ private fun SwipeableMessageBubbleRow(
                                             ),
                                             color = timeColor
                                         )
+                                    }
+                                } else if (isCompactMediaGrid) {
+                                    WhatsAppMediaGrid(
+                                        items = resolvedMedia,
+                                        onItemClick = { index ->
+                                            onOpenMediaViewer(resolvedMedia, index, message)
+                                        },
+                                        overlayFooter = if (isCaptionlessMedia) {
+                                            {
+                                                MessageMetaStamp(
+                                                    message = message,
+                                                    isOwnMessage = isOwnMessage,
+                                                    receiptStatus = receiptStatus,
+                                                    timeColor = Color.White,
+                                                    onRetryFailed = onRetryFailed
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        }
+                                    )
+                                    if (!isCaptionlessMedia) {
+                                        Spacer(modifier = Modifier.height(5.dp))
+                                        Box(modifier = Modifier.padding(horizontal = 8.dp)) {
+                                            MarkdownMessageContent(
+                                                text = message.text,
+                                                isOwnMessage = isOwnMessage,
+                                                textColor = textColor,
+                                                onCopyCode = onCopyCode
+                                            )
+                                        }
                                     }
                                 } else {
                                     when (message.messageType) {
@@ -2169,16 +2389,23 @@ private fun SwipeableMessageBubbleRow(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(2.dp))
+                                if (!isCaptionlessMedia) {
+                                    Spacer(modifier = Modifier.height(2.dp))
 
-                                MessageMetaStamp(
-                                    message = message,
-                                    isOwnMessage = isOwnMessage,
-                                    receiptStatus = receiptStatus,
-                                    timeColor = timeColor,
-                                    onRetryFailed = onRetryFailed,
-                                    modifier = Modifier.align(Alignment.End)
-                                )
+                                    MessageMetaStamp(
+                                        message = message,
+                                        isOwnMessage = isOwnMessage,
+                                        receiptStatus = receiptStatus,
+                                        timeColor = timeColor,
+                                        onRetryFailed = onRetryFailed,
+                                        modifier = Modifier
+                                            .align(Alignment.End)
+                                            .padding(
+                                                end = if (isCompactMediaGrid) 7.dp else 0.dp,
+                                                bottom = if (isCompactMediaGrid) 3.dp else 0.dp
+                                            )
+                                    )
+                                }
                             }
                         }
                     }
@@ -2957,5 +3184,121 @@ private fun ActiveChatVoiceBar(
         }
     }
 }
+
+private data class MediaViewerPayload(
+    val items: List<MediaItem>,
+    val initialIndex: Int,
+    val senderName: String,
+    val timestampLabel: String,
+    val caption: String
+)
+
+private sealed interface ChatDisplayItem {
+    val key: String
+    val kindTag: String
+    val dayKey: String
+    val firstMessage: ChatMessage
+    val representative: ChatMessage
+
+    fun containsMessageId(id: String): Boolean
+
+    data class Single(
+        val message: ChatMessage,
+        override val dayKey: String
+    ) : ChatDisplayItem {
+        override val key: String get() = message.id
+        override val kindTag: String get() = "single"
+        override val firstMessage: ChatMessage get() = message
+        override val representative: ChatMessage get() = message
+        override fun containsMessageId(id: String): Boolean = message.id == id
+    }
+
+    data class MediaAlbumCluster(
+        val messages: List<ChatMessage>,
+        val items: List<MediaItem>,
+        override val dayKey: String
+    ) : ChatDisplayItem {
+        override val key: String get() = "album_${messages.first().id}_${messages.last().id}"
+        override val kindTag: String get() = "album"
+        override val firstMessage: ChatMessage get() = messages.first()
+        override val representative: ChatMessage get() = messages.last()
+        override fun containsMessageId(id: String): Boolean = messages.any { it.id == id }
+    }
+}
+
+private fun ChatMessage.isClusterableCaptionlessMedia(): Boolean {
+    if (isDeletedEffective || isSystemMessage || replyTo != null || forwarded) return false
+    if (messageType != MessageType.IMAGE && messageType != MessageType.VIDEO) return false
+    if (text.isNotBlank()) return false
+    return resolvedMediaItems().isNotEmpty()
+}
+
+private fun buildChatDisplayItems(
+    messages: List<ChatMessage>,
+    dayKeys: List<String>
+): List<ChatDisplayItem> {
+    if (messages.isEmpty()) return emptyList()
+    val result = ArrayList<ChatDisplayItem>(messages.size)
+    var i = 0
+    while (i < messages.size) {
+        val current = messages[i]
+        val currentDay = dayKeys[i]
+        if (!current.isClusterableCaptionlessMedia()) {
+            result.add(ChatDisplayItem.Single(current, currentDay))
+            i++
+            continue
+        }
+        val run = mutableListOf(current)
+        var j = i + 1
+        while (j < messages.size) {
+            val candidate = messages[j]
+            val candidateDay = dayKeys[j]
+            val prevInRun = run.last()
+            val canMerge = candidateDay == currentDay &&
+                candidate.isClusterableCaptionlessMedia() &&
+                candidate.senderId == current.senderId &&
+                ChatSchemaConstants.isWithinGroupingWindow(prevInRun.createdAt, candidate.createdAt, maxGapMillis = 120_000L)
+            if (canMerge) {
+                run.add(candidate)
+                j++
+            } else {
+                break
+            }
+        }
+        if (run.size >= 2) {
+            val allItems = run.flatMap { it.resolvedMediaItems() }
+            result.add(ChatDisplayItem.MediaAlbumCluster(messages = run, items = allItems, dayKey = currentDay))
+        } else {
+            result.add(ChatDisplayItem.Single(current, currentDay))
+        }
+        i = j
+    }
+    return result
+}
+
+private class CaptureVideoWithLimits : ActivityResultContract<Uri, Boolean>() {
+    override fun createIntent(context: Context, input: Uri): Intent {
+        return Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, input)
+            putExtra(MediaStore.EXTRA_DURATION_LIMIT, 60)
+            putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 1)
+            putExtra(MediaStore.EXTRA_SIZE_LIMIT, 25L * 1024L * 1024L)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Boolean {
+        return resultCode == Activity.RESULT_OK
+    }
+}
+
+private fun createCameraTempUri(context: Context, isVideo: Boolean): Uri {
+    val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+    val prefix = if (isVideo) "VID" else "IMG"
+    val ext = if (isVideo) "mp4" else "jpg"
+    val file = File(dir, "${prefix}_${System.currentTimeMillis()}.$ext")
+    return FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
+}
+
 
 

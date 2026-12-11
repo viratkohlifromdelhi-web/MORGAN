@@ -107,8 +107,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
 import com.example.data.AppNotificationManager
 import com.example.data.AppPreloader
+import com.example.data.BackgroundDeliveryWorker
 import com.example.data.MorganLiveSyncService
 import com.example.data.NotificationWatcher
+import com.example.data.PushDispatcher
 import com.example.ui.theme.NoirGradientAmber
 import com.example.ui.theme.NoirGradientPurple
 import kotlinx.coroutines.Dispatchers
@@ -452,6 +454,7 @@ fun MorganAppRoot(
                             if (user == null) {
                                 LaunchedEffect(Unit) {
                                     MorganLiveSyncService.stop(context.applicationContext, clearSavedUser = true)
+                                    BackgroundDeliveryWorker.cancelPeriodicFallback(context.applicationContext)
                                     NotificationWatcher.stop(
                                         clearPersistedWatermarks = true,
                                         context = context.applicationContext
@@ -519,6 +522,8 @@ fun MorganAppRoot(
                                             val appCtx = context.applicationContext
                                             NotificationWatcher.start(appCtx, uid)
                                             MorganLiveSyncService.start(appCtx, uid)
+                                            PushDispatcher.syncFcmToken(appCtx, uid)
+                                            BackgroundDeliveryWorker.schedulePeriodicFallback(appCtx)
                                             AppPreloader.startPreload(appCtx, uid)
 
                                             launch(Dispatchers.IO) {

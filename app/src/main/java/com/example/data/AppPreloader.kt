@@ -40,6 +40,7 @@ object AppPreloader {
     private const val TAG = "AppPreloader"
     private const val PREFS_NAME = "morgan_instant_cache_v1"
     private const val KEY_CHATS_PREFIX = "chats_snapshot_"
+    private const val KEY_MUTED_CHATS_PREFIX = "muted_chats_"
     private const val MAX_DISK_CHATS = 35
     private const val RECENT_CHATS_PREFETCH_LIMIT = 10
     private const val RECENT_MESSAGES_PER_CHAT = 30L
@@ -102,6 +103,19 @@ object AppPreloader {
         _isInitialCacheReady.value = true
     }
 
+    fun isChatMutedLocally(context: Context, chatId: String): Boolean {
+        val cleanChatId = chatId.trim()
+        if (cleanChatId.isBlank()) return false
+        val uid = activeUid ?: MorganLiveSyncService.getSavedUid(context) ?: return false
+        return runCatching {
+            val muted = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getStringSet(KEY_MUTED_CHATS_PREFIX + uid, emptySet())
+                .orEmpty()
+            cleanChatId in muted
+        }.getOrDefault(false)
+    }
+
     fun updateCachedChats(rooms: List<ChatRoom>) {
         if (rooms.isNotEmpty() || _cachedChats.value.isNotEmpty()) {
             _cachedChats.value = rooms
@@ -109,7 +123,22 @@ object AppPreloader {
             val ctx = appContextRef
             if (!uid.isNullOrBlank() && ctx != null) {
                 scheduleDiskPersist(ctx, uid, rooms)
+                persistMutedChatIds(ctx, uid, rooms)
             }
+        }
+    }
+
+    private fun persistMutedChatIds(context: Context, uid: String, rooms: List<ChatRoom>) {
+        runCatching {
+            val mutedIds = rooms
+                .filter { uid in it.mutedBy }
+                .map { it.id }
+                .toSet()
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putStringSet(KEY_MUTED_CHATS_PREFIX + uid, mutedIds)
+                .apply()
         }
     }
 
@@ -283,6 +312,7 @@ object AppPreloader {
                     .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
                     .remove(KEY_CHATS_PREFIX + prevUid)
+                    .remove(KEY_MUTED_CHATS_PREFIX + prevUid)
                     .apply()
             }
         }

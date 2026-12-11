@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Videocam
@@ -115,7 +116,9 @@ fun AttachmentPickerSheet(
     onPickVideo: () -> Unit,
     onPickFile: () -> Unit,
     onCreatePoll: () -> Unit,
-    onOpenDoodle: () -> Unit
+    onOpenDoodle: () -> Unit,
+    onTakePhoto: () -> Unit = {},
+    onRecordVideo: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -137,8 +140,34 @@ fun AttachmentPickerSheet(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
             )
             ListItem(
-                headlineContent = { Text(stringResource(R.string.attach_photo)) },
-                supportingContent = { Text(stringResource(R.string.attach_photo_sub)) },
+                headlineContent = { Text("Take Photo") },
+                supportingContent = { Text("Capture directly with your camera") },
+                leadingContent = {
+                    Icon(Icons.Rounded.PhotoCamera, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                },
+                modifier = Modifier
+                    .clickable {
+                        onDismiss()
+                        onTakePhoto()
+                    }
+                    .testTag("attach_option_take_photo")
+            )
+            ListItem(
+                headlineContent = { Text("Record Video") },
+                supportingContent = { Text("Record a clip up to 60s (25 MB max)") },
+                leadingContent = {
+                    Icon(Icons.Rounded.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                },
+                modifier = Modifier
+                    .clickable {
+                        onDismiss()
+                        onRecordVideo()
+                    }
+                    .testTag("attach_option_record_video")
+            )
+            ListItem(
+                headlineContent = { Text("Gallery (Photos & Videos)") },
+                supportingContent = { Text("Select up to 10 photos or videos as an album") },
                 leadingContent = {
                     Icon(Icons.Rounded.Image, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 },
@@ -153,7 +182,7 @@ fun AttachmentPickerSheet(
                 headlineContent = { Text(stringResource(R.string.attach_video)) },
                 supportingContent = { Text(stringResource(R.string.attach_video_sub)) },
                 leadingContent = {
-                    Icon(Icons.Rounded.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Rounded.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                 },
                 modifier = Modifier
                     .clickable {

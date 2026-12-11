@@ -652,6 +652,14 @@ class ChessRepository {
                         "timestamp" to System.currentTimeMillis()
                     )
                 ).await()
+            com.example.data.PushDispatcher.notifyGameInvite(
+                gameType = "chess",
+                roomCode = roomCode,
+                senderId = fromUid,
+                senderName = fromName.ifBlank { "Friend" },
+                recipientUids = listOf(targetUid),
+                preview = "Jump straight into Chess room #$roomCode (${timeControl.label})"
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

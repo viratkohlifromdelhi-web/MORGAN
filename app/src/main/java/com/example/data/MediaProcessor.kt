@@ -3,9 +3,11 @@ package com.example.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -15,29 +17,45 @@ import kotlin.math.roundToInt
 data class PreparedBinary(
     val bytes: ByteArray,
     val fileName: String,
-    val contentType: String
+    val contentType: String,
+    val width: Int = 0,
+    val height: Int = 0
 )
 
 data class PreparedVideo(
     val videoBytes: ByteArray,
     val fileName: String,
     val contentType: String,
-    val thumbnailBytes: ByteArray?
+    val thumbnailBytes: ByteArray?,
+    val durationMs: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0
 )
 
 object MediaProcessor {
 
+    const val MAX_VIDEO_BYTES: Long = 25L * 1024L * 1024L
+
     suspend fun compressImageUri(
         context: Context,
         uri: Uri,
-        maxDimension: Int = 1280,
-        jpegQuality: Int = 75
+        maxDimension: Int = 1600,
+        jpegQuality: Int = 82
     ): Result<PreparedBinary> = withContext(Dispatchers.IO) {
         try {
             val resolver = context.contentResolver
             val originalName = queryDisplayName(context, uri)
                 ?.substringBeforeLast('.')
                 ?.ifBlank { "photo" } ?: "photo"
+
+            val exifOrientation = runCatching {
+                resolver.openInputStream(uri)?.use { stream ->
+                    ExifInterface(stream).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                }
+            }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
 
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             resolver.openInputStream(uri)?.use { stream ->
@@ -53,17 +71,24 @@ object MediaProcessor {
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: return@withContext Result.failure(IllegalArgumentException("Unable to open selected image."))
 
-            val scaled = scaleBitmapToMax(decoded, maxDimension)
+            val oriented = applyExifOrientation(decoded, exifOrientation)
+            if (oriented !== decoded) decoded.recycle()
+
+            val scaled = scaleBitmapToMax(oriented, maxDimension)
+            val finalW = scaled.width
+            val finalH = scaled.height
             val output = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, output)
-            if (scaled !== decoded) scaled.recycle()
-            decoded.recycle()
+            if (scaled !== oriented) scaled.recycle()
+            oriented.recycle()
 
             Result.success(
                 PreparedBinary(
                     bytes = output.toByteArray(),
                     fileName = "${originalName}.jpg",
-                    contentType = "image/jpeg"
+                    contentType = "image/jpeg",
+                    width = finalW,
+                    height = finalH
                 )
             )
         } catch (e: Exception) {
@@ -77,6 +102,8 @@ object MediaProcessor {
     ): Result<PreparedBinary> = withContext(Dispatchers.IO) {
         try {
             val scaled = scaleBitmapToMax(bitmap, 1280)
+            val finalW = scaled.width
+            val finalH = scaled.height
             val out = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.PNG, quality, out)
             if (scaled !== bitmap) scaled.recycle()
@@ -84,7 +111,9 @@ object MediaProcessor {
                 PreparedBinary(
                     bytes = out.toByteArray(),
                     fileName = "doodle_${System.currentTimeMillis()}.png",
-                    contentType = "image/png"
+                    contentType = "image/png",
+                    width = finalW,
+                    height = finalH
                 )
             )
         } catch (e: Exception) {
@@ -95,7 +124,7 @@ object MediaProcessor {
     suspend fun prepareVideoAndThumbnail(
         context: Context,
         uri: Uri,
-        maxBytes: Long
+        maxBytes: Long = MAX_VIDEO_BYTES
     ): Result<PreparedVideo> = withContext(Dispatchers.IO) {
         try {
             val resolver = context.contentResolver
@@ -110,22 +139,46 @@ object MediaProcessor {
                 )
             }
 
-            // Extract lightweight JPEG poster thumbnail from the first video frame
+            var durationMs = 0L
+            var videoWidth = 0
+            var videoHeight = 0
+
+            // Extract crisp JPEG poster thumbnail (max 720px) + exact duration & dimensions
             val thumbnailBytes = try {
                 val retriever = MediaMetadataRetriever()
                 try {
                     retriever.setDataSource(context, uri)
+                    durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L
+                    val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                        ?.toIntOrNull() ?: 0
+                    val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                        ?.toIntOrNull() ?: 0
+                    val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                        ?.toIntOrNull() ?: 0
+                    if (rot == 90 || rot == 270) {
+                        videoWidth = rawH
+                        videoHeight = rawW
+                    } else {
+                        videoWidth = rawW
+                        videoHeight = rawH
+                    }
                     val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.frameAtTime
                     frame?.let { bmp ->
-                        val scaled = scaleBitmapToMax(bmp, 640)
+                        val scaled = scaleBitmapToMax(bmp, 720)
+                        if (videoWidth <= 0 || videoHeight <= 0) {
+                            videoWidth = scaled.width
+                            videoHeight = scaled.height
+                        }
                         val out = ByteArrayOutputStream()
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
                         if (scaled !== bmp) scaled.recycle()
                         bmp.recycle()
                         out.toByteArray()
                     }
                 } finally {
-                    retriever.release()
+                    runCatching { retriever.release() }
                 }
             } catch (_: Exception) {
                 null
@@ -140,11 +193,26 @@ object MediaProcessor {
                     videoBytes = videoBytes,
                     fileName = fileName,
                     contentType = mimeType,
-                    thumbnailBytes = thumbnailBytes
+                    thumbnailBytes = thumbnailBytes,
+                    durationMs = durationMs.coerceAtLeast(0L),
+                    width = videoWidth,
+                    height = videoHeight
                 )
             )
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun extractVideoDurationMs(context: Context, uri: Uri): Long = withContext(Dispatchers.IO) {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 
@@ -180,6 +248,29 @@ object MediaProcessor {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        return runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }.getOrDefault(bitmap)
     }
 
     private fun readWithLimit(stream: java.io.InputStream, maxBytes: Long): ByteArray {

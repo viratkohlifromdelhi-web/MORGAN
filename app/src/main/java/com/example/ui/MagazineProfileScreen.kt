@@ -1,8 +1,11 @@
 package com.example.ui
 
 import android.app.DatePickerDialog
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -70,10 +73,14 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -789,6 +796,20 @@ fun MagazineProfileScreen(
             }
 
             // 8. Inset Grouped Settings Block: System & Sign Out
+            val lifecycleOwner = LocalLifecycleOwner.current
+            var isIgnoringBatteryOpt by remember(context) {
+                mutableStateOf(isBatteryUnrestricted(context))
+            }
+            DisposableEffect(lifecycleOwner, context) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        isIgnoringBatteryOpt = isBatteryUnrestricted(context)
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SectionLabel("System")
                 MorganTonalCard(
@@ -798,23 +819,50 @@ fun MagazineProfileScreen(
                 ) {
                     SettingsActionRow(
                         icon = Icons.Rounded.NotificationsActive,
-                        iconTint = colors.primary,
-                        title = "Always-On Live Sync",
-                        subtitle = "Instant alerts & ✓✓ ticks when closed • Tap for battery settings",
-                        badgeText = if (MorganLiveSyncService.isRunning) "ON" else "ACTIVE",
-                        badgeAccent = true,
+                        iconTint = if (isIgnoringBatteryOpt) colors.secondary else colors.primary,
+                        title = "Background Notifications",
+                        subtitle = if (isIgnoringBatteryOpt) {
+                            "Unrestricted • Instant alerts & ✓✓ ticks even when closed"
+                        } else {
+                            "Battery throttling active • Tap to allow instant alerts"
+                        },
+                        badgeText = if (isIgnoringBatteryOpt) "Active" else "Fix Now",
+                        badgeAccent = !isIgnoringBatteryOpt,
+                        badgeContainerColor = if (isIgnoringBatteryOpt) {
+                            colors.secondary.copy(alpha = 0.16f)
+                        } else {
+                            colors.primaryContainer
+                        },
+                        badgeContentColor = if (isIgnoringBatteryOpt) {
+                            colors.secondary
+                        } else {
+                            colors.primary
+                        },
                         onClick = {
-                            val batteryIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                            val directRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isIgnoringBatteryOpt) {
+                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            } else {
+                                null
+                            }
+                            val batteryListIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
-                            val fallbackIntent = Intent(
+                            val appDetailsIntent = Intent(
                                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 Uri.fromParts("package", context.packageName, null)
                             ).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
-                            runCatching { context.startActivity(batteryIntent) }
-                                .onFailure { runCatching { context.startActivity(fallbackIntent) } }
+                            val launchedDirect = directRequest?.let { intent ->
+                                runCatching { context.startActivity(intent) }.isSuccess
+                            } ?: false
+                            if (!launchedDirect) {
+                                runCatching { context.startActivity(batteryListIntent) }
+                                    .onFailure { runCatching { context.startActivity(appDetailsIntent) } }
+                            }
                         },
                         modifier = Modifier.testTag("profile_background_sync_button")
                     )
@@ -1057,7 +1105,9 @@ private fun SettingsActionRow(
     modifier: Modifier = Modifier,
     titleColor: Color = MorganTheme.colors.textPrimary,
     badgeText: String? = null,
-    badgeAccent: Boolean = false
+    badgeAccent: Boolean = false,
+    badgeContainerColor: Color? = null,
+    badgeContentColor: Color? = null
 ) {
     val colors = MorganTheme.colors
     Row(
@@ -1085,12 +1135,12 @@ private fun SettingsActionRow(
                 if (!badgeText.isNullOrBlank()) {
                     Surface(
                         shape = CircleShape,
-                        color = if (badgeAccent) colors.primaryContainer else colors.surfaceElevated
+                        color = badgeContainerColor ?: if (badgeAccent) colors.primaryContainer else colors.surfaceElevated
                     ) {
                         Text(
                             text = badgeText,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (badgeAccent) colors.primary else colors.textSecondary,
+                            color = badgeContentColor ?: if (badgeAccent) colors.primary else colors.textSecondary,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
@@ -1701,3 +1751,10 @@ private fun AccountSetupDialog(
         }
     }
 }
+
+private fun isBatteryUnrestricted(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+    return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
+}
+

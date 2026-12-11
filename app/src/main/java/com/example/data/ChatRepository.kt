@@ -2082,7 +2082,10 @@ class ChatRepository(
         text: String,
         mediaUrl: String? = null,
         mediaUrls: List<String>? = null,
+        mediaItems: List<MediaItem>? = null,
         thumbnailUrl: String? = null,
+        mediaDurationMs: Long? = null,
+        albumId: String? = null,
         fileName: String? = null,
         fileSize: Long? = null,
         durationSec: Long? = null,
@@ -2144,18 +2147,40 @@ class ChatRepository(
             }
 
             val cleanMentions = mentions.filter { it.isNotBlank() }.distinct().take(25)
+            val cleanMediaItems = mediaItems?.filter { it.url.isNotBlank() }?.take(10)
+            val mediaItemsPayload = cleanMediaItems?.takeIf { it.isNotEmpty() }?.map { item ->
+                mapOf(
+                    "url" to item.url.take(2048),
+                    "thumbnailUrl" to item.thumbnailUrl.take(2048),
+                    "type" to item.type.take(16),
+                    "width" to item.width.coerceIn(0, 10_000),
+                    "height" to item.height.coerceIn(0, 10_000),
+                    "durationMs" to item.durationMs.coerceIn(0L, 3_600_000L)
+                )
+            }
+            val effectiveUrls = mediaUrls?.take(10)?.takeIf { it.isNotEmpty() }
+                ?: cleanMediaItems?.map { it.url }?.takeIf { it.isNotEmpty() }
+            val effectiveThumb = thumbnailUrl?.take(2048)
+                ?: cleanMediaItems?.firstOrNull { it.thumbnailUrl.isNotBlank() }?.thumbnailUrl?.take(2048)
+            val effectiveDurationMs = mediaDurationMs?.coerceIn(0L, 3_600_000L)
+                ?: cleanMediaItems?.firstOrNull { it.isVideo && it.durationMs > 0L }?.durationMs
+                ?: durationSec?.let { it * 1000L }
 
             val messagePayload = mapOf<String, Any?>(
                 "senderId" to senderId,
                 "senderName" to senderName.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH).ifBlank { "Morgan User" },
                 "type" to type.wireValue,
                 "text" to trimmed,
-                "mediaUrl" to mediaUrl?.take(2048),
-                "mediaUrls" to mediaUrls?.take(4)?.takeIf { it.isNotEmpty() },
-                "thumbnailUrl" to thumbnailUrl?.take(2048),
+                "mediaUrl" to (mediaUrl ?: cleanMediaItems?.firstOrNull()?.url)?.take(2048),
+                "mediaUrls" to effectiveUrls,
+                "mediaItems" to mediaItemsPayload,
+                "thumbnailUrl" to effectiveThumb,
+                "mediaThumbnailUrl" to effectiveThumb,
+                "mediaDurationMs" to effectiveDurationMs?.takeIf { it > 0L },
+                "albumId" to albumId?.trim()?.take(64)?.takeIf { it.isNotBlank() },
                 "fileName" to fileName?.take(255),
                 "fileSize" to fileSize?.coerceIn(0L, 52_428_800L),
-                "durationSec" to durationSec?.coerceIn(0L, 3600L),
+                "durationSec" to (durationSec ?: effectiveDurationMs?.let { (it + 500L) / 1000L })?.coerceIn(0L, 3600L),
                 "poll" to pollMap,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "replyTo" to replyMap,
@@ -2168,18 +2193,31 @@ class ChatRepository(
                 "readBy" to emptyMap<String, Long>()
             ).filterValues { it != null }
 
+            val mediaItemCount = cleanMediaItems?.size ?: effectiveUrls?.size ?: 1
             val preview = when (type) {
                 MessageType.TEXT -> trimmed
                 MessageType.IMAGE -> trimmed.ifBlank {
-                    if ((mediaUrls?.size ?: 0) > 1) "${mediaUrls?.size} photos" else "Photo"
+                    when {
+                        mediaItemCount > 1 && cleanMediaItems?.any { it.isVideo } == true -> "🖼️ $mediaItemCount Media"
+                        mediaItemCount > 1 -> "🖼️ $mediaItemCount Photos"
+                        else -> "📷 Photo"
+                    }
                 }
-                MessageType.VIDEO -> trimmed.ifBlank { "Video" }
+                MessageType.VIDEO -> trimmed.ifBlank {
+                    if (mediaItemCount > 1) "🎥 $mediaItemCount Videos" else "🎥 Video"
+                }
                 MessageType.AUDIO -> "Voice note (${ChatSchemaConstants.formatDuration((durationSec ?: 0L).toInt())})"
                 MessageType.FILE -> "File: ${fileName ?: "Attachment"}"
                 MessageType.POLL -> "Poll: ${poll?.question ?: trimmed}"
                 MessageType.GIF -> trimmed.ifBlank { "GIF" }
                 MessageType.SYSTEM -> trimmed.ifBlank { "System update" }
             }.take(ChatSchemaConstants.MAX_MESSAGE_LENGTH)
+
+            val cachedRoom = AppPreloader.cachedChats.value.firstOrNull { it.id == chatId }
+            val resolvedRecipients = (
+                otherParticipantIds.ifEmpty { cachedRoom?.participantIds.orEmpty() }
+                ).filter { it.isNotBlank() && it != senderId && it != ChatSchemaConstants.DEMO_ARIA_UID }
+                .distinct()
 
             val chatRef = db.collection("chats").document(chatId)
             // NEVER mark sender as delivered/read when sending a new message!
@@ -2190,8 +2228,7 @@ class ChatRepository(
                 "lastMessageAt" to FieldValue.serverTimestamp(),
                 "unreadCount.$senderId" to 0
             )
-            otherParticipantIds
-                .filter { it.isNotBlank() && it != senderId && it != ChatSchemaConstants.DEMO_ARIA_UID }
+            resolvedRecipients
                 .take(24)
                 .forEach { otherUid ->
                     chatUpdates["unreadCount.$otherUid"] = FieldValue.increment(1L)
@@ -2202,13 +2239,26 @@ class ChatRepository(
             batch.update(chatRef, chatUpdates)
             batch.commit().await()
             if (uid == senderId) {
+                if (resolvedRecipients.isNotEmpty()) {
+                    PushDispatcher.notifyNewMessage(
+                        chatId = chatId,
+                        messageId = messageRef.id,
+                        senderId = senderId,
+                        senderName = senderName.ifBlank { "Morgan User" },
+                        recipientUids = resolvedRecipients,
+                        preview = preview,
+                        isGroup = cachedRoom?.isGroup == true,
+                        groupName = cachedRoom?.groupName.orEmpty(),
+                        mediaType = type.wireValue
+                    )
+                }
                 runCatching {
                     val statUpdates = mutableMapOf<String, Any>(
                         "totalMessagesSent" to FieldValue.increment(1L),
                         "lastSeen" to FieldValue.serverTimestamp()
                     )
                     if (type in setOf(MessageType.IMAGE, MessageType.VIDEO, MessageType.AUDIO, MessageType.FILE)) {
-                        statUpdates["totalMediaUploaded"] = FieldValue.increment((mediaUrls?.size ?: 1).toLong())
+                        statUpdates["totalMediaUploaded"] = FieldValue.increment(mediaItemCount.toLong().coerceAtLeast(1L))
                     }
                     db.collection("users").document(uid).update(statUpdates).await()
                 }
@@ -2579,7 +2629,9 @@ class ChatRepository(
             isAdmin = safeBoolean("isAdmin"),
             isSuperAdmin = safeBoolean("isSuperAdmin"),
             hiddenFromWorld = safeBoolean("hiddenFromWorld"),
-            hasPasswordLinked = safeBoolean("hasPasswordLinked")
+            hasPasswordLinked = safeBoolean("hasPasswordLinked"),
+            fcmToken = safeString("fcmToken"),
+            fcmTokens = (get("fcmTokens") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() }.orEmpty()
         )
     }
 
@@ -2736,6 +2788,20 @@ class ChatRepository(
 
         val rawMediaUrls = get("mediaUrls") as? List<*>
         val mediaUrls = rawMediaUrls?.mapNotNull { it as? String }.orEmpty()
+        val rawMediaItems = get("mediaItems") as? List<*>
+        val mediaItems = rawMediaItems?.mapNotNull { entry ->
+            val map = entry as? Map<*, *> ?: return@mapNotNull null
+            val url = (map["url"] as? String).orEmpty()
+            if (url.isBlank()) return@mapNotNull null
+            MediaItem(
+                url = url,
+                thumbnailUrl = (map["thumbnailUrl"] as? String).orEmpty(),
+                type = (map["type"] as? String)?.ifBlank { "image" } ?: "image",
+                width = (map["width"] as? Number)?.toInt() ?: 0,
+                height = (map["height"] as? Number)?.toInt() ?: 0,
+                durationMs = (map["durationMs"] as? Number)?.toLong() ?: 0L
+            )
+        }.orEmpty()
 
         val rawReactions = get("reactions") as? Map<*, *>
         val reactions = buildMap {
@@ -2771,7 +2837,11 @@ class ChatRepository(
             text = safeString("text"),
             mediaUrl = safeNullableString("mediaUrl"),
             mediaUrls = mediaUrls,
+            mediaItems = mediaItems,
             thumbnailUrl = safeNullableString("thumbnailUrl"),
+            mediaThumbnailUrl = safeString("mediaThumbnailUrl"),
+            mediaDurationMs = safeNullableLong("mediaDurationMs") ?: 0L,
+            albumId = safeString("albumId"),
             fileName = safeNullableString("fileName"),
             fileSize = safeNullableLong("fileSize"),
             durationSec = safeNullableLong("durationSec"),

@@ -19,10 +19,12 @@ import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
 import com.example.data.GifItem
 import com.example.data.GmailVerifyOutcome
+import com.example.data.MediaItem
 import com.example.data.MediaProcessor
 import com.example.data.MediaStorageService
 import com.example.data.UserIdAuthService
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import com.example.data.MessageDeliveryStatus
 import com.example.data.MessageType
 import com.example.data.OptimisticMessageMerger
@@ -43,6 +45,9 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,10 +65,18 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.UUID
 
 import kotlinx.coroutines.Job
+
+data class PendingMediaDraft(
+    val uri: Uri,
+    val isVideo: Boolean,
+    val durationMs: Long = 0L
+)
 
 data class ActiveMessagesState(
     val isLoading: Boolean = false,
@@ -1371,79 +1384,221 @@ class ChatWorkspaceViewModel(
     }
 
     fun sendPhotoUris(context: Context, uris: List<Uri>) {
+        val drafts = uris.take(10).map { PendingMediaDraft(uri = it, isVideo = false) }
+        sendMediaBatch(context = context, items = drafts, caption = _composerText.value.trim())
+    }
+
+    fun sendVideoUri(context: Context, uri: Uri) {
+        sendMediaBatch(
+            context = context,
+            items = listOf(PendingMediaDraft(uri = uri, isVideo = true)),
+            caption = _composerText.value.trim()
+        )
+    }
+
+    fun sendMediaBatch(
+        context: Context,
+        items: List<PendingMediaDraft>,
+        caption: String
+    ) {
         val chatId = _selectedChatId.value ?: return
-        val cappedUris = uris.take(4)
-        if (cappedUris.isEmpty() || _uploadState.value.isUploading) return
+        val capped = items.take(10)
+        if (capped.isEmpty() || _uploadState.value.isUploading) return
         val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
         val reply = buildCurrentReplyPreview()
-        val caption = _composerText.value.trim()
+        val cleanCaption = caption.trim()
+        val otherUids = activeChat.value?.participantIds
+            ?.filter { it.isNotBlank() && it != sender.uid }
+            .orEmpty()
 
         activeUploadJob = viewModelScope.launch {
-            val uploadedUrls = mutableListOf<String>()
-            var totalBytes = 0L
-            var firstFileName = "photo.jpg"
+            val total = capped.size
+            val completedCount = AtomicInteger(0)
+            val totalBytesCounter = java.util.concurrent.atomic.AtomicLong(0L)
+            val firstFileNameRef = java.util.concurrent.atomic.AtomicReference("media.jpg")
+            val firstErrorRef = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val semaphore = Semaphore(3)
 
-            cappedUris.forEachIndexed { index, uri ->
-                val countLabel = if (cappedUris.size > 1) " (${index + 1}/${cappedUris.size})" else ""
-                _uploadState.value = MediaUploadState(
-                    isUploading = true,
-                    progress = (index.toFloat() / cappedUris.size.toFloat()) + 0.05f / cappedUris.size,
-                    statusLabel = "Compressing photo$countLabel…",
-                    previewUri = uri
+            _uploadState.value = MediaUploadState(
+                isUploading = true,
+                progress = 0.06f,
+                statusLabel = if (total > 1) "Preparing $total items…" else if (capped.first().isVideo) "Preparing video & poster…" else "Compressing photo…",
+                previewUri = capped.first().uri
+            )
+
+            val uploadedItems: List<MediaItem?> = try {
+                coroutineScope {
+                    capped.mapIndexed { index, draft ->
+                        async {
+                            semaphore.withPermit {
+                                if (firstErrorRef.get() != null) return@withPermit null
+                                if (draft.isVideo) {
+                                    val prepared = MediaProcessor.prepareVideoAndThumbnail(
+                                        context = context,
+                                        uri = draft.uri,
+                                        maxBytes = minOf(storageService.maxVideoBytes, MediaProcessor.MAX_VIDEO_BYTES)
+                                    ).getOrElse { err ->
+                                        firstErrorRef.compareAndSet(null, err)
+                                        return@withPermit null
+                                    }
+                                    if (index == 0) firstFileNameRef.set(prepared.fileName)
+                                    totalBytesCounter.addAndGet(prepared.videoBytes.size.toLong())
+
+                                    var thumbUrl = ""
+                                    if (prepared.thumbnailBytes != null) {
+                                        thumbUrl = storageService.uploadMedia(
+                                            chatId = chatId,
+                                            fileName = "thumb_${UUID.randomUUID().toString().take(8)}.jpg",
+                                            contentType = "image/jpeg",
+                                            bytes = prepared.thumbnailBytes,
+                                            preferHeavyStorage = false
+                                        ).getOrNull()?.publicUrl.orEmpty()
+                                    }
+
+                                    val uploadedVideo = storageService.uploadMedia(
+                                        chatId = chatId,
+                                        fileName = prepared.fileName,
+                                        contentType = prepared.contentType,
+                                        bytes = prepared.videoBytes,
+                                        preferHeavyStorage = true,
+                                        onProgress = { p ->
+                                            if (total == 1) {
+                                                _uploadState.value = MediaUploadState(
+                                                    isUploading = true,
+                                                    progress = (0.18f + p * 0.78f).coerceIn(0.18f, 0.96f),
+                                                    statusLabel = "Uploading video…",
+                                                    previewUri = draft.uri
+                                                )
+                                            }
+                                        }
+                                    ).getOrElse { err ->
+                                        firstErrorRef.compareAndSet(null, err)
+                                        return@withPermit null
+                                    }
+
+                                    val doneNow = completedCount.incrementAndGet()
+                                    _uploadState.value = MediaUploadState(
+                                        isUploading = true,
+                                        progress = (doneNow.toFloat() / total.toFloat()).coerceIn(0.12f, 0.96f),
+                                        statusLabel = if (total > 1) "Uploading $doneNow of $total…" else "Saving video…",
+                                        previewUri = draft.uri
+                                    )
+                                    MediaItem(
+                                        url = uploadedVideo.publicUrl,
+                                        thumbnailUrl = thumbUrl,
+                                        type = "video",
+                                        width = prepared.width,
+                                        height = prepared.height,
+                                        durationMs = prepared.durationMs.takeIf { it > 0L } ?: draft.durationMs
+                                    )
+                                } else {
+                                    val binary = MediaProcessor.compressImageUri(
+                                        context = context,
+                                        uri = draft.uri,
+                                        maxDimension = 1600,
+                                        jpegQuality = 82
+                                    ).getOrElse { err ->
+                                        firstErrorRef.compareAndSet(null, err)
+                                        return@withPermit null
+                                    }
+                                    if (index == 0) firstFileNameRef.set(binary.fileName)
+                                    totalBytesCounter.addAndGet(binary.bytes.size.toLong())
+
+                                    val uploadedPhoto = storageService.uploadMedia(
+                                        chatId = chatId,
+                                        fileName = binary.fileName,
+                                        contentType = binary.contentType,
+                                        bytes = binary.bytes,
+                                        preferHeavyStorage = false,
+                                        onProgress = { p ->
+                                            if (total == 1) {
+                                                _uploadState.value = MediaUploadState(
+                                                    isUploading = true,
+                                                    progress = (0.12f + p * 0.84f).coerceIn(0.12f, 0.96f),
+                                                    statusLabel = "Uploading photo…",
+                                                    previewUri = draft.uri
+                                                )
+                                            }
+                                        }
+                                    ).getOrElse { err ->
+                                        firstErrorRef.compareAndSet(null, err)
+                                        return@withPermit null
+                                    }
+
+                                    val doneNow = completedCount.incrementAndGet()
+                                    _uploadState.value = MediaUploadState(
+                                        isUploading = true,
+                                        progress = (doneNow.toFloat() / total.toFloat()).coerceIn(0.12f, 0.96f),
+                                        statusLabel = if (total > 1) "Uploading $doneNow of $total…" else "Saving photo…",
+                                        previewUri = draft.uri
+                                    )
+                                    MediaItem(
+                                        url = uploadedPhoto.publicUrl,
+                                        thumbnailUrl = "",
+                                        type = "image",
+                                        width = binary.width,
+                                        height = binary.height,
+                                        durationMs = 0L
+                                    )
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            } catch (ce: CancellationException) {
+                _uploadState.value = MediaUploadState()
+                activeUploadJob = null
+                throw ce
+            }
+
+            val uploadError = firstErrorRef.get()
+            val cleanUploaded = uploadedItems.filterNotNull()
+            if (uploadError != null || cleanUploaded.isEmpty()) {
+                _uploadState.value = MediaUploadState()
+                activeUploadJob = null
+                val msg = if (uploadError != null) {
+                    reportExactError("Media upload failed", uploadError)
+                } else {
+                    _snackbarEvents.tryEmit("Couldn't upload selected media.")
+                    "Couldn't upload selected media."
+                }
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.UPLOAD_ERROR,
+                    screen = "Conversation",
+                    payload = mapOf("kind" to "media_batch", "chatId" to chatId, "error" to msg),
+                    uidOverride = currentUserId
                 )
-                val binary = MediaProcessor.compressImageUri(context, uri).getOrElse { err ->
-                    _uploadState.value = MediaUploadState()
-                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't read selected photo")
-                    return@launch
-                }
-                if (index == 0) firstFileName = binary.fileName
-                totalBytes += binary.bytes.size.toLong()
-
-                val uploaded = storageService.uploadMedia(
-                    chatId = chatId,
-                    fileName = binary.fileName,
-                    contentType = binary.contentType,
-                    bytes = binary.bytes,
-                    preferHeavyStorage = false,
-                    onProgress = { p ->
-                        val overall = (index + p) / cappedUris.size.toFloat()
-                        _uploadState.value = MediaUploadState(
-                            isUploading = true,
-                            progress = overall.coerceIn(0.05f, 0.98f),
-                            statusLabel = "Uploading photo$countLabel…",
-                            previewUri = uri
-                        )
-                    }
-                ).getOrElse { err ->
-                    _uploadState.value = MediaUploadState()
-                    val msg = reportExactError("Photo upload failed", err)
-                    ActivityLogger.log(
-                        eventType = ActivityLogEvent.UPLOAD_ERROR,
-                        screen = "Conversation",
-                        payload = mapOf("kind" to "image", "chatId" to chatId, "error" to msg),
-                        uidOverride = currentUserId
-                    )
-                    return@launch
-                }
-                uploadedUrls.add(uploaded.publicUrl)
+                return@launch
             }
 
             _composerText.value = ""
             _replyTarget.value = null
+            val allVideos = cleanUploaded.all { it.isVideo }
+            val msgType = if (allVideos) MessageType.VIDEO else MessageType.IMAGE
+            val primaryItem = cleanUploaded.first()
+            val albumId = if (cleanUploaded.size > 1) "alb_${UUID.randomUUID().toString().take(10)}" else null
+
             val sendRes = repository.sendRichMessage(
                 chatId = chatId,
                 senderId = sender.uid,
                 senderName = sender.displayName,
-                type = MessageType.IMAGE,
-                text = caption,
-                mediaUrl = uploadedUrls.firstOrNull(),
-                mediaUrls = if (uploadedUrls.size > 1) uploadedUrls else null,
-                fileName = firstFileName,
-                fileSize = totalBytes,
-                replyTo = reply
+                type = msgType,
+                text = cleanCaption,
+                mediaUrl = primaryItem.url,
+                mediaUrls = if (cleanUploaded.size > 1) cleanUploaded.map { it.url } else null,
+                mediaItems = cleanUploaded,
+                thumbnailUrl = cleanUploaded.firstOrNull { it.thumbnailUrl.isNotBlank() }?.thumbnailUrl,
+                mediaDurationMs = cleanUploaded.firstOrNull { it.isVideo && it.durationMs > 0L }?.durationMs,
+                albumId = albumId,
+                fileName = firstFileNameRef.get(),
+                fileSize = totalBytesCounter.get(),
+                durationSec = primaryItem.durationMs.takeIf { it > 0L }?.let { (it + 500L) / 1000L },
+                replyTo = reply,
+                otherParticipantIds = otherUids
             )
             _uploadState.value = MediaUploadState()
             activeUploadJob = null
+
             sendRes.onSuccess { id ->
                 ActivityLogger.log(
                     eventType = ActivityLogEvent.MEDIA_UPLOADED,
@@ -1451,92 +1606,27 @@ class ChatWorkspaceViewModel(
                     payload = mapOf(
                         "chatId" to chatId,
                         "messageId" to id,
-                        "type" to "image",
-                        "count" to uploadedUrls.size,
-                        "bytes" to totalBytes
+                        "type" to msgType.wireValue,
+                        "count" to cleanUploaded.size,
+                        "bytes" to totalBytesCounter.get()
                     ),
                     uidOverride = currentUserId
                 )
                 maybeTriggerAriaReply(
                     chatId,
-                    MessageType.IMAGE,
-                    caption.ifBlank { if (uploadedUrls.size > 1) "${uploadedUrls.size} photos" else "Photo" },
+                    msgType,
+                    cleanCaption.ifBlank {
+                        when {
+                            cleanUploaded.size > 1 -> "${cleanUploaded.size} media items"
+                            msgType == MessageType.VIDEO -> "Video"
+                            else -> "Photo"
+                        }
+                    },
                     id,
                     null
                 )
             }.onFailure { err ->
-                reportExactError("Save photo message failed", err)
-            }
-        }
-    }
-
-    fun sendVideoUri(context: Context, uri: Uri) {
-        val chatId = _selectedChatId.value ?: return
-        if (_uploadState.value.isUploading) return
-        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
-        val reply = buildCurrentReplyPreview()
-        val caption = _composerText.value.trim()
-
-        activeUploadJob = viewModelScope.launch {
-            _uploadState.value = MediaUploadState(true, 0.05f, "Preparing video & poster…", uri)
-            val prepared = MediaProcessor.prepareVideoAndThumbnail(
-                context = context,
-                uri = uri,
-                maxBytes = storageService.maxVideoBytes
-            ).getOrElse { err ->
-                _uploadState.value = MediaUploadState()
-                reportExactError("Video preparation failed", err)
-                return@launch
-            }
-
-            var thumbUrl: String? = null
-            if (prepared.thumbnailBytes != null) {
-                _uploadState.value = MediaUploadState(true, 0.12f, "Uploading video poster…")
-                thumbUrl = storageService.uploadMedia(
-                    chatId = chatId,
-                    fileName = "thumb_${prepared.fileName.substringBeforeLast('.')}.jpg",
-                    contentType = "image/jpeg",
-                    bytes = prepared.thumbnailBytes,
-                    preferHeavyStorage = false
-                ).getOrNull()?.publicUrl
-            }
-
-            val destLabel = if (storageService.isBackblazeConfigured) "Backblaze B2" else "Supabase"
-            _uploadState.value = MediaUploadState(true, 0.2f, "Uploading video to $destLabel…")
-            val uploaded = storageService.uploadMedia(
-                chatId = chatId,
-                fileName = prepared.fileName,
-                contentType = prepared.contentType,
-                bytes = prepared.videoBytes,
-                preferHeavyStorage = true,
-                onProgress = { p ->
-                    _uploadState.value = MediaUploadState(true, 0.2f + p * 0.78f, "Uploading video…", uri)
-                }
-            ).getOrElse { err ->
-                _uploadState.value = MediaUploadState()
-                reportExactError("Video upload failed", err)
-                return@launch
-            }
-
-            _composerText.value = ""
-            _replyTarget.value = null
-            val sendRes = repository.sendRichMessage(
-                chatId = chatId,
-                senderId = sender.uid,
-                senderName = sender.displayName,
-                type = MessageType.VIDEO,
-                text = caption,
-                mediaUrl = uploaded.publicUrl,
-                thumbnailUrl = thumbUrl,
-                fileName = prepared.fileName,
-                fileSize = prepared.videoBytes.size.toLong(),
-                replyTo = reply
-            )
-            _uploadState.value = MediaUploadState()
-            sendRes.onSuccess { id ->
-                maybeTriggerAriaReply(chatId, MessageType.VIDEO, prepared.fileName, id, null)
-            }.onFailure { err ->
-                reportExactError("Save video message failed", err)
+                reportExactError("Save media message failed", err)
             }
         }
     }

@@ -669,6 +669,7 @@ fun MorganWorkspaceScreen(
                             },
                             onDeleteMessageForMe = viewModel::deleteMessageForMe,
                             onForwardMessage = viewModel::forwardMessage,
+                            onSendMediaBatch = { drafts, caption -> viewModel.sendMediaBatch(context, drafts, caption) },
                             openSearchTrigger = chatSearchTrigger,
                             startVoiceTrigger = chatVoiceTrigger,
                             modifier = Modifier
@@ -750,6 +751,7 @@ fun MorganWorkspaceScreen(
                         },
                         onDeleteMessageForMe = viewModel::deleteMessageForMe,
                         onForwardMessage = viewModel::forwardMessage,
+                        onSendMediaBatch = { drafts, caption -> viewModel.sendMediaBatch(context, drafts, caption) },
                         openSearchTrigger = chatSearchTrigger,
                         startVoiceTrigger = chatVoiceTrigger,
                         modifier = Modifier.fillMaxSize()

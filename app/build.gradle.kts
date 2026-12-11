@@ -45,14 +45,19 @@ android {
     applicationId = "com.aistudio.morganchat.kmpzqx"
     minSdk = 26
     targetSdk = 36
-    versionCode = 46
-    versionName = "1.45"
+    versionCode = 47
+    versionName = "1.46"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
       abiFilters += listOf("arm64-v8a")
     }
     resourceConfigurations += listOf("en")
+    buildConfigField(
+      "String",
+      "PUSH_DISPATCH_URL",
+      "\"${(resolveBuildSecret("PUSH_DISPATCH_URL") ?: "https://tjzgdzsasqrqukgmacho.supabase.co/functions/v1/send-push").replace("\\", "\\\\").replace("\"", "\\\"")}\""
+    )
     resolveBuildSecret("AGORA_APP_ID")?.let { appId ->
       buildConfigField("String", "AGORA_APP_ID", "\"${appId.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
     }
@@ -171,11 +176,17 @@ dependencies {
   // implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
   implementation(libs.coil.gif)
+  implementation("io.coil-kt:coil-video:2.7.0")
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
   implementation(libs.firebase.database)
+  implementation("com.google.firebase:firebase-messaging")
+  implementation("androidx.work:work-runtime-ktx:2.9.1")
+  implementation("androidx.media3:media3-exoplayer:1.4.1")
+  implementation("androidx.media3:media3-ui:1.4.1")
+  implementation("androidx.exifinterface:exifinterface:1.3.7")
   // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)
   // implementation(libs.googleid)

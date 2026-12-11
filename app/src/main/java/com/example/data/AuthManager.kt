@@ -938,6 +938,7 @@ fun signOutUser(
                     details = mapOf("authEmail" to activeUser?.email.orEmpty())
                 )
             }
+            runCatching { PushDispatcher.removeFcmTokenOnSignOut(null, activeUid) }
             runCatching { beforeSignOut() }
                 .onFailure { err -> Log.w(AUTH_TAG, "Pre-sign-out cleanup warning: ${err.message}") }
             try {

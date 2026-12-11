@@ -39,7 +39,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pendingResult = goAsync()
                 receiverScope.launch {
                     try {
-                        val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+                        FirebaseProvider.ensureInitialized(appCtx)
+                        val user = FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser
+                            ?: runCatching { Firebase.auth.currentUser }.getOrNull()
                         val uid = user?.uid?.trim().orEmpty()
                         if (uid.isNotBlank()) {
                             val senderName = user?.displayName?.trim()?.takeIf { it.isNotBlank() }
@@ -84,7 +86,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pendingResult = goAsync()
                 receiverScope.launch {
                     try {
-                        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull().orEmpty()
+                        FirebaseProvider.ensureInitialized(appCtx)
+                        val uid = FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser?.uid
+                            ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull().orEmpty()
                         if (uid.isNotBlank()) {
                             ChatRepository(appCtx).markChatRead(chatId, uid, System.currentTimeMillis())
                         }

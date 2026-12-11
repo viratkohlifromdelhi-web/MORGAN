@@ -190,6 +190,18 @@ object NotificationWatcher {
         seenHostedPlayerUids.clear()
     }
 
+    fun recordExternalPushWatermark(context: Context, uid: String, chatId: String, ts: Long) {
+        val cleanUid = uid.trim()
+        val cleanChatId = chatId.trim()
+        if (cleanUid.isBlank() || cleanChatId.isBlank() || ts <= 0L) return
+        val appCtx = context.applicationContext
+        val existing = lastNotifiedChatTs[cleanChatId] ?: 0L
+        if (ts > existing) {
+            recordWatermark(appCtx, cleanUid, cleanChatId, ts)
+        }
+        markPersistedBaselineReady(appCtx, cleanUid)
+    }
+
     /**
      * Guaranteed one-shot background sweep executed by `MorganSyncWatchdogJobService`.
      * Queries live chats directly from Firestore, commits `deliveredTo` / `status = "delivered"` (✓✓)

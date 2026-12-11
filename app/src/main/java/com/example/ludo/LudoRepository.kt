@@ -2619,6 +2619,14 @@ class LudoRepository(
             withTimeout(RTDB_OP_TIMEOUT_MS) {
                 inviteRef.setValue(payload).await()
             }
+            com.example.data.PushDispatcher.notifyGameInvite(
+                gameType = "ludo",
+                roomCode = normalizedCode,
+                senderId = fromUid,
+                senderName = fromName.ifBlank { "Friend" },
+                recipientUids = listOf(cleanTarget),
+                preview = "Jump straight into Ludo room #$normalizedCode (${mode.wire})"
+            )
             Unit
         }
     }

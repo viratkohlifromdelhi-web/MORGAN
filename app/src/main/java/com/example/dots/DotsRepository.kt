@@ -509,6 +509,14 @@ class DotsRepository {
                         "timestamp" to System.currentTimeMillis()
                     )
                 ).await()
+            com.example.data.PushDispatcher.notifyGameInvite(
+                gameType = "dots",
+                roomCode = roomCode,
+                senderId = fromUid,
+                senderName = fromName.ifBlank { "Friend" },
+                recipientUids = listOf(targetUid),
+                preview = "Jump straight into Dots & Boxes room #$roomCode (${gridSize.label})"
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

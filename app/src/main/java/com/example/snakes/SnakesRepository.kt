@@ -704,7 +704,8 @@ class SnakesRepository(
         val db = rtdbProvider() ?: return
         val nowMs = System.currentTimeMillis()
         val normalizedCode = roomCode.trim().uppercase()
-        targetUids.distinct().filter { it.isNotBlank() && it != fromUid }.forEach { targetUid ->
+        val cleanTargets = targetUids.distinct().filter { it.isNotBlank() && it != fromUid }
+        cleanTargets.forEach { targetUid ->
             runCatching {
                 db.getReference(NODE_SNAKES_INVITES).child(targetUid).push()
                     .setValue(
@@ -718,6 +719,16 @@ class SnakesRepository(
                         )
                     ).await()
             }
+        }
+        if (cleanTargets.isNotEmpty()) {
+            com.example.data.PushDispatcher.notifyGameInvite(
+                gameType = "snakes",
+                roomCode = normalizedCode,
+                senderId = fromUid,
+                senderName = fromName.ifBlank { "A friend" },
+                recipientUids = cleanTargets,
+                preview = "Jump straight into Snakes & Ladders room #$normalizedCode"
+            )
         }
     }
 
