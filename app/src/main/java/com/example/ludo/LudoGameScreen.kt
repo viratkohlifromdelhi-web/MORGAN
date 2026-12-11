@@ -50,11 +50,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -136,8 +138,10 @@ import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.CandyOrange
+import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
 import com.example.ui.theme.NoirGradientAmber
+import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.cos
@@ -1578,7 +1582,8 @@ private fun LudoArenaContent(
                 .fillMaxWidth()
                 .wrapContentHeight()
                 .widthIn(max = maxHudWidth)
-                .padding(vertical = 2.dp),
+                .padding(top = 0.dp, bottom = 1.dp)
+                .zIndex(10f),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1608,6 +1613,7 @@ private fun LudoArenaContent(
                 finishRank = game.finishOrder.indexOf(topLeftSeatIdx).takeIf { it >= 0 }?.plus(1),
                 reactionBubble = reactionBubbles[topLeftSeatIdx],
                 alignEnd = false,
+                isTopRow = true,
                 showAdminTrigger = showAdminDot && mySeat == topLeftSeatIdx,
                 onToggleAdminDock = onToggleAdminDock,
                 onRollDice = onRollDice,
@@ -1641,6 +1647,7 @@ private fun LudoArenaContent(
                 finishRank = game.finishOrder.indexOf(topRightSeatIdx).takeIf { it >= 0 }?.plus(1),
                 reactionBubble = reactionBubbles[topRightSeatIdx],
                 alignEnd = true,
+                isTopRow = true,
                 showAdminTrigger = showAdminDot && mySeat == topRightSeatIdx,
                 onToggleAdminDock = onToggleAdminDock,
                 onRollDice = onRollDice,
@@ -1654,7 +1661,7 @@ private fun LudoArenaContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(vertical = 2.dp),
+                .padding(vertical = 0.dp),
             contentAlignment = Alignment.Center
         ) {
             val boardSize = minOf(maxWidth, maxHeight).coerceAtLeast(120.dp)
@@ -1683,7 +1690,8 @@ private fun LudoArenaContent(
                 .fillMaxWidth()
                 .wrapContentHeight()
                 .widthIn(max = maxHudWidth)
-                .padding(top = 3.dp, bottom = 6.dp),
+                .padding(top = 1.dp, bottom = 3.dp)
+                .zIndex(10f),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1713,6 +1721,7 @@ private fun LudoArenaContent(
                 finishRank = game.finishOrder.indexOf(bottomLeftSeatIdx).takeIf { it >= 0 }?.plus(1),
                 reactionBubble = reactionBubbles[bottomLeftSeatIdx],
                 alignEnd = false,
+                isTopRow = false,
                 showAdminTrigger = showAdminDot && mySeat == bottomLeftSeatIdx,
                 onToggleAdminDock = onToggleAdminDock,
                 onRollDice = onRollDice,
@@ -1746,6 +1755,7 @@ private fun LudoArenaContent(
                 finishRank = game.finishOrder.indexOf(bottomRightSeatIdx).takeIf { it >= 0 }?.plus(1),
                 reactionBubble = reactionBubbles[bottomRightSeatIdx],
                 alignEnd = true,
+                isTopRow = false,
                 showAdminTrigger = showAdminDot && mySeat == bottomRightSeatIdx,
                 onToggleAdminDock = onToggleAdminDock,
                 onRollDice = onRollDice,
@@ -2024,6 +2034,18 @@ private fun buildDistinctTumbleSequence(targetFace: Int, seed: Long): List<Int> 
     return result
 }
 
+internal fun isSingleEmojiReaction(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 8) return false
+    if (trimmed.any { it.isLetterOrDigit() || it.isWhitespace() }) return false
+    return trimmed.any { ch ->
+        val type = Character.getType(ch)
+        type == Character.OTHER_SYMBOL.toInt() ||
+            type == Character.SURROGATE.toInt() ||
+            ch.code >= 0x2600
+    }
+}
+
 @Composable
 private fun PlayerCornerHudCard(
     seat: LudoSeat,
@@ -2044,6 +2066,7 @@ private fun PlayerCornerHudCard(
     finishRank: Int?,
     reactionBubble: LudoReactionBubble?,
     alignEnd: Boolean,
+    isTopRow: Boolean = false,
     showAdminTrigger: Boolean,
     onToggleAdminDock: () -> Unit,
     onRollDice: () -> Unit,
@@ -2051,14 +2074,24 @@ private fun PlayerCornerHudCard(
     modifier: Modifier = Modifier
 ) {
     if (player == null) {
-        Spacer(modifier = modifier.height(60.dp))
+        Spacer(modifier = modifier.height(62.dp))
         return
     }
     val seatPal = boardTheme.seatPalette(seat.index)
     val isChampion = finishRank == 1
     val isDiceProminent = isActiveTurn || isRolling || rollCallout != null
+    val morganColors = MorganTheme.colors
+    val smoothTimerFraction by animateFloatAsState(
+        targetValue = if (isActiveTurn) timerFraction.coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 220, easing = LinearEasing),
+        label = "hud_timer_bar"
+    )
+    var lastBubble by remember { mutableStateOf(reactionBubble) }
+    if (reactionBubble != null) {
+        lastBubble = reactionBubble
+    }
 
-    Box(modifier = modifier) {
+    Box(modifier = modifier.height(62.dp)) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = when {
@@ -2069,7 +2102,7 @@ private fun PlayerCornerHudCard(
             border = BorderStroke(
                 width = when {
                     isChampion -> 2.dp
-                    isActiveTurn -> 1.9.dp
+                    isActiveTurn -> 1.8.dp
                     else -> 1.dp
                 },
                 color = when {
@@ -2079,119 +2112,149 @@ private fun PlayerCornerHudCard(
                 }
             ),
             shadowElevation = if (isActiveTurn || isChampion) 8.dp else 2.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 58.dp, max = 70.dp)
+            modifier = Modifier.fillMaxSize()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                if (alignEnd) {
-                    // Always-visible corner dice: full-size on active/rolling, compact docked at subtle opacity when idle
-                    TumblingDiceBox(
-                        seat = seat,
-                        diceValue = diceValue,
-                        isRolling = isRolling,
-                        canRoll = canRoll,
-                        isProminent = isDiceProminent,
-                        onRoll = onRollDice
-                    )
-                    PlayerHudMetaText(
-                        player = player,
-                        seat = seat,
-                        seatColor = seatPal.primary,
-                        homeCount = homeCount,
-                        tokensToWin = tokensToWin,
-                        isMe = isMe,
-                        isActiveTurn = isActiveTurn,
-                        timerSeconds = timerSeconds,
-                        finishRank = finishRank,
-                        alignEnd = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PlayerAvatarWithTimerRing(
-                        player = player,
-                        seatColor = seatPal.primary,
-                        finishRank = finishRank,
-                        isActiveTurn = isActiveTurn,
-                        timerFraction = timerFraction,
-                        isSpeaking = isSpeaking,
-                        isVoiceMuted = isVoiceMuted
-                    )
-                } else {
-                    PlayerAvatarWithTimerRing(
-                        player = player,
-                        seatColor = seatPal.primary,
-                        finishRank = finishRank,
-                        isActiveTurn = isActiveTurn,
-                        timerFraction = timerFraction,
-                        isSpeaking = isSpeaking,
-                        isVoiceMuted = isVoiceMuted
-                    )
-                    PlayerHudMetaText(
-                        player = player,
-                        seat = seat,
-                        seatColor = seatPal.primary,
-                        homeCount = homeCount,
-                        tokensToWin = tokensToWin,
-                        isMe = isMe,
-                        isActiveTurn = isActiveTurn,
-                        timerSeconds = timerSeconds,
-                        finishRank = finishRank,
-                        alignEnd = false,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TumblingDiceBox(
-                        seat = seat,
-                        diceValue = diceValue,
-                        isRolling = isRolling,
-                        canRoll = canRoll,
-                        isProminent = isDiceProminent,
-                        onRoll = onRollDice
-                    )
+            Box(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (alignEnd) {
+                        TumblingDiceBox(
+                            seat = seat,
+                            diceValue = diceValue,
+                            isRolling = isRolling,
+                            canRoll = canRoll,
+                            isProminent = isDiceProminent,
+                            onRoll = onRollDice
+                        )
+                        PlayerHudMetaText(
+                            player = player,
+                            seat = seat,
+                            seatColor = seatPal.primary,
+                            homeCount = homeCount,
+                            tokensToWin = tokensToWin,
+                            isMe = isMe,
+                            isActiveTurn = isActiveTurn,
+                            timerSeconds = timerSeconds,
+                            finishRank = finishRank,
+                            alignEnd = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PlayerAvatarWithTimerRing(
+                            player = player,
+                            seatColor = seatPal.primary,
+                            finishRank = finishRank,
+                            isActiveTurn = isActiveTurn,
+                            timerFraction = timerFraction,
+                            isSpeaking = isSpeaking,
+                            isVoiceMuted = isVoiceMuted
+                        )
+                    } else {
+                        PlayerAvatarWithTimerRing(
+                            player = player,
+                            seatColor = seatPal.primary,
+                            finishRank = finishRank,
+                            isActiveTurn = isActiveTurn,
+                            timerFraction = timerFraction,
+                            isSpeaking = isSpeaking,
+                            isVoiceMuted = isVoiceMuted
+                        )
+                        PlayerHudMetaText(
+                            player = player,
+                            seat = seat,
+                            seatColor = seatPal.primary,
+                            homeCount = homeCount,
+                            tokensToWin = tokensToWin,
+                            isMe = isMe,
+                            isActiveTurn = isActiveTurn,
+                            timerSeconds = timerSeconds,
+                            finishRank = finishRank,
+                            alignEnd = false,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TumblingDiceBox(
+                            seat = seat,
+                            diceValue = diceValue,
+                            isRolling = isRolling,
+                            canRoll = canRoll,
+                            isProminent = isDiceProminent,
+                            onRoll = onRollDice
+                        )
+                    }
+                }
+
+                // Clean full-width bottom countdown progress bar inside the active player's pod
+                if (isActiveTurn) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(Color.White.copy(alpha = 0.08f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(smoothTimerFraction)
+                                .background(
+                                    if (timerFraction < 0.28f) Color(0xFFFF4D6D) else seatPal.primary
+                                )
+                        )
+                    }
                 }
             }
         }
 
-        // Floating tappable emoji, sticker, or 6-second chat bubble strictly outside the board
+        // Floating tappable emoji halo, sticker, or crisp rounded speech pill anchored cleanly outside the pod
+        val anchorAlign = when {
+            isTopRow && alignEnd -> Alignment.TopEnd
+            isTopRow -> Alignment.TopStart
+            alignEnd -> Alignment.BottomEnd
+            else -> Alignment.BottomStart
+        }
         AnimatedVisibility(
             visible = reactionBubble != null,
             enter = slideInVertically(
-                initialOffsetY = { it / 2 },
+                initialOffsetY = { if (isTopRow) -it / 3 else it / 3 },
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioMediumBouncy,
                     stiffness = Spring.StiffnessMedium
                 )
             ) + fadeIn(tween(150)) + scaleIn(
-                initialScale = 0.55f,
+                initialScale = 0.72f,
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioMediumBouncy,
                     stiffness = Spring.StiffnessMedium
                 )
             ),
-            exit = slideOutVertically(targetOffsetY = { -it / 2 }, animationSpec = tween(260)) +
-                fadeOut(tween(240)) +
-                scaleOut(targetScale = 0.78f, animationSpec = tween(240)),
+            exit = slideOutVertically(
+                targetOffsetY = { if (isTopRow) -it / 3 else it / 3 },
+                animationSpec = tween(220)
+            ) + fadeOut(tween(200)) + scaleOut(targetScale = 0.84f, animationSpec = tween(200)),
             modifier = Modifier
-                .align(if (alignEnd) Alignment.TopEnd else Alignment.TopStart)
-                .offset(x = if (alignEnd) (-6).dp else 6.dp, y = (-16).dp)
+                .align(anchorAlign)
+                .wrapContentSize(align = anchorAlign, unbounded = true)
+                .offset(
+                    x = if (alignEnd) (-2).dp else 2.dp,
+                    y = if (isTopRow) 66.dp else (-66).dp
+                )
                 .zIndex(30f)
         ) {
-            val bubble = reactionBubble
+            val bubble = reactionBubble ?: lastBubble
             if (bubble != null) {
                 val context = LocalContext.current
-                val bubbleText = bubble.text
+                val bubbleText = bubble.text.trim()
                 val mediaUrl = bubble.resolvedStickerOrMediaUrl
                 val resolvedSticker = remember(mediaUrl, bubbleText) {
                     KineticStickerPack.resolveByUrl(mediaUrl.ifBlank { bubbleText })
                 }
                 val isRemoteGif = resolvedSticker == null &&
                     (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://"))
-                val isPureEmoji = !isRemoteGif && resolvedSticker == null && bubbleText.length <= 6
+                val isPureEmoji = !isRemoteGif && resolvedSticker == null && isSingleEmojiReaction(bubbleText)
                 val handleTap = { onBubbleTapped(bubble) }
                 if (resolvedSticker != null) {
                     KineticStickerMiniPill(
@@ -2212,8 +2275,8 @@ private fun PlayerCornerHudCard(
                     Surface(
                         onClick = handleTap,
                         shape = RoundedCornerShape(14.dp),
-                        color = Color.Black.copy(alpha = 0.82f),
-                        border = BorderStroke(1.5.dp, seat.color),
+                        color = Color.Black.copy(alpha = 0.84f),
+                        border = BorderStroke(1.4.dp, seatPal.primary.copy(alpha = 0.8f)),
                         shadowElevation = 8.dp,
                         modifier = Modifier
                             .size(84.dp)
@@ -2252,53 +2315,75 @@ private fun PlayerCornerHudCard(
                     Surface(
                         onClick = handleTap,
                         shape = CircleShape,
-                        color = Color(0xDC161926),
+                        color = if (morganColors.isDark) Color(0xF026221E) else Color(0xFAFFFFFF),
                         border = BorderStroke(1.2.dp, seatPal.primary.copy(alpha = 0.72f)),
                         shadowElevation = 10.dp,
                         modifier = Modifier
-                            .size(50.dp)
+                            .size(46.dp)
                             .testTag("ludo_hud_chat_toast_${seat.index}")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
                                 text = bubbleText,
-                                fontSize = 30.sp
+                                fontSize = 26.sp
                             )
                         }
                     }
                 } else {
+                    val pillShape = RoundedCornerShape(
+                        topStart = if (isTopRow && !alignEnd) 4.dp else 16.dp,
+                        topEnd = if (isTopRow && alignEnd) 4.dp else 16.dp,
+                        bottomStart = if (!isTopRow && !alignEnd) 4.dp else 16.dp,
+                        bottomEnd = if (!isTopRow && alignEnd) 4.dp else 16.dp
+                    )
                     Surface(
                         onClick = handleTap,
-                        shape = RoundedCornerShape(
-                            topStart = 16.dp,
-                            topEnd = 16.dp,
-                            bottomEnd = if (alignEnd) 4.dp else 16.dp,
-                            bottomStart = if (alignEnd) 16.dp else 4.dp
+                        shape = pillShape,
+                        color = if (morganColors.isDark) Color(0xF726221E) else Color(0xFAFFFFFF),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (morganColors.isDark) Color(0x38F5F0E6) else Color(0x24191C1A)
                         ),
-                        color = Color(0xEB161926),
-                        border = BorderStroke(1.dp, seatPal.primary.copy(alpha = 0.65f)),
-                        shadowElevation = 8.dp,
+                        shadowElevation = 10.dp,
                         modifier = Modifier
-                            .widthIn(max = 184.dp)
+                            .widthIn(min = 76.dp, max = 230.dp)
                             .testTag("ludo_hud_chat_toast_${seat.index}")
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
                                 text = bubbleText,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                color = Color.White,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 17.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = if (morganColors.isDark) Color(0xFFF5F0E6) else Color(0xFF191C1A),
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = "Tap to reply",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                color = seatPal.primary.copy(alpha = 0.88f),
-                                maxLines = 1
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Reply,
+                                    contentDescription = null,
+                                    tint = morganColors.primary,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = "Tap to reply",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = morganColors.primary,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -2514,11 +2599,13 @@ private fun PlayerHudMetaText(
                 }
                 isActiveTurn -> {
                     Text(
-                        text = if (isMe) "${timerSeconds}s • You" else "${timerSeconds}s",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = seatColor,
+                        text = "${timerSeconds}s",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.ExtraBold
+                        ).withTabularDigits(),
+                        color = if (timerSeconds <= 10) Color(0xFFFF4D6D) else seatColor,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                 }
                 else -> {

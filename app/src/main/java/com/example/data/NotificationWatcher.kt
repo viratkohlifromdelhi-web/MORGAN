@@ -164,7 +164,11 @@ object NotificationWatcher {
                     if (msgTs <= prevTs) return@forEach
                     lastNotifiedChatTs[chatId] = msgTs
 
-                    if (senderId.isBlank() || senderId == myUid) return@forEach
+                    if (doc.getBoolean("deletedForEveryone") == true) return@forEach
+                    val mutedList = (doc.get("mutedBy") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                    if (myUid in mutedList) return@forEach
+
+                    if (senderId.isBlank() || senderId == myUid || senderId == ChatSchemaConstants.SYSTEM_SENDER_ID) return@forEach
 
                     val preview = doc.getString("lastMessageText")?.trim()
                         ?.takeIf { it.isNotBlank() }

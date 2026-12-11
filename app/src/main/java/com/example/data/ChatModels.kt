@@ -29,7 +29,8 @@ enum class MessageType(val wireValue: String) {
     AUDIO("audio"),
     FILE("file"),
     POLL("poll"),
-    GIF("gif");
+    GIF("gif"),
+    SYSTEM("system");
 
     companion object {
         fun fromWire(raw: String?): MessageType =
@@ -177,6 +178,13 @@ data class ChatRoom(
     @PropertyName("isGroup")
     val isGroup: Boolean = false,
     val groupName: String? = null,
+    val groupDescription: String = "",
+    val groupIconUrl: String = "",
+    val createdBy: String = "",
+    val adminIds: List<String> = emptyList(),
+    val onlyAdminsCanSend: Boolean = false,
+    val onlyAdminsCanEditInfo: Boolean = false,
+    val onlyAdminsCanAddMembers: Boolean = false,
     val participantIds: List<String> = emptyList(),
     val participantInfo: Map<String, ParticipantSummary> = emptyMap(),
     val lastMessageText: String = "",
@@ -185,10 +193,14 @@ data class ChatRoom(
     @ServerTimestamp val createdAt: Timestamp? = null,
     val pinnedMessageId: String? = null,
     val pinnedMessageText: String? = null,
+    val pinnedMessageSender: String? = null,
     val lastReadAt: Map<String, Timestamp> = emptyMap(),
     val unreadCount: Map<String, Int> = emptyMap(),
     val deliveryCursors: Map<String, Long> = emptyMap(),
     val readCursors: Map<String, Long> = emptyMap(),
+    val mutedBy: List<String> = emptyList(),
+    val clearedAtBy: Map<String, Long> = emptyMap(),
+    val deletedForEveryone: Boolean = false,
     @get:Exclude val lastMessageTimestampMs: Long = 0L
 ) {
     val isDemoChat: Boolean
@@ -196,28 +208,84 @@ data class ChatRoom(
 
     fun unreadCountFor(uid: String): Int = (unreadCount[uid] ?: 0).coerceAtLeast(0)
 
+    fun isGroupAdmin(uid: String): Boolean =
+        isGroup && uid.isNotBlank() && (uid in adminIds || (createdBy.isNotBlank() && uid == createdBy))
+
+    fun isCreator(uid: String): Boolean =
+        isGroup && uid.isNotBlank() && createdBy.isNotBlank() && uid == createdBy
+
+    fun isMutedBy(uid: String): Boolean = uid.isNotBlank() && uid in mutedBy
+
+    fun canSendMessages(uid: String, isSuperAdmin: Boolean = false): Boolean {
+        if (!isGroup) return true
+        if (!onlyAdminsCanSend) return true
+        return isGroupAdmin(uid) || isSuperAdmin
+    }
+
+    fun canEditGroupInfo(uid: String, isSuperAdmin: Boolean = false): Boolean {
+        if (!isGroup) return false
+        if (!onlyAdminsCanEditInfo) return true
+        return isGroupAdmin(uid) || isSuperAdmin
+    }
+
+    fun canAddMembers(uid: String, isSuperAdmin: Boolean = false): Boolean {
+        if (!isGroup) return false
+        if (!onlyAdminsCanAddMembers) return true
+        return isGroupAdmin(uid) || isSuperAdmin
+    }
+
+    fun canPinMessages(uid: String, isSuperAdmin: Boolean = false): Boolean {
+        if (!isGroup) return true
+        if (!onlyAdminsCanEditInfo) return true
+        return isGroupAdmin(uid) || isSuperAdmin
+    }
+
     /**
      * Strict 3-step receipt resolution for outgoing messages:
      * - NEVER counts currentUserId (sender) as delivered or seen.
-     * - SEEN: all other participants have readCursors[uid] >= messageTimestampMs.
-     * - DELIVERED: all other participants have deliveryCursors[uid] >= messageTimestampMs.
+     * - Supports both per-message `readBy` / `deliveredTo` maps and room-level cursors.
+     * - SEEN: all other participants have read the message.
+     * - DELIVERED: all other participants have received the message.
      * - SENT: otherwise (including while server timestamp is still pending).
      */
     fun receiptStatusFor(
         currentUserId: String,
         messageTimestampMs: Long,
         isSendingLocal: Boolean = false,
-        isFailedLocal: Boolean = false
+        isFailedLocal: Boolean = false,
+        messageDeliveredTo: Map<String, Long> = emptyMap(),
+        messageReadBy: Map<String, Long> = emptyMap()
     ): MessageDeliveryStatus {
         if (isFailedLocal) return MessageDeliveryStatus.FAILED
         if (isSendingLocal) return MessageDeliveryStatus.SENDING
-        if (messageTimestampMs <= 0L) return MessageDeliveryStatus.SENT
+        if (messageTimestampMs <= 0L && messageDeliveredTo.isEmpty() && messageReadBy.isEmpty()) {
+            return MessageDeliveryStatus.SENT
+        }
         val otherUids = participantIds.filter { it.isNotBlank() && it != currentUserId }
         if (otherUids.isEmpty()) return MessageDeliveryStatus.SENT
-        val allSeen = otherUids.all { uid -> (readCursors[uid] ?: 0L) >= messageTimestampMs }
+        val allSeen = otherUids.all { uid ->
+            val directRead = (messageReadBy[uid] ?: 0L) > 0L
+            val cursorRead = messageTimestampMs > 0L && (readCursors[uid] ?: 0L) >= messageTimestampMs
+            directRead || cursorRead
+        }
         if (allSeen) return MessageDeliveryStatus.SEEN
-        val allDelivered = otherUids.all { uid -> (deliveryCursors[uid] ?: 0L) >= messageTimestampMs }
+        val allDelivered = otherUids.all { uid ->
+            val directDel = (messageDeliveredTo[uid] ?: 0L) > 0L || (messageReadBy[uid] ?: 0L) > 0L
+            val cursorDel = messageTimestampMs > 0L &&
+                ((deliveryCursors[uid] ?: 0L) >= messageTimestampMs || (readCursors[uid] ?: 0L) >= messageTimestampMs)
+            directDel || cursorDel
+        }
         return if (allDelivered) MessageDeliveryStatus.DELIVERED else MessageDeliveryStatus.SENT
+    }
+
+    fun seenCountFor(message: ChatMessage): Pair<Int, Int> {
+        val otherUids = participantIds.filter { it.isNotBlank() && it != message.senderId }
+        if (otherUids.isEmpty()) return 0 to 0
+        val ts = message.serverTimestampMs
+        val seenCount = otherUids.count { uid ->
+            (message.readBy[uid] ?: 0L) > 0L || (ts > 0L && (readCursors[uid] ?: 0L) >= ts)
+        }
+        return seenCount to otherUids.size
     }
 
     fun displayTitle(currentUserId: String, deletedUserIds: Set<String> = emptySet()): String {
@@ -241,10 +309,33 @@ data class ChatRoom(
     }
 
     fun displayPhotoUrl(currentUserId: String, deletedUserIds: Set<String> = emptySet()): String {
-        if (isGroup) return ""
+        if (isGroup) return groupIconUrl
         val otherUid = participantIds.firstOrNull { it != currentUserId }
         if (otherUid != null && otherUid in deletedUserIds) return ""
         return otherUid?.let { participantInfo[it]?.photoURL }.orEmpty()
+    }
+
+    fun memberNamesPreview(currentUserId: String, maxNames: Int = 4): String {
+        if (!isGroup) return ""
+        val ordered = buildList {
+            if (currentUserId in participantIds) add("You")
+            participantIds
+                .filter { it.isNotBlank() && it != currentUserId }
+                .map { uid ->
+                    val info = participantInfo[uid]
+                    info?.displayName?.substringBefore(" ")?.takeIf { it.isNotBlank() }
+                        ?: info?.username?.takeIf { it.isNotBlank() }
+                        ?: "Member"
+                }
+                .sorted()
+                .forEach { add(it) }
+        }
+        if (ordered.isEmpty()) return "${participantIds.size} members"
+        return if (ordered.size <= maxNames) {
+            ordered.joinToString(", ")
+        } else {
+            "${ordered.take(maxNames).joinToString(", ")} +${ordered.size - maxNames}"
+        }
     }
 }
 
@@ -296,13 +387,33 @@ data class ChatMessage(
     val poll: PollData? = null,
     val reactions: Map<String, List<String>> = emptyMap(),
     val edited: Boolean = false,
+    val editedAt: Long? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     val replyTo: ReplyPreview? = null,
     val deleted: Boolean = false,
+    val deletedForEveryone: Boolean = false,
+    val deletedByAdminName: String? = null,
+    val deletedForUids: List<String> = emptyList(),
+    val forwarded: Boolean = false,
+    val mentions: List<String> = emptyList(),
+    val deliveredTo: Map<String, Long> = emptyMap(),
+    val readBy: Map<String, Long> = emptyMap(),
     @get:Exclude val isPendingLocal: Boolean = false,
     @get:Exclude val deliveryStatus: MessageDeliveryStatus = MessageDeliveryStatus.SENT,
     @get:Exclude val serverTimestampMs: Long = 0L
 ) {
+    @get:Exclude
+    val isDeletedEffective: Boolean
+        get() = deleted || deletedForEveryone
+
+    @get:Exclude
+    val isEditedEffective: Boolean
+        get() = edited || (editedAt != null && editedAt > 0L)
+
+    @get:Exclude
+    val isSystemMessage: Boolean
+        get() = messageType == MessageType.SYSTEM || senderId == ChatSchemaConstants.SYSTEM_SENDER_ID
+
     @get:Exclude
     val isSendingLocal: Boolean
         get() = isPendingLocal || deliveryStatus == MessageDeliveryStatus.SENDING
@@ -323,10 +434,27 @@ data class ChatMessage(
             else -> emptyList()
         }
 
+    fun canBeEditedBy(uid: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (isDeletedEffective || isSystemMessage || isSendingLocal || isFailedLocal) return false
+        if (senderId != uid || messageType != MessageType.TEXT) return false
+        val sentAt = serverTimestampMs.takeIf { it > 0L } ?: createdAt?.toDate()?.time ?: return true
+        return (nowMs - sentAt) <= ChatSchemaConstants.EDIT_WINDOW_MS
+    }
+
+    fun deletedDisplayText(): String {
+        val admin = deletedByAdminName?.trim().orEmpty()
+        return if (admin.isNotBlank()) {
+            "This message was deleted by admin $admin"
+        } else {
+            ChatSchemaConstants.DELETED_MESSAGE_TEXT
+        }
+    }
+
     fun previewSnippet(): String {
-        if (deleted) return ChatSchemaConstants.DELETED_MESSAGE_TEXT
+        if (isDeletedEffective) return deletedDisplayText()
         return when (messageType) {
             MessageType.TEXT -> text
+            MessageType.SYSTEM -> text
             MessageType.IMAGE -> text.ifBlank { "Photo" }
             MessageType.VIDEO -> text.ifBlank { "Video" }
             MessageType.AUDIO -> "Voice note (${ChatSchemaConstants.formatDuration((durationSec ?: 0L).toInt())})"
@@ -339,6 +467,8 @@ data class ChatMessage(
 
 object ChatSchemaConstants {
     const val DELETED_MESSAGE_TEXT = "This message was deleted"
+    const val SYSTEM_SENDER_ID = "system"
+    const val EDIT_WINDOW_MS = 15L * 60L * 1000L
     const val DEMO_ARIA_UID = "morgan_demo_aria"
     const val DEMO_ARIA_NAME = "Aria Chen (Demo)"
     const val DEMO_ARIA_USERNAME = "aria_demo"
@@ -349,7 +479,8 @@ object ChatSchemaConstants {
     const val MAX_DISPLAY_NAME_LENGTH = 60
     const val MAX_BIO_LENGTH = 200
     const val MAX_STATUS_MESSAGE_LENGTH = 140
-    const val MAX_GROUP_NAME_LENGTH = 80
+    const val MAX_GROUP_NAME_LENGTH = 40
+    const val MAX_GROUP_DESCRIPTION_LENGTH = 200
     const val MAX_POLL_QUESTION_LENGTH = 240
     const val MAX_REPLY_SNIPPET_LENGTH = 160
     const val MESSAGE_PAGE_SIZE = 30L
@@ -451,6 +582,19 @@ object ChatSchemaConstants {
             now.get(Calendar.YEAR) == target.get(Calendar.YEAR) ->
                 SimpleDateFormat("MMM d", Locale.getDefault()).format(date)
             else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(date)
+        }
+    }
+
+    fun formatReceiptTimestamp(timestampMs: Long): String {
+        if (timestampMs <= 0L) return ""
+        val date = Date(timestampMs)
+        val now = Calendar.getInstance()
+        val target = Calendar.getInstance().apply { time = date }
+        val timePart = SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
+        return when {
+            isSameDay(now, target) -> "Today, $timePart"
+            isYesterday(now, target) -> "Yesterday, $timePart"
+            else -> "${SimpleDateFormat("d MMM", Locale.getDefault()).format(date)}, $timePart"
         }
     }
 

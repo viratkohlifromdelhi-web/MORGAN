@@ -88,6 +88,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -182,7 +183,7 @@ fun FloatingPillComposer(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Warm Organic Voice Note Orb (visible while recording)
@@ -450,15 +451,22 @@ fun FloatingPillComposer(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Borderless Elevated Input Capsule (`28.dp`)
+                // Elevated 54.dp Input Capsule (`28.dp`) with subtle warm rim border
                 Surface(
                     shape = RoundedCornerShape(28.dp),
-                    color = colors.surfaceElevated,
-                    border = if (isRecordingVoice) BorderStroke(1.2.dp, colors.danger.copy(alpha = 0.65f)) else null,
-                    shadowElevation = 0.dp,
+                    color = if (colors.isDark) Color(0xFF26221E) else colors.surfaceElevated,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = when {
+                            isRecordingVoice -> colors.danger.copy(alpha = 0.75f)
+                            colors.isDark -> Color(0x22F5F0E6)
+                            else -> Color(0x16191C1A)
+                        }
+                    ),
+                    shadowElevation = if (colors.isDark) 2.dp else 1.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 54.dp)
                 ) {
                     if (isRecordingVoice) {
                         VoiceRecordingPillBody(
@@ -471,7 +479,7 @@ fun FloatingPillComposer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                                .padding(start = 4.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
                             verticalAlignment = Alignment.Bottom
                         ) {
                             IconButton(
@@ -484,28 +492,33 @@ fun FloatingPillComposer(
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
                                     contentDescription = stringResource(R.string.chats_attach_desc),
-                                    tint = colors.primary
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(24.dp)
                                 )
                             }
 
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 44.dp)
-                                    .padding(vertical = 10.dp, horizontal = 2.dp),
+                                    .heightIn(min = 48.dp)
+                                    .padding(vertical = 12.dp, horizontal = 2.dp),
                                 contentAlignment = Alignment.CenterStart
                             ) {
+                                val inputStyle = ChatMessageBodyStyle.copy(
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 21.sp
+                                )
                                 if (composerText.isEmpty()) {
                                     Text(
                                         text = stringResource(R.string.chats_message_placeholder),
-                                        style = ChatMessageBodyStyle,
-                                        color = colors.textSecondary.copy(alpha = 0.72f)
+                                        style = inputStyle,
+                                        color = colors.textSecondary.copy(alpha = 0.76f)
                                     )
                                 }
                                 BasicTextField(
                                     value = composerText,
                                     onValueChange = onComposerTextChanged,
-                                    textStyle = ChatMessageBodyStyle.copy(color = colors.textPrimary),
+                                    textStyle = inputStyle.copy(color = colors.textPrimary),
                                     cursorBrush = SolidColor(colors.primary),
                                     maxLines = 5,
                                     keyboardOptions = KeyboardOptions(
@@ -568,10 +581,10 @@ fun FloatingPillComposer(
                     }
                 }
 
-                // Spring-Scaling Primary Send / Tonal Mic Circle FAB
+                // Signature Terracotta 52.dp Circular Action FAB (morphs cleanly between Mic & Send)
                 val showSendAction = composerText.isNotBlank() || isRecordingVoice
-                val fabBg = if (showSendAction) colors.primary else colors.surfaceElevated
-                val fabTint = if (showSendAction) colors.onPrimary else colors.textPrimary
+                val fabBg = colors.primary
+                val fabTint = colors.onPrimary
                 val interactionSource = remember { MutableInteractionSource() }
                 val isPressed by interactionSource.collectIsPressedAsState()
                 val fabScale by animateFloatAsState(
@@ -628,7 +641,7 @@ fun FloatingPillComposer(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(52.dp)
                             .scale(fabScale)
                             .clip(CircleShape)
                             .background(fabBg)

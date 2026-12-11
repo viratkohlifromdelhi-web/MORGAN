@@ -129,6 +129,60 @@ class MediaStorageService {
         }
     }
 
+    /**
+     * Uploads a compressed group icon directly to Supabase Storage (`bucket = "chat"`)
+     * at `group_icons/${chatId}_${timestamp}.jpg`.
+     */
+    suspend fun uploadGroupIcon(
+        chatId: String,
+        bytes: ByteArray,
+        contentType: String = "image/jpeg",
+        onProgress: (Float) -> Unit = {}
+    ): Result<UploadResult> = withContext(Dispatchers.IO) {
+        try {
+            val safeId = chatId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "group" }
+            val objectPath = "group_icons/${safeId}_${System.currentTimeMillis()}.jpg"
+            val encodedPath = objectPath.split("/").joinToString("/") { segment ->
+                URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+            }
+            val uploadEndpoint = "$supabaseUrl/storage/v1/object/$SUPABASE_BUCKET/$encodedPath"
+            val publicUrl = "$supabaseUrl/storage/v1/object/public/$SUPABASE_BUCKET/$encodedPath"
+
+            val body = ProgressRequestBody(
+                bytes = bytes,
+                mediaType = contentType.toMediaTypeOrNull(),
+                onProgress = onProgress
+            )
+
+            val request = Request.Builder()
+                .url(uploadEndpoint)
+                .post(body)
+                .addHeader("apikey", supabasePublishableKey)
+                .addHeader("Authorization", "Bearer $supabasePublishableKey")
+                .addHeader("Content-Type", contentType)
+                .addHeader("x-upsert", "true")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (response.code != 200 && response.code != 201) {
+                    val errBody = response.body?.string()?.take(400).orEmpty()
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            "Supabase Storage HTTP ${response.code}: ${errBody.ifBlank { response.message }}"
+                        )
+                    )
+                }
+            }
+            onProgress(1f)
+            Result.success(UploadResult(publicUrl = publicUrl, providerLabel = "Supabase Storage"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Group icon upload error", e)
+            Result.failure(IllegalStateException(DiagnosticErrorFormatter.format(e, "Group icon upload failed"), e))
+        }
+    }
+
     data class SupabaseCheckResult(
         val isReachable: Boolean,
         val detail: String

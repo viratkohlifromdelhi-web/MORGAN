@@ -61,9 +61,12 @@ service cloud.firestore {
       );
       allow update: if isSignedIn() && (
         (resource != null && request.auth.uid in resource.data.participantIds) ||
+        (resource != null && resource.data.adminIds is list && request.auth.uid in resource.data.adminIds) ||
         isSuperAdmin()
       );
-      allow delete: if isSuperAdmin();
+      allow delete: if isSuperAdmin() || (
+        isSignedIn() && resource != null && resource.data.adminIds is list && request.auth.uid in resource.data.adminIds
+      );
 
       match /messages/{messageId} {
         allow read, write: if isSignedIn() && (

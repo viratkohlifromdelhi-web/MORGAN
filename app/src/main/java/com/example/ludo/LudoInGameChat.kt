@@ -147,75 +147,90 @@ fun LudoInGameChatBottomBar(
     var lastReactionSentMs by remember { mutableStateOf(0L) }
     val hasUnreadGlow = unreadCount > 0 && !isExpanded
 
-    Surface(
-        color = colors.surface.copy(alpha = 0.96f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
-            .testTag("ludo_emoji_reaction_dock")
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
+        Surface(
+            color = if (colors.isDark) Color(0xF526221E) else colors.surface.copy(alpha = 0.98f),
+            shape = RoundedCornerShape(26.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (colors.isDark) Color(0x24F5F0E6) else colors.hairline
+            ),
+            shadowElevation = 6.dp,
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxWidth()
+                .height(54.dp)
+                .testTag("ludo_emoji_reaction_dock")
         ) {
-            LUDO_EMOJI_REACTIONS.forEach { emoji ->
-                LudoEmojiReactionButton(
-                    emoji = emoji,
-                    isDarkSurface = colors.isDark,
-                    onClick = {
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastReactionSentMs >= EMOJI_REACTION_COOLDOWN_MS) {
-                            lastReactionSentMs = now
-                            onSendBoardReaction(emoji)
-                        }
-                    },
-                    modifier = Modifier.testTag("ludo_quick_reaction_$emoji")
-                )
-            }
-
-            // Compact circular chat sheet toggle with unread badge
-            Box(contentAlignment = Alignment.TopEnd) {
-                Surface(
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        onToggleExpanded()
-                    },
-                    shape = CircleShape,
-                    color = if (hasUnreadGlow) colors.primaryContainer else colors.surfaceElevated,
-                    border = if (hasUnreadGlow) BorderStroke(1.2.dp, colors.primary) else null,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("ludo_chat_toggle_pill")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChatBubble,
-                            contentDescription = stringResource(R.string.ludo_chat_title),
-                            tint = if (hasUnreadGlow) colors.primary else colors.textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LUDO_EMOJI_REACTIONS.forEach { emoji ->
+                    LudoEmojiReactionButton(
+                        emoji = emoji,
+                        isDarkSurface = colors.isDark,
+                        onClick = {
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastReactionSentMs >= EMOJI_REACTION_COOLDOWN_MS) {
+                                lastReactionSentMs = now
+                                onSendBoardReaction(emoji)
+                            }
+                        },
+                        modifier = Modifier.testTag("ludo_quick_reaction_$emoji")
+                    )
                 }
-                if (hasUnreadGlow) {
-                    Box(
+
+                // Signature Terracotta-tinted circular chat sheet toggle with vivid unread badge
+                Box(contentAlignment = Alignment.TopEnd) {
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            onToggleExpanded()
+                        },
+                        shape = CircleShape,
+                        color = colors.primary.copy(alpha = if (hasUnreadGlow) 0.28f else 0.18f),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = colors.primary.copy(alpha = if (hasUnreadGlow) 0.85f else 0.48f)
+                        ),
                         modifier = Modifier
-                            .size(15.dp)
-                            .clip(CircleShape)
-                            .background(colors.primary),
-                        contentAlignment = Alignment.Center
+                            .size(42.dp)
+                            .testTag("ludo_chat_toggle_pill")
                     ) {
-                        Text(
-                            text = if (unreadCount > 9) "9" else unreadCount.toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Black
-                            ),
-                            color = colors.onPrimary
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChatBubble,
+                                contentDescription = stringResource(R.string.ludo_chat_title),
+                                tint = colors.primary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    if (hasUnreadGlow) {
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(colors.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (unreadCount > 9) "9" else unreadCount.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Black
+                                ),
+                                color = colors.onPrimary
+                            )
+                        }
                     }
                 }
             }

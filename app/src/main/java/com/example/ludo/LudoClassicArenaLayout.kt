@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.MicOff
@@ -596,7 +597,8 @@ private fun ClassicArenaFloatingBubbleContent(
     }
     val isRemoteMedia = resolvedSticker == null &&
         (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://"))
-    val isPureEmoji = !isRemoteMedia && resolvedSticker == null && bubble.text.length <= 6
+    val bubbleText = bubble.text.trim()
+    val isPureEmoji = !isRemoteMedia && resolvedSticker == null && isSingleEmojiReaction(bubbleText)
 
     when {
         resolvedSticker != null -> {
@@ -659,48 +661,73 @@ private fun ClassicArenaFloatingBubbleContent(
         isPureEmoji -> {
             Surface(
                 onClick = onClick,
-                shape = RoundedCornerShape(14.dp),
+                shape = CircleShape,
                 color = Color(0xF5FFFFFF),
-                border = BorderStroke(1.2.dp, Color(0xFFE5C158)),
+                border = BorderStroke(1.4.dp, Color(0xFFE5C158)),
                 shadowElevation = 8.dp,
-                modifier = modifier.testTag("classic_arena_emoji_bubble_$seat")
+                modifier = modifier
+                    .size(46.dp)
+                    .testTag("classic_arena_emoji_bubble_$seat")
             ) {
-                Text(
-                    text = bubble.text,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.Black,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = bubbleText,
+                        fontSize = 25.sp
+                    )
+                }
             }
         }
         else -> {
             Surface(
                 onClick = onClick,
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xF20F1B33),
-                border = BorderStroke(1.2.dp, Color(0xFFE5C158)),
-                shadowElevation = 8.dp,
+                shape = RoundedCornerShape(
+                    topStart = 16.dp,
+                    topEnd = 16.dp,
+                    bottomStart = 4.dp,
+                    bottomEnd = 16.dp
+                ),
+                color = Color(0xF726221E),
+                border = BorderStroke(1.1.dp, Color(0xFFE5C158).copy(alpha = 0.78f)),
+                shadowElevation = 10.dp,
                 modifier = modifier
-                    .widthIn(max = 172.dp)
+                    .widthIn(min = 76.dp, max = 230.dp)
                     .testTag("classic_arena_text_bubble_$seat")
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = bubble.text,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
+                        text = bubbleText,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.5.sp,
+                            lineHeight = 17.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = Color(0xFFF5F0E6),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = "Tap to reply",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                        color = Color(0xFFFFE57F).copy(alpha = 0.85f),
-                        maxLines = 1
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Reply,
+                            contentDescription = null,
+                            tint = Color(0xFFFFE57F),
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Text(
+                            text = "Tap to reply",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = Color(0xFFFFE57F),
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -752,18 +779,28 @@ private fun ClassicArenaAvatarSlot(
                 }
             }
 
-            Box {
-                // 56.dp Square Framed Avatar with neon-green active turn border
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // If aligned on the right edge, place the speech pill cleanly to the left of the avatar
+                if (showSpeechPill && alignEnd) {
+                    ClassicArenaSpeechPillButton(
+                        unreadChatCount = unreadChatCount,
+                        onClick = onToggleSpeechPill
+                    )
+                }
+
+                // 56.dp Square Framed Avatar with warm tonal gradient placeholder & crisp active turn border
                 Box(
                     modifier = Modifier
-                        .padding(top = if (showSpeechPill) 14.dp else 0.dp)
                         .size(56.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF0E2957))
                         .border(
                             width = if (isActiveTurn || isSpeaking) 2.8.dp else 1.8.dp,
                             color = borderColor,
-                            shape = RoundedCornerShape(8.dp)
+                            shape = RoundedCornerShape(10.dp)
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -778,7 +815,15 @@ private fun ClassicArenaAvatarSlot(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(pal.primary.copy(alpha = 0.45f)),
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            pal.highlight.copy(alpha = 0.85f),
+                                            pal.primary.copy(alpha = 0.90f),
+                                            pal.dark
+                                        )
+                                    )
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -786,7 +831,7 @@ private fun ClassicArenaAvatarSlot(
                                     .take(1)
                                     .uppercase(),
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black),
-                                color = Color.White
+                                color = Color(0xFFFFFDF7)
                             )
                         }
                     }
@@ -811,52 +856,62 @@ private fun ClassicArenaAvatarSlot(
                     }
                 }
 
-                // Clickable white speech-bubble pill (`•••`) at top-left of local player avatar
-                if (showSpeechPill) {
-                    Surface(
-                        onClick = onToggleSpeechPill,
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.White,
-                        border = BorderStroke(1.4.dp, Color(0xFF1F2937)),
-                        shadowElevation = 6.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .offset(x = (-4).dp, y = (-2).dp)
-                            .testTag("classic_arena_speech_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = "•••",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = 1.sp
-                                ),
-                                color = Color(0xFF111827)
-                            )
-                            if (unreadChatCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFD91E18)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (unreadChatCount > 9) "9" else unreadChatCount.toString(),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Black
-                                        ),
-                                        color = Color.White
-                                    )
-                                }
-                            }
-                        }
-                    }
+                // Place the clickable white `•••` speech pill cleanly beside the left avatar (zero border overlap)
+                if (showSpeechPill && !alignEnd) {
+                    ClassicArenaSpeechPillButton(
+                        unreadChatCount = unreadChatCount,
+                        onClick = onToggleSpeechPill
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClassicArenaSpeechPillButton(
+    unreadChatCount: Int,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFAFFFFFF),
+        border = BorderStroke(1.2.dp, Color(0xFF1F2937)),
+        shadowElevation = 6.dp,
+        modifier = Modifier
+            .padding(top = 2.dp)
+            .testTag("classic_arena_speech_pill")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = "•••",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 1.sp
+                ),
+                color = Color(0xFF111827)
+            )
+            if (unreadChatCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFD91E18)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (unreadChatCount > 9) "9" else unreadChatCount.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Black
+                        ),
+                        color = Color.White
+                    )
                 }
             }
         }
@@ -1169,40 +1224,60 @@ private fun ClassicArenaCenterDiceTray(
                 val h = size.height
                 val corner = CornerRadius(w * 0.22f, h * 0.22f)
 
-                // Soft die shadow inside tray
+                // Deeper sculpted die drop shadow inside tray
                 drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.20f),
-                    topLeft = Offset(2f, 4f),
+                    color = Color.Black.copy(alpha = 0.30f),
+                    topLeft = Offset(2.5f, 4.5f),
                     size = Size(w - 2f, h - 2f),
                     cornerRadius = corner
                 )
-                // Glossy team-colored beveled cube face
+                // Sculpted 3D team-colored beveled cube face
                 drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(activeSeatPalette.highlight, activeSeatPalette.primary, activeSeatPalette.dark)
+                    brush = Brush.linearGradient(
+                        colors = listOf(activeSeatPalette.highlight, activeSeatPalette.primary, activeSeatPalette.dark),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h)
                     ),
                     topLeft = Offset.Zero,
                     size = Size(w, h),
                     cornerRadius = corner
                 )
+                // Inner recessed top-left specular bevel & bottom-right depth shading
                 drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.35f),
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.34f),
+                            Color.Transparent,
+                            Color.Black.copy(alpha = 0.24f)
+                        )
+                    ),
+                    topLeft = Offset(2f, 2f),
+                    size = Size(w - 4f, h - 4f),
+                    cornerRadius = CornerRadius(w * 0.20f, h * 0.20f)
+                )
+                drawRoundRect(
+                    color = Color.Black.copy(alpha = 0.42f),
                     topLeft = Offset.Zero,
                     size = Size(w, h),
                     cornerRadius = corner,
-                    style = Stroke(width = 2f)
+                    style = Stroke(width = 2.2f)
                 )
-                // Crisp inner highlight bevel
+                // Crisp inner highlight rim
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.45f),
-                    topLeft = Offset(3f, 3f),
-                    size = Size(w - 6f, h - 6f),
-                    cornerRadius = CornerRadius(w * 0.18f, h * 0.18f),
-                    style = Stroke(width = 1.5f)
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.62f),
+                            Color.White.copy(alpha = 0.14f)
+                        )
+                    ),
+                    topLeft = Offset(3.5f, 3.5f),
+                    size = Size(w - 7f, h - 7f),
+                    cornerRadius = CornerRadius(w * 0.17f, h * 0.17f),
+                    style = Stroke(width = 1.6f)
                 )
 
-                // Classic white pips with subtle dark outline for razor-sharp readability
-                val pipR = w * 0.105f
+                // High-contrast recessed ivory pips for instant legibility
+                val pipR = w * 0.112f
                 val coords = when (diceValue.coerceIn(1, 6)) {
                     1 -> listOf(0.50f to 0.50f)
                     2 -> listOf(0.28f to 0.28f, 0.72f to 0.72f)
@@ -1217,8 +1292,21 @@ private fun ClassicArenaCenterDiceTray(
                 }
                 coords.forEach { (fx, fy) ->
                     val center = Offset(w * fx, h * fy)
-                    drawCircle(color = Color.Black.copy(alpha = 0.35f), radius = pipR + 1.2f, center = center)
-                    drawCircle(color = Color.White, radius = pipR, center = center)
+                    drawCircle(
+                        color = Color.Black.copy(alpha = 0.52f),
+                        radius = pipR + 1.6f,
+                        center = Offset(center.x, center.y + 0.8f)
+                    )
+                    drawCircle(
+                        color = Color(0xFFFFFDF7),
+                        radius = pipR,
+                        center = center
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = pipR * 0.36f,
+                        center = Offset(center.x - pipR * 0.24f, center.y - pipR * 0.24f)
+                    )
                 }
             }
         }

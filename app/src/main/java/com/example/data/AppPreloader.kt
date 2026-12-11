@@ -158,6 +158,7 @@ object AppPreloader {
                 if (u.photoURL.startsWith("http")) imageUrls.add(u.photoURL)
             }
             roomsToWarm.forEach { room ->
+                if (room.groupIconUrl.startsWith("http")) imageUrls.add(room.groupIconUrl)
                 room.participantInfo.values.forEach { info ->
                     if (info.photoURL.startsWith("http")) imageUrls.add(info.photoURL)
                 }
@@ -225,6 +226,7 @@ object AppPreloader {
             .await()
         snap.documents
             .mapNotNull { doc -> runCatching { parserRepo.parseChatRoomSnapshot(doc) }.getOrNull() }
+            .filterNot { it.deletedForEveryone }
             .sortedByDescending { it.lastMessageTimestampMs }
     }.getOrElse { err ->
         if (source != Source.CACHE) {

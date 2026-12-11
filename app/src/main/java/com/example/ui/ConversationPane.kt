@@ -126,6 +126,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -1718,8 +1719,8 @@ private fun SwipeableMessageBubbleRow(
                         } else {
                             Column(
                                 modifier = Modifier.padding(
-                                    horizontal = if (isRichMediaBubble) 9.dp else 11.dp,
-                                    vertical = if (isRichMediaBubble) 8.dp else 6.dp
+                                    horizontal = if (isRichMediaBubble) 9.dp else 14.dp,
+                                    vertical = if (isRichMediaBubble) 8.dp else 9.dp
                                 )
                             ) {
                                 if (message.replyTo != null && !message.deleted) {
@@ -1842,12 +1843,14 @@ private fun SwipeableMessageBubbleRow(
                     }
                 }
 
-                // Compact Reaction Chips tucked neatly under the bubble
+                // Compact Reaction Chips anchored tightly to the bottom corner of the parent bubble
                 if (message.reactions.isNotEmpty() && !message.deleted) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
-                            .padding(top = 3.dp, start = 4.dp, end = 4.dp)
+                            .offset(y = (-8).dp)
+                            .zIndex(2f)
+                            .padding(start = 8.dp, end = 8.dp)
                             .testTag("message_reactions_${message.id}")
                     ) {
                         message.reactions.entries.forEach { (emoji, uids) ->
@@ -1859,12 +1862,11 @@ private fun SwipeableMessageBubbleRow(
                                 } else {
                                     MorganTheme.colors.surfaceElevated
                                 },
-                                border = if (reactedByMe) {
-                                    BorderStroke(0.75.dp, MorganTheme.colors.primary.copy(alpha = 0.55f))
-                                } else {
-                                    null
-                                },
-                                shadowElevation = 0.dp,
+                                border = BorderStroke(
+                                    width = 2.dp,
+                                    color = MorganTheme.colors.canvas
+                                ),
+                                shadowElevation = 2.dp,
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .clickable { onReactionChipClick(emoji) }
@@ -1986,7 +1988,7 @@ private fun MessageMetaStamp(
                 val seenTickColor = if (isStandalone) {
                     colors.accentGold
                 } else {
-                    colors.accentGold
+                    Color(0xFFFFF6DC)
                 }
                 val (tickIcon, tickTint, tickDesc) = when (receiptStatus) {
                     MessageDeliveryStatus.SEEN -> Triple(
