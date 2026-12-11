@@ -425,7 +425,7 @@ fun SnakesGameScreen(
 
     // Warm audio mixer on room entry so dice, hops, and soundboard reactions fire with 0ms latency
     LaunchedEffect(meta.roomCode) {
-        FeedbackManager.warmUpChatAudio()
+        FeedbackManager.warmUpAudioMixer()
     }
 
     // Watch incoming emoji & soundboard reactions -> show synced floating pill on HUD
@@ -636,8 +636,8 @@ fun SnakesGameScreen(
                             t > 0.86f -> 1.04f - ((t - 0.86f) / 0.14f) * 0.12f
                             else -> 1.05f
                         }
-                        // Fire crisp wooden step click right as the pawn touches the target tile!
-                        if (!hopSoundFired && t >= 0.88f) {
+                        // Fire crisp wooden step click ~12ms before touchdown so sound lands dead-on with contact!
+                        if (!hopSoundFired && t >= 0.94f) {
                             hopSoundFired = true
                             FeedbackManager.playTokenHop(stepIdx)
                             displayedPositions[roll.rollerUid] = targetSq

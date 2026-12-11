@@ -1146,7 +1146,7 @@ class ChatRepository(
                     val summary = mapOf(
                         "displayName" to cleanDisplayName,
                         "photoURL" to photoURL,
-                        "username" to username
+                        "username" to cleanUsername.ifBlank { username.trim() }
                     )
                     userChats.documents.forEach { chatDoc ->
                         batch.update(chatDoc.reference, "participantInfo.$uid", summary)
@@ -2382,6 +2382,8 @@ class ChatRepository(
                 "deletedForEveryone" to true,
                 "mediaUrl" to null,
                 "mediaUrls" to emptyList<String>(),
+                "mediaItems" to emptyList<Any>(),
+                "mediaThumbnailUrl" to "",
                 "thumbnailUrl" to null,
                 "poll" to null
             )
@@ -2417,6 +2419,10 @@ class ChatRepository(
         val resetPoll = sourceMessage.poll?.let { p ->
             p.copy(options = p.options.map { it.copy(votes = emptyList()) })
         }
+        val resolvedItems = sourceMessage.resolvedMediaItems().takeIf { it.isNotEmpty() }
+        val resolvedThumbnail = sourceMessage.mediaThumbnailUrl
+            .ifBlank { sourceMessage.thumbnailUrl.orEmpty() }
+            .takeIf { it.isNotBlank() }
         return sendRichMessage(
             chatId = targetChatId,
             senderId = senderProfile.uid,
@@ -2425,7 +2431,9 @@ class ChatRepository(
             text = sourceMessage.text,
             mediaUrl = sourceMessage.mediaUrl,
             mediaUrls = sourceMessage.mediaUrls.takeIf { it.isNotEmpty() },
-            thumbnailUrl = sourceMessage.thumbnailUrl,
+            mediaItems = resolvedItems,
+            thumbnailUrl = resolvedThumbnail,
+            mediaDurationMs = sourceMessage.mediaDurationMs.takeIf { it > 0L },
             fileName = sourceMessage.fileName,
             fileSize = sourceMessage.fileSize,
             durationSec = sourceMessage.durationSec,

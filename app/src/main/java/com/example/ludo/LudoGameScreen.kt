@@ -992,7 +992,7 @@ fun LudoGameScreen(
 
         // Warm audio mixer on room entry so dice & soundboard reactions trigger with 0ms latency
         LaunchedEffect(Unit) {
-            FeedbackManager.warmUpChatAudio()
+            FeedbackManager.warmUpAudioMixer()
         }
 
         // Animated Floating Mini Soundboard Sting Pill (synced to clip duration with rhythmic emoji pulse)

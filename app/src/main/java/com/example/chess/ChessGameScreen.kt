@@ -481,18 +481,24 @@ fun ChessGameScreen(
     var glideRookSide by remember(roomCode) { mutableStateOf<ChessSide?>(null) }
     var lastAnimatedSeq by remember(roomCode) { mutableIntStateOf(game.moveSeq) }
 
+    // Warm Android audio HAL on room entry so Move 1 lands with zero cold-start delay
+    LaunchedEffect(roomCode) {
+        FeedbackManager.warmUpAudioMixer()
+    }
+
     LaunchedEffect(game.moveSeq) {
         if (game.moveSeq > lastAnimatedSeq && game.lastMoveUci.length >= 4) {
             lastAnimatedSeq = game.moveSeq
             val from = game.lastMoveUci.substring(0, 2)
             val to = game.lastMoveUci.substring(2, 4)
+            val moveEvent = game.lastMoveEvent
             val movedPiece = boardPieces[to]
             glideFromSq = from
             glideToSq = to
             glidePiece = movedPiece
 
             // Detect castling rook glide
-            if (game.lastMoveEvent == "CASTLE" && movedPiece?.type == ChessPieceType.KING) {
+            if (moveEvent == "CASTLE" && movedPiece?.type == ChessPieceType.KING) {
                 val (rFrom, rTo) = when (to) {
                     "g1" -> "h1" to "f1"
                     "c1" -> "a1" to "d1"
@@ -509,9 +515,26 @@ fun ChessGameScreen(
                 glideRookSide = null
             }
 
+            fun playArrivalSound() {
+                when (moveEvent) {
+                    "CHECKMATE" -> FeedbackManager.playVictoryFanfare()
+                    "CHECK" -> FeedbackManager.playChessCheck()
+                    "PROMOTION" -> FeedbackManager.playChessPromote()
+                    "CASTLE" -> FeedbackManager.playChessCastle()
+                    "CAPTURE" -> FeedbackManager.playChessCapture()
+                    else -> FeedbackManager.playChessMove()
+                }
+            }
+
+            var soundFired = false
             try {
                 glideProgress.snapTo(0f)
-                glideProgress.animateTo(1f, tween(200, easing = FastOutSlowInEasing))
+                glideProgress.animateTo(1f, tween(175, easing = FastOutSlowInEasing)) {
+                    if (!soundFired && value >= 0.92f) {
+                        soundFired = true
+                        playArrivalSound()
+                    }
+                }
             } finally {
                 glideFromSq = null
                 glideToSq = null
@@ -521,14 +544,8 @@ fun ChessGameScreen(
                 glideRookSide = null
             }
 
-            // Fire exact tactile wooden chess Foley sound on arrival
-            when (game.lastMoveEvent) {
-                "CHECKMATE" -> FeedbackManager.playVictoryFanfare()
-                "CHECK" -> FeedbackManager.playChessCheck()
-                "PROMOTION" -> FeedbackManager.playChessPromote()
-                "CASTLE" -> FeedbackManager.playChessCastle()
-                "CAPTURE" -> FeedbackManager.playChessCapture()
-                else -> FeedbackManager.playChessMove()
+            if (!soundFired) {
+                playArrivalSound()
             }
         }
     }

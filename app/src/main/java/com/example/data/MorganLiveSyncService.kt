@@ -33,7 +33,15 @@ class MorganLiveSyncService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val appCtx = applicationContext
+        val startedAsFgs = intent?.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false) == true
         val action = intent?.action.orEmpty()
+
+        // If started via startForegroundService(), Android requires startForeground() BEFORE stopSelf().
+        if (startedAsFgs) {
+            enterForegroundSafely(appCtx)
+        }
+
         if (action == ACTION_STOP) {
             isRunning = false
             runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
@@ -41,34 +49,42 @@ class MorganLiveSyncService : Service() {
             return START_NOT_STICKY
         }
 
-        val appCtx = applicationContext
-        FirebaseProvider.ensureInitialized(appCtx)
-        AppNotificationManager.init(appCtx)
+        return runCatching {
+            FirebaseProvider.ensureInitialized(appCtx)
+            AppNotificationManager.init(appCtx)
 
-        val resolvedUid = intent?.getStringExtra(EXTRA_UID)?.trim()?.takeIf { it.isNotBlank() }
-            ?: FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser?.uid?.trim()?.takeIf { it.isNotBlank() }
-            ?: getSavedUid(appCtx)
+            val resolvedUid = intent?.getStringExtra(EXTRA_UID)?.trim()?.takeIf { it.isNotBlank() }
+                ?: FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser?.uid?.trim()?.takeIf { it.isNotBlank() }
+                ?: getSavedUid(appCtx)
 
-        if (resolvedUid.isNullOrBlank()) {
+            if (resolvedUid.isNullOrBlank()) {
+                isRunning = false
+                runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+                stopSelf()
+                return@runCatching START_NOT_STICKY
+            }
+
+            saveActiveUid(appCtx, resolvedUid)
+            if (!startedAsFgs) {
+                enterForegroundSafely(appCtx)
+            }
+
+            NotificationWatcher.start(appCtx, resolvedUid)
+            MorganSyncWatchdogJobService.schedulePeriodic(appCtx)
+
+            isRunning = true
+            START_STICKY
+        }.getOrElse { err ->
+            Log.w(TAG, "MorganLiveSyncService onStartCommand error: ${err.message}")
             isRunning = false
-            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
             stopSelf()
-            return START_NOT_STICKY
+            START_NOT_STICKY
         }
-
-        saveActiveUid(appCtx, resolvedUid)
-        enterForegroundSafely(appCtx)
-
-        NotificationWatcher.start(appCtx, resolvedUid)
-        MorganSyncWatchdogJobService.schedulePeriodic(appCtx)
-
-        isRunning = true
-        return START_STICKY
     }
 
     private fun enterForegroundSafely(appCtx: Context) {
-        val notification = AppNotificationManager.buildLiveSyncForegroundNotification(appCtx)
         runCatching {
+            val notification = AppNotificationManager.buildLiveSyncForegroundNotification(appCtx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 ServiceCompat.startForeground(
                     this,
@@ -107,6 +123,7 @@ class MorganLiveSyncService : Service() {
         private const val ACTION_START = "com.example.action.START_LIVE_SYNC"
         private const val ACTION_STOP = "com.example.action.STOP_LIVE_SYNC"
         private const val EXTRA_UID = "extra_uid"
+        private const val EXTRA_STARTED_AS_FOREGROUND = "extra_started_as_foreground"
         private const val RESTART_REQUEST_CODE = 74_201
 
         @Volatile
@@ -150,12 +167,20 @@ class MorganLiveSyncService : Service() {
             saveActiveUid(appCtx, cleanUid)
             MorganSyncWatchdogJobService.schedulePeriodic(appCtx)
 
+            val useRegularService = AppNotificationManager.isAppInForeground
             val intent = Intent(appCtx, MorganLiveSyncService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_UID, cleanUid)
+                putExtra(EXTRA_STARTED_AS_FOREGROUND, !useRegularService)
             }
             val started = runCatching {
-                ContextCompat.startForegroundService(appCtx, intent)
+                if (useRegularService) {
+                    // Starting as a normal service while in foreground avoids
+                    // ForegroundServiceDidNotStartInTimeException if OEM/OS restricts FGS promotion.
+                    appCtx.startService(intent)
+                } else {
+                    ContextCompat.startForegroundService(appCtx, intent)
+                }
                 true
             }.getOrElse { err ->
                 Log.w(TAG, "Foreground service start deferred (${err.javaClass.simpleName}): ${err.message}")

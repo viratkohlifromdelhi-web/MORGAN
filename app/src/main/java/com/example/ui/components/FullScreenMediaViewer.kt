@@ -62,6 +62,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -328,6 +331,7 @@ private fun ExoVideoPage(
     isCurrentPage: Boolean
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var isMuted by remember(videoUrl) { mutableStateOf(false) }
 
     val exoPlayer = remember(videoUrl) {
@@ -347,6 +351,26 @@ private fun ExoVideoPage(
 
     LaunchedEffect(exoPlayer, isMuted) {
         exoPlayer.volume = if (isMuted) 0f else 1f
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer, isCurrentPage) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    runCatching { exoPlayer.pause() }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (isCurrentPage) {
+                        runCatching { exoPlayer.playWhenReady = true }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     DisposableEffect(exoPlayer) {

@@ -558,6 +558,7 @@ class ChessRepository {
         return try {
             val db = rtdb()
             val roomRef = db.reference.child(ROOT_ROOMS).child(roomCode)
+            runCatching { roomRef.child("connected").child(myUid).onDisconnect().cancel().await() }
             val snap = roomRef.get().await()
             if (!snap.exists()) return Result.success(Unit)
             val room = parseRoom(snap, roomCode)

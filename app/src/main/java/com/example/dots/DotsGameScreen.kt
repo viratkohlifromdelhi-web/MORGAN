@@ -435,12 +435,18 @@ fun DotsGameScreen(
     var animatedBoxes by remember(roomCode) { mutableStateOf<List<String>>(emptyList()) }
     var lastAnimatedSeq by remember(roomCode) { mutableIntStateOf(game.moveSeq) }
 
+    // Warm Android audio HAL on room entry so Turn 1 stroke & pop sound with 0ms cold-start delay
+    LaunchedEffect(roomCode) {
+        FeedbackManager.warmUpAudioMixer()
+    }
+
     LaunchedEffect(game.moveSeq) {
         if (game.moveSeq > lastAnimatedSeq && game.lastEdgeKey.isNotBlank()) {
             lastAnimatedSeq = game.moveSeq
             animatedEdgeKey = game.lastEdgeKey
             animatedBoxes = game.lastClaimedBoxes
 
+            withFrameNanos { }
             if (game.lastClaimedBoxes.isNotEmpty()) {
                 FeedbackManager.playDotsBoxClaim(game.currentChainCount.coerceAtLeast(game.lastClaimedBoxes.size))
             } else {
@@ -449,7 +455,7 @@ fun DotsGameScreen(
 
             launch {
                 edgeDrawAnim.snapTo(0f)
-                edgeDrawAnim.animateTo(1f, tween(170, easing = FastOutSlowInEasing))
+                edgeDrawAnim.animateTo(1f, tween(140, easing = FastOutSlowInEasing))
             }
             if (game.lastClaimedBoxes.isNotEmpty()) {
                 launch {
@@ -464,7 +470,7 @@ fun DotsGameScreen(
                 }
                 launch {
                     sparkAnim.snapTo(0f)
-                    sparkAnim.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
+                    sparkAnim.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
                 }
             }
         }
@@ -617,7 +623,7 @@ fun DotsGameScreen(
             }
 
             // 2. Fixed 36dp Out-of-Board Status Ticker
-            val statusMessage = remember(game.phase, isMyTurn, turnPlayer, game.lastClaimedBoxes, game.currentChainCount) {
+            val statusMessage = remember(game.phase, isMyTurn, turnPlayer, game.lastClaimedBoxes, game.currentChainCount, game.lastMoveUid) {
                 when {
                     isFinished -> "Match complete! ${game.boxes.size}/${grid.totalBoxes} boxes claimed"
                     game.lastClaimedBoxes.size >= 2 && game.lastMoveUid == currentUserId ->

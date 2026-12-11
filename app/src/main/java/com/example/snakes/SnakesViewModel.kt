@@ -41,7 +41,7 @@ class SnakesViewModel(
     private var botTurnJob: Job? = null
     private var botWatchdogJob: Job? = null
     private var lastCompletedRollId: String? = null
-    private var lastSeenChatCount = 0
+    private var lastSeenChatMessageId: String? = null
 
     fun ensureDiceEngineListening() {
         SnakesLaddersDiceEngine.ensureListening()
@@ -211,7 +211,7 @@ class SnakesViewModel(
         )
         SnakesLaddersDiceEngine.clearRoomState(roomCode)
         lastCompletedRollId = null
-        lastSeenChatCount = 0
+        lastSeenChatMessageId = null
         _uiState.value = SnakesUiState(
             activeRoomCode = roomCode,
             room = soloRoom,
@@ -491,10 +491,23 @@ class SnakesViewModel(
         }
     }
 
+    suspend fun leaveRoomAndAwait(actorUsername: String) {
+        val state = _uiState.value
+        val room = state.room
+        val isSolo = state.isSoloMode
+        stopObservers()
+        _uiState.value = SnakesUiState()
+        if (!isSolo && room != null) {
+            runCatching {
+                repository.leaveRoomCleanly(room, currentUserId, actorUsername)
+            }
+        }
+    }
+
     private fun attachOnlineRoom(roomCode: String) {
         stopObservers()
         val normalized = roomCode.trim().uppercase()
-        lastSeenChatCount = 0
+        lastSeenChatMessageId = null
         _uiState.value = SnakesUiState(
             activeRoomCode = normalized,
             isLoadingRoom = true,
@@ -512,14 +525,18 @@ class SnakesViewModel(
                             )
                         }
                     } else {
-                        val incomingCount = room.chatMessages.size
-                        val deltaUnread = if (!_uiState.value.isChatOpen && lastSeenChatCount > 0 && incomingCount > lastSeenChatCount) {
-                            val newOnes = room.chatMessages.drop(lastSeenChatCount)
+                        val msgs = room.chatMessages
+                        val prevId = lastSeenChatMessageId
+                        val deltaUnread = if (!_uiState.value.isChatOpen && prevId != null && msgs.isNotEmpty()) {
+                            val prevIdx = msgs.indexOfLast { it.id == prevId }
+                            val newOnes = if (prevIdx >= 0) msgs.drop(prevIdx + 1) else msgs.takeLast(1)
                             newOnes.count { it.senderUid != currentUserId }
                         } else {
                             0
                         }
-                        lastSeenChatCount = incomingCount
+                        if (msgs.isNotEmpty()) {
+                            lastSeenChatMessageId = msgs.last().id
+                        }
                         _uiState.update { current ->
                             current.copy(
                                 activeRoomCode = normalized,

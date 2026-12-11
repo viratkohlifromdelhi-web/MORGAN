@@ -551,13 +551,14 @@ fun GameWaitingRoomView(
                                 contentAlignment = Alignment.Center
                             ) {
                                 val dashColor = colors.textSecondary.copy(alpha = 0.45f)
+                                val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f) }
                                 Canvas(modifier = Modifier.fillMaxSize()) {
                                     drawCircle(
                                         color = dashColor,
                                         radius = size.minDimension / 2f - 2.dp.toPx(),
                                         style = Stroke(
                                             width = 1.6.dp.toPx(),
-                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                                            pathEffect = dashEffect
                                         )
                                     )
                                 }

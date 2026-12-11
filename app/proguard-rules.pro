@@ -21,6 +21,13 @@
 -keep class io.agora.** { *; }
 -dontwarn io.agora.**
 
+# Keep DataStore Preferences Protobuf, WorkManager, Room, and Chesslib reflective classes
+-keep class androidx.datastore.preferences.** { *; }
+-keep class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite { *; }
+-keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
+-keep class androidx.work.** { *; }
+-keep class com.github.bhlangonijr.chesslib.** { *; }
+
 # Common safe dontwarns for OkHttp / Coil / Kotlin / AndroidX reflection checks
 -dontwarn okhttp3.**
 -dontwarn okio.**

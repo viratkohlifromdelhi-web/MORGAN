@@ -180,17 +180,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ActivityLogger.bind(this)
-        AppAuditLogger.bind(this)
-        AppNotificationManager.init(this)
-        extractDeepLink(intent)
 
-        // 1. MIUI-proof Safe-Boot check BEFORE Compose or Firebase touches anything.
-        val savedCrash = CrashStore.readCrash(this)
+        // 1. MIUI-proof Safe-Boot check BEFORE Compose, Firebase, or loggers touch anything.
+        val savedCrash = runCatching { CrashStore.readCrash(this) }.getOrNull()
         if (savedCrash != null) {
             showNativeCrashFallback(savedCrash)
             return
         }
+
+        runCatching { ActivityLogger.bind(this) }
+        runCatching { AppAuditLogger.bind(this) }
+        runCatching { AppNotificationManager.init(this) }
+        runCatching { extractDeepLink(intent) }
 
         // 2. Guard edge-to-edge / window inset setup cleanly for MIUI Android 11-13 devices.
         runCatching { enableEdgeToEdge() }

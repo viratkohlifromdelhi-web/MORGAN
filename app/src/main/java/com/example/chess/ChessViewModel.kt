@@ -153,10 +153,41 @@ class ChessViewModel(
 
     fun makeMove(fromSquare: String, toSquare: String, promotionPiece: String? = null) {
         val room = _uiState.value.room ?: return
+        val game = room.game
+        val me = room.players[currentUserId] ?: return
+        if (game.phaseEnum != ChessRoomStatus.PLAYING || me.sideEnum != game.turnSideEnum) return
+
+        val optimistic = ChessEngineHelper.applyMove(
+            fen = game.fen,
+            moveHistorySan = game.moveHistorySan,
+            fromSquare = fromSquare,
+            toSquare = toSquare,
+            promotionPiece = promotionPiece,
+            fenHistory = game.fenHistory
+        ) ?: return
+
+        val nowMs = System.currentTimeMillis()
+        val nextRoom = room.copy(
+            game = game.copy(
+                fen = optimistic.newFen,
+                turnSide = me.sideEnum.opposite.wire,
+                moveSeq = game.moveSeq + 1,
+                lastMoveUci = optimistic.uci,
+                lastMoveSan = optimistic.san,
+                lastMoveEvent = optimistic.eventType,
+                checkedKingSquare = optimistic.checkedKingSquare.orEmpty(),
+                moveHistorySan = game.moveHistorySan + optimistic.san,
+                fenHistory = (game.fenHistory + optimistic.positionKey).takeLast(120),
+                turnStartedAt = nowMs,
+                drawOfferByUid = ""
+            )
+        )
+        _uiState.update { it.copy(room = nextRoom, errorMessage = null) }
+
         viewModelScope.launch {
             val res = repository.makeMove(room, currentUserId, fromSquare, toSquare, promotionPiece)
             res.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.message) }
+                _uiState.update { it.copy(room = room, errorMessage = err.message) }
             }
         }
     }
@@ -220,6 +251,18 @@ class ChessViewModel(
         _uiState.value = ChessUiState()
         if (!code.isNullOrBlank()) {
             viewModelScope.launch {
+                repository.leaveRoom(code, currentUserId, myUsername)
+            }
+        }
+    }
+
+    suspend fun leaveRoomAndAwait(myUsername: String = "Player") {
+        val code = _uiState.value.activeRoomCode
+        roomObserverJob?.cancel()
+        roomObserverJob = null
+        _uiState.value = ChessUiState()
+        if (!code.isNullOrBlank()) {
+            runCatching {
                 repository.leaveRoom(code, currentUserId, myUsername)
             }
         }

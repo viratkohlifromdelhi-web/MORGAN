@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -32,7 +33,9 @@ class MorganBootReceiver : BroadcastReceiver() {
         val uid = MorganLiveSyncService.getSavedUid(appCtx) ?: return
         MorganSyncWatchdogJobService.schedulePeriodic(appCtx)
         MorganSyncWatchdogJobService.scheduleImmediateCatchUp(appCtx)
-        MorganLiveSyncService.start(appCtx, uid)
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            MorganLiveSyncService.start(appCtx, uid)
+        }
     }
 }
 
@@ -46,7 +49,9 @@ class MorganSyncRestartReceiver : BroadcastReceiver() {
         val uid = MorganLiveSyncService.getSavedUid(appCtx) ?: return
         MorganSyncWatchdogJobService.schedulePeriodic(appCtx)
         MorganSyncWatchdogJobService.scheduleImmediateCatchUp(appCtx)
-        if (!MorganLiveSyncService.isRunning) {
+        if (!MorganLiveSyncService.isRunning &&
+            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        ) {
             MorganLiveSyncService.start(appCtx, uid)
         }
     }
@@ -97,6 +102,13 @@ class MorganSyncWatchdogJobService : JobService() {
         activeJob?.cancel()
         activeJob = null
         return true
+    }
+
+    override fun onDestroy() {
+        activeJob?.cancel()
+        activeJob = null
+        serviceScope.cancel()
+        super.onDestroy()
     }
 
     companion object {

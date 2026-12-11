@@ -162,9 +162,61 @@ class DotsViewModel(
 
     fun drawEdge(edgeKey: String) {
         val room = _uiState.value.room ?: return
+        val game = room.game
+        val grid = room.meta.gridSizeEnum
+        if (game.phaseEnum != DotsRoomStatus.PLAYING ||
+            game.currentTurnUid != currentUserId ||
+            !DotsRulesEngine.isValidEdgeKey(edgeKey, grid) ||
+            game.edges.containsKey(edgeKey)
+        ) {
+            return
+        }
+
+        val updatedEdges = game.edges.toMutableMap().apply { put(edgeKey, currentUserId) }
+        val newlyClaimed = DotsRulesEngine.findCompletedBoxesForEdge(
+            edgeKey = edgeKey,
+            updatedEdges = updatedEdges,
+            existingBoxes = game.boxes,
+            grid = grid
+        )
+        val updatedBoxes = game.boxes.toMutableMap().apply {
+            newlyClaimed.forEach { put(it, currentUserId) }
+        }
+        val updatedScores = game.scores.toMutableMap()
+        room.orderedPlayers.forEach { if (!updatedScores.containsKey(it.uid)) updatedScores[it.uid] = 0 }
+        if (newlyClaimed.isNotEmpty()) {
+            updatedScores[currentUserId] = (updatedScores[currentUserId] ?: 0) + newlyClaimed.size
+        }
+        val ordered = room.orderedPlayers
+        val myIdx = ordered.indexOfFirst { it.uid == currentUserId }.coerceAtLeast(0)
+        val nextTurnUid = if (newlyClaimed.isNotEmpty() || ordered.isEmpty()) {
+            currentUserId
+        } else {
+            ordered[(myIdx + 1) % ordered.size].uid
+        }
+        val nextChainCount = if (newlyClaimed.isNotEmpty()) {
+            game.currentChainCount + newlyClaimed.size
+        } else {
+            0
+        }
+        val nextRoom = room.copy(
+            game = game.copy(
+                edges = updatedEdges,
+                boxes = updatedBoxes,
+                scores = updatedScores,
+                currentTurnUid = nextTurnUid,
+                moveSeq = game.moveSeq + 1,
+                lastEdgeKey = edgeKey,
+                lastMoveUid = currentUserId,
+                lastClaimedBoxes = newlyClaimed,
+                currentChainCount = nextChainCount
+            )
+        )
+        _uiState.update { it.copy(room = nextRoom, errorMessage = null) }
+
         viewModelScope.launch {
             repository.drawEdge(room, currentUserId, edgeKey).onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.message) }
+                _uiState.update { it.copy(room = room, errorMessage = err.message) }
             }
         }
     }
@@ -206,6 +258,18 @@ class DotsViewModel(
         _uiState.value = DotsUiState()
         if (!code.isNullOrBlank()) {
             viewModelScope.launch {
+                repository.leaveRoom(code, currentUserId, myUsername)
+            }
+        }
+    }
+
+    suspend fun leaveRoomAndAwait(myUsername: String = "Player") {
+        val code = _uiState.value.activeRoomCode
+        roomObserverJob?.cancel()
+        roomObserverJob = null
+        _uiState.value = DotsUiState()
+        if (!code.isNullOrBlank()) {
+            runCatching {
                 repository.leaveRoom(code, currentUserId, myUsername)
             }
         }

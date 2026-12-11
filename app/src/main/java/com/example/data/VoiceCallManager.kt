@@ -299,6 +299,8 @@ object VoiceCallManager {
         synchronized(engineLock) {
             runCatching { rtcEngine?.leaveChannel() }
                 .onFailure { err -> Log.w(TAG, "leaveChannel warning", err) }
+            runCatching { rtcEngine?.disableAudio() }
+                .onFailure { err -> Log.w(TAG, "disableAudio warning", err) }
         }
         clearVoicePresence()
         FeedbackManager.setVoiceDucking(false)
@@ -551,6 +553,10 @@ object VoiceCallManager {
             } ?: return
 
             if (mapped == VoiceConnectionState.IDLE) {
+                synchronized(engineLock) {
+                    runCatching { rtcEngine?.leaveChannel() }
+                    runCatching { rtcEngine?.disableAudio() }
+                }
                 FeedbackManager.setVoiceDucking(false)
                 clearVoicePresence()
                 _state.value = VoiceCallUiState(
@@ -585,6 +591,10 @@ object VoiceCallManager {
                 err == Constants.ERR_INVALID_TOKEN ||
                 err == Constants.ERR_TOKEN_EXPIRED
             ) {
+                synchronized(engineLock) {
+                    runCatching { rtcEngine?.leaveChannel() }
+                    runCatching { rtcEngine?.disableAudio() }
+                }
                 FeedbackManager.setVoiceDucking(false)
                 clearVoicePresence()
                 _state.value = VoiceCallUiState(errorMessage = reasonText)

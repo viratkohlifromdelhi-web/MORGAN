@@ -8,6 +8,7 @@ import android.media.SoundPool
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -17,6 +18,8 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,8 +61,8 @@ object FeedbackManager {
     private const val PREFS_NAME = "morgan_feedback_prefs"
     private const val KEY_SOUND_ENABLED = "sound_enabled"
     private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
-    private const val SAMPLE_RATE = 44_100
-    private const val CACHE_DIR_NAME = "sfx_v5"
+    private const val SAMPLE_RATE = 48_000
+    private const val CACHE_DIR_NAME = "sfx_v6"
 
     private enum class Sfx(
         val rawResName: String,
@@ -67,6 +70,7 @@ object FeedbackManager {
         val volume: Float = 0.88f,
         val preferProcedural: Boolean = false
     ) {
+        SILENT_WARMUP("sfx_silent_warmup", "sfx_silent_warmup.wav", 0.001f, preferProcedural = true),
         DICE_ROLL_0("sfx_dice_roll_0", "sfx_dice_roll_0.wav", 0.92f, preferProcedural = true),
         DICE_ROLL_1("sfx_dice_roll_1", "sfx_dice_roll_1.wav", 0.92f, preferProcedural = true),
         DICE_ROLL_2("sfx_dice_roll_2", "sfx_dice_roll_2.wav", 0.92f, preferProcedural = true),
@@ -112,6 +116,15 @@ object FeedbackManager {
 
     private val initialized = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val audioExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread({
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
+            runnable.run()
+        }, "MorganAudioDispatch").apply {
+            isDaemon = true
+            priority = Thread.MAX_PRIORITY
+        }
+    }
 
     @Volatile
     private var appContext: Context? = null
@@ -186,7 +199,7 @@ object FeedbackManager {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
             SoundPool.Builder()
-                .setMaxStreams(10)
+                .setMaxStreams(12)
                 .setAudioAttributes(attrs)
                 .build()
         }.onFailure { err ->
@@ -918,21 +931,28 @@ object FeedbackManager {
     }
 
     /**
-     * Silently nudges SoundPool at 0 volume when entering a chat so Android's audio mixer
-     * stays awake with zero cold-start latency when the next message is sent or received.
+     * Plays a 10ms near-silent 48 kHz buffer at 0.001f volume when entering any game or chat
+     * so Android's FastMixer audio HAL is already awake before Turn 1 — eliminating cold-start lag.
      */
-    fun warmUpChatAudio() {
+    fun warmUpAudioMixer() {
         if (!_soundEnabled.value) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastAudioWarmUpAtMs < 4_000L) return
         val pool = soundPool ?: return
-        val id = soundIds[Sfx.MSG_SENT] ?: soundIds[Sfx.UI_TAP] ?: return
+        val id = soundIds[Sfx.SILENT_WARMUP] ?: soundIds[Sfx.UI_TAP] ?: soundIds[Sfx.MSG_SENT] ?: return
         if (loadedIds[id] != true) return
         lastAudioWarmUpAtMs = now
-        runCatching {
-            pool.play(id, 0f, 0f, 0, 0, 1.0f)
+        audioExecutor.execute {
+            runCatching {
+                pool.play(id, 0.001f, 0.001f, 0, 0, 1.0f)
+            }
         }
     }
+
+    /**
+     * Backward-compatible alias delegating to [warmUpAudioMixer].
+     */
+    fun warmUpChatAudio() = warmUpAudioMixer()
 
     fun playMessageSent() {
         val now = SystemClock.elapsedRealtime()
@@ -989,8 +1009,10 @@ object FeedbackManager {
                 volumeScale.coerceIn(0f, 1.5f) *
                 if (voiceDuckingActive) voiceDuckMultiplier else 1.0f
             ).coerceIn(0f, 1f)
-        runCatching {
-            pool.play(id, effectiveVolume, effectiveVolume, priority, 0, rate)
+        audioExecutor.execute {
+            runCatching {
+                pool.play(id, effectiveVolume, effectiveVolume, priority, 0, rate)
+            }
         }
     }
 
@@ -1091,8 +1113,8 @@ object FeedbackManager {
     // -------------------------------------------------------------------------
 
     private fun prepareAndLoadAllSounds(context: Context, pool: SoundPool) {
-        // Clean up legacy procedural SFX caches so sfx_v5 instant chat + dice sounds regenerate cleanly
-        listOf("sfx", "sfx_v2", "sfx_v3", "sfx_v4").forEach { legacyDirName ->
+        // Clean up legacy procedural SFX caches so sfx_v6 native 48 kHz sounds regenerate cleanly
+        listOf("sfx", "sfx_v2", "sfx_v3", "sfx_v4", "sfx_v5").forEach { legacyDirName ->
             runCatching {
                 val legacyDir = File(context.cacheDir, legacyDirName)
                 if (legacyDir.exists()) {
@@ -1104,11 +1126,21 @@ object FeedbackManager {
         if (!dir.exists()) {
             dir.mkdirs()
         }
-        // Load instant chat/UI SFX and res/raw soundboard OGG clips FIRST so sound reactions are ready immediately
+        // Load mixer warmup, instant chat/UI, core game movement/dice SFX, and soundboard clips FIRST
         val instantPriority = setOf(
+            Sfx.SILENT_WARMUP,
             Sfx.MSG_SENT,
             Sfx.MSG_RECEIVED,
             Sfx.UI_TAP,
+            Sfx.DICE_ROLL_0,
+            Sfx.DICE_ROLL_1,
+            Sfx.DICE_ROLL_2,
+            Sfx.TOKEN_HOP,
+            Sfx.TOKEN_UNLOCK,
+            Sfx.CHESS_MOVE,
+            Sfx.CHESS_CAPTURE,
+            Sfx.DOTS_LINE_DRAW,
+            Sfx.DOTS_BOX_CLAIM,
             Sfx.STING_LAUGH,
             Sfx.STING_CHEER,
             Sfx.STING_CLOWN_HORN,
@@ -1155,6 +1187,7 @@ object FeedbackManager {
     }
 
     private fun synthesize(sfx: Sfx): FloatArray = when (sfx) {
+        Sfx.SILENT_WARMUP -> FloatArray((SAMPLE_RATE * 0.010f).toInt())
         Sfx.DICE_ROLL_0 -> synthesizeCleanDiceRollWav(0)
         Sfx.DICE_ROLL_1 -> synthesizeCleanDiceRollWav(1)
         Sfx.DICE_ROLL_2 -> synthesizeCleanDiceRollWav(2)

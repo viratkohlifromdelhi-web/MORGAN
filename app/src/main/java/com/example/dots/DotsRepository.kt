@@ -288,6 +288,9 @@ class DotsRepository {
             }
 
             val ordered = room.orderedPlayers
+            if (ordered.isEmpty()) {
+                return Result.failure(IllegalStateException("No active players in room."))
+            }
             val myIdx = ordered.indexOfFirst { it.uid == myUid }.coerceAtLeast(0)
             val nextTurnUid = if (newlyClaimed.isNotEmpty()) {
                 myUid // Bonus turn on box capture!
@@ -414,6 +417,7 @@ class DotsRepository {
     suspend fun leaveRoom(roomCode: String, myUid: String, myUsername: String): Result<Unit> {
         return try {
             val roomRef = rtdb().reference.child(ROOT_ROOMS).child(roomCode)
+            runCatching { roomRef.child("connected").child(myUid).onDisconnect().cancel().await() }
             val snap = roomRef.get().await()
             if (!snap.exists()) return Result.success(Unit)
             val room = parseRoom(snap, roomCode)

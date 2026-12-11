@@ -26,10 +26,10 @@ class App : Application(), ImageLoaderFactory {
         super.onCreate()
         if (isCrashProcess()) return
 
-        FirebaseProvider.bindContext(this)
-        AppNotificationManager.init(this)
-        LudoBoardThemePrefs.init(this)
         installCrashHandler()
+        runCatching { FirebaseProvider.bindContext(this) }
+        runCatching { AppNotificationManager.init(this) }
+        runCatching { LudoBoardThemePrefs.init(this) }
 
         // Defer audio SoundPool + Agora Voice SDK warm-up off the UI thread so cold launch paints frame 1 instantly
         Thread {

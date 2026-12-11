@@ -457,7 +457,9 @@ fun MorganWorkspaceScreen(
 
     val handleSignOut: () -> Unit = {
         VoiceCallManager.leaveChannel()
-        com.example.data.NotificationWatcher.stop()
+        com.example.data.NotificationWatcher.stop(clearPersistedWatermarks = true, context = context)
+        com.example.data.MorganLiveSyncService.stop(context, clearSavedUser = true)
+        com.example.data.AppNotificationManager.cancelAll()
         com.example.data.AppPreloader.clearOnSignOut()
         localLudoController.stopMatch()
         isLudoOverlayOpen = false
@@ -470,9 +472,11 @@ fun MorganWorkspaceScreen(
         signOutUser(
             scope = scope,
             beforeSignOut = {
+                val safeActor = currentUserDisplayName.ifBlank { "Player" }
                 ludoViewModel.leaveRoomAndAwait()
-                chessViewModel.leaveRoom(currentUserDisplayName.ifBlank { "Player" })
-                dotsViewModel.leaveRoom(currentUserDisplayName.ifBlank { "Player" })
+                snakesViewModel.leaveRoomAndAwait(currentUser?.username.orEmpty().ifBlank { safeActor })
+                chessViewModel.leaveRoomAndAwait(safeActor)
+                dotsViewModel.leaveRoomAndAwait(safeActor)
                 viewModel.prepareForSignOut()
             }
         )

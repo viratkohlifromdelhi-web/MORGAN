@@ -571,10 +571,18 @@ fun LudoBoardCanvas(
                                 isUnlock = false
                             )
                             hopProgress.snapTo(0f)
+                            var hopSoundFired = false
+                            val shouldPlayHop = !isCapture || hopIdx < totalHops - 1
                             hopProgress.animateTo(
                                 targetValue = 1f,
                                 animationSpec = tween(durationMillis = 265, easing = FastOutSlowInEasing)
-                            )
+                            ) {
+                                // Fire ~15ms before touchdown to compensate for Android audio output buffer
+                                if (shouldPlayHop && !hopSoundFired && value >= 0.94f) {
+                                    hopSoundFired = true
+                                    FeedbackManager.playTokenHop(stepIndex = hopIdx)
+                                }
+                            }
                             workingTokens = updateDisplayedTokenStep(
                                 workingTokens,
                                 action.seat,
@@ -582,8 +590,7 @@ fun LudoBoardCanvas(
                                 stepTo
                             )
                             displayedTokens = workingTokens
-                            // Audio strictly synced to landing completion frame (hopProgress == 1f)
-                            if (!isCapture || hopIdx < totalHops - 1) {
+                            if (shouldPlayHop && !hopSoundFired) {
                                 FeedbackManager.playTokenHop(stepIndex = hopIdx)
                             }
                             if (hopIdx < totalHops - 1) {
@@ -671,10 +678,20 @@ fun LudoBoardCanvas(
                             for (s in oldS until newS) {
                                 activeHop = SingleStepHop(seat, idx, s, s + 1, isUnlock = false)
                                 hopProgress.snapTo(0f)
-                                hopProgress.animateTo(1f, tween(durationMillis = 265, easing = FastOutSlowInEasing))
+                                var hopSoundFired = false
+                                val shouldPlayHop = !isCapturer || s < newS - 1
+                                hopProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = 265, easing = FastOutSlowInEasing)
+                                ) {
+                                    if (shouldPlayHop && !hopSoundFired && value >= 0.94f) {
+                                        hopSoundFired = true
+                                        FeedbackManager.playTokenHop(stepIndex = s - oldS)
+                                    }
+                                }
                                 working = updateDisplayedTokenStep(working, seat, idx, s + 1)
                                 displayedTokens = working
-                                if (!isCapturer || s < newS - 1) {
+                                if (shouldPlayHop && !hopSoundFired) {
                                     FeedbackManager.playTokenHop(stepIndex = s - oldS)
                                 }
                                 if (s < newS - 1) {

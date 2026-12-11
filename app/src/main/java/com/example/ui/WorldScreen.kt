@@ -616,7 +616,7 @@ private fun WorldUserCard(
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 10.5.sp
                                     ).withTabularDigits(),
-                                    color = Color(0xFFFFB74D),
+                                    color = if (colors.isDark) Color(0xFFFFB74D) else Color(0xFFB45309),
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }

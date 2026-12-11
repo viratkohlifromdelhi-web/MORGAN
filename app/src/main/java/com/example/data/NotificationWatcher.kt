@@ -217,7 +217,7 @@ object NotificationWatcher {
         AppNotificationManager.init(appCtx)
 
         val authUid = FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser?.uid
-        if (!authUid.isNullOrBlank() && authUid != cleanUid) return
+        if (authUid.isNullOrBlank() || authUid != cleanUid) return
 
         val db = FirebaseProvider.getFirestore(appCtx).getOrNull() ?: return
         loadPersistedWatermarks(appCtx, cleanUid)
