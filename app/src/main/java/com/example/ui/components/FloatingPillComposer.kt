@@ -103,9 +103,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -161,16 +159,12 @@ fun FloatingPillComposer(
 ) {
     val colors = MorganTheme.colors
     val haptics = LocalHapticFeedback.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val focusManager = LocalFocusManager.current
     val dispatchSend = {
         if (composerText.isNotBlank() && editingTarget == null) {
-            // Instant 0ms haptic + crisp send pop right on finger tap
+            // Instant 0ms haptic + crisp send pop right on finger tap while keeping keyboard open
             FeedbackManager.playMessageSent()
         }
         onSendMessage()
-        keyboardController?.hide()
-        focusManager.clearFocus(force = true)
     }
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
