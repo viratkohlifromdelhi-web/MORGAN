@@ -1,13 +1,19 @@
-# Keep full stack trace readability & avoid reflection renames while letting R8 strip
-# unused library bloat (e.g., 5,000+ unused icons in material-icons-extended).
+# Safe dead-code/icon stripping: never obfuscate or aggressively optimize runtime/reflection code.
 -dontobfuscate
+-dontoptimize
 -keepattributes SourceFile,LineNumberTable
--keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,AnnotationDefault
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,AnnotationDefault,Exceptions
 
-# Keep all app classes, BuildConfig secrets, Compose screens, BroadcastReceivers, and data models
+# Keep all app classes, BuildConfig secrets, Compose screens, Services, Receivers, and models
 -keep class com.example.** { *; }
 
-# Keep Firebase Firestore / Realtime Database annotated members
+# Keep DataStore Preferences & Protobuf reflection members (official Android Protobuf Lite rules)
+-keep class androidx.datastore.preferences.PreferencesProto** { *; }
+-keep class androidx.datastore.preferences.core.** { *; }
+-keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite { *; }
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite { *; }
+
+# Keep Firebase Firestore / Realtime Database annotated model members (Firebase AARs supply their own SDK rules)
 -keepclassmembers class * {
     @com.google.firebase.firestore.PropertyName <fields>;
     @com.google.firebase.firestore.PropertyName <methods>;
@@ -17,20 +23,20 @@
     @com.google.firebase.database.PropertyName <methods>;
 }
 
-# Keep Agora Voice SDK native/JNI bindings
+# Keep WorkManager, Startup initializers, Coroutines SPI, Agora JNI, and Chesslib
+-keep class androidx.work.WorkManagerInitializer { *; }
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-keep class androidx.startup.** { *; }
+-keep class kotlinx.coroutines.android.** { *; }
 -keep class io.agora.** { *; }
+
+# Safe dontwarns
 -dontwarn io.agora.**
-
-# Keep DataStore Preferences Protobuf, WorkManager, Room, and Chesslib reflective classes
--keep class androidx.datastore.preferences.** { *; }
--keep class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite { *; }
--keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
--keep class androidx.work.** { *; }
--keep class com.github.bhlangonijr.chesslib.** { *; }
-
-# Common safe dontwarns for OkHttp / Coil / Kotlin / AndroidX reflection checks
 -dontwarn okhttp3.**
 -dontwarn okio.**
+-dontwarn io.grpc.**
+-dontwarn com.google.firebase.**
 -dontwarn javax.annotation.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
 -dontwarn java.lang.invoke.**
+-dontwarn sun.misc.**
