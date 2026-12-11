@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -565,6 +567,7 @@ private fun WorldUserCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                        val ludoStats = user.effectiveLudoStats
                         if (isSelf) {
                             Surface(
                                 shape = CircleShape,
@@ -577,7 +580,7 @@ private fun WorldUserCard(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
                             }
-                        } else if (user.ludoWins > 0) {
+                        } else if (ludoStats.gamesWon > 0) {
                             Surface(
                                 shape = CircleShape,
                                 color = colors.surfaceElevated
@@ -594,11 +597,28 @@ private fun WorldUserCard(
                                         modifier = Modifier.size(11.dp)
                                     )
                                     Text(
-                                        text = "${user.ludoWins}",
+                                        text = "${ludoStats.gamesWon}",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
                                         color = colors.accentGold
                                     )
                                 }
+                            }
+                        }
+                        if (ludoStats.currentWinStreak >= 2) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0x2EFF7A1A),
+                                border = BorderStroke(1.dp, Color(0xCCFF8A00))
+                            ) {
+                                Text(
+                                    text = "🔥 ${ludoStats.currentWinStreak}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 10.5.sp
+                                    ).withTabularDigits(),
+                                    color = Color(0xFFFFB74D),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
                             }
                         }
                     }
@@ -634,6 +654,27 @@ private fun WorldUserCard(
                                 color = colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    val cardStats = user.effectiveLudoStats
+                    if (cardStats.gamesPlayed > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.surfaceElevated.copy(alpha = 0.85f),
+                            modifier = Modifier.padding(top = 2.dp)
+                        ) {
+                            Text(
+                                text = "🎲 ${cardStats.gamesPlayed} · ${cardStats.winPercent}% Win · ✂️ ${cardStats.totalCuts}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.5.sp
+                                ).withTabularDigits(),
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
                     }
@@ -729,7 +770,7 @@ private fun WorldUserCard(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun WorldUserProfileSheet(
+internal fun WorldUserProfileSheet(
     user: UserProfile,
     isSelf: Boolean,
     isOnline: Boolean,
@@ -875,10 +916,71 @@ private fun WorldUserProfileSheet(
                 )
                 PublicStatTile(
                     label = "Ludo Wins",
-                    value = user.ludoWins.toString(),
+                    value = user.effectiveLudoStats.gamesWon.toString(),
                     accent = true,
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            val sheetLudoStats = user.effectiveLudoStats
+            MorganTonalCard(
+                containerColor = colors.surfaceElevated,
+                cornerRadius = 18.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🎲 Ludo Stats",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "Best streak: ${sheetLudoStats.bestWinStreak} 🔥",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).withTabularDigits(),
+                            color = colors.accentGold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PublicStatTile(
+                            label = "Games",
+                            value = sheetLudoStats.gamesPlayed.toString(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        PublicStatTile(
+                            label = "Win %",
+                            value = "${sheetLudoStats.winPercent}%",
+                            accent = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PublicStatTile(
+                            label = "Cuts",
+                            value = sheetLudoStats.totalCuts.toString(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        PublicStatTile(
+                            label = "Streak 🔥",
+                            value = sheetLudoStats.currentWinStreak.toString(),
+                            accent = sheetLudoStats.currentWinStreak >= 2,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
 
             if (user.interests.isNotEmpty()) {

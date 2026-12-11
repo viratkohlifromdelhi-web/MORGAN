@@ -138,6 +138,7 @@ fun LudoInGameChatBottomBar(
     onToggleExpanded: () -> Unit,
     onSendQuickReaction: (String) -> Unit,
     onSendBoardReaction: (String) -> Unit = onSendQuickReaction,
+    onSendSoundboardSting: (LudoSoundboardSting) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isExpanded by isChatExpandedFlow.collectAsStateWithLifecycle()
@@ -145,47 +146,113 @@ fun LudoInGameChatBottomBar(
     val colors = MorganTheme.colors
 
     var lastReactionSentMs by remember { mutableStateOf(0L) }
+    var lastStingSentMs by remember { mutableStateOf(0L) }
+    var showSoundboardStrip by remember { mutableStateOf(false) }
     val hasUnreadGlow = unreadCount > 0 && !isExpanded
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 5.dp),
+            .padding(horizontal = 10.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             color = if (colors.isDark) Color(0xF526221E) else colors.surface.copy(alpha = 0.98f),
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(25.dp),
             border = BorderStroke(
                 width = 1.dp,
-                color = if (colors.isDark) Color(0x24F5F0E6) else colors.hairline
+                color = if (showSoundboardStrip) {
+                    Color(0xFFF59E0B).copy(alpha = 0.65f)
+                } else if (colors.isDark) {
+                    Color(0x24F5F0E6)
+                } else {
+                    colors.hairline
+                }
             ),
             shadowElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(50.dp)
                 .testTag("ludo_emoji_reaction_dock")
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                LUDO_EMOJI_REACTIONS.forEach { emoji ->
-                    LudoEmojiReactionButton(
-                        emoji = emoji,
-                        isDarkSurface = colors.isDark,
-                        onClick = {
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastReactionSentMs >= EMOJI_REACTION_COOLDOWN_MS) {
-                                lastReactionSentMs = now
-                                onSendBoardReaction(emoji)
+                if (showSoundboardStrip) {
+                    // Compact 4-button Mini Soundboard Strip (🥁 🎺 👏 😱)
+                    LudoSoundboardSting.entries.forEach { sting ->
+                        Surface(
+                            onClick = {
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastStingSentMs >= 3_000L) {
+                                    lastStingSentMs = now
+                                    onSendSoundboardSting(sting)
+                                    showSoundboardStrip = false
+                                }
+                            },
+                            shape = CircleShape,
+                            color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .testTag("ludo_soundboard_${sting.key}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(text = sting.emoji, fontSize = 18.sp)
                             }
-                        },
-                        modifier = Modifier.testTag("ludo_quick_reaction_$emoji")
-                    )
+                        }
+                    }
+                } else {
+                    LUDO_EMOJI_REACTIONS.forEach { emoji ->
+                        LudoEmojiReactionButton(
+                            emoji = emoji,
+                            isDarkSurface = colors.isDark,
+                            onClick = {
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastReactionSentMs >= EMOJI_REACTION_COOLDOWN_MS) {
+                                    lastReactionSentMs = now
+                                    onSendBoardReaction(emoji)
+                                }
+                            },
+                            modifier = Modifier.testTag("ludo_quick_reaction_$emoji")
+                        )
+                    }
+                }
+
+                // Compact Mini Soundboard toggle button (🔊)
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        showSoundboardStrip = !showSoundboardStrip
+                    },
+                    shape = CircleShape,
+                    color = if (showSoundboardStrip) {
+                        Color(0xFFF59E0B).copy(alpha = 0.28f)
+                    } else {
+                        colors.surfaceElevated.copy(alpha = 0.72f)
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (showSoundboardStrip) Color(0xFFF59E0B) else colors.hairline
+                    ),
+                    modifier = Modifier
+                        .size(38.dp)
+                        .testTag("ludo_soundboard_toggle_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (showSoundboardStrip) "😀" else "🔊",
+                            fontSize = 16.sp
+                        )
+                    }
                 }
 
                 // Signature Terracotta-tinted circular chat sheet toggle with vivid unread badge
@@ -202,7 +269,7 @@ fun LudoInGameChatBottomBar(
                             color = colors.primary.copy(alpha = if (hasUnreadGlow) 0.85f else 0.48f)
                         ),
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(40.dp)
                             .testTag("ludo_chat_toggle_pill")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -210,7 +277,7 @@ fun LudoInGameChatBottomBar(
                                 imageVector = Icons.Rounded.ChatBubble,
                                 contentDescription = stringResource(R.string.ludo_chat_title),
                                 tint = colors.primary,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }

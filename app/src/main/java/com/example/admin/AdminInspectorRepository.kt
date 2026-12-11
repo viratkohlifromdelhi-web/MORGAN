@@ -981,6 +981,293 @@ class AdminInspectorRepository(
         }
     }
 
+    /**
+     * Live RTDB stream of Super Admin Snakes & Ladders Dice Engine switch (`adminOverrides/snakesDiceEngine`).
+     */
+    fun observeSnakesDiceEngineConfig(): Flow<Result<com.example.snakes.SnakesDiceEngineConfig>> = callbackFlow {
+        val rtdb = rtdbProvider()
+        if (rtdb == null) {
+            trySend(Result.failure(IllegalStateException("Realtime Database is not configured.")))
+            close()
+            return@callbackFlow
+        }
+        val ref = rtdb.getReference(com.example.snakes.SnakesLaddersDiceEngine.RTDB_ROOT_NODE)
+            .child(com.example.snakes.SnakesLaddersDiceEngine.RTDB_ENGINE_CHILD)
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                trySend(Result.success(com.example.snakes.SnakesLaddersDiceEngine.parseConfig(snapshot)))
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "observeSnakesDiceEngineConfig cancelled: ${error.message}")
+                trySend(
+                    Result.failure(
+                        Exception(
+                            "RTDB adminOverrides/snakesDiceEngine cancelled (${error.code}): ${error.message}",
+                            error.toException()
+                        )
+                    )
+                )
+            }
+        }
+        ref.addValueEventListener(listener)
+        awaitClose { ref.removeEventListener(listener) }
+    }
+
+    /**
+     * Updates `adminOverrides/snakesDiceEngine` in Realtime Database (Super Admin only) and logs `ADMIN_UPDATE_SNAKES_DICE`.
+     */
+    suspend fun updateSnakesDiceEngineConfig(
+        enabled: Boolean,
+        updatedBy: String
+    ): Result<Unit> {
+        val rtdb = rtdbProvider()
+            ?: return Result.failure(IllegalStateException("Realtime Database is not configured."))
+        val actorLabel = updatedBy.trim().ifBlank { "@${SuperAdminIdentity.SUPER_ADMIN_USERNAME}" }
+        val nowMs = System.currentTimeMillis()
+        return try {
+            val payload = mapOf(
+                "enabled" to enabled,
+                "engineMode" to com.example.snakes.SnakesLaddersDiceEngine.MODE_DYNAMIC_PACING,
+                "updatedAt" to nowMs,
+                "updatedBy" to actorLabel
+            )
+            rtdb.getReference(com.example.snakes.SnakesLaddersDiceEngine.RTDB_ROOT_NODE)
+                .child(com.example.snakes.SnakesLaddersDiceEngine.RTDB_ENGINE_CHILD)
+                .setValue(payload)
+                .await()
+
+            val adminUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
+            com.example.data.AppAuditLogger.log(
+                category = com.example.data.AppAuditLogger.CAT_ADMIN,
+                action = "ADMIN_UPDATE_SNAKES_DICE",
+                actorUid = adminUid,
+                actorUsername = SuperAdminIdentity.SUPER_ADMIN_USERNAME,
+                summary = if (enabled) {
+                    "Admin enabled Snakes & Ladders Dynamic Pacing Director"
+                } else {
+                    "Admin restored Snakes & Ladders Fair Shuffle Deck (OFF)"
+                },
+                details = mapOf(
+                    "enabled" to enabled,
+                    "engineMode" to com.example.snakes.SnakesLaddersDiceEngine.MODE_DYNAMIC_PACING,
+                    "updatedAt" to nowMs,
+                    "updatedBy" to actorLabel
+                ),
+                dbOverride = db
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Live RTDB stream of all Snakes & Ladders rooms (`snakesRooms`) for Super Admin moderation.
+     */
+    fun observeAllSnakesRooms(): Flow<Result<List<com.example.snakes.SnakesRoom>>> = callbackFlow {
+        val rtdb = rtdbProvider()
+        if (rtdb == null) {
+            trySend(Result.failure(IllegalStateException("Realtime Database is not configured.")))
+            close()
+            return@callbackFlow
+        }
+        val parserRepo = com.example.snakes.SnakesRepository(rtdbProvider)
+        val ref = rtdb.getReference(com.example.snakes.SnakesRepository.NODE_SNAKES_ROOMS)
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val list = snapshot.children.mapNotNull { child ->
+                    val code = child.key?.trim()?.uppercase().orEmpty()
+                    if (code.isBlank()) return@mapNotNull null
+                    runCatching { parserRepo.parseRoom(child, code) }.getOrNull()
+                }.sortedByDescending { maxOf(it.meta.lastActivityAt, it.meta.createdAt) }
+                trySend(Result.success(list))
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                trySend(
+                    Result.failure(
+                        Exception(
+                            "RTDB snakesRooms cancelled (${error.code}): ${error.message}",
+                            error.toException()
+                        )
+                    )
+                )
+            }
+        }
+        ref.addValueEventListener(listener)
+        awaitClose { ref.removeEventListener(listener) }
+    }
+
+    /**
+     * Permanently force-closes & deletes `snakesRooms/{roomCode}` from Realtime Database.
+     */
+    suspend fun forceCloseSnakesRoom(roomCode: String): Result<Unit> {
+        val normalized = roomCode.trim().uppercase()
+        if (normalized.isBlank()) return Result.failure(IllegalArgumentException("Invalid room code."))
+        val rtdb = rtdbProvider()
+            ?: return Result.failure(IllegalStateException("Realtime Database is not configured."))
+        return try {
+            rtdb.getReference(com.example.snakes.SnakesRepository.NODE_SNAKES_ROOMS)
+                .child(normalized)
+                .removeValue()
+                .await()
+            val adminUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
+            com.example.data.AppAuditLogger.log(
+                category = com.example.data.AppAuditLogger.CAT_ADMIN,
+                action = "SNAKES_ROOM_CLOSED",
+                actorUid = adminUid,
+                actorUsername = SuperAdminIdentity.SUPER_ADMIN_USERNAME,
+                summary = "Admin force-closed & deleted Snakes room #$normalized",
+                roomCode = normalized,
+                dbOverride = db
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Live RTDB stream of all Chess rooms (`chessRooms`) for Super Admin moderation.
+     */
+    fun observeAllChessRooms(): Flow<Result<List<com.example.chess.ChessRoom>>> = callbackFlow {
+        val rtdb = rtdbProvider()
+        if (rtdb == null) {
+            trySend(Result.failure(IllegalStateException("Realtime Database is not configured.")))
+            close()
+            return@callbackFlow
+        }
+        val parserRepo = com.example.chess.ChessRepository()
+        val ref = rtdb.getReference("chessRooms")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val list = snapshot.children.mapNotNull { child ->
+                    val code = child.key?.trim()?.uppercase().orEmpty()
+                    if (code.isBlank()) return@mapNotNull null
+                    runCatching { parserRepo.parseRoom(child, code) }.getOrNull()
+                }.sortedByDescending { maxOf(it.meta.lastActivityAt, it.meta.createdAt) }
+                trySend(Result.success(list))
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                trySend(
+                    Result.failure(
+                        Exception(
+                            "RTDB chessRooms cancelled (${error.code}): ${error.message}",
+                            error.toException()
+                        )
+                    )
+                )
+            }
+        }
+        ref.addValueEventListener(listener)
+        awaitClose { ref.removeEventListener(listener) }
+    }
+
+    /**
+     * Permanently force-closes & deletes `chessRooms/{roomCode}` from Realtime Database.
+     */
+    suspend fun forceCloseChessRoom(roomCode: String): Result<Unit> {
+        val normalized = roomCode.trim().uppercase()
+        if (normalized.isBlank()) return Result.failure(IllegalArgumentException("Invalid room code."))
+        val rtdb = rtdbProvider()
+            ?: return Result.failure(IllegalStateException("Realtime Database is not configured."))
+        return try {
+            rtdb.getReference("chessRooms")
+                .child(normalized)
+                .removeValue()
+                .await()
+            val adminUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
+            com.example.data.AppAuditLogger.log(
+                category = com.example.data.AppAuditLogger.CAT_CHESS,
+                action = "ADMIN_FORCE_CLOSE_CHESS_ROOM",
+                actorUid = adminUid,
+                actorUsername = SuperAdminIdentity.SUPER_ADMIN_USERNAME,
+                summary = "Admin force-closed & deleted Chess room #$normalized",
+                roomCode = normalized,
+                dbOverride = db
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Live RTDB stream of all Dots & Boxes rooms (`dotsRooms`) for Super Admin moderation.
+     */
+    fun observeAllDotsRooms(): Flow<Result<List<com.example.dots.DotsRoom>>> = callbackFlow {
+        val rtdb = rtdbProvider()
+        if (rtdb == null) {
+            trySend(Result.failure(IllegalStateException("Realtime Database is not configured.")))
+            close()
+            return@callbackFlow
+        }
+        val parserRepo = com.example.dots.DotsRepository()
+        val ref = rtdb.getReference("dotsRooms")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val list = snapshot.children.mapNotNull { child ->
+                    val code = child.key?.trim()?.uppercase().orEmpty()
+                    if (code.isBlank()) return@mapNotNull null
+                    runCatching { parserRepo.parseRoom(child, code) }.getOrNull()
+                }.sortedByDescending { maxOf(it.meta.lastActivityAt, it.meta.createdAt) }
+                trySend(Result.success(list))
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                trySend(
+                    Result.failure(
+                        Exception(
+                            "RTDB dotsRooms cancelled (${error.code}): ${error.message}",
+                            error.toException()
+                        )
+                    )
+                )
+            }
+        }
+        ref.addValueEventListener(listener)
+        awaitClose { ref.removeEventListener(listener) }
+    }
+
+    /**
+     * Permanently force-closes & deletes `dotsRooms/{roomCode}` from Realtime Database.
+     */
+    suspend fun forceCloseDotsRoom(roomCode: String): Result<Unit> {
+        val normalized = roomCode.trim().uppercase()
+        if (normalized.isBlank()) return Result.failure(IllegalArgumentException("Invalid room code."))
+        val rtdb = rtdbProvider()
+            ?: return Result.failure(IllegalStateException("Realtime Database is not configured."))
+        return try {
+            rtdb.getReference("dotsRooms")
+                .child(normalized)
+                .removeValue()
+                .await()
+            val adminUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
+            com.example.data.AppAuditLogger.log(
+                category = com.example.data.AppAuditLogger.CAT_DOTS,
+                action = "ADMIN_FORCE_CLOSE_DOTS_ROOM",
+                actorUid = adminUid,
+                actorUsername = SuperAdminIdentity.SUPER_ADMIN_USERNAME,
+                summary = "Admin force-closed & deleted Dots & Boxes room #$normalized",
+                roomCode = normalized,
+                dbOverride = db
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private fun parseRoomMeta(snap: DataSnapshot, fallbackCode: String): LudoRoomMeta =
         LudoRoomMeta(
             roomCode = snap.child("roomCode").safeString(fallbackCode).ifBlank { fallbackCode },

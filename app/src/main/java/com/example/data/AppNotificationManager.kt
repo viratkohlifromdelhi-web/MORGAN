@@ -42,7 +42,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 enum class InAppBannerKind {
     CHAT_MESSAGE,
-    LUDO_INVITE
+    LUDO_INVITE,
+    SNAKES_INVITE,
+    CHESS_INVITE,
+    DOTS_INVITE
 }
 
 data class InAppNotificationBanner(
@@ -76,6 +79,9 @@ object AppNotificationManager {
 
     const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
     const val EXTRA_OPEN_LUDO_ROOM = "open_ludo_room"
+    const val EXTRA_OPEN_SNAKES_ROOM = "open_snakes_room"
+    const val EXTRA_OPEN_CHESS_ROOM = "open_chess_room"
+    const val EXTRA_OPEN_DOTS_ROOM = "open_dots_room"
 
     private const val GROUP_KEY_MORGAN_CHAT = "com.example.group.MORGAN_CHAT"
     private const val SUMMARY_CHAT_NOTIFICATION_ID = 9_999
@@ -115,6 +121,18 @@ object AppNotificationManager {
 
     @Volatile
     var currentlyOpenLudoRoomCode: String? = null
+        private set
+
+    @Volatile
+    var currentlyOpenSnakesRoomCode: String? = null
+        private set
+
+    @Volatile
+    var currentlyOpenChessRoomCode: String? = null
+        private set
+
+    @Volatile
+    var currentlyOpenDotsRoomCode: String? = null
         private set
 
     @Volatile
@@ -178,9 +196,42 @@ object AppNotificationManager {
         }
     }
 
+    fun setCurrentlyOpenSnakesRoom(roomCode: String?) {
+        currentlyOpenSnakesRoomCode = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        if (!currentlyOpenSnakesRoomCode.isNullOrBlank()) {
+            cancelSnakesNotification(currentlyOpenSnakesRoomCode!!)
+            if (_inAppBanner.value?.roomCode == currentlyOpenSnakesRoomCode) {
+                _inAppBanner.value = null
+            }
+        }
+    }
+
+    fun setCurrentlyOpenChessRoom(roomCode: String?) {
+        currentlyOpenChessRoomCode = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        if (!currentlyOpenChessRoomCode.isNullOrBlank()) {
+            cancelChessNotification(currentlyOpenChessRoomCode!!)
+            if (_inAppBanner.value?.roomCode == currentlyOpenChessRoomCode) {
+                _inAppBanner.value = null
+            }
+        }
+    }
+
+    fun setCurrentlyOpenDotsRoom(roomCode: String?) {
+        currentlyOpenDotsRoomCode = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        if (!currentlyOpenDotsRoomCode.isNullOrBlank()) {
+            cancelDotsNotification(currentlyOpenDotsRoomCode!!)
+            if (_inAppBanner.value?.roomCode == currentlyOpenDotsRoomCode) {
+                _inAppBanner.value = null
+            }
+        }
+    }
+
     fun clearActiveScreenState() {
         currentlyOpenChatId = null
         currentlyOpenLudoRoomCode = null
+        currentlyOpenSnakesRoomCode = null
+        currentlyOpenChessRoomCode = null
+        currentlyOpenDotsRoomCode = null
         _inAppBanner.value = null
     }
 
@@ -585,10 +636,217 @@ object AppNotificationManager {
         }
     }
 
+    fun showSnakesRoomNotification(
+        roomCode: String,
+        title: String,
+        body: String
+    ) {
+        val ctx = appContext ?: return
+        val normalizedCode = roomCode.trim().uppercase()
+        if (normalizedCode.isBlank()) return
+        if (isAppInForeground && currentlyOpenSnakesRoomCode == normalizedCode) return
+
+        val safeTitle = title.trim().ifBlank { "🐍 Snakes & Ladders Invite" }
+        val safeBody = body.trim().ifBlank { "Tap to join Snakes & Ladders room #$normalizedCode" }
+
+        if (isAppInForeground) {
+            FeedbackManager.playTurnAlert()
+            _inAppBanner.value = InAppNotificationBanner(
+                id = "snakes_${normalizedCode}_${System.currentTimeMillis()}",
+                kind = InAppBannerKind.SNAKES_INVITE,
+                title = safeTitle,
+                body = safeBody,
+                badgeLabel = "#$normalizedCode",
+                roomCode = normalizedCode,
+                timestampMs = System.currentTimeMillis()
+            )
+            return
+        }
+
+        if (!canPostNotifications(ctx)) return
+
+        val openIntent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_SNAKES_ROOM, normalizedCode)
+        }
+        val notificationId = 60_000 + (normalizedCode.hashCode() and 0x7FFF)
+        val openPendingIntent = PendingIntent.getActivity(
+            ctx,
+            notificationId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(ctx, CHANNEL_LUDO_REQUESTS)
+            .setSmallIcon(R.drawable.ic_stat_ludo)
+            .setColor(0xFF1F9D6B.toInt())
+            .setContentTitle(safeTitle)
+            .setContentText(safeBody)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
+            .addAction(
+                R.drawable.ic_notif_play,
+                "Join Match",
+                openPendingIntent
+            )
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(ctx).notify(notificationId, notification)
+        }
+    }
+
+    fun showChessRoomNotification(
+        roomCode: String,
+        title: String,
+        body: String
+    ) {
+        val ctx = appContext ?: return
+        val normalizedCode = roomCode.trim().uppercase()
+        if (normalizedCode.isBlank()) return
+        if (isAppInForeground && currentlyOpenChessRoomCode == normalizedCode) return
+
+        val safeTitle = title.trim().ifBlank { "♟️ Chess Invite" }
+        val safeBody = body.trim().ifBlank { "Tap to join Chess room #$normalizedCode" }
+
+        if (isAppInForeground) {
+            FeedbackManager.playTurnAlert()
+            _inAppBanner.value = InAppNotificationBanner(
+                id = "chess_${normalizedCode}_${System.currentTimeMillis()}",
+                kind = InAppBannerKind.CHESS_INVITE,
+                title = safeTitle,
+                body = safeBody,
+                badgeLabel = "#$normalizedCode",
+                roomCode = normalizedCode,
+                timestampMs = System.currentTimeMillis()
+            )
+            return
+        }
+
+        if (!canPostNotifications(ctx)) return
+
+        val openIntent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_CHESS_ROOM, normalizedCode)
+        }
+        val notificationId = 70_000 + (normalizedCode.hashCode() and 0x7FFF)
+        val openPendingIntent = PendingIntent.getActivity(
+            ctx,
+            notificationId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(ctx, CHANNEL_LUDO_REQUESTS)
+            .setSmallIcon(R.drawable.ic_stat_ludo)
+            .setColor(0xFFD99B38.toInt())
+            .setContentTitle(safeTitle)
+            .setContentText(safeBody)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
+            .addAction(
+                R.drawable.ic_notif_play,
+                "Join Chess",
+                openPendingIntent
+            )
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(ctx).notify(notificationId, notification)
+        }
+    }
+
+    fun showDotsRoomNotification(
+        roomCode: String,
+        title: String,
+        body: String
+    ) {
+        val ctx = appContext ?: return
+        val normalizedCode = roomCode.trim().uppercase()
+        if (normalizedCode.isBlank()) return
+        if (isAppInForeground && currentlyOpenDotsRoomCode == normalizedCode) return
+
+        val safeTitle = title.trim().ifBlank { "✏️ Dots & Boxes Invite" }
+        val safeBody = body.trim().ifBlank { "Tap to join Dots & Boxes room #$normalizedCode" }
+
+        if (isAppInForeground) {
+            FeedbackManager.playTurnAlert()
+            _inAppBanner.value = InAppNotificationBanner(
+                id = "dots_${normalizedCode}_${System.currentTimeMillis()}",
+                kind = InAppBannerKind.DOTS_INVITE,
+                title = safeTitle,
+                body = safeBody,
+                badgeLabel = "#$normalizedCode",
+                roomCode = normalizedCode,
+                timestampMs = System.currentTimeMillis()
+            )
+            return
+        }
+
+        if (!canPostNotifications(ctx)) return
+
+        val openIntent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_DOTS_ROOM, normalizedCode)
+        }
+        val notificationId = 80_000 + (normalizedCode.hashCode() and 0x7FFF)
+        val openPendingIntent = PendingIntent.getActivity(
+            ctx,
+            notificationId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(ctx, CHANNEL_LUDO_REQUESTS)
+            .setSmallIcon(R.drawable.ic_stat_ludo)
+            .setColor(0xFFE06B58.toInt())
+            .setContentTitle(safeTitle)
+            .setContentText(safeBody)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
+            .addAction(
+                R.drawable.ic_notif_play,
+                "Join Dots",
+                openPendingIntent
+            )
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(ctx).notify(notificationId, notification)
+        }
+    }
+
     fun cancelLudoNotification(roomCode: String) {
         val ctx = appContext ?: return
         val normalizedCode = roomCode.trim().uppercase()
         val notificationId = 50_000 + (normalizedCode.hashCode() and 0x7FFF)
+        runCatching { NotificationManagerCompat.from(ctx).cancel(notificationId) }
+    }
+
+    fun cancelSnakesNotification(roomCode: String) {
+        val ctx = appContext ?: return
+        val normalizedCode = roomCode.trim().uppercase()
+        val notificationId = 60_000 + (normalizedCode.hashCode() and 0x7FFF)
+        runCatching { NotificationManagerCompat.from(ctx).cancel(notificationId) }
+    }
+
+    fun cancelChessNotification(roomCode: String) {
+        val ctx = appContext ?: return
+        val normalizedCode = roomCode.trim().uppercase()
+        val notificationId = 70_000 + (normalizedCode.hashCode() and 0x7FFF)
+        runCatching { NotificationManagerCompat.from(ctx).cancel(notificationId) }
+    }
+
+    fun cancelDotsNotification(roomCode: String) {
+        val ctx = appContext ?: return
+        val normalizedCode = roomCode.trim().uppercase()
+        val notificationId = 80_000 + (normalizedCode.hashCode() and 0x7FFF)
         runCatching { NotificationManagerCompat.from(ctx).cancel(notificationId) }
     }
 

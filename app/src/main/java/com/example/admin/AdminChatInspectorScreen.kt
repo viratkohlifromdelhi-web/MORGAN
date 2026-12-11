@@ -468,6 +468,13 @@ fun AdminChatInspectorScreen(
                                                                 textColor = textColor
                                                             )
                                                         }
+                                                        MessageType.SYSTEM -> {
+                                                            Text(
+                                                                text = msg.text.ifBlank { "System update" },
+                                                                style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
+                                                                color = metaColor
+                                                            )
+                                                        }
                                                     }
                                                 }
 

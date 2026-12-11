@@ -121,6 +121,12 @@ class LudoViewModel(
     private val _topChampions = MutableStateFlow(com.example.data.AppPreloader.cachedTopChampions.value)
     val topChampions: StateFlow<List<LudoChampionEntry>> = _topChampions.asStateFlow()
 
+    private val _activeSoundboardEvent = MutableStateFlow<LudoSoundboardEvent?>(null)
+    val activeSoundboardEvent: StateFlow<LudoSoundboardEvent?> = _activeSoundboardEvent.asStateFlow()
+
+    private val _activeRivalryText = MutableStateFlow<String?>(null)
+    val activeRivalryText: StateFlow<String?> = _activeRivalryText.asStateFlow()
+
     private var lastCelebratedMatchId: String = ""
     private var lastCelebratedFinishCount: Int = 0
     private var roomThemeSyncedCode: String? = null
@@ -129,6 +135,9 @@ class LudoViewModel(
     private var lastProcessedSeq: Long = -1L
     private var lastProcessedChatId: String? = null
     private var lastProcessedReactionId: String? = null
+    private var lastProcessedSoundboardId: String? = null
+    private var lastSoundboardSentAtMs: Long = 0L
+    private var lastRivalryPairKey: String? = null
     private var initialGameReactionSeeded: Boolean = false
     private var seenChatIds: MutableSet<String> = mutableSetOf()
     private var initialChatLoaded = false
@@ -137,6 +146,9 @@ class LudoViewModel(
     private var metaJob: Job? = null
     private var gameJob: Job? = null
     private var reactionsJob: Job? = null
+    private var soundboardJob: Job? = null
+    private var soundboardClearJob: Job? = null
+    private var rivalryJob: Job? = null
     private var chatJob: Job? = null
     private var adminOverridesJob: Job? = null
     private var timerJob: Job? = null
@@ -1101,6 +1113,85 @@ class LudoViewModel(
         }
     }
 
+    fun triggerSoundboardSting(sting: LudoSoundboardSting) {
+        val state = _boardState.value
+        val roomCode = state.activeRoomCode ?: return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (nowElapsed - lastSoundboardSentAtMs < 3_000L) return
+        lastSoundboardSentAtMs = nowElapsed
+
+        val activeUid = effectiveUserId()
+        val me = state.playerByUid(activeUid)
+        val senderHandle = me?.username?.ifBlank { me.displayName }?.ifBlank { "Player" } ?: "Player"
+        val eventId = "sb_${activeUid.take(6)}_${System.currentTimeMillis()}"
+        lastProcessedSoundboardId = eventId
+
+        FeedbackManager.playSoundboardSting(sting.key)
+        showSoundboardPill(
+            LudoSoundboardEvent(
+                id = eventId,
+                uid = activeUid,
+                username = senderHandle,
+                stingKey = sting.key,
+                timestamp = System.currentTimeMillis()
+            )
+        )
+
+        viewModelScope.launch {
+            repository.sendSoundboardSting(
+                roomCode = roomCode,
+                uid = activeUid,
+                username = senderHandle,
+                stingKey = sting.key
+            ).onFailure { err ->
+                reportDebugError("Soundboard", err)
+            }
+        }
+    }
+
+    private fun showSoundboardPill(event: LudoSoundboardEvent) {
+        soundboardClearJob?.cancel()
+        _activeSoundboardEvent.value = event
+        soundboardClearJob = viewModelScope.launch {
+            delay(2_500L)
+            if (_activeSoundboardEvent.value?.id == event.id) {
+                _activeSoundboardEvent.value = null
+            }
+        }
+    }
+
+    private fun refreshRivalryForPlayers(players: Map<String, LudoPlayer>, force: Boolean = false) {
+        val activeUid = effectiveUserId()
+        if (activeUid.isBlank()) return
+        val me = players[activeUid] ?: players.values.firstOrNull { it.uid == activeUid }
+        val opponent = players.values
+            .sortedBy { it.seat }
+            .firstOrNull { it.uid.isNotBlank() && it.uid != activeUid }
+        if (me == null || opponent == null) {
+            if (_activeRivalryText.value != null) _activeRivalryText.value = null
+            lastRivalryPairKey = null
+            return
+        }
+        val pairKey = "${me.uid}|${opponent.uid}"
+        if (!force && lastRivalryPairKey == pairKey) return
+        lastRivalryPairKey = pairKey
+
+        val myHandle = me.username.ifBlank { me.displayName }.ifBlank { "You" }
+        val oppHandle = opponent.username.ifBlank { opponent.displayName }.ifBlank { "Rival" }
+
+        rivalryJob?.cancel()
+        rivalryJob = viewModelScope.launch {
+            val record = LudoStatsRepository.fetchRivalry(me.uid, opponent.uid)
+            _activeRivalryText.value = LudoStatsRepository.formatRivalryBadge(
+                record = record,
+                leftUid = me.uid,
+                leftHandle = myHandle,
+                rightUid = opponent.uid,
+                rightHandle = oppHandle
+            )
+        }
+    }
+
     private fun attachToRoom(roomCode: String, preserveExistingMatch: Boolean = false) {
         val code = roomCode.trim().uppercase()
         detachRoomListeners()
@@ -1179,6 +1270,7 @@ class LudoViewModel(
                                         event.meta.status == LudoRoomStatus.FINISHED
                                 )
                             }
+                            refreshRivalryForPlayers(mergedPlayers)
                         }
 
                         is LudoRoomMetaEvent.ParseError -> {
@@ -1314,6 +1406,25 @@ class LudoViewModel(
                         senderName = senderPlayer?.displayName?.ifBlank { senderPlayer.handle }.orEmpty(),
                         durationMs = 2_200L
                     )
+                }
+        }
+
+        // 2c. Decoupled Mini Soundboard Stings listener (`ludoRooms/{code}/soundboard`)
+        soundboardJob = viewModelScope.launch {
+            repository.observeSoundboard(code)
+                .catch { Log.w(TAG, "Soundboard flow error: ${it.message}") }
+                .collect { incoming ->
+                    val event = incoming ?: return@collect
+                    if (event.id.isBlank() || event.id == lastProcessedSoundboardId) return@collect
+                    // Ignore stale stings older than 5s on room join
+                    if (event.timestamp > 0L) {
+                        val ageMs = serverNowMs() - event.timestamp
+                        if (ageMs > 5_000L || event.timestamp < reactionsAttachedAtMs - 5_000L) return@collect
+                    }
+                    lastProcessedSoundboardId = event.id
+                    if (event.uid == effectiveUserId()) return@collect
+                    FeedbackManager.playSoundboardSting(event.stingKey)
+                    showSoundboardPill(event)
                 }
         }
 
@@ -1485,8 +1596,8 @@ class LudoViewModel(
         ) {
             val isUnlock = action.fromStep == LudoEngine.BASE_STEP && action.toStep == LudoEngine.START_STEP
             val hops = if (isUnlock) 1 else (action.toStep - action.fromStep).coerceAtLeast(1)
-            val animDurationMs = (if (isUnlock) 260L else hops * 210L) +
-                (if (action.type == LudoActionType.CAPTURE) 580L else 0L) + 250L
+            val animDurationMs = (if (isUnlock) 340L else hops * 310L) +
+                (if (action.type == LudoActionType.CAPTURE) 640L else 0L) + 250L
             estimatedAnimEndAtMs = maxOf(
                 estimatedAnimEndAtMs,
                 SystemClock.elapsedRealtime() + animDurationMs
@@ -1594,11 +1705,39 @@ class LudoViewModel(
                     roomCode = roomCode
                 )
                 viewModelScope.launch {
-                    repository.recordOwnMatchStats(
-                        uid = activeUid,
-                        matchId = matchKey,
-                        didWin = didWin
+                    val myCutsMade = game.matchStats.cutsMade[activeUid] ?: 0
+                    LudoStatsRepository.recordOwnProfileStatsAfterMatch(
+                        myUid = activeUid,
+                        won = didWin,
+                        cutsMade = myCutsMade,
+                        matchSessionId = matchKey
                     )
+                    val winnerUid = winnerPlayer?.uid.orEmpty()
+                    val mePlayer = state.playerByUid(activeUid)
+                    val myHandleLabel = mePlayer?.username?.ifBlank { mePlayer.displayName }?.ifBlank { "You" } ?: "You"
+                    val opponents = state.orderedPlayers.filter { it.uid.isNotBlank() && it.uid != activeUid }
+                    opponents.forEachIndexed { idx, opp ->
+                        val cutsMeOnOpp = game.matchStats.cutsByPair["${activeUid}__${opp.uid}"] ?: 0
+                        val cutsOppOnMe = game.matchStats.cutsByPair["${opp.uid}__${activeUid}"] ?: 0
+                        val updatedRecord = LudoStatsRepository.recordHeadToHeadRivalry(
+                            uidA = activeUid,
+                            uidB = opp.uid,
+                            winnerUid = winnerUid,
+                            cutsAByB = cutsMeOnOpp,
+                            cutsBByA = cutsOppOnMe,
+                            matchSessionId = matchKey
+                        ).getOrNull()
+                        if (idx == 0 && updatedRecord != null) {
+                            val oppHandleLabel = opp.username.ifBlank { opp.displayName }.ifBlank { "Rival" }
+                            _activeRivalryText.value = LudoStatsRepository.formatRivalryBadge(
+                                record = updatedRecord,
+                                leftUid = activeUid,
+                                leftHandle = myHandleLabel,
+                                rightUid = opp.uid,
+                                rightHandle = oppHandleLabel
+                            )
+                        }
+                    }
                     refreshTopChampions()
                 }
             }
@@ -1816,6 +1955,9 @@ class LudoViewModel(
         metaJob?.cancel()
         gameJob?.cancel()
         reactionsJob?.cancel()
+        soundboardJob?.cancel()
+        soundboardClearJob?.cancel()
+        rivalryJob?.cancel()
         chatJob?.cancel()
         adminOverridesJob?.cancel()
         timerJob?.cancel()
@@ -1827,6 +1969,9 @@ class LudoViewModel(
         metaJob = null
         gameJob = null
         reactionsJob = null
+        soundboardJob = null
+        soundboardClearJob = null
+        rivalryJob = null
         chatJob = null
         adminOverridesJob = null
         timerJob = null
@@ -1837,6 +1982,9 @@ class LudoViewModel(
         submittingSafetyJob = null
         lastRepairAttemptSeq = -1L
         lastSyncedShieldKey = null
+        lastRivalryPairKey = null
+        _activeSoundboardEvent.value = null
+        _activeRivalryText.value = null
         repository.detachPresence()
     }
 

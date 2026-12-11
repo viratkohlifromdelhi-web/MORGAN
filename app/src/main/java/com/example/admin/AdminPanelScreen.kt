@@ -196,6 +196,18 @@ fun AdminPanelScreen(
     var diceEngineConfig by remember { mutableStateOf(LudoDiceEngineConfig()) }
     var isSavingDiceEngine by remember { mutableStateOf(false) }
     var diceEngineError by remember { mutableStateOf<String?>(null) }
+    var snakesRooms by remember { mutableStateOf<List<com.example.snakes.SnakesRoom>>(emptyList()) }
+    var snakesRoomsError by remember { mutableStateOf<String?>(null) }
+    var forcingCloseSnakesCode by remember { mutableStateOf<String?>(null) }
+    var snakesDiceEngineConfig by remember { mutableStateOf(com.example.snakes.SnakesDiceEngineConfig()) }
+    var isSavingSnakesDiceEngine by remember { mutableStateOf(false) }
+    var snakesDiceEngineError by remember { mutableStateOf<String?>(null) }
+    var chessRooms by remember { mutableStateOf<List<com.example.chess.ChessRoom>>(emptyList()) }
+    var chessRoomsError by remember { mutableStateOf<String?>(null) }
+    var forcingCloseChessCode by remember { mutableStateOf<String?>(null) }
+    var dotsRooms by remember { mutableStateOf<List<com.example.dots.DotsRoom>>(emptyList()) }
+    var dotsRoomsError by remember { mutableStateOf<String?>(null) }
+    var forcingCloseDotsCode by remember { mutableStateOf<String?>(null) }
 
     // Tab 4: Live Logs state (real-time zero-index Firestore stream)
     var logs by remember { mutableStateOf<List<ActivityLogEntry>>(emptyList()) }
@@ -262,6 +274,86 @@ fun AdminPanelScreen(
                 onShowSnackbar(err.localizedMessage ?: "Couldn't update Dice Engine.")
             }
             isSavingDiceEngine = false
+        }
+    }
+
+    fun updateSnakesDiceEngineConfig(enabled: Boolean) {
+        val repo = inspectorRepo ?: return
+        if (isSavingSnakesDiceEngine) return
+        val prev = snakesDiceEngineConfig
+        val actorLabel = adminHandle.ifBlank { "@${SuperAdminIdentity.SUPER_ADMIN_USERNAME}" }
+        snakesDiceEngineConfig = com.example.snakes.SnakesDiceEngineConfig(
+            enabled = enabled,
+            engineMode = com.example.snakes.SnakesLaddersDiceEngine.MODE_DYNAMIC_PACING,
+            updatedAt = System.currentTimeMillis(),
+            updatedBy = actorLabel
+        )
+        snakesDiceEngineError = null
+        scope.launch {
+            isSavingSnakesDiceEngine = true
+            repo.updateSnakesDiceEngineConfig(enabled = enabled, updatedBy = actorLabel)
+                .onSuccess {
+                    onShowSnackbar(
+                        if (enabled) "Snakes Dice Engine: Dynamic Pacing active"
+                        else "Snakes Dice Engine: Fair Shuffle Deck (OFF)"
+                    )
+                }.onFailure { err ->
+                    snakesDiceEngineConfig = prev
+                    snakesDiceEngineError = "RTDB adminOverrides/snakesDiceEngine write failed: ${err.javaClass.simpleName}: ${err.message}"
+                    onShowSnackbar(err.localizedMessage ?: "Couldn't update Snakes Dice Engine.")
+                }
+            isSavingSnakesDiceEngine = false
+        }
+    }
+
+    fun forceCloseSnakesRoom(roomCode: String) {
+        val repo = inspectorRepo ?: return
+        if (forcingCloseSnakesCode != null) return
+        scope.launch {
+            forcingCloseSnakesCode = roomCode
+            repo.forceCloseSnakesRoom(roomCode)
+                .onSuccess {
+                    onShowSnackbar("Snakes room #$roomCode force-closed & deleted.")
+                }
+                .onFailure { err ->
+                    snakesRoomsError = "RTDB snakesRooms/$roomCode delete failed: ${err.javaClass.simpleName}: ${err.message}"
+                    onShowSnackbar(err.localizedMessage ?: "Couldn't close Snakes room #$roomCode.")
+                }
+            forcingCloseSnakesCode = null
+        }
+    }
+
+    fun forceCloseChessRoom(roomCode: String) {
+        val repo = inspectorRepo ?: return
+        if (forcingCloseChessCode != null) return
+        scope.launch {
+            forcingCloseChessCode = roomCode
+            repo.forceCloseChessRoom(roomCode)
+                .onSuccess {
+                    onShowSnackbar("Chess room #$roomCode force-closed & deleted.")
+                }
+                .onFailure { err ->
+                    chessRoomsError = "RTDB chessRooms/$roomCode delete failed: ${err.javaClass.simpleName}: ${err.message}"
+                    onShowSnackbar(err.localizedMessage ?: "Couldn't close Chess room #$roomCode.")
+                }
+            forcingCloseChessCode = null
+        }
+    }
+
+    fun forceCloseDotsRoom(roomCode: String) {
+        val repo = inspectorRepo ?: return
+        if (forcingCloseDotsCode != null) return
+        scope.launch {
+            forcingCloseDotsCode = roomCode
+            repo.forceCloseDotsRoom(roomCode)
+                .onSuccess {
+                    onShowSnackbar("Dots & Boxes room #$roomCode force-closed & deleted.")
+                }
+                .onFailure { err ->
+                    dotsRoomsError = "RTDB dotsRooms/$roomCode delete failed: ${err.javaClass.simpleName}: ${err.message}"
+                    onShowSnackbar(err.localizedMessage ?: "Couldn't close Dots room #$roomCode.")
+                }
+            forcingCloseDotsCode = null
         }
     }
 
@@ -490,6 +582,56 @@ fun AdminPanelScreen(
                     diceEngineError = null
                 }.onFailure { err ->
                     diceEngineError = err.localizedMessage ?: err.message ?: "RTDB adminOverrides/ludoDiceEngine listener failed."
+                }
+            }
+        }
+    }
+
+    // 3c. Live RTDB stream of Snakes & Ladders Dice Engine switch + Snakes rooms
+    LaunchedEffect(gateMode, refreshNonce) {
+        if (gateMode == PinGateMode.NONE && inspectorRepo != null) {
+            inspectorRepo.observeSnakesDiceEngineConfig().collect { res ->
+                res.onSuccess { cfg ->
+                    snakesDiceEngineConfig = cfg
+                    snakesDiceEngineError = null
+                }.onFailure { err ->
+                    snakesDiceEngineError = err.localizedMessage ?: err.message ?: "RTDB adminOverrides/snakesDiceEngine listener failed."
+                }
+            }
+        }
+    }
+    LaunchedEffect(gateMode, refreshNonce) {
+        if (gateMode == PinGateMode.NONE && inspectorRepo != null) {
+            inspectorRepo.observeAllSnakesRooms().collect { res ->
+                res.onSuccess { list ->
+                    snakesRooms = list
+                    snakesRoomsError = null
+                }.onFailure { err ->
+                    snakesRoomsError = err.localizedMessage ?: err.message ?: "RTDB snakesRooms listener failed."
+                }
+            }
+        }
+    }
+    LaunchedEffect(gateMode, refreshNonce) {
+        if (gateMode == PinGateMode.NONE && inspectorRepo != null) {
+            inspectorRepo.observeAllChessRooms().collect { res ->
+                res.onSuccess { list ->
+                    chessRooms = list
+                    chessRoomsError = null
+                }.onFailure { err ->
+                    chessRoomsError = err.localizedMessage ?: err.message ?: "RTDB chessRooms listener failed."
+                }
+            }
+        }
+    }
+    LaunchedEffect(gateMode, refreshNonce) {
+        if (gateMode == PinGateMode.NONE && inspectorRepo != null) {
+            inspectorRepo.observeAllDotsRooms().collect { res ->
+                res.onSuccess { list ->
+                    dotsRooms = list
+                    dotsRoomsError = null
+                }.onFailure { err ->
+                    dotsRoomsError = err.localizedMessage ?: err.message ?: "RTDB dotsRooms listener failed."
                 }
             }
         }
@@ -767,6 +909,22 @@ fun AdminPanelScreen(
                             },
                             onOpenRoomInspector = { code -> inspectingLudoRoomCode = code },
                             onForceCloseRoom = { code -> forceCloseLudoRoom(code) },
+                            snakesRooms = snakesRooms,
+                            snakesRoomsError = snakesRoomsError,
+                            forcingCloseSnakesRoomCode = forcingCloseSnakesCode,
+                            snakesDiceEngineConfig = snakesDiceEngineConfig,
+                            isSavingSnakesDiceEngine = isSavingSnakesDiceEngine,
+                            snakesDiceEngineError = snakesDiceEngineError,
+                            onToggleSnakesDiceEngine = { enabled -> updateSnakesDiceEngineConfig(enabled) },
+                            onForceCloseSnakesRoom = { code -> forceCloseSnakesRoom(code) },
+                            chessRooms = chessRooms,
+                            chessRoomsError = chessRoomsError,
+                            forcingCloseChessRoomCode = forcingCloseChessCode,
+                            onForceCloseChessRoom = { code -> forceCloseChessRoom(code) },
+                            dotsRooms = dotsRooms,
+                            dotsRoomsError = dotsRoomsError,
+                            forcingCloseDotsRoomCode = forcingCloseDotsCode,
+                            onForceCloseDotsRoom = { code -> forceCloseDotsRoom(code) },
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()

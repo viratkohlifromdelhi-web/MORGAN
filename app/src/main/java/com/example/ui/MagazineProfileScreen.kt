@@ -201,8 +201,9 @@ fun MagazineProfileScreen(
     val interests = userProfile?.interests?.takeIf { it.isNotEmpty() }
         ?: ChatWorkspaceViewModel.DEFAULT_PROFILE_INTERESTS
 
-    val ludoWins = userProfile?.ludoWins ?: 0
-    val ludoMatches = userProfile?.ludoMatchesPlayed ?: 0
+    val ludoStats = userProfile?.effectiveLudoStats ?: com.example.data.LudoProfileStats()
+    val ludoWins = ludoStats.gamesWon
+    val ludoMatches = ludoStats.gamesPlayed
     val friendsCount = chats.count { !it.isGroup }.let { direct -> if (direct > 0) direct else chats.size }
     val rankLabel = when {
         ludoWins >= 25 -> "Grandmaster"
@@ -450,6 +451,71 @@ fun MagazineProfileScreen(
                     accentColor = colors.secondary,
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            // 3b. Persistent Ludo Stats 4-Column Card (Games, Win %, Cuts, Streak)
+            MorganTonalCard(
+                containerColor = colors.surface,
+                cornerRadius = 20.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_ludo_stats_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🎲 Ludo Stats",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "Best streak: ${ludoStats.bestWinStreak} 🔥",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
+                            color = colors.accentGold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ProfileMetricTile(
+                            value = ludoStats.gamesPlayed.toString(),
+                            label = "Games",
+                            accentColor = colors.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ProfileMetricTile(
+                            value = "${ludoStats.winPercent}%",
+                            label = "Win %",
+                            accentColor = colors.accentGold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ProfileMetricTile(
+                            value = ludoStats.totalCuts.toString(),
+                            label = "Cuts",
+                            accentColor = colors.danger,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ProfileMetricTile(
+                            value = ludoStats.currentWinStreak.toString(),
+                            label = "Streak 🔥",
+                            accentColor = colors.secondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
 
             // 4. Guided Set Up Account Progress Card

@@ -178,6 +178,7 @@ internal fun LudoClassicArenaPanel(
     onTokenTapped: (Int) -> Unit,
     onToggleChatExpanded: () -> Unit,
     onSendBoardReaction: (String) -> Unit,
+    onSendSoundboardSting: (LudoSoundboardSting) -> Unit = {},
     onBubbleTapped: (LudoReactionBubble) -> Unit = {},
     statusTickerContent: @Composable () -> Unit,
     adminOverlayContent: @Composable () -> Unit,
@@ -250,12 +251,12 @@ internal fun LudoClassicArenaPanel(
             }
         }
 
-        // 3. Full-Width Edge-to-Edge Square Classic Board
+        // 3. Full-Width Edge-to-Edge Square Classic Board (3.dp side padding)
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 2.dp),
+                .padding(horizontal = 3.dp, vertical = 2.dp),
             contentAlignment = Alignment.Center
         ) {
             val boardSize = minOf(maxWidth, maxHeight).coerceAtLeast(140.dp)
@@ -280,61 +281,99 @@ internal fun LudoClassicArenaPanel(
         // Optional Admin / Custom Dice Strip sits cleanly between board & bottom dock
         adminOverlayContent()
 
-        // 4. Floating Quick-Reaction Popover (toggled by white `•••` pill above local avatar)
+        // 4. Floating Quick-Reaction & Mini Soundboard Popover (toggled by white `•••` pill above local avatar)
         AnimatedVisibility(
             visible = showEmojiPopover,
             enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.90f),
             exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.90f)
         ) {
+            var lastStingSentMs by remember { mutableStateOf(0L) }
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = Color(0xEE0D2247),
                 border = BorderStroke(1.2.dp, Color(0xFFE5C158)),
                 shadowElevation = 10.dp,
                 modifier = Modifier
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
                     .testTag("classic_arena_emoji_popover")
             ) {
-                Row(
+                Column(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    LUDO_EMOJI_REACTIONS.forEach { emoji ->
-                        LudoEmojiReactionButton(
-                            emoji = emoji,
-                            isDarkSurface = true,
-                            onClick = {
-                                val now = SystemClock.elapsedRealtime()
-                                if (now - lastEmojiSentMs >= 800L) {
-                                    lastEmojiSentMs = now
-                                    onSendBoardReaction(emoji)
-                                    showEmojiPopover = false
-                                }
-                            },
-                            modifier = Modifier.testTag("classic_arena_emoji_$emoji")
-                        )
-                    }
-                    Surface(
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            showEmojiPopover = false
-                            onToggleChatExpanded()
-                        },
-                        shape = CircleShape,
-                        color = Color(0xFF1F4FA3),
-                        border = BorderStroke(1.dp, Color(0xFFE5C158)),
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("classic_arena_open_chat_btn")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.ChatBubble,
-                                contentDescription = "Open room chat",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
+                        LUDO_EMOJI_REACTIONS.forEach { emoji ->
+                            LudoEmojiReactionButton(
+                                emoji = emoji,
+                                isDarkSurface = true,
+                                onClick = {
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (now - lastEmojiSentMs >= 800L) {
+                                        lastEmojiSentMs = now
+                                        onSendBoardReaction(emoji)
+                                        showEmojiPopover = false
+                                    }
+                                },
+                                modifier = Modifier.testTag("classic_arena_emoji_$emoji")
                             )
+                        }
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                showEmojiPopover = false
+                                onToggleChatExpanded()
+                            },
+                            shape = CircleShape,
+                            color = Color(0xFF1F4FA3),
+                            border = BorderStroke(1.dp, Color(0xFFE5C158)),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("classic_arena_open_chat_btn")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChatBubble,
+                                    contentDescription = "Open room chat",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    // Compact 4-button Mini Soundboard Stings Strip (🥁 🎺 👏 😱)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LudoSoundboardSting.entries.forEach { sting ->
+                            Surface(
+                                onClick = {
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (now - lastStingSentMs >= 3_000L) {
+                                        lastStingSentMs = now
+                                        onSendSoundboardSting(sting)
+                                        showEmojiPopover = false
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = Color(0xFF1B3A75),
+                                border = BorderStroke(1.dp, Color(0xFFE5C158).copy(alpha = 0.72f)),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("classic_arena_soundboard_${sting.key}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(text = sting.emoji, fontSize = 16.sp)
+                                }
+                            }
                         }
                     }
                 }

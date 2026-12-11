@@ -1,0 +1,522 @@
+package com.example.snakes
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+/**
+ * ViewModel powering both Online Multiplayer Snakes & Ladders (`snakesRooms/{roomCode}`)
+ * and instant 1-tap Solo vs Bot (`@bot_viper`, 1,200ms auto-turn cadence) with zero
+ * interference with LudoViewModel.
+ */
+class SnakesViewModel(
+    private val repository: SnakesRepository,
+    val currentUserId: String
+) : ViewModel() {
+
+    companion object {
+        const val BOT_VIPER_UID = "bot_viper"
+        const val BOT_VIPER_USERNAME = "bot_viper"
+        const val BOT_VIPER_DISPLAY = "Viper Bot"
+        private const val BOT_ROLL_DELAY_MS = 1_200L
+    }
+
+    private val _lobbyState = MutableStateFlow(
+        SnakesLobbyUiState(selectedTheme = SnakesBoardThemePrefs.selectedTheme.value)
+    )
+    val lobbyState: StateFlow<SnakesLobbyUiState> = _lobbyState.asStateFlow()
+
+    private val _uiState = MutableStateFlow(SnakesUiState())
+    val uiState: StateFlow<SnakesUiState> = _uiState.asStateFlow()
+
+    private var roomObserverJob: Job? = null
+    private var botTurnJob: Job? = null
+    private var lastSeenChatCount = 0
+
+    fun ensureDiceEngineListening() {
+        SnakesLaddersDiceEngine.ensureListening()
+    }
+
+    fun selectMaxPlayers(count: Int) {
+        _lobbyState.update { it.copy(selectedMaxPlayers = count.coerceIn(2, 4), errorMessage = null) }
+    }
+
+    fun selectMode(mode: SnakesMode) {
+        _lobbyState.update { it.copy(selectedMode = mode, errorMessage = null) }
+    }
+
+    fun selectTheme(theme: SnakesBoardTheme) {
+        _lobbyState.update { it.copy(selectedTheme = theme, errorMessage = null) }
+        val activeRoom = _uiState.value.room
+        if (activeRoom != null) {
+            if (_uiState.value.isSoloMode) {
+                _uiState.update { state ->
+                    state.copy(
+                        localThemeOverride = theme,
+                        room = state.room?.copy(meta = state.room.meta.copy(boardTheme = theme))
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(localThemeOverride = theme) }
+                // Host updates shared room preset during waiting phase; during play keep preset synced so snakes/ladders stay identical
+                if (activeRoom.meta.hostUid == currentUserId && activeRoom.meta.status == SnakesRoomStatus.WAITING) {
+                    viewModelScope.launch {
+                        repository.updateRoomTheme(activeRoom.meta.roomCode, theme)
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateJoinCode(raw: String) {
+        val cleaned = raw.uppercase().filter { it.isLetterOrDigit() }.take(8)
+        _lobbyState.update { it.copy(joinCodeInput = cleaned, errorMessage = null) }
+    }
+
+    fun clearLobbyError() {
+        _lobbyState.update { it.copy(errorMessage = null) }
+    }
+
+    fun createOnlineRoom(
+        username: String,
+        displayName: String,
+        photoUrl: String
+    ) {
+        if (_lobbyState.value.isBusy) return
+        ensureDiceEngineListening()
+        val snap = _lobbyState.value
+        viewModelScope.launch {
+            _lobbyState.update { it.copy(isBusy = true, errorMessage = null) }
+            repository.createRoom(
+                hostUid = currentUserId,
+                username = username,
+                displayName = displayName,
+                photoUrl = photoUrl,
+                maxPlayers = snap.selectedMaxPlayers,
+                mode = snap.selectedMode,
+                theme = snap.selectedTheme
+            ).onSuccess { code ->
+                _lobbyState.update { it.copy(isBusy = false) }
+                attachOnlineRoom(code)
+            }.onFailure { err ->
+                _lobbyState.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = err.localizedMessage ?: "Couldn't create Snakes room."
+                    )
+                }
+            }
+        }
+    }
+
+    fun joinOnlineRoom(
+        rawCode: String,
+        username: String,
+        displayName: String,
+        photoUrl: String
+    ) {
+        if (_lobbyState.value.isBusy) return
+        ensureDiceEngineListening()
+        viewModelScope.launch {
+            _lobbyState.update { it.copy(isBusy = true, errorMessage = null) }
+            repository.joinRoom(
+                rawCode = rawCode,
+                uid = currentUserId,
+                username = username,
+                displayName = displayName,
+                photoUrl = photoUrl
+            ).onSuccess { code ->
+                _lobbyState.update { it.copy(isBusy = false, joinCodeInput = "") }
+                attachOnlineRoom(code)
+            }.onFailure { err ->
+                _lobbyState.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = err.localizedMessage ?: "Couldn't join room $rawCode."
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Instant 1-tap Solo vs Bot (`@bot_viper`, 1,200ms auto-rolls) so a single user can
+     * play and test every Classic / Rival Chaos mechanic, ladder climb, and snake slide immediately.
+     */
+    fun startSoloVsBot(
+        username: String,
+        displayName: String,
+        photoUrl: String
+    ) {
+        ensureDiceEngineListening()
+        stopObservers()
+        val snap = _lobbyState.value
+        val nowMs = System.currentTimeMillis()
+        val roomCode = "BOT${(100..999).random()}"
+        val safeName = displayName.trim().ifBlank { username.trim().removePrefix("@").ifBlank { "You" } }
+
+        val human = SnakesPlayer(
+            uid = currentUserId,
+            username = username.trim(),
+            displayName = safeName,
+            photoUrl = photoUrl.trim(),
+            seat = 0,
+            isBot = false,
+            joinedAt = nowMs
+        )
+        val bot = SnakesPlayer(
+            uid = BOT_VIPER_UID,
+            username = BOT_VIPER_USERNAME,
+            displayName = BOT_VIPER_DISPLAY,
+            photoUrl = "",
+            seat = 1,
+            isBot = true,
+            joinedAt = nowMs + 1
+        )
+        val soloRoom = SnakesRoom(
+            meta = SnakesRoomMeta(
+                roomCode = roomCode,
+                hostUid = currentUserId,
+                maxPlayers = 2,
+                mode = snap.selectedMode,
+                boardTheme = snap.selectedTheme,
+                status = SnakesRoomStatus.PLAYING,
+                createdAt = nowMs,
+                lastActivityAt = nowMs,
+                isSoloBot = true
+            ),
+            players = linkedMapOf(human.uid to human, bot.uid to bot),
+            positions = linkedMapOf(human.uid to 0, bot.uid to 0),
+            connectedUids = setOf(human.uid, bot.uid),
+            game = SnakesGameState(
+                turnUid = human.uid,
+                phase = SnakesGamePhase.ROLLING,
+                diceValue = 0,
+                consecutiveSixes = 0,
+                turnStartPos = 0,
+                statusText = "Your turn vs @bot_viper — tap dice to roll!",
+                turnStartedAt = nowMs,
+                turnNumber = 0
+            )
+        )
+        SnakesLaddersDiceEngine.clearRoomState(roomCode)
+        lastSeenChatCount = 0
+        _uiState.value = SnakesUiState(
+            activeRoomCode = roomCode,
+            room = soloRoom,
+            isLoadingRoom = false,
+            isSoloMode = true,
+            localThemeOverride = snap.selectedTheme
+        )
+    }
+
+    fun startOnlineMatch(actorUsername: String) {
+        val room = _uiState.value.room ?: return
+        if (_uiState.value.isSoloMode) return
+        viewModelScope.launch {
+            repository.startMatch(room, currentUserId, actorUsername).onFailure { err ->
+                _uiState.update { it.copy(roomError = err.localizedMessage ?: "Couldn't start match.") }
+            }
+        }
+    }
+
+    fun rollDice(actorUsername: String) {
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (state.isSubmittingRoll) return
+        if (room.meta.status != SnakesRoomStatus.PLAYING || room.game.phase != SnakesGamePhase.ROLLING) return
+        if (room.game.turnUid != currentUserId) return
+
+        val preset = SnakesBoardPresets.forTheme(room.meta.boardTheme)
+        val rolledValue = SnakesLaddersDiceEngine.roll(
+            roomKey = room.meta.roomCode,
+            rollerUid = currentUserId,
+            room = room,
+            preset = preset
+        )
+
+        if (state.isSoloMode) {
+            applySoloRoll(room, currentUserId, rolledValue, preset)
+        } else {
+            viewModelScope.launch {
+                _uiState.update { it.copy(isSubmittingRoll = true, roomError = null) }
+                repository.commitRoll(
+                    room = room,
+                    rollerUid = currentUserId,
+                    rollerUsername = actorUsername,
+                    diceValue = rolledValue,
+                    preset = preset
+                ).onFailure { err ->
+                    _uiState.update { it.copy(roomError = err.localizedMessage ?: "Roll failed to sync.") }
+                }
+                _uiState.update { it.copy(isSubmittingRoll = false) }
+            }
+        }
+    }
+
+    private fun applySoloRoll(
+        room: SnakesRoom,
+        rollerUid: String,
+        diceValue: Int,
+        preset: SnakesBoardPreset
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val res = SnakesRulesEngine.resolveRoll(
+            room = room,
+            rollerUid = rollerUid,
+            diceValue = diceValue,
+            preset = preset,
+            nowMs = nowMs
+        )
+        val nextTurnNum = room.game.turnNumber + 1
+        SnakesLaddersDiceEngine.recordOutcome(room.meta.roomCode, rollerUid, nextTurnNum, res.lastRoll)
+
+        val updatedRoom = room.copy(
+            meta = room.meta.copy(
+                status = res.nextStatus,
+                lastActivityAt = nowMs
+            ),
+            positions = res.updatedPositions,
+            game = SnakesGameState(
+                turnUid = res.nextTurnUid,
+                phase = res.nextPhase,
+                diceValue = diceValue,
+                consecutiveSixes = res.nextConsecutiveSixes,
+                turnStartPos = res.nextTurnStartPos,
+                winnerUid = res.winnerUid,
+                finishOrder = res.finishOrder,
+                statusText = res.statusText,
+                turnStartedAt = nowMs,
+                turnNumber = nextTurnNum,
+                lastRoll = res.lastRoll
+            )
+        )
+        _uiState.update { it.copy(room = updatedRoom) }
+
+        // Schedule @bot_viper auto-roll if it's the bot's turn
+        if (updatedRoom.meta.status == SnakesRoomStatus.PLAYING && updatedRoom.game.turnUid == BOT_VIPER_UID) {
+            scheduleBotTurn(updatedRoom)
+        }
+    }
+
+    private fun scheduleBotTurn(currentRoom: SnakesRoom) {
+        botTurnJob?.cancel()
+        botTurnJob = viewModelScope.launch {
+            // Give time for any player hop + ladder/snake animation + natural 1.2s pacing
+            val lastEvent = currentRoom.game.lastRoll?.eventType
+            val extraAnimWait = when (lastEvent) {
+                SnakesEventType.LADDER, SnakesEventType.SNAKE -> 1_050L
+                else -> 450L
+            }
+            delay(BOT_ROLL_DELAY_MS + extraAnimWait)
+            val latest = _uiState.value.room ?: return@launch
+            if (!_uiState.value.isSoloMode ||
+                latest.meta.status != SnakesRoomStatus.PLAYING ||
+                latest.game.turnUid != BOT_VIPER_UID
+            ) {
+                return@launch
+            }
+            val preset = SnakesBoardPresets.forTheme(latest.meta.boardTheme)
+            val botRoll = SnakesLaddersDiceEngine.roll(
+                roomKey = latest.meta.roomCode,
+                rollerUid = BOT_VIPER_UID,
+                room = latest,
+                preset = preset
+            )
+            // Occasionally drop a playful bot emoji reaction on ladders/snakes
+            applySoloRoll(latest, BOT_VIPER_UID, botRoll, preset)
+            val afterBot = _uiState.value.room ?: return@launch
+            val ev = afterBot.game.lastRoll?.eventType
+            if (ev == SnakesEventType.LADDER || ev == SnakesEventType.SNAKE || ev == SnakesEventType.BUMP) {
+                val reactionEmoji = when (ev) {
+                    SnakesEventType.LADDER -> "🔥"
+                    SnakesEventType.SNAKE -> "💀"
+                    else -> "😂"
+                }
+                val updatedReactions = afterBot.reactions.toMutableMap()
+                updatedReactions[BOT_VIPER_UID] = SnakesReaction(
+                    uid = BOT_VIPER_UID,
+                    emoji = reactionEmoji,
+                    timestamp = System.currentTimeMillis()
+                )
+                _uiState.update { it.copy(room = it.room?.copy(reactions = updatedReactions)) }
+            }
+        }
+    }
+
+    fun rematch(actorUsername: String) {
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (state.isSoloMode) {
+            val human = room.players[currentUserId]
+            startSoloVsBot(
+                username = human?.username.orEmpty(),
+                displayName = human?.displayName.orEmpty(),
+                photoUrl = human?.photoUrl.orEmpty()
+            )
+        } else {
+            startOnlineMatch(actorUsername)
+        }
+    }
+
+    fun sendReaction(emoji: String) {
+        val state = _uiState.value
+        val room = state.room ?: return
+        val nowMs = System.currentTimeMillis()
+        if (state.isSoloMode) {
+            val updated = room.reactions.toMutableMap()
+            updated[currentUserId] = SnakesReaction(uid = currentUserId, emoji = emoji, timestamp = nowMs)
+            _uiState.update { it.copy(room = it.room?.copy(reactions = updated)) }
+        } else {
+            viewModelScope.launch {
+                repository.sendReaction(room.meta.roomCode, currentUserId, emoji)
+            }
+        }
+    }
+
+    fun sendChatMessage(text: String, isSticker: Boolean = false) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        val state = _uiState.value
+        val room = state.room ?: return
+        val me = room.players[currentUserId]
+        val myName = me?.bestName ?: "You"
+        val mySeat = me?.seat ?: 0
+        val nowMs = System.currentTimeMillis()
+
+        if (state.isSoloMode) {
+            val msg = SnakesChatMessage(
+                id = UUID.randomUUID().toString(),
+                senderUid = currentUserId,
+                senderName = myName,
+                seat = mySeat,
+                text = clean,
+                isSticker = isSticker,
+                timestamp = nowMs
+            )
+            _uiState.update { s ->
+                val cur = s.room ?: return@update s
+                s.copy(room = cur.copy(chatMessages = (cur.chatMessages + msg).takeLast(60)))
+            }
+        } else {
+            viewModelScope.launch {
+                repository.sendChatMessage(
+                    roomCode = room.meta.roomCode,
+                    senderUid = currentUserId,
+                    senderName = myName,
+                    seat = mySeat,
+                    text = clean,
+                    isSticker = isSticker
+                )
+            }
+        }
+    }
+
+    fun sendInvites(targetUids: List<String>, fromName: String) {
+        val room = _uiState.value.room ?: return
+        if (_uiState.value.isSoloMode) return
+        viewModelScope.launch {
+            repository.sendInvites(
+                targetUids = targetUids,
+                roomCode = room.meta.roomCode,
+                fromUid = currentUserId,
+                fromName = fromName,
+                mode = room.meta.mode,
+                theme = room.meta.boardTheme
+            )
+        }
+    }
+
+    fun toggleChatDrawer(open: Boolean) {
+        _uiState.update {
+            it.copy(
+                isChatOpen = open,
+                unreadChatCount = if (open) 0 else it.unreadChatCount
+            )
+        }
+    }
+
+    fun leaveRoom(actorUsername: String) {
+        val state = _uiState.value
+        val room = state.room
+        val isSolo = state.isSoloMode
+        stopObservers()
+        _uiState.value = SnakesUiState()
+        if (!isSolo && room != null) {
+            viewModelScope.launch {
+                repository.leaveRoomCleanly(room, currentUserId, actorUsername)
+            }
+        }
+    }
+
+    private fun attachOnlineRoom(roomCode: String) {
+        stopObservers()
+        val normalized = roomCode.trim().uppercase()
+        lastSeenChatCount = 0
+        _uiState.value = SnakesUiState(
+            activeRoomCode = normalized,
+            isLoadingRoom = true,
+            isSoloMode = false
+        )
+        roomObserverJob = viewModelScope.launch {
+            repository.observeRoom(normalized).collect { result ->
+                result.onSuccess { room ->
+                    if (room == null) {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingRoom = false,
+                                roomMissingConfirmed = true,
+                                roomError = "Room #$normalized was closed or removed."
+                            )
+                        }
+                    } else {
+                        val incomingCount = room.chatMessages.size
+                        val deltaUnread = if (!_uiState.value.isChatOpen && lastSeenChatCount > 0 && incomingCount > lastSeenChatCount) {
+                            val newOnes = room.chatMessages.drop(lastSeenChatCount)
+                            newOnes.count { it.senderUid != currentUserId }
+                        } else {
+                            0
+                        }
+                        lastSeenChatCount = incomingCount
+                        _uiState.update { current ->
+                            current.copy(
+                                activeRoomCode = normalized,
+                                room = room,
+                                isLoadingRoom = false,
+                                roomMissingConfirmed = false,
+                                roomError = null,
+                                unreadChatCount = if (current.isChatOpen) 0 else current.unreadChatCount + deltaUnread
+                            )
+                        }
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingRoom = false,
+                            roomError = err.localizedMessage ?: "Snakes RTDB sync error."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopObservers() {
+        roomObserverJob?.cancel()
+        roomObserverJob = null
+        botTurnJob?.cancel()
+        botTurnJob = null
+    }
+
+    override fun onCleared() {
+        stopObservers()
+        super.onCleared()
+    }
+}

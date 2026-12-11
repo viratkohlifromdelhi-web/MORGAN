@@ -1,0 +1,233 @@
+package com.example.chess
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.UserProfile
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+class ChessViewModel(
+    private val repository: ChessRepository,
+    val currentUserId: String
+) : ViewModel() {
+
+    private val _lobbyState = MutableStateFlow(ChessLobbyUiState())
+    val lobbyState: StateFlow<ChessLobbyUiState> = _lobbyState.asStateFlow()
+
+    private val _uiState = MutableStateFlow(ChessUiState())
+    val uiState: StateFlow<ChessUiState> = _uiState.asStateFlow()
+
+    private var roomObserverJob: Job? = null
+    private var openRoomsJob: Job? = null
+
+    init {
+        startObservingOpenRooms()
+    }
+
+    private fun startObservingOpenRooms() {
+        openRoomsJob?.cancel()
+        openRoomsJob = viewModelScope.launch {
+            repository.observeOpenRooms().collect { rooms ->
+                _lobbyState.update { it.copy(openRooms = rooms) }
+            }
+        }
+    }
+
+    fun selectTimeControl(tc: ChessTimeControl) {
+        _lobbyState.update { it.copy(selectedTimeControl = tc, errorMessage = null) }
+    }
+
+    fun selectTheme(theme: ChessBoardTheme) {
+        _lobbyState.update { it.copy(selectedTheme = theme, errorMessage = null) }
+    }
+
+    fun selectPreferredSide(side: ChessPreferredSide) {
+        _lobbyState.update { it.copy(preferredSide = side, errorMessage = null) }
+    }
+
+    fun onJoinCodeChanged(raw: String) {
+        val filtered = raw.uppercase().filter { it.isLetterOrDigit() }.take(6)
+        _lobbyState.update { it.copy(joinCodeInput = filtered, errorMessage = null) }
+    }
+
+    fun clearError() {
+        _lobbyState.update { it.copy(errorMessage = null) }
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun createRoom(user: UserProfile?) {
+        val state = _lobbyState.value
+        if (state.isBusy) return
+        viewModelScope.launch {
+            _lobbyState.update { it.copy(isBusy = true, errorMessage = null) }
+            val result = repository.createRoom(
+                hostUid = currentUserId,
+                hostDisplayName = user?.displayName.orEmpty(),
+                hostUsername = user?.username.orEmpty(),
+                hostAvatarUrl = user?.photoURL.orEmpty(),
+                timeControl = state.selectedTimeControl,
+                boardTheme = state.selectedTheme,
+                preferredSide = state.preferredSide
+            )
+            result.onSuccess { code ->
+                _lobbyState.update { it.copy(isBusy = false, errorMessage = null) }
+                observeRoom(code)
+            }.onFailure { err ->
+                _lobbyState.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = err.message ?: "Unable to create Chess room."
+                    )
+                }
+            }
+        }
+    }
+
+    fun joinRoom(rawCode: String, user: UserProfile?) {
+        val code = rawCode.trim().uppercase()
+        if (code.length < 4) {
+            _lobbyState.update { it.copy(errorMessage = "Enter a valid 6-character room code.") }
+            return
+        }
+        viewModelScope.launch {
+            _lobbyState.update { it.copy(isBusy = true, errorMessage = null) }
+            val result = repository.joinRoom(
+                rawRoomCode = code,
+                uid = currentUserId,
+                displayName = user?.displayName.orEmpty(),
+                username = user?.username.orEmpty(),
+                avatarUrl = user?.photoURL.orEmpty()
+            )
+            result.onSuccess { joinedCode ->
+                _lobbyState.update { it.copy(isBusy = false, joinCodeInput = "", errorMessage = null) }
+                observeRoom(joinedCode)
+            }.onFailure { err ->
+                _lobbyState.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = err.message ?: "Unable to join Chess room."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun observeRoom(roomCode: String) {
+        roomObserverJob?.cancel()
+        _uiState.update {
+            ChessUiState(
+                activeRoomCode = roomCode,
+                room = null,
+                isLoadingRoom = true,
+                roomMissingConfirmed = false,
+                errorMessage = null
+            )
+        }
+        repository.attachPresence(roomCode, currentUserId)
+        roomObserverJob = viewModelScope.launch {
+            repository.observeRoom(roomCode).collect { room ->
+                if (room == null) {
+                    _uiState.update {
+                        it.copy(
+                            room = null,
+                            isLoadingRoom = false,
+                            roomMissingConfirmed = true
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            room = room,
+                            isLoadingRoom = false,
+                            roomMissingConfirmed = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun makeMove(fromSquare: String, toSquare: String, promotionPiece: String? = null) {
+        val room = _uiState.value.room ?: return
+        viewModelScope.launch {
+            val res = repository.makeMove(room, currentUserId, fromSquare, toSquare, promotionPiece)
+            res.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun claimTimeout(timedOutSide: ChessSide) {
+        val room = _uiState.value.room ?: return
+        viewModelScope.launch {
+            repository.claimTimeout(room, timedOutSide)
+        }
+    }
+
+    fun offerDraw() {
+        val code = _uiState.value.activeRoomCode ?: return
+        viewModelScope.launch { repository.offerDraw(code, currentUserId) }
+    }
+
+    fun respondToDraw(accept: Boolean) {
+        val room = _uiState.value.room ?: return
+        viewModelScope.launch { repository.respondToDraw(room, currentUserId, accept) }
+    }
+
+    fun resign() {
+        val room = _uiState.value.room ?: return
+        viewModelScope.launch { repository.resign(room, currentUserId) }
+    }
+
+    fun requestRematch() {
+        val room = _uiState.value.room ?: return
+        viewModelScope.launch { repository.requestRematch(room, currentUserId) }
+    }
+
+    fun sendReaction(emoji: String) {
+        val code = _uiState.value.activeRoomCode ?: return
+        viewModelScope.launch { repository.sendReaction(code, currentUserId, emoji) }
+    }
+
+    fun sendChatMessage(text: String, senderName: String, stickerId: String = "") {
+        val code = _uiState.value.activeRoomCode ?: return
+        viewModelScope.launch {
+            repository.sendChatMessage(code, currentUserId, senderName, text, stickerId)
+        }
+    }
+
+    fun sendDirectInvite(targetUid: String, fromName: String) {
+        val room = _uiState.value.room ?: return
+        viewModelScope.launch {
+            repository.sendInvite(
+                targetUid = targetUid,
+                roomCode = room.meta.roomCode,
+                fromUid = currentUserId,
+                fromName = fromName,
+                timeControl = room.meta.timeControlEnum
+            )
+        }
+    }
+
+    fun leaveRoom(myUsername: String = "Player") {
+        val code = _uiState.value.activeRoomCode
+        roomObserverJob?.cancel()
+        roomObserverJob = null
+        _uiState.value = ChessUiState()
+        if (!code.isNullOrBlank()) {
+            viewModelScope.launch {
+                repository.leaveRoom(code, currentUserId, myUsername)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        roomObserverJob?.cancel()
+        openRoomsJob?.cancel()
+        super.onCleared()
+    }
+}

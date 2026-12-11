@@ -85,6 +85,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.ActivityLogEntry
 import com.example.data.AppAuditLogger
 import com.example.data.ChatRoom
@@ -1273,11 +1274,30 @@ internal fun AdminAllGamesTab(
     onSelectDiceEngineMode: (LudoDiceEngineMode) -> Unit = {},
     onOpenRoomInspector: (String) -> Unit,
     onForceCloseRoom: (String) -> Unit,
+    snakesRooms: List<com.example.snakes.SnakesRoom> = emptyList(),
+    snakesRoomsError: String? = null,
+    forcingCloseSnakesRoomCode: String? = null,
+    snakesDiceEngineConfig: com.example.snakes.SnakesDiceEngineConfig = com.example.snakes.SnakesDiceEngineConfig(),
+    isSavingSnakesDiceEngine: Boolean = false,
+    snakesDiceEngineError: String? = null,
+    onToggleSnakesDiceEngine: (Boolean) -> Unit = {},
+    onForceCloseSnakesRoom: (String) -> Unit = {},
+    chessRooms: List<com.example.chess.ChessRoom> = emptyList(),
+    chessRoomsError: String? = null,
+    forcingCloseChessRoomCode: String? = null,
+    onForceCloseChessRoom: (String) -> Unit = {},
+    dotsRooms: List<com.example.dots.DotsRoom> = emptyList(),
+    dotsRoomsError: String? = null,
+    forcingCloseDotsRoomCode: String? = null,
+    onForceCloseDotsRoom: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val timeFmt = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
     var statusFilter by remember { mutableStateOf("ALL") }
     var confirmForceCloseCode by remember { mutableStateOf<String?>(null) }
+    var confirmForceCloseSnakesCode by remember { mutableStateOf<String?>(null) }
+    var confirmForceCloseChessCode by remember { mutableStateOf<String?>(null) }
+    var confirmForceCloseDotsCode by remember { mutableStateOf<String?>(null) }
 
     val liveRooms = remember(rooms) { rooms.filter { it.isLiveNow() } }
     val staleOrClosedRooms = remember(rooms) { rooms.filterNot { it.isLiveNow() } }
@@ -1298,6 +1318,16 @@ internal fun AdminAllGamesTab(
                 timeFmt = timeFmt,
                 onToggleEnabled = onToggleDiceEngine,
                 onSelectMode = onSelectDiceEngineMode
+            )
+        }
+
+        item(key = "admin_snakes_dice_engine_card") {
+            AdminSnakesDiceEngineCard(
+                config = snakesDiceEngineConfig,
+                isSaving = isSavingSnakesDiceEngine,
+                errorMessage = snakesDiceEngineError,
+                timeFmt = timeFmt,
+                onToggleEnabled = onToggleSnakesDiceEngine
             )
         }
 
@@ -1447,6 +1477,138 @@ internal fun AdminAllGamesTab(
                     }
                 }
             }
+
+            // Snakes & Ladders Rooms Section (Live & Closed)
+            item(key = "admin_snakes_rooms_header") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 12.dp)
+                ) {
+                    Text(
+                        text = "🐍 SNAKES & LADDERS ROOMS (${snakesRooms.size})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = Color(0xFF34D399)
+                    )
+                }
+            }
+
+            if (!snakesRoomsError.isNullOrBlank()) {
+                item(key = "admin_snakes_rooms_error") {
+                    AdminDiagnosticErrorCard(
+                        pathLabel = "RTDB: snakesRooms",
+                        message = snakesRoomsError
+                    )
+                }
+            }
+
+            if (snakesRooms.isEmpty()) {
+                item(key = "admin_snakes_rooms_empty") {
+                    Text(
+                        text = "No Snakes & Ladders rooms in Realtime Database right now.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
+            } else {
+                items(snakesRooms, key = { "snakes_${it.meta.roomCode}" }) { sRoom ->
+                    AdminSnakesRoomCard(
+                        room = sRoom,
+                        timeFmt = timeFmt,
+                        isForcingClose = forcingCloseSnakesRoomCode == sRoom.meta.roomCode,
+                        onRequestForceClose = { confirmForceCloseSnakesCode = sRoom.meta.roomCode }
+                    )
+                }
+            }
+
+            // Chess Rooms Section (Live & Closed)
+            item(key = "admin_chess_rooms_header") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 12.dp)
+                ) {
+                    Text(
+                        text = "♟️ CHESS ROOMS (${chessRooms.size})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = Color(0xFFE6B555)
+                    )
+                }
+            }
+
+            if (!chessRoomsError.isNullOrBlank()) {
+                item(key = "admin_chess_rooms_error") {
+                    AdminDiagnosticErrorCard(
+                        pathLabel = "RTDB: chessRooms",
+                        message = chessRoomsError
+                    )
+                }
+            }
+
+            if (chessRooms.isEmpty()) {
+                item(key = "admin_chess_rooms_empty") {
+                    Text(
+                        text = "No Chess rooms in Realtime Database right now.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
+            } else {
+                items(chessRooms, key = { "chess_${it.meta.roomCode}" }) { cRoom ->
+                    AdminChessRoomCard(
+                        room = cRoom,
+                        timeFmt = timeFmt,
+                        isForcingClose = forcingCloseChessRoomCode == cRoom.meta.roomCode,
+                        onRequestForceClose = { confirmForceCloseChessCode = cRoom.meta.roomCode }
+                    )
+                }
+            }
+
+            // Dots & Boxes Rooms Section (Live & Closed)
+            item(key = "admin_dots_rooms_header") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 12.dp)
+                ) {
+                    Text(
+                        text = "✏️ DOTS & BOXES ROOMS (${dotsRooms.size})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = Color(0xFFE06B58)
+                    )
+                }
+            }
+
+            if (!dotsRoomsError.isNullOrBlank()) {
+                item(key = "admin_dots_rooms_error") {
+                    AdminDiagnosticErrorCard(
+                        pathLabel = "RTDB: dotsRooms",
+                        message = dotsRoomsError
+                    )
+                }
+            }
+
+            if (dotsRooms.isEmpty()) {
+                item(key = "admin_dots_rooms_empty") {
+                    Text(
+                        text = "No Dots & Boxes rooms in Realtime Database right now.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
+            } else {
+                items(dotsRooms, key = { "dots_${it.meta.roomCode}" }) { dRoom ->
+                    AdminDotsRoomCard(
+                        room = dRoom,
+                        timeFmt = timeFmt,
+                        isForcingClose = forcingCloseDotsRoomCode == dRoom.meta.roomCode,
+                        onRequestForceClose = { confirmForceCloseDotsCode = dRoom.meta.roomCode }
+                    )
+                }
+            }
         }
 
     confirmForceCloseCode?.let { targetCode ->
@@ -1476,6 +1638,498 @@ internal fun AdminAllGamesTab(
                 }
             }
         )
+    }
+
+    confirmForceCloseSnakesCode?.let { targetCode ->
+        AlertDialog(
+            onDismissRequest = { confirmForceCloseSnakesCode = null },
+            title = { Text("Delete Snakes Room #$targetCode?", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text("This permanently deletes snakesRooms/$targetCode from Realtime Database and logs SNAKES_ROOM_CLOSED.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmForceCloseSnakesCode = null
+                        onForceCloseSnakesRoom(targetCode)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Force Close / Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmForceCloseSnakesCode = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    confirmForceCloseChessCode?.let { targetCode ->
+        AlertDialog(
+            onDismissRequest = { confirmForceCloseChessCode = null },
+            title = { Text("Delete Chess Room #$targetCode?", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text("This permanently deletes chessRooms/$targetCode from Realtime Database and logs ADMIN_FORCE_CLOSE_CHESS_ROOM.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmForceCloseChessCode = null
+                        onForceCloseChessRoom(targetCode)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Force Close / Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmForceCloseChessCode = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    confirmForceCloseDotsCode?.let { targetCode ->
+        AlertDialog(
+            onDismissRequest = { confirmForceCloseDotsCode = null },
+            title = { Text("Delete Dots & Boxes Room #$targetCode?", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text("This permanently deletes dotsRooms/$targetCode from Realtime Database and logs ADMIN_FORCE_CLOSE_DOTS_ROOM.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmForceCloseDotsCode = null
+                        onForceCloseDotsRoom(targetCode)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Force Close / Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmForceCloseDotsCode = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AdminSnakesDiceEngineCard(
+    config: com.example.snakes.SnakesDiceEngineConfig,
+    isSaving: Boolean,
+    errorMessage: String?,
+    timeFmt: SimpleDateFormat,
+    onToggleEnabled: (Boolean) -> Unit
+) {
+    val colors = MorganTheme.colors
+    val emerald = Color(0xFF34D399)
+    val activeAccent = if (config.enabled) emerald else colors.textSecondary
+    val statusText = if (config.enabled) "Dynamic Pacing (ON)" else "Fair Shuffle Deck (OFF)"
+
+    MorganCard(
+        containerColor = if (config.enabled) emerald.copy(alpha = 0.12f) else colors.surface,
+        borderColor = if (config.enabled) emerald.copy(alpha = 0.55f) else colors.hairline,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_snakes_dice_engine_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (config.enabled) emerald.copy(alpha = 0.18f) else colors.surfaceElevated,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(text = "🐍", fontSize = 20.sp)
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Snakes & Ladders Dice Engine",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = activeAccent
+                    )
+                }
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = emerald
+                    )
+                }
+                Switch(
+                    checked = config.enabled,
+                    enabled = !isSaving,
+                    onCheckedChange = onToggleEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color(0xFF0A1F18),
+                        checkedTrackColor = emerald
+                    ),
+                    modifier = Modifier.testTag("admin_snakes_dice_engine_switch")
+                )
+            }
+
+            Text(
+                text = if (config.enabled) {
+                    "Symmetric Dynamic Pacing Director (T=2.4, [0.11..0.24], 3-roll grace, assist-parity & leader neutrality, snakes never suppressed)."
+                } else {
+                    "Pure 18-face Xoshiro256++ Fair Shuffle Deck (3 copies of 1..6 per player). Toggle ON for symmetric dynamic pacing."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+
+            if (!errorMessage.isNullOrBlank()) {
+                AdminDiagnosticErrorCard(
+                    pathLabel = "RTDB: adminOverrides/snakesDiceEngine",
+                    message = errorMessage
+                )
+            }
+
+            val updatedFooter = remember(config.updatedAt, config.updatedBy) {
+                if (config.updatedAt > 0L) {
+                    val actor = config.updatedBy.ifBlank { "@${SuperAdminIdentity.SUPER_ADMIN_USERNAME}" }
+                    "Updated by $actor • ${timeFmt.format(Date(config.updatedAt))}"
+                } else {
+                    "Synced via RTDB • adminOverrides/snakesDiceEngine"
+                }
+            }
+            Text(
+                text = updatedFooter,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = colors.textSecondary.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminSnakesRoomCard(
+    room: com.example.snakes.SnakesRoom,
+    timeFmt: SimpleDateFormat,
+    isForcingClose: Boolean,
+    onRequestForceClose: () -> Unit
+) {
+    val colors = MorganTheme.colors
+    val isLive = room.isLiveNow()
+    val statusColor = when {
+        isLive -> Color(0xFF34D399)
+        room.meta.status == com.example.snakes.SnakesRoomStatus.FINISHED -> colors.textSecondary
+        else -> colors.danger
+    }
+    val activityMs = maxOf(room.meta.lastActivityAt, room.meta.createdAt)
+    val activityLabel = if (activityMs > 0L) timeFmt.format(Date(activityMs)) else "—"
+
+    MorganCard(modifier = Modifier.testTag("admin_snakes_room_${room.meta.roomCode}")) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "#${room.meta.roomCode}",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        ),
+                        color = colors.textPrimary
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = statusColor.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = room.meta.status.wire.uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = statusColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surfaceElevated
+                    ) {
+                        Text(
+                            text = room.meta.mode.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                TextButton(
+                    onClick = onRequestForceClose,
+                    enabled = !isForcingClose,
+                    modifier = Modifier.testTag("admin_snakes_force_close_${room.meta.roomCode}")
+                ) {
+                    Text(
+                        text = if (isForcingClose) "Closing…" else "Force Close",
+                        color = colors.danger,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+
+            Text(
+                text = "Theme: ${room.meta.boardTheme.label} • Players: ${room.players.size}/${room.meta.maxPlayers} • Turns: ${room.game.turnNumber} • $activityLabel",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+
+            if (room.orderedPlayers.isNotEmpty()) {
+                Text(
+                    text = room.orderedPlayers.joinToString("  •  ") { p ->
+                        "${p.bestName} (Sq ${room.positionOf(p.uid)})"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminChessRoomCard(
+    room: com.example.chess.ChessRoom,
+    timeFmt: SimpleDateFormat,
+    isForcingClose: Boolean,
+    onRequestForceClose: () -> Unit
+) {
+    val colors = MorganTheme.colors
+    val phase = room.game.phaseEnum
+    val isLive = phase == com.example.chess.ChessRoomStatus.PLAYING ||
+        phase == com.example.chess.ChessRoomStatus.WAITING
+    val statusColor = when (phase) {
+        com.example.chess.ChessRoomStatus.PLAYING -> Color(0xFF22C55E)
+        com.example.chess.ChessRoomStatus.WAITING -> Color(0xFFE6B555)
+        else -> colors.textSecondary
+    }
+    val activityMs = maxOf(room.meta.lastActivityAt, room.meta.createdAt)
+    val activityLabel = if (activityMs > 0L) timeFmt.format(Date(activityMs)) else "—"
+    val whiteLabel = room.whitePlayer?.bestName ?: "Open"
+    val blackLabel = room.blackPlayer?.bestName ?: "Open"
+
+    MorganCard(modifier = Modifier.testTag("admin_chess_room_${room.meta.roomCode}")) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "#${room.meta.roomCode}",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        ),
+                        color = colors.textPrimary
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = statusColor.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = phase.wire.uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = statusColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surfaceElevated
+                    ) {
+                        Text(
+                            text = room.meta.timeControlEnum.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                TextButton(
+                    onClick = onRequestForceClose,
+                    enabled = !isForcingClose,
+                    modifier = Modifier.testTag("admin_chess_force_close_${room.meta.roomCode}")
+                ) {
+                    Text(
+                        text = if (isForcingClose) "Closing…" else if (isLive) "Force Close" else "Delete",
+                        color = colors.danger,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+
+            Text(
+                text = "White: $whiteLabel vs Black: $blackLabel • Moves: ${room.game.moveHistorySan.size} • $activityLabel",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminDotsRoomCard(
+    room: com.example.dots.DotsRoom,
+    timeFmt: SimpleDateFormat,
+    isForcingClose: Boolean,
+    onRequestForceClose: () -> Unit
+) {
+    val colors = MorganTheme.colors
+    val phase = room.game.phaseEnum
+    val isLive = phase == com.example.dots.DotsRoomStatus.PLAYING ||
+        phase == com.example.dots.DotsRoomStatus.WAITING
+    val statusColor = when (phase) {
+        com.example.dots.DotsRoomStatus.PLAYING -> Color(0xFF22C55E)
+        com.example.dots.DotsRoomStatus.WAITING -> Color(0xFFE06B58)
+        else -> colors.textSecondary
+    }
+    val activityMs = maxOf(room.meta.lastActivityAt, room.meta.createdAt)
+    val activityLabel = if (activityMs > 0L) timeFmt.format(Date(activityMs)) else "—"
+
+    MorganCard(modifier = Modifier.testTag("admin_dots_room_${room.meta.roomCode}")) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "#${room.meta.roomCode}",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        ),
+                        color = colors.textPrimary
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = statusColor.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = phase.wire.uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = statusColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surfaceElevated
+                    ) {
+                        Text(
+                            text = room.meta.gridSizeEnum.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                TextButton(
+                    onClick = onRequestForceClose,
+                    enabled = !isForcingClose,
+                    modifier = Modifier.testTag("admin_dots_force_close_${room.meta.roomCode}")
+                ) {
+                    Text(
+                        text = if (isForcingClose) "Closing…" else if (isLive) "Force Close" else "Delete",
+                        color = colors.danger,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+
+            Text(
+                text = "Theme: ${room.meta.boardThemeEnum.label} • Players: ${room.players.size}/${room.meta.maxPlayers} • Boxes: ${room.game.boxes.size}/${room.meta.gridSizeEnum.totalBoxes} • $activityLabel",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+
+            if (room.orderedPlayers.isNotEmpty()) {
+                Text(
+                    text = room.orderedPlayers.joinToString("  •  ") { p ->
+                        "${p.bestName} (${room.game.scores[p.uid] ?: 0} pts)"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 

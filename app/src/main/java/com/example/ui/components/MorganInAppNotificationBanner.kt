@@ -119,8 +119,24 @@ fun MorganInAppNotificationBanner(
     ) {
         val item = banner ?: return@AnimatedVisibility
         val isLudo = item.kind == InAppBannerKind.LUDO_INVITE
-        val accentStart = if (isLudo) Color(0xFFF5B041) else colors.primary
-        val accentEnd = if (isLudo) Color(0xFFE86A33) else Color(0xFFF59E0B)
+        val isSnakes = item.kind == InAppBannerKind.SNAKES_INVITE
+        val isChess = item.kind == InAppBannerKind.CHESS_INVITE
+        val isDots = item.kind == InAppBannerKind.DOTS_INVITE
+        val isGameInvite = isLudo || isSnakes || isChess || isDots
+        val accentStart = when {
+            isChess -> Color(0xFFE6B555)
+            isDots -> Color(0xFFE06B58)
+            isSnakes -> Color(0xFF34D399)
+            isLudo -> Color(0xFFF5B041)
+            else -> colors.primary
+        }
+        val accentEnd = when {
+            isChess -> Color(0xFFB57C2A)
+            isDots -> Color(0xFFF29E6E)
+            isSnakes -> Color(0xFFF5B041)
+            isLudo -> Color(0xFFE86A33)
+            else -> Color(0xFFF59E0B)
+        }
         val cardBgStart = if (colors.isDark) Color(0xF51D1917) else Color(0xFA1F1A17)
         val cardBgEnd = if (colors.isDark) Color(0xF5151210) else Color(0xFA171311)
 
@@ -214,24 +230,45 @@ fun MorganInAppNotificationBanner(
                             style = Stroke(width = 1.8.dp.toPx())
                         )
                     }
-                    if (isLudo) {
+                    if (isGameInvite) {
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
                                 .background(
                                     Brush.linearGradient(
-                                        listOf(Color(0xFF2E2218), Color(0xFF1A1410))
+                                        if (isSnakes) {
+                                            listOf(Color(0xFF132A23), Color(0xFF0C1A16))
+                                        } else {
+                                            listOf(Color(0xFF2E2218), Color(0xFF1A1410))
+                                        }
                                     )
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Casino,
-                                contentDescription = stringResource(R.string.ludo_invite_badge_desc),
-                                tint = Color(0xFFF8C864),
-                                modifier = Modifier.size(21.dp)
-                            )
+                            if (isChess) {
+                                Text(
+                                    text = "♟️",
+                                    fontSize = 18.sp
+                                )
+                            } else if (isDots) {
+                                Text(
+                                    text = "✏️",
+                                    fontSize = 18.sp
+                                )
+                            } else if (isSnakes) {
+                                Text(
+                                    text = "🐍",
+                                    fontSize = 18.sp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Casino,
+                                    contentDescription = stringResource(R.string.ludo_invite_badge_desc),
+                                    tint = Color(0xFFF8C864),
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
                     } else if (item.avatarUrl.startsWith("http", ignoreCase = true)) {
                         AsyncImage(
@@ -314,10 +351,16 @@ fun MorganInAppNotificationBanner(
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = if (isLudo) FontFamily.Monospace else FontFamily.Default,
+                                    fontFamily = if (isGameInvite) FontFamily.Monospace else FontFamily.Default,
                                     letterSpacing = 0.4.sp
                                 ),
-                                color = if (isLudo) Color(0xFFF8C864) else Color(0xFFFFA57A),
+                                color = when {
+                                    isChess -> Color(0xFFF5D07A)
+                                    isDots -> Color(0xFFFFA58A)
+                                    isSnakes -> Color(0xFF6EE7B7)
+                                    isLudo -> Color(0xFFF8C864)
+                                    else -> Color(0xFFFFA57A)
+                                },
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
                             )
                         }
@@ -351,13 +394,13 @@ fun MorganInAppNotificationBanner(
                     ) {
                         Text(
                             text = stringResource(
-                                if (isLudo) R.string.notif_banner_join_cta else R.string.notif_banner_open_cta
+                                if (isGameInvite) R.string.notif_banner_join_cta else R.string.notif_banner_open_cta
                             ),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 11.5.sp
                             ),
-                            color = if (isLudo) Color(0xFF1A120B) else Color.White
+                            color = if (isGameInvite) Color(0xFF1A120B) else Color.White
                         )
                     }
                 }

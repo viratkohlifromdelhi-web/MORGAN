@@ -114,19 +114,172 @@ fun LudoLobbyScreen(
     onBackToLobby: () -> Unit = onLeaveRoom,
     onDismissDebugBanner: () -> Unit = {},
     topChampions: List<LudoChampionEntry> = emptyList(),
+    selectedGameHub: Int = 0,
+    onSelectGameHub: (Int) -> Unit = {},
+    snakesLobbyState: com.example.snakes.SnakesLobbyUiState = com.example.snakes.SnakesLobbyUiState(),
+    snakesUiState: com.example.snakes.SnakesUiState = com.example.snakes.SnakesUiState(),
+    onSnakesSelectMaxPlayers: (Int) -> Unit = {},
+    onSnakesSelectMode: (com.example.snakes.SnakesMode) -> Unit = {},
+    onSnakesSelectTheme: (com.example.snakes.SnakesBoardTheme) -> Unit = {},
+    onSnakesJoinCodeChanged: (String) -> Unit = {},
+    onSnakesCreateRoom: () -> Unit = {},
+    onSnakesJoinRoom: () -> Unit = {},
+    onSnakesStartSoloVsBot: () -> Unit = {},
+    onSnakesStartMatch: () -> Unit = {},
+    onSnakesLeaveRoom: () -> Unit = {},
+    onSnakesSendInviteToChat: (chatId: String, roomCode: String) -> Unit = { _, _ -> },
+    onSnakesSendChatMessage: (text: String, isSticker: Boolean) -> Unit = { _, _ -> },
+    ludoWaitingChatMessages: List<LudoChatMessage> = emptyList(),
+    onLudoSendWaitingChat: (text: String, stickerId: String) -> Unit = { _, _ -> },
+    chessLobbyState: com.example.chess.ChessLobbyUiState = com.example.chess.ChessLobbyUiState(),
+    onChessSelectTimeControl: (com.example.chess.ChessTimeControl) -> Unit = {},
+    onChessSelectTheme: (com.example.chess.ChessBoardTheme) -> Unit = {},
+    onChessSelectPreferredSide: (com.example.chess.ChessPreferredSide) -> Unit = {},
+    onChessJoinCodeChanged: (String) -> Unit = {},
+    onChessCreateRoom: () -> Unit = {},
+    onChessJoinRoom: (String) -> Unit = {},
+    onChessDismissError: () -> Unit = {},
+    dotsLobbyState: com.example.dots.DotsLobbyUiState = com.example.dots.DotsLobbyUiState(),
+    onDotsSelectGridSize: (com.example.dots.DotsGridSize) -> Unit = {},
+    onDotsSelectMaxPlayers: (Int) -> Unit = {},
+    onDotsSelectTheme: (com.example.dots.DotsBoardTheme) -> Unit = {},
+    onDotsJoinCodeChanged: (String) -> Unit = {},
+    onDotsCreateRoom: () -> Unit = {},
+    onDotsJoinRoom: (String) -> Unit = {},
+    onDotsDismissError: () -> Unit = {},
+    rivalryBadgeText: String? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
     val selectedBoardTheme by LudoBoardThemePrefs.selectedTheme.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     var showInviteSheet by remember { mutableStateOf(false) }
+    var showSnakesInviteSheet by remember { mutableStateOf(false) }
 
     val authUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid?.takeIf { it.isNotBlank() }
     val effectiveUid = authUid ?: currentUserId
+    val myDisplayName = currentUser?.displayName?.ifBlank { currentUser.username }?.ifBlank { "Player" } ?: "Player"
     val activeMeta = boardState.meta
     val hasRoomError = boardState.activeRoomCode != null && boardState.roomMissingConfirmed
     val isLoadingActiveRoom = boardState.activeRoomCode != null && boardState.isLoadingRoom && activeMeta == null && !hasRoomError
     val isInWaitingRoom = boardState.activeRoomCode != null && activeMeta != null && !hasRoomError
+    val activeSnakesRoom = snakesUiState.room
+    val isInSnakesWaitingRoom = snakesUiState.activeRoomCode != null &&
+        activeSnakesRoom != null &&
+        activeSnakesRoom.meta.status == com.example.snakes.SnakesRoomStatus.WAITING
+
+    if (isInWaitingRoom && activeMeta != null) {
+        val roomCode = activeMeta.roomCode
+        val seatSlots = LudoEngine.seatOrderForMaxPlayers(activeMeta.maxPlayers)
+        val ludoSeats = seatSlots.mapNotNull { seatIdx ->
+            val seat = LudoSeat.fromIndex(seatIdx)
+            val occ = boardState.playerBySeat(seatIdx) ?: return@mapNotNull null
+            com.example.games.WaitingRoomSeat(
+                uid = occ.uid,
+                displayName = occ.displayName.ifBlank { occ.handle },
+                avatarUrl = occ.photoUrl,
+                teamColor = seat.color,
+                isHost = occ.uid == activeMeta.hostUid,
+                badgeText = seat.label
+            )
+        }
+        val hostPlayer = boardState.players[activeMeta.hostUid]
+        val modeLabel = if (activeMeta.mode == LudoGameMode.QUICK) "Quick" else "Classic"
+        val waitingMessages = remember(ludoWaitingChatMessages) {
+            ludoWaitingChatMessages.map { msg ->
+                val resolvedSticker = when {
+                    msg.stickerUrl.isNotBlank() -> msg.stickerUrl
+                    msg.text.startsWith(com.example.ui.components.KineticStickerPack.STICKER_SCHEME) -> msg.text
+                    msg.text.startsWith("http://") || msg.text.startsWith("https://") -> msg.text
+                    else -> ""
+                }
+                com.example.games.WaitingRoomChatMessage(
+                    id = msg.id,
+                    senderUid = msg.senderUid,
+                    senderName = msg.senderName,
+                    text = if (resolvedSticker.isNotBlank()) "" else msg.text,
+                    stickerId = resolvedSticker,
+                    isSystem = msg.senderUid == "system" || msg.type == "system",
+                    timestamp = msg.ts
+                )
+            }
+        }
+        com.example.games.GameWaitingRoomView(
+            gameTitle = "🎲 Ludo Waiting Room",
+            configPill = "$modeLabel • ${activeMeta.maxPlayers}P",
+            roomCode = roomCode,
+            voiceChannelId = com.example.data.VoiceCallManager.ludoChannelId(roomCode),
+            currentUserId = effectiveUid,
+            currentUserName = myDisplayName,
+            hostUid = activeMeta.hostUid,
+            hostName = hostPlayer?.displayName?.ifBlank { hostPlayer.handle } ?: "Host",
+            maxPlayers = activeMeta.maxPlayers,
+            seats = ludoSeats,
+            messages = waitingMessages,
+            autoStartsOnFull = false,
+            onBack = onBack,
+            onInviteFriends = { showInviteSheet = true },
+            onSendMessage = onLudoSendWaitingChat,
+            onStartMatch = onStartMatch,
+            onLeaveRoom = onLeaveRoom,
+            onCopyCodeFeedback = onCopyCodeFeedback,
+            rivalryBadgeText = rivalryBadgeText,
+            modifier = modifier
+        )
+    } else if (isInSnakesWaitingRoom && activeSnakesRoom != null) {
+        val meta = activeSnakesRoom.meta
+        val snakesSeats = activeSnakesRoom.orderedPlayers.map { p ->
+            com.example.games.WaitingRoomSeat(
+                uid = p.uid,
+                displayName = p.bestName,
+                avatarUrl = p.photoUrl,
+                teamColor = p.seatEnum.accentColor,
+                isHost = p.uid == meta.hostUid,
+                badgeText = p.seatEnum.label
+            )
+        }
+        val hostPlayer = activeSnakesRoom.players[meta.hostUid]
+        val waitingMessages = remember(activeSnakesRoom.chatMessages) {
+            activeSnakesRoom.chatMessages.map { msg ->
+                com.example.games.WaitingRoomChatMessage(
+                    id = msg.id,
+                    senderUid = msg.senderUid,
+                    senderName = msg.senderName,
+                    text = if (msg.isSticker) "" else msg.text,
+                    stickerId = if (msg.isSticker) msg.text else "",
+                    isSystem = msg.senderUid == "system",
+                    timestamp = msg.timestamp
+                )
+            }
+        }
+        com.example.games.GameWaitingRoomView(
+            gameTitle = "🐍 Snakes & Ladders",
+            configPill = "${meta.mode.label} • ${meta.boardTheme.label}",
+            roomCode = meta.roomCode,
+            voiceChannelId = com.example.data.VoiceCallManager.sanitizeChannelId("snakes_${meta.roomCode}"),
+            currentUserId = effectiveUid,
+            currentUserName = myDisplayName,
+            hostUid = meta.hostUid,
+            hostName = hostPlayer?.bestName ?: "Host",
+            maxPlayers = meta.maxPlayers,
+            seats = snakesSeats,
+            messages = waitingMessages,
+            autoStartsOnFull = false,
+            onBack = onBack,
+            onInviteFriends = { showSnakesInviteSheet = true },
+            onSendMessage = { text, stickerId ->
+                if (stickerId.isNotBlank()) {
+                    onSnakesSendChatMessage(stickerId, true)
+                } else if (text.isNotBlank()) {
+                    onSnakesSendChatMessage(text, false)
+                }
+            },
+            onStartMatch = onSnakesStartMatch,
+            onLeaveRoom = onSnakesLeaveRoom,
+            onCopyCodeFeedback = onCopyCodeFeedback,
+            modifier = modifier
+        )
+    } else {
 
     Column(
         modifier = modifier
@@ -198,6 +351,7 @@ fun LudoLobbyScreen(
             contentAlignment = Alignment.TopCenter
         ) {
             val isWideLobby = maxWidth >= 720.dp && !isInWaitingRoom && !hasRoomError && !isLoadingActiveRoom
+            val effectiveHub = if (isInWaitingRoom || hasRoomError || isLoadingActiveRoom) 0 else selectedGameHub
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -205,6 +359,102 @@ fun LudoLobbyScreen(
                     .padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // Unified 4-Way Games Hub Segmented Pill: Ludo | Snakes | Chess | Dots
+                if (!isInWaitingRoom && !hasRoomError && !isLoadingActiveRoom) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = colors.surfaceElevated,
+                        border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("games_hub_switcher")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(
+                                Triple(0, "🎲 Ludo", "hub_tab_ludo"),
+                                Triple(1, "🐍 Snakes", "hub_tab_snakes"),
+                                Triple(2, "♟️ Chess", "hub_tab_chess"),
+                                Triple(3, "✏️ Dots", "hub_tab_dots")
+                            ).forEach { (idx, label, tag) ->
+                                val active = effectiveHub == idx
+                                Surface(
+                                    onClick = {
+                                        FeedbackManager.playUiTap()
+                                        onSelectGameHub(idx)
+                                    },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (active) colors.primary else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                        .testTag(tag)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 11.5.sp
+                                            ),
+                                            color = if (active) colors.onPrimary else colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (effectiveHub == 1) {
+                    com.example.snakes.SnakesLobbySection(
+                        currentUserId = effectiveUid,
+                        lobbyState = snakesLobbyState,
+                        uiState = snakesUiState,
+                        availableChats = availableChats,
+                        onSelectMaxPlayers = onSnakesSelectMaxPlayers,
+                        onSelectMode = onSnakesSelectMode,
+                        onSelectTheme = onSnakesSelectTheme,
+                        onJoinCodeChanged = onSnakesJoinCodeChanged,
+                        onCreateRoom = onSnakesCreateRoom,
+                        onJoinRoom = onSnakesJoinRoom,
+                        onStartSoloVsBot = onSnakesStartSoloVsBot,
+                        onStartMatch = onSnakesStartMatch,
+                        onLeaveRoom = onSnakesLeaveRoom,
+                        onSendInviteToChat = onSnakesSendInviteToChat,
+                        onCopyCodeFeedback = onCopyCodeFeedback
+                    )
+                } else if (effectiveHub == 2) {
+                    com.example.chess.ChessLobbySection(
+                        lobbyState = chessLobbyState,
+                        onSelectTimeControl = onChessSelectTimeControl,
+                        onSelectTheme = onChessSelectTheme,
+                        onSelectPreferredSide = onChessSelectPreferredSide,
+                        onJoinCodeChanged = onChessJoinCodeChanged,
+                        onCreateRoom = onChessCreateRoom,
+                        onJoinRoom = onChessJoinRoom,
+                        onDismissError = onChessDismissError
+                    )
+                } else if (effectiveHub == 3) {
+                    com.example.dots.DotsLobbySection(
+                        lobbyState = dotsLobbyState,
+                        onSelectGridSize = onDotsSelectGridSize,
+                        onSelectMaxPlayers = onDotsSelectMaxPlayers,
+                        onSelectTheme = onDotsSelectTheme,
+                        onJoinCodeChanged = onDotsJoinCodeChanged,
+                        onCreateRoom = onDotsCreateRoom,
+                        onJoinRoom = onDotsJoinRoom,
+                        onDismissError = onDotsDismissError
+                    )
+                } else {
                 if (boardState.debugBanner != null) {
                     CopyableErrorBanner(
                         message = boardState.debugBanner,
@@ -933,8 +1183,100 @@ fun LudoLobbyScreen(
                             .testTag("ludo_leave_waiting_room_button")
                     )
                 }
+                }
 
                 Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+    }
+
+    // Bottom sheet picker to post "🐍 Join my Snakes & Ladders room: #[CODE]" from the shared waiting room
+    if (showSnakesInviteSheet && activeSnakesRoom != null) {
+        ModalBottomSheet(
+            onDismissRequest = { showSnakesInviteSheet = false },
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(topStart = MorganRadii.sheet, topEnd = MorganRadii.sheet)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Invite to Snakes #${activeSnakesRoom.meta.roomCode}",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = DisplayFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textPrimary
+                )
+                if (availableChats.isEmpty()) {
+                    Text(
+                        text = "Start a chat with a friend first, or share room code #${activeSnakesRoom.meta.roomCode}.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(vertical = 20.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(bottom = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.height(280.dp)
+                    ) {
+                        items(availableChats, key = { it.id }) { room ->
+                            val title = room.displayTitle(currentUserId)
+                            val avatar = room.displayPhotoUrl(currentUserId)
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = colors.surfaceElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        FeedbackManager.playUiTap()
+                                        showSnakesInviteSheet = false
+                                        onSnakesSendInviteToChat(room.id, activeSnakesRoom.meta.roomCode)
+                                    }
+                                    .testTag("snakes_invite_chat_row_${room.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    MorganSquircleAvatar(
+                                        name = title,
+                                        photoUrl = avatar,
+                                        size = 42.dp,
+                                        isGroup = room.isGroup
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = title,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (room.isGroup) "Group chat" else "Direct message",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = "Send invite",
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

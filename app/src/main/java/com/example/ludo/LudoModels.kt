@@ -195,8 +195,49 @@ data class LudoRngState(
     val assistedCount: Map<String, Int> = emptyMap(),
     val campedStarTurns: Map<String, Int> = emptyMap(),
     val lastMajorCutRoll: Map<String, Int> = emptyMap(),
+    val consecutiveInvalidTurns: Map<String, Int> = emptyMap(),
     val heat: Float = 0.15f
 )
+
+@Immutable
+data class LudoMatchStats(
+    val cutsMade: Map<String, Int> = emptyMap(),
+    val timesCut: Map<String, Int> = emptyMap(),
+    val cutsByPair: Map<String, Int> = emptyMap(),
+    val sixesRolled: Map<String, Int> = emptyMap(),
+    val tripleSixBurns: Map<String, Int> = emptyMap(),
+    val safeStarLandings: Map<String, Int> = emptyMap(),
+    val maxInvalidStreak: Map<String, Int> = emptyMap(),
+    val wasTrailingBig: Map<String, Boolean> = emptyMap()
+)
+
+enum class LudoSoundboardSting(
+    val key: String,
+    val emoji: String,
+    val label: String
+) {
+    DRUMROLL("drumroll", "🥁", "Drumroll"),
+    SAD_TROMBONE("sad_trombone", "🎺", "Sad Trombone"),
+    SLOW_CLAP("slow_clap", "👏", "Slow Clap"),
+    DRAMATIC("dramatic", "😱", "Dramatic");
+
+    companion object {
+        fun fromKey(raw: String?): LudoSoundboardSting? =
+            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+@Immutable
+data class LudoSoundboardEvent(
+    val id: String = "",
+    val uid: String = "",
+    val username: String = "",
+    val stingKey: String = "",
+    val timestamp: Long = 0L
+) {
+    val sting: LudoSoundboardSting?
+        get() = LudoSoundboardSting.fromKey(stingKey)
+}
 
 @Immutable
 data class LudoGameState(
@@ -214,6 +255,7 @@ data class LudoGameState(
     val lastAction: LudoLastAction = LudoLastAction(),
     val lastRoll: LudoLastRoll = LudoLastRoll(),
     val rngState: LudoRngState = LudoRngState(),
+    val matchStats: LudoMatchStats = LudoMatchStats(),
     val finishOrder: List<Int> = emptyList(),
     val winners: List<String> = emptyList(),
     val captures: Map<Int, Int> = emptyMap(),

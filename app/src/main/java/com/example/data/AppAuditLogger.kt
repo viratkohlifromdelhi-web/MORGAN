@@ -28,6 +28,9 @@ object AppAuditLogger {
     const val CAT_AUTH = "AUTH"
     const val CAT_PASSWORD = "PASSWORD"
     const val CAT_LUDO = "LUDO"
+    const val CAT_SNAKES = "SNAKES"
+    const val CAT_CHESS = "CHESS"
+    const val CAT_DOTS = "DOTS"
     const val CAT_CHAT = "CHAT"
     const val CAT_ADMIN = "ADMIN"
 

@@ -34,9 +34,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.AdminPanelSettings
@@ -113,6 +115,7 @@ fun ChatListPane(
     onSelectFilter: (ChatHubFilter) -> Unit,
     onSelectChat: (String) -> Unit,
     onOpenNewChat: () -> Unit,
+    onOpenCreateGroup: () -> Unit = onOpenNewChat,
     onStartDemoChat: () -> Unit,
     onOpenProfile: () -> Unit,
     onCycleTheme: () -> Unit,
@@ -423,6 +426,62 @@ fun ChatListPane(
                                 }
                             }
 
+                            // Prominent "New Group" button at top when Groups tab is active
+                            if (activeFilter == ChatHubFilter.GROUPS) {
+                                item(key = "groups_new_group_cta", contentType = "new_group_cta") {
+                                    Surface(
+                                        onClick = {
+                                            FeedbackManager.playUiTap()
+                                            onOpenCreateGroup()
+                                        },
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = colors.primaryContainer,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                                            .testTag("groups_tab_new_group_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Surface(
+                                                shape = MorganSquircleShape,
+                                                color = colors.primary,
+                                                modifier = Modifier.size(38.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.GroupAdd,
+                                                        contentDescription = null,
+                                                        tint = colors.onPrimary,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "New Group",
+                                                    style = MaterialTheme.typography.titleSmall.copy(
+                                                        fontFamily = DisplayFontFamily,
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = colors.textPrimary
+                                                )
+                                                Text(
+                                                    text = "Pick members, icon, and permissions",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             if (filteredChats.isEmpty()) {
                                 item(key = "empty_filter_state", contentType = "empty_filter") {
                                     val (icon, title, subtitle, actionLabel, action) = when (activeFilter) {
@@ -431,7 +490,7 @@ fun ChatListPane(
                                             "No group chats yet",
                                             "Create a group with friends or browse World to invite members.",
                                             "Create Group",
-                                            onOpenNewChat
+                                            onOpenCreateGroup
                                         )
                                         ChatHubFilter.UNREAD -> FilterEmptySpec(
                                             Icons.Rounded.MarkChatUnread,
@@ -632,7 +691,8 @@ private fun MorganChatThreadRow(
     val lastReceiptStatus = if (isLastMessageOutgoing) {
         chat.receiptStatusFor(
             currentUserId = currentUserId,
-            messageTimestampMs = chat.lastMessageTimestampMs
+            messageTimestampMs = chat.lastMessageTimestampMs,
+            useRoomLastStatusFallback = true
         )
     } else {
         MessageDeliveryStatus.SENT
@@ -747,6 +807,15 @@ private fun MorganChatThreadRow(
                             )
                         }
                     }
+                    if (chat.isMutedBy(currentUserId)) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Outlined.NotificationsOff,
+                            contentDescription = "Muted",
+                            tint = colors.textSecondary.copy(alpha = 0.7f),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                     if (timestampText.isNotBlank()) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
@@ -774,9 +843,10 @@ private fun MorganChatThreadRow(
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 13.5.sp,
                                 lineHeight = 18.sp,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                fontStyle = FontStyle.Italic
                             ),
-                            color = colors.primary,
+                            color = colors.secondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
@@ -864,14 +934,16 @@ private fun formatHomeTypingPreview(
 ): String? {
     if (members.isEmpty()) return null
     if (!chat.isGroup) return "typing..."
-    if (members.size == 1) {
-        val m = members.first()
-        val firstName = m.name.ifBlank {
+    val names = members.map { m ->
+        m.name.ifBlank {
             chat.participantInfo[m.uid]?.displayName.orEmpty()
         }.substringBefore(" ").ifBlank { "Someone" }
-        return "$firstName is typing..."
     }
-    return "${members.size} people are typing..."
+    return when (names.size) {
+        1 -> "${names[0]} is typing..."
+        2 -> "${names[0]} and ${names[1]} are typing..."
+        else -> "${names[0]} and ${names.size - 1} others are typing..."
+    }
 }
 
 private fun formatChatPreview(chat: ChatRoom, currentUserId: String): String = when {

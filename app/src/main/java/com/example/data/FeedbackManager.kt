@@ -80,7 +80,20 @@ object FeedbackManager {
         TURN_ALERT("sfx_turn_alert", "sfx_turn_alert.wav", 0.78f),
         UI_TAP("sfx_ui_tap", "sfx_ui_tap.wav", 0.42f),
         MSG_SENT("sfx_msg_sent", "sfx_msg_sent.wav", 0.62f),
-        MSG_RECEIVED("sfx_msg_received", "sfx_msg_received.wav", 0.58f)
+        MSG_RECEIVED("sfx_msg_received", "sfx_msg_received.wav", 0.58f),
+        LADDER_CLIMB("sfx_ladder_climb", "sfx_ladder_climb.wav", 0.94f),
+        SNAKE_SLIDE("sfx_snake_slide", "sfx_snake_slide.wav", 0.94f),
+        CHESS_MOVE("sfx_chess_move", "sfx_chess_move.wav", 0.92f),
+        CHESS_CAPTURE("sfx_chess_capture", "sfx_chess_capture.wav", 0.96f),
+        CHESS_CASTLE("sfx_chess_castle", "sfx_chess_castle.wav", 0.94f),
+        CHESS_CHECK("sfx_chess_check", "sfx_chess_check.wav", 0.94f),
+        CHESS_PROMOTE("sfx_chess_promote", "sfx_chess_promote.wav", 0.95f),
+        DOTS_LINE_DRAW("sfx_dots_line", "sfx_dots_line.wav", 0.88f),
+        DOTS_BOX_CLAIM("sfx_dots_box", "sfx_dots_box.wav", 0.94f),
+        STING_DRUMROLL("sfx_sting_drumroll", "sfx_sting_drumroll.wav", 0.94f),
+        STING_SAD_TROMBONE("sfx_sting_sad_trombone", "sfx_sting_sad_trombone.wav", 0.94f),
+        STING_SLOW_CLAP("sfx_sting_slow_clap", "sfx_sting_slow_clap.wav", 0.94f),
+        STING_DRAMATIC("sfx_sting_dramatic", "sfx_sting_dramatic.wav", 0.96f)
     }
 
     private val initialized = AtomicBoolean(false)
@@ -467,6 +480,192 @@ object FeedbackManager {
         }
     }
 
+    /**
+     * Snakes & Ladders: Joyful 6-note rising wooden marimba arpeggio (C5->D5->E5->G5->A5->C6)
+     * paired with 5 ascending PRIMITIVE_TICK rung haptics.
+     */
+    fun playLadderClimb() {
+        playSound(Sfx.LADDER_CLIMB)
+        val played = vibrateCompositionIfSupported(
+            requiredPrimitives = intArrayOf(
+                VibrationEffect.Composition.PRIMITIVE_TICK,
+                VibrationEffect.Composition.PRIMITIVE_CLICK
+            ),
+            build = { comp ->
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.48f, 0)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.58f, 72)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.68f, 72)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.78f, 72)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.88f, 72)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.96f, 76)
+            }
+        )
+        if (!played) {
+            vibrateWaveform(
+                timings = longArrayOf(0L, 16L, 58L, 18L, 56L, 20L, 54L, 22L, 54L, 28L),
+                amplitudes = intArrayOf(0, 110, 0, 135, 0, 160, 0, 190, 0, 230)
+            )
+        }
+    }
+
+    /**
+     * Snakes & Ladders: Expressive descending slide whistle (880Hz->175Hz) with subtle onset hiss
+     * and playful tail boing, paired with undulating haptic slide waveform.
+     */
+    fun playSnakeSlide() {
+        playSound(Sfx.SNAKE_SLIDE)
+        val played = vibrateCompositionIfSupported(
+            requiredPrimitives = intArrayOf(
+                VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                VibrationEffect.Composition.PRIMITIVE_THUD
+            ),
+            build = { comp ->
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.65f, 0)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.52f, 110)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.60f, 110)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.45f, 110)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.82f, 120)
+            }
+        )
+        if (!played) {
+            vibrateWaveform(
+                timings = longArrayOf(0L, 65L, 45L, 85L, 45L, 95L, 50L, 70L),
+                amplitudes = intArrayOf(0, 150, 0, 180, 0, 135, 0, 215)
+            )
+        }
+    }
+
+    /** Chess: Crisp weighted wooden piece placement "tock" + PRIMITIVE_TICK. */
+    fun playChessMove() {
+        playSound(Sfx.CHESS_MOVE)
+        vibratePrimitiveOrOneShot(
+            primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
+            primitiveScale = 0.65f,
+            fallbackDurationMs = 12L,
+            fallbackAmplitude = 130
+        )
+    }
+
+    /** Chess: Two-piece wooden knock + firmer impact thud + PRIMITIVE_CLICK. */
+    fun playChessCapture() {
+        playSound(Sfx.CHESS_CAPTURE)
+        vibratePrimitiveOrOneShot(
+            primitiveId = VibrationEffect.Composition.PRIMITIVE_CLICK,
+            primitiveScale = 0.86f,
+            fallbackDurationMs = 20L,
+            fallbackAmplitude = 190
+        )
+    }
+
+    /** Chess: Double wooden placement (King tap + Rook tap 110ms later) + double-tick haptic. */
+    fun playChessCastle() {
+        playSound(Sfx.CHESS_CASTLE)
+        val played = vibrateCompositionIfSupported(
+            requiredPrimitives = intArrayOf(VibrationEffect.Composition.PRIMITIVE_TICK),
+            build = { comp ->
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.72f, 0)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.82f, 110)
+            }
+        )
+        if (!played) {
+            vibrateWaveform(
+                timings = longArrayOf(0L, 16L, 94L, 18L),
+                amplitudes = intArrayOf(0, 155, 0, 180)
+            )
+        }
+    }
+
+    /** Chess: Tense dual-harmonic check alert over wood placement + double sharp haptic nudge. */
+    fun playChessCheck() {
+        playSound(Sfx.CHESS_CHECK)
+        val played = vibrateCompositionIfSupported(
+            requiredPrimitives = intArrayOf(VibrationEffect.Composition.PRIMITIVE_CLICK),
+            build = { comp ->
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.85f, 0)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.95f, 80)
+            }
+        )
+        if (!played) {
+            vibrateWaveform(
+                timings = longArrayOf(0L, 30L, 50L, 40L),
+                amplitudes = intArrayOf(0, 200, 0, 235)
+            )
+        }
+    }
+
+    /** Chess: Warm ascending 3-note promotion chime (C5->E5->G5) + celebratory click haptic. */
+    fun playChessPromote() {
+        playSound(Sfx.CHESS_PROMOTE)
+        vibratePrimitiveOrOneShot(
+            primitiveId = VibrationEffect.Composition.PRIMITIVE_CLICK,
+            primitiveScale = 0.92f,
+            fallbackDurationMs = 24L,
+            fallbackAmplitude = 210
+        )
+    }
+
+    /** Dots & Boxes: Tactile felt-pen / wooden peg snap + PRIMITIVE_TICK. */
+    fun playDotsLineDraw() {
+        playSound(Sfx.DOTS_LINE_DRAW)
+        vibratePrimitiveOrOneShot(
+            primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
+            primitiveScale = 0.62f,
+            fallbackDurationMs = 10L,
+            fallbackAmplitude = 120
+        )
+    }
+
+    /**
+     * Dots & Boxes: Warm marimba/chime double-pop whose pitch rises gently with [chainCount]
+     * (`1.0f + (chainCount.coerceIn(1, 6) - 1) * 0.07f`) + crisp PRIMITIVE_CLICK.
+     */
+    fun playDotsBoxClaim(chainCount: Int = 1) {
+        val rate = (1.0f + (chainCount.coerceIn(1, 6) - 1) * 0.07f).coerceIn(0.8f, 1.55f)
+        playSound(Sfx.DOTS_BOX_CLAIM, rate = rate)
+        vibratePrimitiveOrOneShot(
+            primitiveId = VibrationEffect.Composition.PRIMITIVE_CLICK,
+            primitiveScale = 0.84f,
+            fallbackDurationMs = 18L,
+            fallbackAmplitude = 185
+        )
+    }
+
+    /**
+     * Ludo Mini Soundboard Stings: plays one of 4 synthesized comedy/drama audio stings
+     * (`drumroll`, `sad_trombone`, `slow_clap`, `dramatic`), respecting `soundEnabled` and
+     * automatically ducking to 30% during active Agora voice calls.
+     */
+    fun playSoundboardSting(stingKey: String) {
+        val sfx = when (stingKey.trim().lowercase()) {
+            "drumroll" -> Sfx.STING_DRUMROLL
+            "sad_trombone" -> Sfx.STING_SAD_TROMBONE
+            "slow_clap" -> Sfx.STING_SLOW_CLAP
+            "dramatic" -> Sfx.STING_DRAMATIC
+            else -> return
+        }
+        playSound(sfx = sfx, priority = 2, voiceDuckMultiplier = 0.30f)
+        when (sfx) {
+            Sfx.STING_DRUMROLL -> vibrateWaveform(
+                timings = longArrayOf(0L, 18L, 38L, 18L, 36L, 20L, 34L, 28L),
+                amplitudes = intArrayOf(0, 75, 0, 105, 0, 145, 0, 210)
+            )
+            Sfx.STING_SLOW_CLAP -> vibrateWaveform(
+                timings = longArrayOf(0L, 22L, 388L, 22L, 388L, 24L),
+                amplitudes = intArrayOf(0, 140, 0, 150, 0, 165)
+            )
+            Sfx.STING_DRAMATIC -> vibrateWaveform(
+                timings = longArrayOf(0L, 38L, 145L, 38L, 145L, 95L),
+                amplitudes = intArrayOf(0, 175, 0, 185, 0, 245)
+            )
+            else -> vibratePrimitiveOrOneShot(
+                primitiveId = VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                primitiveScale = 0.72f,
+                fallbackDurationMs = 24L,
+                fallbackAmplitude = 150
+            )
+        }
+    }
+
     /** Cute soft bubbly water-pop + crisp micro-tick for 6-emoji reactions. */
     fun playEmojiPop() {
         playSound(Sfx.EMOJI_POP)
@@ -758,6 +957,19 @@ object FeedbackManager {
         Sfx.UI_TAP -> synthUiTap()
         Sfx.MSG_SENT -> synthMessageSent()
         Sfx.MSG_RECEIVED -> synthMessageReceived()
+        Sfx.LADDER_CLIMB -> synthLadderClimb()
+        Sfx.SNAKE_SLIDE -> synthSnakeSlide()
+        Sfx.CHESS_MOVE -> synthChessMove()
+        Sfx.CHESS_CAPTURE -> synthChessCapture()
+        Sfx.CHESS_CASTLE -> synthChessCastle()
+        Sfx.CHESS_CHECK -> synthChessCheck()
+        Sfx.CHESS_PROMOTE -> synthChessPromote()
+        Sfx.DOTS_LINE_DRAW -> synthDotsLineDraw()
+        Sfx.DOTS_BOX_CLAIM -> synthDotsBoxClaim()
+        Sfx.STING_DRUMROLL -> synthStingDrumroll()
+        Sfx.STING_SAD_TROMBONE -> synthStingSadTrombone()
+        Sfx.STING_SLOW_CLAP -> synthStingSlowClap()
+        Sfx.STING_DRAMATIC -> synthStingDramatic()
     }
 
     /**
@@ -1241,6 +1453,215 @@ object FeedbackManager {
         return normalize(buf, peak = 0.74f)
     }
 
+    /**
+     * Joyful 6-note rising wooden marimba arpeggio (C5 -> D5 -> E5 -> G5 -> A5 -> C6) (~580ms)
+     * with sparkling glass-bell crown overtone on the summit rung.
+     */
+    private fun synthLadderClimb(): FloatArray {
+        val totalSamples = (SAMPLE_RATE * 0.60f).toInt()
+        val buf = FloatArray(totalSamples)
+        val notes = floatArrayOf(523.25f, 587.33f, 659.25f, 783.99f, 880.00f, 1046.50f)
+        val starts = floatArrayOf(0.00f, 0.068f, 0.136f, 0.204f, 0.272f, 0.342f)
+        val amps = floatArrayOf(0.50f, 0.56f, 0.62f, 0.68f, 0.74f, 0.88f)
+        for (i in notes.indices) {
+            val isTop = i == notes.lastIndex
+            val dur = if (isTop) 0.25f else 0.15f
+            val dec = if (isTop) 9.0f else 18.0f
+            addMarimbaTone(buf, startSec = starts[i], durSec = dur, freq = notes[i], amp = amps[i] * 0.78f, decay = dec)
+            if (isTop) {
+                addBellTone(buf, startSec = starts[i], durSec = 0.24f, freq = notes[i] * 2f, amp = 0.34f, decay = 11f)
+            }
+        }
+        return normalize(applySoftReverb(buf, wet = 0.20f), peak = 0.90f)
+    }
+
+    /**
+     * Playful descending slide whistle (880Hz -> 175Hz) with subtle filtered onset hiss and
+     * gentle elastic tail boing (~660ms).
+     */
+    private fun synthSnakeSlide(): FloatArray {
+        val totalSamples = (SAMPLE_RATE * 0.66f).toInt()
+        val buf = FloatArray(totalSamples)
+        val rng = Random(7741)
+        val hissBp = BiquadBandPass(centerFreq = 4_200f, q = 1.8f)
+
+        var slidePhase = 0.0
+        var boingPhase = 0.0
+
+        for (i in 0 until totalSamples) {
+            val t = i.toFloat() / SAMPLE_RATE
+            val white = rng.nextFloat() * 2f - 1f
+            var mix = 0f
+
+            // Layer 1: Subtle onset serpent hiss (0..160ms)
+            if (t <= 0.17f) {
+                val hissEnv = exp(-t * 18f) * min(1f, t / 0.012f)
+                mix += hissBp.process(white) * hissEnv * 0.42f
+            }
+
+            // Layer 2: Expressive descending slide whistle (880Hz -> 175Hz over 0.03..0.54s) with subtle S-vibrato
+            if (t in 0.03f..0.55f) {
+                val u = ((t - 0.03f) / 0.52f).coerceIn(0f, 1f)
+                val vibrato = 1f + 0.035f * sin(2.0 * PI * 11.0 * (t - 0.03f)).toFloat()
+                val baseFreq = 175f + 705f * exp(-u * 2.55f)
+                val freq = baseFreq * vibrato
+                slidePhase += 2.0 * PI * freq / SAMPLE_RATE
+                val slideAttack = min(1f, (t - 0.03f) / 0.018f)
+                val slideFade = if (u > 0.85f) (1f - u) / 0.15f else 1f
+                val whistle = sin(slidePhase).toFloat() * 0.78f +
+                    sin(slidePhase * 2.0).toFloat() * 0.16f
+                mix += whistle * slideAttack * slideFade * 0.76f
+            }
+
+            // Layer 3: Playful elastic tail boing (0.50..0.65s)
+            if (t in 0.50f..0.65f) {
+                val tb = t - 0.50f
+                val boingFreq = 140f + 95f * sin(2.0 * PI * 14.0 * tb).toFloat() * exp(-tb * 10f)
+                boingPhase += 2.0 * PI * boingFreq.coerceAtLeast(80f) / SAMPLE_RATE
+                val boingEnv = exp(-tb * 16f) * min(1f, tb / 0.005f)
+                mix += sin(boingPhase).toFloat() * boingEnv * 0.72f
+            }
+
+            buf[i] = tanh((mix * 1.1f).toDouble()).toFloat()
+        }
+        return normalize(applySoftReverb(buf, wet = 0.16f), peak = 0.90f)
+    }
+
+    /** Chess Move (~95ms): Weighted mahogany wood placement "tock" (260Hz->145Hz) + glossy 1900Hz click. */
+    private fun synthChessMove(): FloatArray {
+        val len = (SAMPLE_RATE * 0.095f).toInt()
+        val buf = FloatArray(len)
+        val rng = Random(7101)
+        val clickBp = BiquadBandPass(1900f, 3.0f)
+        var bodyPhase = 0.0
+        for (i in 0 until len) {
+            val t = i.toFloat() / SAMPLE_RATE
+            val bodyFreq = 145f + 115f * exp(-t / 0.009f)
+            bodyPhase += 2.0 * PI * bodyFreq / SAMPLE_RATE
+            val bodyEnv = exp(-t / 0.009f) * min(1f, t / 0.0008f)
+            val body = (sin(bodyPhase).toFloat() * 0.78f + sin(bodyPhase * 2.15).toFloat() * 0.22f) * bodyEnv
+
+            val clickEnv = exp(-t / 0.0025f)
+            val noise = (rng.nextFloat() * 2f - 1f) * clickEnv
+            val click = clickBp.process(noise) * 1.35f +
+                sin(2.0 * PI * 1900.0 * t).toFloat() * clickEnv * 0.30f
+
+            buf[i] = tanh(((body * 0.95f + click * 0.55f) * 1.25f).toDouble()).toFloat()
+        }
+        return normalize(buf, peak = 0.88f)
+    }
+
+    /** Chess Capture (~145ms): Two-piece wooden knock + firmer impact thud + 2600Hz clack transient. */
+    private fun synthChessCapture(): FloatArray {
+        val len = (SAMPLE_RATE * 0.145f).toInt()
+        val buf = FloatArray(len)
+        val rng = Random(7202)
+        val clackBp = BiquadBandPass(2600f, 2.6f)
+        var bodyPhase = 0.0
+        for (i in 0 until len) {
+            val t = i.toFloat() / SAMPLE_RATE
+            // Crisp piece-on-piece clack at 0ms
+            val clackEnv = exp(-t / 0.0032f)
+            val clack = clackBp.process((rng.nextFloat() * 2f - 1f) * clackEnv) * 1.8f +
+                sin(2.0 * PI * 2600.0 * t).toFloat() * clackEnv * 0.35f
+
+            // Heavier board thud peaking slightly after at 14ms
+            val tb = (t - 0.014f).coerceAtLeast(0f)
+            var thud = 0f
+            if (t >= 0.014f) {
+                val freq = 120f + 220f * exp(-tb / 0.012f)
+                bodyPhase += 2.0 * PI * freq / SAMPLE_RATE
+                val env = exp(-tb / 0.014f) * min(1f, tb / 0.001f)
+                thud = (sin(bodyPhase).toFloat() * 0.85f + sin(bodyPhase * 2.0).toFloat() * 0.25f) * env
+            }
+            buf[i] = tanh(((clack * 0.72f + thud * 1.05f) * 1.2f).toDouble()).toFloat()
+        }
+        return normalize(buf, peak = 0.92f)
+    }
+
+    /** Chess Castle (~210ms): King wood tap at 0ms + slightly brighter Rook wood tap at 110ms. */
+    private fun synthChessCastle(): FloatArray {
+        val len = (SAMPLE_RATE * 0.215f).toInt()
+        val buf = FloatArray(len)
+        val rng = Random(7303)
+        val bp1 = BiquadBandPass(1850f, 2.8f)
+        val bp2 = BiquadBandPass(2250f, 2.8f)
+        var phase1 = 0.0
+        var phase2 = 0.0
+        for (i in 0 until len) {
+            val t = i.toFloat() / SAMPLE_RATE
+            var mix = 0f
+            if (t < 0.095f) {
+                val f1 = 140f + 120f * exp(-t / 0.009f)
+                phase1 += 2.0 * PI * f1 / SAMPLE_RATE
+                val e1 = exp(-t / 0.0095f)
+                mix += sin(phase1).toFloat() * e1 * 0.85f + bp1.process((rng.nextFloat() * 2f - 1f) * exp(-t / 0.0025f)) * 0.6f
+            }
+            if (t >= 0.110f) {
+                val t2 = t - 0.110f
+                val f2 = 175f + 135f * exp(-t2 / 0.0085f)
+                phase2 += 2.0 * PI * f2 / SAMPLE_RATE
+                val e2 = exp(-t2 / 0.0088f)
+                mix += sin(phase2).toFloat() * e2 * 0.88f + bp2.process((rng.nextFloat() * 2f - 1f) * exp(-t2 / 0.0024f)) * 0.65f
+            }
+            buf[i] = tanh((mix * 1.2f).toDouble()).toFloat()
+        }
+        return normalize(buf, peak = 0.90f)
+    }
+
+    /** Chess Check (~240ms): Wood placement layered with crisp dual-harmonic alert chime (880Hz + 1320Hz). */
+    private fun synthChessCheck(): FloatArray {
+        val len = (SAMPLE_RATE * 0.240f).toInt()
+        val buf = FloatArray(len)
+        val wood = synthChessMove()
+        for (i in 0 until min(wood.size, buf.size)) {
+            buf[i] += wood[i] * 0.68f
+        }
+        addBellTone(buf, startSec = 0.012f, durSec = 0.21f, freq = 880f, amp = 0.56f, decay = 13.5f)
+        addBellTone(buf, startSec = 0.024f, durSec = 0.20f, freq = 1320f, amp = 0.44f, decay = 15.0f)
+        return normalize(applySoftReverb(buf, wet = 0.14f), peak = 0.91f)
+    }
+
+    /** Chess Promotion (~300ms): Warm ascending 3-note chime (C5 -> E5 -> G5). */
+    private fun synthChessPromote(): FloatArray {
+        val len = (SAMPLE_RATE * 0.310f).toInt()
+        val buf = FloatArray(len)
+        addMarimbaTone(buf, startSec = 0.00f, durSec = 0.16f, freq = 523.25f, amp = 0.65f, decay = 11.5f)
+        addMarimbaTone(buf, startSec = 0.075f, durSec = 0.17f, freq = 659.25f, amp = 0.72f, decay = 10.5f)
+        addBellTone(buf, startSec = 0.150f, durSec = 0.16f, freq = 783.99f, amp = 0.78f, decay = 10.0f)
+        return normalize(applySoftReverb(buf, wet = 0.18f), peak = 0.90f)
+    }
+
+    /** Dots & Boxes Line Draw (~85ms): Tactile felt-pen / wooden peg snap (240Hz->130Hz + 2100Hz tick). */
+    private fun synthDotsLineDraw(): FloatArray {
+        val len = (SAMPLE_RATE * 0.085f).toInt()
+        val buf = FloatArray(len)
+        val rng = Random(8101)
+        val tickBp = BiquadBandPass(2100f, 3.2f)
+        var phase = 0.0
+        for (i in 0 until len) {
+            val t = i.toFloat() / SAMPLE_RATE
+            val freq = 130f + 110f * exp(-t / 0.0075f)
+            phase += 2.0 * PI * freq / SAMPLE_RATE
+            val bodyEnv = exp(-t / 0.008f) * min(1f, t / 0.0008f)
+            val body = sin(phase).toFloat() * bodyEnv * 0.85f
+            val tickEnv = exp(-t / 0.0022f)
+            val tick = tickBp.process((rng.nextFloat() * 2f - 1f) * tickEnv) * 1.4f +
+                sin(2.0 * PI * 2100.0 * t).toFloat() * tickEnv * 0.28f
+            buf[i] = tanh(((body + tick * 0.55f) * 1.25f).toDouble()).toFloat()
+        }
+        return normalize(buf, peak = 0.86f)
+    }
+
+    /** Dots & Boxes Box Claim (~220ms): Warm marimba/chime double-pop (523Hz -> 784Hz). */
+    private fun synthDotsBoxClaim(): FloatArray {
+        val len = (SAMPLE_RATE * 0.225f).toInt()
+        val buf = FloatArray(len)
+        addMarimbaTone(buf, startSec = 0.00f, durSec = 0.13f, freq = 523.25f, amp = 0.72f, decay = 13.5f)
+        addBellTone(buf, startSec = 0.068f, durSec = 0.15f, freq = 783.99f, amp = 0.80f, decay = 11.0f)
+        return normalize(applySoftReverb(buf, wet = 0.16f), peak = 0.90f)
+    }
+
     // -------------------------------------------------------------------------
     // DSP Building Blocks (Marimba, Glass Bell, Warm Brass Chime, Biquad BP, Reverb)
     // -------------------------------------------------------------------------
@@ -1429,6 +1850,163 @@ object FeedbackManager {
             y1 = y
             return y
         }
+    }
+
+    /** Mini Soundboard 1 — Drumroll (~1.10s): 18 rapid alternating snare hits swelling 0.25x->0.92x + cymbal crash. */
+    private fun synthStingDrumroll(): FloatArray {
+        val durationSec = 1.10f
+        val totalSamples = (SAMPLE_RATE * durationSec).toInt()
+        val buf = FloatArray(totalSamples)
+        val rng = Random(4041)
+        val snareBp = BiquadBandPass(1650f, 1.3f)
+        val crashHp = BiquadHighPass(4200f, 0.85f)
+
+        val hitCount = 18
+        for (h in 0 until hitCount) {
+            val frac = h.toFloat() / (hitCount - 1).toFloat()
+            val startSec = frac * 0.78f
+            val startIdx = (startSec * SAMPLE_RATE).toInt()
+            val amp = 0.25f + 0.67f * (frac * frac)
+            val altTone = if (h % 2 == 0) 205f else 222f
+            val hitLen = (0.065f * SAMPLE_RATE).toInt()
+            for (i in 0 until hitLen) {
+                val idx = startIdx + i
+                if (idx >= totalSamples) break
+                val t = i.toFloat() / SAMPLE_RATE
+                val noise = (rng.nextFloat() * 2f - 1f) * exp(-t * 48f)
+                val shell = sin(2.0 * PI * altTone * t).toFloat() * exp(-t * 36f)
+                buf[idx] += amp * (snareBp.process(noise) * 0.82f + shell * 0.32f)
+            }
+        }
+        // Final cymbal crash at 0.80s
+        val crashStart = (0.80f * SAMPLE_RATE).toInt()
+        for (i in crashStart until totalSamples) {
+            val t = (i - crashStart).toFloat() / SAMPLE_RATE
+            val env = exp(-t * 6.5f) * min(1f, t / 0.006f)
+            val white = rng.nextFloat() * 2f - 1f
+            val shimmer = sin(2.0 * PI * 3240.0 * t).toFloat() * 0.22f +
+                sin(2.0 * PI * 5180.0 * t).toFloat() * 0.16f +
+                sin(2.0 * PI * 7420.0 * t).toFloat() * 0.12f
+            buf[i] += 0.75f * env * (crashHp.process(white) * 0.75f + shimmer)
+        }
+        return normalize(buf, 0.90f)
+    }
+
+    /** Mini Soundboard 2 — Sad Trombone (~1.35s): descending 4-note brass D4->C#4->C4->B3 with vibrato droop. */
+    private fun synthStingSadTrombone(): FloatArray {
+        val durationSec = 1.35f
+        val totalSamples = (SAMPLE_RATE * durationSec).toInt()
+        val buf = FloatArray(totalSamples)
+        val notes = listOf(
+            Triple(0.00f, 0.24f, 293.66f), // D4
+            Triple(0.26f, 0.24f, 277.18f), // C#4
+            Triple(0.52f, 0.24f, 261.63f), // C4
+            Triple(0.78f, 0.55f, 246.94f)  // B3 + comedic droop
+        )
+        notes.forEachIndexed { noteIdx, (startSec, lenSec, baseFreq) ->
+            val startIdx = (startSec * SAMPLE_RATE).toInt()
+            val lenSamples = (lenSec * SAMPLE_RATE).toInt()
+            var phase = 0.0
+            for (i in 0 until lenSamples) {
+                val idx = startIdx + i
+                if (idx >= totalSamples) break
+                val t = i.toFloat() / SAMPLE_RATE
+                val progress = i.toFloat() / lenSamples.toFloat()
+                val freq = if (noteIdx == 3) {
+                    val droop = 1f - 0.11f * progress * progress
+                    val vib = 1f + 0.018f * sin(2.0 * PI * 6.4 * t).toFloat()
+                    baseFreq * droop * vib
+                } else {
+                    val slightDip = 1f - 0.018f * progress
+                    baseFreq * slightDip
+                }
+                phase += 2.0 * PI * freq / SAMPLE_RATE
+                // Rich brass harmonic sum
+                val brass = (
+                    1.00f * sin(phase) +
+                        0.72f * sin(2.0 * phase) +
+                        0.48f * sin(3.0 * phase) +
+                        0.28f * sin(4.0 * phase) +
+                        0.15f * sin(5.0 * phase)
+                    ).toFloat()
+                val attack = min(1f, t / 0.022f)
+                val release = if (progress > 0.82f) ((1f - progress) / 0.18f).coerceIn(0f, 1f) else 1f
+                buf[idx] += 0.42f * attack * release * tanh(brass * 0.65).toFloat()
+            }
+        }
+        return normalize(buf, 0.88f)
+    }
+
+    /** Mini Soundboard 3 — Slow Clap (~1.20s): 3 dry sarcastic claps at 0ms, 410ms, 820ms (band-pass 900–2400Hz). */
+    private fun synthStingSlowClap(): FloatArray {
+        val durationSec = 1.20f
+        val totalSamples = (SAMPLE_RATE * durationSec).toInt()
+        val buf = FloatArray(totalSamples)
+        val rng = Random(8181)
+        val clapOffsetsSec = listOf(0.00f, 0.41f, 0.82f)
+        val bpLow = BiquadBandPass(1150f, 1.4f)
+        val bpHigh = BiquadBandPass(2050f, 1.6f)
+
+        clapOffsetsSec.forEachIndexed { cIdx, startSec ->
+            val baseStart = (startSec * SAMPLE_RATE).toInt()
+            // 3 tight micro-slap bursts per clap for realistic palm slap texture
+            val microOffsets = intArrayOf(0, (0.009f * SAMPLE_RATE).toInt(), (0.019f * SAMPLE_RATE).toInt())
+            val clapLen = (0.145f * SAMPLE_RATE).toInt()
+            val gain = 0.84f + cIdx * 0.06f
+            for (i in 0 until clapLen) {
+                val idx = baseStart + i
+                if (idx >= totalSamples) break
+                var env = 0f
+                for (m in microOffsets.indices) {
+                    val rel = i - microOffsets[m]
+                    if (rel >= 0) {
+                        val rt = rel.toFloat() / SAMPLE_RATE
+                        val weight = if (m == 2) 1.0f else 0.58f
+                        val decay = if (m == 2) 26f else 85f
+                        env += weight * exp(-rt * decay)
+                    }
+                }
+                val noise = rng.nextFloat() * 2f - 1f
+                val shaped = bpLow.process(noise) * 0.62f + bpHigh.process(noise) * 0.58f
+                buf[idx] += gain * env * shaped
+            }
+        }
+        return normalize(buf, 0.90f)
+    }
+
+    /** Mini Soundboard 4 — Dramatic (~0.95s): 3-hit "Dun–Dun–DUUUUN!" G3->G3->Eb3 + sub-octave G2->G2->Eb2. */
+    private fun synthStingDramatic(): FloatArray {
+        val durationSec = 0.95f
+        val totalSamples = (SAMPLE_RATE * durationSec).toInt()
+        val buf = FloatArray(totalSamples)
+        val hits = listOf(
+            Triple(0.00f, 0.14f, 196.00f), // G3 (+ G2)
+            Triple(0.18f, 0.14f, 196.00f), // G3 (+ G2)
+            Triple(0.36f, 0.58f, 155.56f)  // Eb3 (+ Eb2)
+        )
+        hits.forEachIndexed { hIdx, (startSec, lenSec, freqHigh) ->
+            val startIdx = (startSec * SAMPLE_RATE).toInt()
+            val lenSamples = (lenSec * SAMPLE_RATE).toInt()
+            val freqLow = freqHigh * 0.5f
+            val amp = if (hIdx == 2) 1.0f else 0.78f
+            for (i in 0 until lenSamples) {
+                val idx = startIdx + i
+                if (idx >= totalSamples) break
+                val t = i.toFloat() / SAMPLE_RATE
+                val attack = min(1f, t / 0.012f)
+                val decayRate = if (hIdx == 2) 3.4f else 11.5f
+                val env = attack * exp(-t * decayRate)
+                val main = (
+                    0.85f * sin(2.0 * PI * freqHigh * t) +
+                        0.55f * sin(2.0 * PI * freqHigh * 2.0 * t) +
+                        0.32f * sin(2.0 * PI * freqHigh * 3.0 * t) +
+                        0.95f * sin(2.0 * PI * freqLow * t) +
+                        0.45f * sin(2.0 * PI * freqLow * 2.0 * t)
+                    ).toFloat()
+                buf[idx] += amp * env * tanh(main * 0.72).toFloat()
+            }
+        }
+        return normalize(buf, 0.92f)
     }
 
     private fun normalize(buf: FloatArray, peak: Float = 0.9f): FloatArray {

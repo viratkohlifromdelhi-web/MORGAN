@@ -29,6 +29,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -168,6 +171,9 @@ fun LudoGameScreen(
     onToggleChatExpanded: () -> Unit,
     onSendQuickReaction: (String) -> Unit,
     onSendBoardReaction: (String) -> Unit = onSendQuickReaction,
+    onSendSoundboardSting: (LudoSoundboardSting) -> Unit = {},
+    activeSoundboardEventFlow: StateFlow<LudoSoundboardEvent?>? = null,
+    rivalryBadgeText: String? = null,
     onSendChatMessage: (String) -> Unit,
     onSendChatMessageWithReply: (text: String, replyToSender: String, replyToPreview: String) -> Unit = { text, _, _ ->
         onSendChatMessage(text)
@@ -198,6 +204,8 @@ fun LudoGameScreen(
     val reactionBubbles by reactionBubblesFlow.collectAsStateWithLifecycle()
     val adminOverrides by adminOverridesFlow.collectAsStateWithLifecycle()
     val isChatExpandedNow by isChatExpandedFlow.collectAsStateWithLifecycle()
+    val emptySoundboardFlow = remember { kotlinx.coroutines.flow.MutableStateFlow<LudoSoundboardEvent?>(null) }
+    val activeSoundboardEvent by (activeSoundboardEventFlow ?: emptySoundboardFlow).collectAsStateWithLifecycle()
     var showLeaveConfirm by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
     var activeReplyTarget by remember { mutableStateOf<LudoChatMessage?>(null) }
@@ -695,6 +703,7 @@ fun LudoGameScreen(
                     onTokenTapped = onTokenTapped,
                     onToggleChatExpanded = onToggleChatExpanded,
                     onSendBoardReaction = onSendBoardReaction,
+                    onSendSoundboardSting = onSendSoundboardSting,
                     onBubbleTapped = handleBubbleTapped,
                     statusTickerContent = {
                         LudoOutOfBoardStatusTicker(
@@ -840,7 +849,8 @@ fun LudoGameScreen(
                             unreadCountFlow = unreadCountFlow,
                             onToggleExpanded = onToggleChatExpanded,
                             onSendQuickReaction = onSendQuickReaction,
-                            onSendBoardReaction = onSendBoardReaction
+                            onSendBoardReaction = onSendBoardReaction,
+                            onSendSoundboardSting = onSendSoundboardSting
                         )
                     }
                 },
@@ -879,7 +889,7 @@ fun LudoGameScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .padding(horizontal = 8.dp)
+                        .padding(horizontal = 3.dp)
                 )
             }
 
@@ -974,9 +984,49 @@ fun LudoGameScreen(
             LudoVictoryOverlay(
                 boardState = boardState,
                 boardTheme = boardTheme,
+                rivalryBadgeText = rivalryBadgeText,
                 onRematch = onRematch,
                 onExit = handleExplicitLeaveRoom
             )
+        }
+
+        // Animated Floating Mini Soundboard Sting Pill (2.5s auto-dismiss, non-blocking)
+        var lastSoundboardEvent by remember { mutableStateOf<LudoSoundboardEvent?>(null) }
+        if (activeSoundboardEvent != null) {
+            lastSoundboardEvent = activeSoundboardEvent
+        }
+        AnimatedVisibility(
+            visible = activeSoundboardEvent != null,
+            enter = fadeIn(tween(140)) + slideInVertically(tween(200)) { -it / 2 } + scaleIn(initialScale = 0.86f),
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 50.dp)
+        ) {
+            val ev = activeSoundboardEvent ?: lastSoundboardEvent
+            val sting = ev?.let { LudoSoundboardSting.fromKey(it.stingKey) }
+            if (ev != null && sting != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xF0151828),
+                    border = BorderStroke(1.2.dp, Color(0xFFFFD54F).copy(alpha = 0.85f)),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier.testTag("ludo_soundboard_pill")
+                ) {
+                    Text(
+                        text = "${sting.emoji} @${ev.username.ifBlank { "Player" }} · ${sting.label}",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.sp
+                        ),
+                        color = Color(0xFFFFE58F),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+            }
         }
 
         // Non-blocking 2-Wave Physics-Based Canvas Victory Confetti Cannon (ZERO pointer consumption!)
@@ -1186,7 +1236,8 @@ private fun LudoGameTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+            .height(46.dp)
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(
@@ -1947,8 +1998,8 @@ private fun LudoOutOfBoardStatusTicker(
 
     Box(
         modifier = modifier
-            .height(38.dp)
-            .padding(horizontal = 8.dp)
+            .height(30.dp)
+            .padding(horizontal = 6.dp)
             .testTag("ludo_status_ticker_bar"),
         contentAlignment = Alignment.Center
     ) {
@@ -2074,7 +2125,7 @@ private fun PlayerCornerHudCard(
     modifier: Modifier = Modifier
 ) {
     if (player == null) {
-        Spacer(modifier = modifier.height(62.dp))
+        Spacer(modifier = modifier.height(56.dp))
         return
     }
     val seatPal = boardTheme.seatPalette(seat.index)
@@ -2091,7 +2142,7 @@ private fun PlayerCornerHudCard(
         lastBubble = reactionBubble
     }
 
-    Box(modifier = modifier.height(62.dp)) {
+    Box(modifier = modifier.height(56.dp)) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = when {
@@ -2240,7 +2291,7 @@ private fun PlayerCornerHudCard(
                 .wrapContentSize(align = anchorAlign, unbounded = true)
                 .offset(
                     x = if (alignEnd) (-2).dp else 2.dp,
-                    y = if (isTopRow) 66.dp else (-66).dp
+                    y = if (isTopRow) 60.dp else (-60).dp
                 )
                 .zIndex(30f)
         ) {
@@ -3045,6 +3096,7 @@ private fun LudoConfettiOverlay(
 private fun LudoVictoryOverlay(
     boardState: LudoBoardUiState,
     boardTheme: LudoBoardTheme,
+    rivalryBadgeText: String? = null,
     onRematch: () -> Unit,
     onExit: () -> Unit
 ) {
@@ -3063,6 +3115,13 @@ private fun LudoVictoryOverlay(
     val winnerHomeCount = winnerSeat?.let { s ->
         boardState.game.tokensForSeat(s).count { it == LudoEngine.HOME_STEP }
     } ?: tokensToWin
+    val matchAwards = remember(boardState.orderedPlayers, boardState.game.matchStats, rankings) {
+        LudoMatchAwardsCalculator.computeAwards(
+            players = boardState.orderedPlayers,
+            stats = boardState.game.matchStats,
+            winnerOrder = rankings
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -3084,11 +3143,13 @@ private fun LudoVictoryOverlay(
             shadowElevation = 20.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp)
+                .padding(horizontal = 18.dp, vertical = 14.dp)
                 .widthIn(max = 440.dp)
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -3221,6 +3282,106 @@ private fun LudoVictoryOverlay(
                         accent = Color(0xFFFFD54F),
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                // Updated Head-to-Head Rivalry Badge
+                if (!rivalryBadgeText.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0x24FFD54F),
+                        border = BorderStroke(1.dp, Color(0x99FFD54F)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ludo_victory_rivalry_badge")
+                    ) {
+                        Text(
+                            text = rivalryBadgeText,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            ),
+                            color = Color(0xFFFFE58F),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                // Funny Post-Match MVP Awards Strip
+                if (matchAwards.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "MATCH AWARDS",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 1.1.sp,
+                                fontSize = 10.sp
+                            ),
+                            color = Color(0xFFFFD54F)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .testTag("ludo_match_awards_row"),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            matchAwards.forEach { award ->
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0xFF1D2234),
+                                    border = BorderStroke(1.dp, Color(0x55FFD54F)),
+                                    modifier = Modifier.width(148.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(text = award.emoji, fontSize = 15.sp)
+                                            Text(
+                                                text = award.title,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 11.sp
+                                                ),
+                                                color = Color(0xFFFFE58F),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = award.playerHandle,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp
+                                            ),
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = award.subtitle,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = Color(0xFF94A3B8),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(2.dp))

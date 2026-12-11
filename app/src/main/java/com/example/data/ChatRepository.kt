@@ -446,15 +446,21 @@ class ChatRepository(
     suspend fun markChatDelivered(
         chatId: String,
         uid: String,
-        timestampMs: Long
+        timestampMs: Long,
+        markLastMessageDelivered: Boolean = false
     ): Result<Unit> {
         if (chatId.isBlank() || uid.isBlank() || timestampMs <= 0L) return Result.success(Unit)
-        val path = "chats/$chatId"
         return try {
             val currentUid = requireUserId()
             check(currentUid == uid) { "Authenticated user mismatch." }
+            val updates = mutableMapOf<String, Any>(
+                "deliveryCursors.$uid" to timestampMs
+            )
+            if (markLastMessageDelivered) {
+                updates["lastMessageStatus"] = "delivered"
+            }
             db.collection("chats").document(chatId)
-                .update("deliveryCursors.$uid", timestampMs)
+                .update(updates)
                 .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -468,9 +474,9 @@ class ChatRepository(
     suspend fun markChatRead(
         chatId: String,
         uid: String,
-        timestampMs: Long = 0L
+        timestampMs: Long = 0L,
+        markLastMessageRead: Boolean = false
     ): Result<Unit> {
-        val path = "chats/$chatId"
         return try {
             val currentUid = requireUserId()
             check(currentUid == uid) { "Authenticated user mismatch." }
@@ -481,6 +487,9 @@ class ChatRepository(
                 updates["deliveryCursors.$uid"] = timestampMs
                 updates["readCursors.$uid"] = timestampMs
                 updates["lastReadAt.$uid"] = FieldValue.serverTimestamp()
+            }
+            if (markLastMessageRead) {
+                updates["lastMessageStatus"] = "read"
             }
             db.collection("chats").document(chatId)
                 .update(updates)
@@ -761,7 +770,8 @@ class ChatRepository(
     }
 
     /**
-     * Publishes lightweight typing presence under RTDB `typing/{chatId}/{uid}` with onDisconnect cleanup.
+     * Publishes lightweight typing presence under RTDB `typing/{chatId}/{uid}` via `FirebaseProvider.rtdb()`
+     * with automatic `onDisconnect().removeValue()` cleanup.
      */
     fun setTypingStatus(
         chatId: String,
@@ -771,20 +781,27 @@ class ChatRepository(
     ) {
         if (chatId.isBlank() || uid.isBlank()) return
         runCatching {
-            val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return
+            val rtdb = FirebaseProvider.rtdb()
             val ref = rtdb.getReference("typing").child(chatId).child(uid)
             if (isTyping) {
                 ref.onDisconnect().removeValue()
                 ref.setValue(
                     mapOf(
+                        "isTyping" to true,
                         "typing" to true,
                         "name" to displayName.trim().ifBlank { "Someone" }.take(40),
                         "updatedAt" to ServerValue.TIMESTAMP
                     )
-                )
+                ).addOnFailureListener { err ->
+                    Log.w(TAG, "RTDB setTypingStatus failed for typing/$chatId/$uid: ${err.message}")
+                }
             } else {
-                ref.removeValue()
+                ref.removeValue().addOnFailureListener { err ->
+                    Log.w(TAG, "RTDB clearTypingStatus failed for typing/$chatId/$uid: ${err.message}")
+                }
             }
+        }.onFailure { err ->
+            Log.w(TAG, "RTDB unavailable in setTypingStatus: ${err.message}")
         }
     }
 
@@ -801,19 +818,27 @@ class ChatRepository(
             val isTypingFlag: Boolean
             val name: String
             val updatedAt: Long
-            if (value is Map<*, *>) {
-                isTypingFlag = value["typing"] == true
-                name = (value["name"] as? String)?.trim().orEmpty()
-                updatedAt = (value["updatedAt"] as? Number)?.toLong() ?: 0L
-            } else if (value is Number) {
-                // Backward compatibility with legacy timestamp-only entries
-                isTypingFlag = true
-                name = ""
-                updatedAt = value.toLong()
-            } else {
-                continue
+            when (value) {
+                is Map<*, *> -> {
+                    isTypingFlag = (value["isTyping"] == true) || (value["typing"] == true)
+                    name = (value["name"] as? String)?.trim().orEmpty()
+                    updatedAt = (value["updatedAt"] as? Number)?.toLong() ?: 0L
+                }
+                is Boolean -> {
+                    isTypingFlag = value
+                    name = ""
+                    updatedAt = 0L
+                }
+                is Number -> {
+                    // Backward compatibility with legacy timestamp-only entries
+                    isTypingFlag = true
+                    name = ""
+                    updatedAt = value.toLong()
+                }
+                else -> continue
             }
             if (!isTypingFlag) continue
+            // Clock-skew safe: only ignore obviously orphaned entries older than 45s
             if (updatedAt > 0L && nowMs - updatedAt > TYPING_STALE_WINDOW_MS) continue
             active.add(TypingMemberInfo(uid = uid, name = name, updatedAtMs = updatedAt))
         }
@@ -821,8 +846,8 @@ class ChatRepository(
     }
 
     /**
-     * Observes typing members in RTDB `typing/{chatId}` (excluding `currentUid`),
-     * automatically expiring any entry older than 10 seconds.
+     * Observes typing members in RTDB `typing/{chatId}` (excluding `currentUid`) via `FirebaseProvider.rtdb()`,
+     * using a clock-skew-safe 45-second orphan cutoff.
      */
     fun observeTypingMembers(chatId: String, currentUid: String): Flow<List<TypingMemberInfo>> = callbackFlow {
         if (chatId.isBlank()) {
@@ -830,7 +855,7 @@ class ChatRepository(
             close()
             return@callbackFlow
         }
-        val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull()
+        val rtdb = runCatching { FirebaseProvider.rtdb() }.getOrNull()
         if (rtdb == null) {
             trySend(emptyList())
             close()
@@ -850,7 +875,7 @@ class ChatRepository(
             val nextExpiryDelay = fresh
                 .mapNotNull { entry ->
                     if (entry.updatedAtMs > 0L) {
-                        (entry.updatedAtMs + TYPING_STALE_WINDOW_MS - now + 200L).coerceAtLeast(250L)
+                        (entry.updatedAtMs + TYPING_STALE_WINDOW_MS - now + 250L).coerceAtLeast(500L)
                     } else {
                         null
                     }
@@ -871,6 +896,7 @@ class ChatRepository(
             }
 
             override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "RTDB observeTypingMembers cancelled for $chatId: ${error.message}")
                 latestRawEntries = emptyList()
                 expiryJob?.cancel()
                 trySend(emptyList())
@@ -897,7 +923,7 @@ class ChatRepository(
             close()
             return@callbackFlow
         }
-        val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull()
+        val rtdb = runCatching { FirebaseProvider.rtdb() }.getOrNull()
         if (rtdb == null) {
             trySend(emptyMap())
             close()
@@ -934,7 +960,7 @@ class ChatRepository(
             expiryJob?.cancel()
             val nextExp = earliestExpiryMs
             if (nextExp != null) {
-                val waitMs = (nextExp - now + 200L).coerceAtLeast(250L)
+                val waitMs = (nextExp - now + 250L).coerceAtLeast(500L)
                 expiryJob = launch {
                     delay(waitMs)
                     emitSnapshotAndScheduleExpiry()
@@ -954,6 +980,7 @@ class ChatRepository(
                 }
 
                 override fun onCancelled(error: DatabaseError) {
+                    Log.w(TAG, "RTDB observeTypingForChats cancelled for $chatId: ${error.message}")
                     synchronized(stateMap) { stateMap.remove(chatId) }
                     emitSnapshotAndScheduleExpiry()
                 }
@@ -973,7 +1000,7 @@ class ChatRepository(
     }
 
     private val TYPING_STALE_WINDOW_MS: Long
-        get() = 10_000L
+        get() = 45_000L
 
     fun newMessageId(chatId: String): String {
         return db.collection("chats")
@@ -1160,6 +1187,7 @@ class ChatRepository(
                 .map { snapshot ->
                     snapshot.documents
                         .mapNotNull { doc -> runCatching { doc.toChatRoom() }.getOrNull() }
+                        .filter { !it.deletedForEveryone }
                         .sortedByDescending { chat ->
                             (chat.lastMessageAt ?: chat.createdAt)?.toDate()?.time ?: 0L
                         }
@@ -1322,10 +1350,15 @@ class ChatRepository(
         }
     }
 
+    fun newChatId(): String = db.collection("chats").document().id
+
     suspend fun createGroupChat(
         currentUser: UserProfile,
         groupName: String,
-        otherMembers: List<UserProfile>
+        otherMembers: List<UserProfile>,
+        groupDescription: String = "",
+        groupIconUrl: String = "",
+        preallocatedChatId: String? = null
     ): Result<String> {
         var path = "chats"
         return try {
@@ -1335,35 +1368,82 @@ class ChatRepository(
             require(trimmedGroup.isNotEmpty() && trimmedGroup.length <= ChatSchemaConstants.MAX_GROUP_NAME_LENGTH) {
                 "Group name must be 1 to ${ChatSchemaConstants.MAX_GROUP_NAME_LENGTH} characters."
             }
+            val trimmedDesc = groupDescription.trim().take(ChatSchemaConstants.MAX_GROUP_DESCRIPTION_LENGTH)
+            val trimmedIcon = groupIconUrl.trim().take(2048)
             val uniqueMembers = (listOf(currentUser) + otherMembers)
                 .distinctBy { it.uid }
                 .filter { it.uid.isNotBlank() }
-            require(uniqueMembers.size in 2..25) {
-                "A group needs between 2 and 25 participants."
+            require(uniqueMembers.size in 2..50) {
+                "A group needs between 2 and 50 participants."
             }
 
-            val chatRef = db.collection("chats").document()
+            val chatRef = if (!preallocatedChatId.isNullOrBlank()) {
+                db.collection("chats").document(preallocatedChatId)
+            } else {
+                db.collection("chats").document()
+            }
             path = chatRef.path
 
             val participantIds = uniqueMembers.map { it.uid }
             val participantInfo = uniqueMembers.associate { member ->
                 member.uid to mapOf(
-                    "displayName" to member.displayName.ifBlank { "Morgan User" },
+                    "displayName" to member.displayName.ifBlank { member.username.ifBlank { "Morgan User" } },
                     "photoURL" to member.photoURL,
                     "username" to member.username
                 )
             }
+            val creatorLabel = currentUser.displayName.trim().ifBlank {
+                currentUser.username.ifBlank { "Someone" }
+            }
+            val createdNotice = "$creatorLabel created group \"$trimmedGroup\""
+
             val payload = mapOf(
+                "type" to "group",
                 "isGroup" to true,
                 "groupName" to trimmedGroup,
+                "groupDescription" to trimmedDesc,
+                "groupIconUrl" to trimmedIcon,
+                "createdBy" to uid,
+                "adminIds" to listOf(uid),
+                "onlyAdminsCanSend" to false,
+                "onlyAdminsCanEditInfo" to false,
+                "onlyAdminsCanAddMembers" to false,
+                "mutedBy" to emptyList<String>(),
+                "deletedForEveryone" to false,
                 "participantIds" to participantIds,
                 "participantInfo" to participantInfo,
-                "lastMessageText" to "",
-                "lastMessageSenderId" to "",
+                "lastMessageText" to createdNotice,
+                "lastMessageSenderId" to ChatSchemaConstants.SYSTEM_SENDER_ID,
                 "lastMessageAt" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp()
             )
-            chatRef.set(payload).await()
+            val sysMsgRef = chatRef.collection("messages").document()
+            val sysPayload = mapOf(
+                "senderId" to ChatSchemaConstants.SYSTEM_SENDER_ID,
+                "senderName" to "System",
+                "type" to MessageType.SYSTEM.wireValue,
+                "text" to createdNotice,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "deleted" to false,
+                "deletedForEveryone" to false
+            )
+            val batch = db.batch()
+            batch.set(chatRef, payload)
+            batch.set(sysMsgRef, sysPayload)
+            batch.commit().await()
+
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_CHAT,
+                action = "group_created",
+                actorUid = uid,
+                actorUsername = currentUser.username,
+                summary = "$creatorLabel created group \"$trimmedGroup\" (${participantIds.size} members)",
+                details = mapOf(
+                    "chatId" to chatRef.id,
+                    "groupName" to trimmedGroup,
+                    "memberCount" to participantIds.size
+                )
+            )
             runCatching {
                 db.collection("users").document(uid)
                     .update(
@@ -1381,6 +1461,553 @@ class ChatRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(withPathContext(e, path))
+        }
+    }
+
+    suspend fun sendSystemMessage(
+        chatId: String,
+        text: String,
+        updateLastMessage: Boolean = true
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val path = "chats/$chatId/messages"
+        try {
+            requireUserId()
+            val trimmed = text.trim().take(300)
+            if (trimmed.isEmpty()) return@withContext Result.success("")
+            val chatRef = db.collection("chats").document(chatId)
+            val msgRef = chatRef.collection("messages").document()
+            val payload = mapOf(
+                "senderId" to ChatSchemaConstants.SYSTEM_SENDER_ID,
+                "senderName" to "System",
+                "type" to MessageType.SYSTEM.wireValue,
+                "text" to trimmed,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "deleted" to false,
+                "deletedForEveryone" to false
+            )
+            val batch = db.batch()
+            batch.set(msgRef, payload)
+            if (updateLastMessage) {
+                batch.update(
+                    chatRef,
+                    mapOf(
+                        "lastMessageText" to trimmed,
+                        "lastMessageSenderId" to ChatSchemaConstants.SYSTEM_SENDER_ID,
+                        "lastMessageAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(msgRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "sendSystemMessage skipped for $chatId: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateGroupInfo(
+        chatId: String,
+        actorName: String,
+        newName: String,
+        newDescription: String,
+        previousName: String,
+        previousDescription: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = "chats/$chatId"
+        try {
+            requireUserId()
+            val cleanName = newName.trim().take(ChatSchemaConstants.MAX_GROUP_NAME_LENGTH)
+            require(cleanName.isNotEmpty()) { "Group name cannot be empty." }
+            val cleanDesc = newDescription.trim().take(ChatSchemaConstants.MAX_GROUP_DESCRIPTION_LENGTH)
+            val safeActor = actorName.trim().ifBlank { "Someone" }
+
+            db.collection("chats").document(chatId)
+                .update(
+                    mapOf(
+                        "groupName" to cleanName,
+                        "groupDescription" to cleanDesc
+                    )
+                ).await()
+
+            if (cleanName != previousName.trim()) {
+                sendSystemMessage(chatId, "$safeActor changed the group name to \"$cleanName\"")
+            }
+            if (cleanDesc != previousDescription.trim()) {
+                sendSystemMessage(chatId, "$safeActor updated the group description")
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(withPathContext(e, path))
+        }
+    }
+
+    suspend fun updateGroupIcon(
+        chatId: String,
+        actorName: String,
+        newIconUrl: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = "chats/$chatId"
+        try {
+            requireUserId()
+            val cleanUrl = newIconUrl.trim().take(2048)
+            val safeActor = actorName.trim().ifBlank { "Someone" }
+            db.collection("chats").document(chatId)
+                .update("groupIconUrl", cleanUrl)
+                .await()
+            val notice = if (cleanUrl.isBlank()) {
+                "$safeActor removed the group icon"
+            } else {
+                "$safeActor changed this group's icon"
+            }
+            sendSystemMessage(chatId, notice)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(withPathContext(e, path))
+        }
+    }
+
+    suspend fun updateGroupPermissions(
+        chatId: String,
+        actorName: String,
+        onlyAdminsCanSend: Boolean? = null,
+        onlyAdminsCanEditInfo: Boolean? = null,
+        onlyAdminsCanAddMembers: Boolean? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = "chats/$chatId"
+        try {
+            requireUserId()
+            val updates = mutableMapOf<String, Any>()
+            val notices = mutableListOf<String>()
+            val safeActor = actorName.trim().ifBlank { "An admin" }
+            if (onlyAdminsCanSend != null) {
+                updates["onlyAdminsCanSend"] = onlyAdminsCanSend
+                notices += if (onlyAdminsCanSend) {
+                    "$safeActor changed settings so only admins can send messages"
+                } else {
+                    "$safeActor allowed all members to send messages"
+                }
+            }
+            if (onlyAdminsCanEditInfo != null) {
+                updates["onlyAdminsCanEditInfo"] = onlyAdminsCanEditInfo
+                notices += if (onlyAdminsCanEditInfo) {
+                    "$safeActor restricted editing group info to admins"
+                } else {
+                    "$safeActor allowed all members to edit group info"
+                }
+            }
+            if (onlyAdminsCanAddMembers != null) {
+                updates["onlyAdminsCanAddMembers"] = onlyAdminsCanAddMembers
+                notices += if (onlyAdminsCanAddMembers) {
+                    "$safeActor restricted adding members to admins"
+                } else {
+                    "$safeActor allowed all members to add participants"
+                }
+            }
+            if (updates.isEmpty()) return@withContext Result.success(Unit)
+            db.collection("chats").document(chatId).update(updates).await()
+            notices.forEach { sendSystemMessage(chatId, it) }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(withPathContext(e, path))
+        }
+    }
+
+    suspend fun addGroupMembers(
+        chatId: String,
+        actorUid: String,
+        actorUsername: String,
+        actorName: String,
+        newMembers: List<UserProfile>
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = "chats/$chatId"
+        try {
+            requireUserId()
+            val cleaned = newMembers.distinctBy { it.uid }.filter { it.uid.isNotBlank() }
+            if (cleaned.isEmpty()) return@withContext Result.success(Unit)
+            val updates = mutableMapOf<String, Any>(
+                "participantIds" to FieldValue.arrayUnion(*cleaned.map { it.uid }.toTypedArray())
+            )
+            cleaned.forEach { member ->
+                updates["participantInfo.${member.uid}"] = mapOf(
+                    "displayName" to member.displayName.ifBlank { member.username.ifBlank { "Morgan User" } },
+                    "photoURL" to member.photoURL,
+                    "username" to member.username
+                )
+            }
+            db.collection("chats").document(chatId).update(updates).await()
+
+            val safeActor = actorName.trim().ifBlank { "Someone" }
+            val namesSummary = when (cleaned.size) {
+                1 -> cleaned.first().displayName.ifBlank { cleaned.first().username.ifBlank { "a member" } }
+                2 -> "${cleaned[0].displayName.ifBlank { "a member" }} and ${cleaned[1].displayName.ifBlank { "a member" }}"
+                else -> "${cleaned.first().displayName.ifBlank { "a member" }} and ${cleaned.size - 1} others"
+            }
+            sendSystemMessage(chatId, "$safeActor added $namesSummary")
+
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_CHAT,
+                action = "group_members_added",
+                actorUid = actorUid,
+                actorUsername = actorUsername,
+                summary = "$safeActor added $namesSummary to group $chatId",
+                details = mapOf("chatId" to chatId, "addedUids" to cleaned.map { it.uid })
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(withPathContext(e, path))
+        }
+    }
+
+    suspend fun removeGroupMember(
+        chatId: String,
+        actorUid: String,
+        actorUsername: String,
+        actorName: String,
+        targetUid: String,
+        targetName: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = "chats/$chatId"
+        try {
+            requireUserId()
+            require(targetUid.isNotBlank()) { "Invalid target member" }
+            val safeActor = actorName.trim().ifBlank { "An admin" }
+            val safeTarget = targetName.trim().ifBlank { "a member" }
+            db.collection("chats").document(chatId)
+                .update(
+                    mapOf(
+                        "participantIds" to FieldValue.arrayRemove(targetUid),
+                        "adminIds" to FieldValue.arrayRemove(targetUid)
+                    )
+                ).await()
+            sendSystemMessage(chatId, "$safeActor removed $safeTarget")
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_CHAT,
+                action = "group_member_removed",
+                actorUid = actorUid,
+                actorUsername = actorUsername,
+                targetUid = targetUid,
+                summary = "$safeActor removed $safeTarget from group $chatId",
+                details = mapOf("chatId" to chatId, "targetUid" to targetUid)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(withPathContext(e, path))
+        }
+    }
+
+    suspend fun makeGroupAdmin(
+        chatId: String,
+        actorUid: String,
+        actorUsername: String,
+        actorName: String,
+        targetUid: String,
+        targetName: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = "chats/$chatId"
+        try {
+            requireUserId()
+            require(targetUid.isNotBlank()) { "Invalid member" }
+            val safeActor = actorName.trim().ifBlank { "An admin" }
+            val safeTarget = targetName.trim().ifBlank { "Member" }
+            db.collection("chats").document(chatId)
+                .update("adminIds", FieldValue.arrayUnion(targetUid))
+                .await()
+            sendSystemMessage(chatId, "$safeActor made $safeTarget an admin")
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_CHAT,
+                action = "group_admin_promoted",
+                actorUid = actorUid,
+                actorUsername = actorUsername,
+                targetUid = targetUid,
+                summary = "$safeActor promoted $safeTarget to group admin",
+                details = mapOf("chatId" to chatId, "targetUid" to targetUid)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(withPathContext(e, path))
+        }
+    }
+
+    suspend fun dismissGroupAdmin(
+        chatId: String,
+        actorUid: String,
+        actorUsername: String,
+        actorName: String,
+        targetUid: String,
+        targetName: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = "chats/$chatId"
+        try {
+            requireUserId()
+            require(targetUid.isNotBlank()) { "Invalid member" }
+            val safeActor = actorName.trim().ifBlank { "An admin" }
+            val safeTarget = targetName.trim().ifBlank { "Member" }
+            db.collection("chats").document(chatId)
+                .update("adminIds", FieldValue.arrayRemove(targetUid))
+                .await()
+            sendSystemMessage(chatId, "$safeActor dismissed $safeTarget as admin")
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_CHAT,
+                action = "group_admin_dismissed",
+                actorUid = actorUid,
+                actorUsername = actorUsername,
+                targetUid = targetUid,
+                summary = "$safeActor dismissed $safeTarget as group admin",
+                details = mapOf("chatId" to chatId, "targetUid" to targetUid)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(withPathContext(e, path))
+        }
+    }
+
+    suspend fun toggleMuteChat(
+        chatId: String,
+        uid: String,
+        mute: Boolean
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = "chats/$chatId"
+        try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Authenticated user mismatch." }
+            val op = if (mute) FieldValue.arrayUnion(uid) else FieldValue.arrayRemove(uid)
+            db.collection("chats").document(chatId)
+                .update("mutedBy", op)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(withPathContext(e, path))
+        }
+    }
+
+    suspend fun exitGroup(
+        chatId: String,
+        uid: String,
+        actorUsername: String,
+        myName: String,
+        currentParticipants: List<String>,
+        currentAdmins: List<String>,
+        participantInfo: Map<String, ParticipantSummary>
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = "chats/$chatId"
+        try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Authenticated user mismatch." }
+            val safeName = myName.trim().ifBlank { "Someone" }
+            val remainingParticipants = currentParticipants.filter { it.isNotBlank() && it != uid }
+            val remainingAdmins = currentAdmins.filter { it.isNotBlank() && it != uid && it in remainingParticipants }
+
+            // Post exit notice BEFORE removing self so Firestore rules still authorize the message write
+            sendSystemMessage(chatId, "$safeName left the group")
+
+            val promotedUid = if (remainingParticipants.isNotEmpty() && remainingAdmins.isEmpty()) {
+                remainingParticipants.first()
+            } else {
+                null
+            }
+            if (promotedUid != null) {
+                val promotedName = participantInfo[promotedUid]?.displayName
+                    ?.takeIf { it.isNotBlank() }
+                    ?: participantInfo[promotedUid]?.username?.takeIf { it.isNotBlank() }
+                    ?: "A member"
+                sendSystemMessage(chatId, "$promotedName is now an admin")
+            }
+
+            val updates = mutableMapOf<String, Any>()
+            if (remainingParticipants.isEmpty()) {
+                updates["participantIds"] = emptyList<String>()
+                updates["adminIds"] = emptyList<String>()
+                updates["deletedForEveryone"] = true
+            } else {
+                updates["participantIds"] = remainingParticipants
+                updates["adminIds"] = if (promotedUid != null) {
+                    (remainingAdmins + promotedUid).distinct()
+                } else {
+                    remainingAdmins
+                }
+            }
+            db.collection("chats").document(chatId).update(updates).await()
+
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_CHAT,
+                action = "group_member_exited",
+                actorUid = uid,
+                actorUsername = actorUsername,
+                summary = "$safeName left group $chatId",
+                details = mapOf(
+                    "chatId" to chatId,
+                    "remainingCount" to remainingParticipants.size,
+                    "promotedAdminUid" to (promotedUid ?: "")
+                )
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(withPathContext(e, path))
+        }
+    }
+
+    suspend fun deleteGroupForEveryone(
+        chatId: String,
+        actorUid: String,
+        actorUsername: String,
+        groupName: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = "chats/$chatId"
+        try {
+            requireUserId()
+            val safeName = groupName.trim().ifBlank { "Group" }
+            db.collection("chats").document(chatId)
+                .update(
+                    mapOf(
+                        "deletedForEveryone" to true,
+                        "participantIds" to emptyList<String>(),
+                        "adminIds" to emptyList<String>(),
+                        "lastMessageText" to "This group was deleted",
+                        "lastMessageSenderId" to ChatSchemaConstants.SYSTEM_SENDER_ID,
+                        "lastMessageAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_CHAT,
+                action = "group_deleted",
+                actorUid = actorUid,
+                actorUsername = actorUsername,
+                summary = "@${actorUsername.ifBlank { actorUid.take(8) }} deleted group \"$safeName\"",
+                details = mapOf("chatId" to chatId, "groupName" to safeName)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(withPathContext(e, path))
+        }
+    }
+
+    suspend fun markMessagesDelivered(
+        chatId: String,
+        uid: String,
+        messages: List<ChatMessage>,
+        isGroup: Boolean,
+        participantIds: List<String>
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val targets = messages.filter { it.id.isNotBlank() }.distinctBy { it.id }.take(40)
+        if (chatId.isBlank() || uid.isBlank() || targets.isEmpty()) return@withContext Result.success(Unit)
+        try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Authenticated user mismatch." }
+            val nowMs = System.currentTimeMillis()
+            val col = db.collection("chats").document(chatId).collection("messages")
+            val batch = db.batch()
+            targets.forEach { msg ->
+                val updates = mutableMapOf<String, Any>(
+                    "deliveredTo.$uid" to nowMs
+                )
+                if ((msg.deliveredAt ?: 0L) <= 0L) {
+                    updates["deliveredAt"] = nowMs
+                }
+                val otherRecipients = participantIds.filter { it.isNotBlank() && it != msg.senderId }
+                val allDeliveredAfter = if (!isGroup) {
+                    true
+                } else {
+                    otherRecipients.isNotEmpty() && otherRecipients.all { rUid ->
+                        rUid == uid || (msg.deliveredTo[rUid] ?: 0L) > 0L || (msg.readBy[rUid] ?: 0L) > 0L
+                    }
+                }
+                if ((msg.status.isBlank() || msg.status.equals("sent", ignoreCase = true)) && allDeliveredAfter) {
+                    updates["status"] = "delivered"
+                }
+                batch.update(col.document(msg.id), updates)
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "markMessagesDelivered skipped for $chatId: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markMessagesRead(
+        chatId: String,
+        uid: String,
+        messages: List<ChatMessage>,
+        isGroup: Boolean,
+        participantIds: List<String>
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val targets = messages.filter { it.id.isNotBlank() }.distinctBy { it.id }.take(40)
+        if (chatId.isBlank() || uid.isBlank() || targets.isEmpty()) return@withContext Result.success(Unit)
+        try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Authenticated user mismatch." }
+            val nowMs = System.currentTimeMillis()
+            val col = db.collection("chats").document(chatId).collection("messages")
+            val batch = db.batch()
+            targets.forEach { msg ->
+                val existingDeliveredForMe = msg.deliveredTo[uid] ?: 0L
+                val updates = mutableMapOf<String, Any>(
+                    "readBy.$uid" to nowMs,
+                    "deliveredTo.$uid" to (if (existingDeliveredForMe > 0L) existingDeliveredForMe else nowMs),
+                    "deliveredAt" to (msg.deliveredAt?.takeIf { it > 0L } ?: nowMs),
+                    "readAt" to nowMs
+                )
+                val otherRecipients = participantIds.filter { it.isNotBlank() && it != msg.senderId }
+                val allReadAfter = if (!isGroup) {
+                    true
+                } else {
+                    otherRecipients.isNotEmpty() && otherRecipients.all { rUid ->
+                        rUid == uid || (msg.readBy[rUid] ?: 0L) > 0L
+                    }
+                }
+                if (allReadAfter) {
+                    updates["status"] = "read"
+                } else if (msg.status.isBlank() || msg.status.equals("sent", ignoreCase = true)) {
+                    val allDeliveredAfter = otherRecipients.isNotEmpty() && otherRecipients.all { rUid ->
+                        rUid == uid || (msg.deliveredTo[rUid] ?: 0L) > 0L || (msg.readBy[rUid] ?: 0L) > 0L
+                    }
+                    if (allDeliveredAfter) {
+                        updates["status"] = "delivered"
+                    }
+                }
+                batch.update(col.document(msg.id), updates)
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "markMessagesRead skipped for $chatId: ${e.message}")
+            Result.failure(e)
         }
     }
 
@@ -1462,7 +2089,9 @@ class ChatRepository(
         poll: PollData? = null,
         replyTo: ReplyPreview? = null,
         otherParticipantIds: List<String> = emptyList(),
-        messageId: String? = null
+        messageId: String? = null,
+        forwarded: Boolean = false,
+        mentions: List<String> = emptyList()
     ): Result<String> = withContext(Dispatchers.IO) {
         var path = "chats/$chatId/messages"
         try {
@@ -1514,6 +2143,8 @@ class ChatRepository(
                 )
             }
 
+            val cleanMentions = mentions.filter { it.isNotBlank() }.distinct().take(25)
+
             val messagePayload = mapOf<String, Any?>(
                 "senderId" to senderId,
                 "senderName" to senderName.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH).ifBlank { "Morgan User" },
@@ -1528,7 +2159,13 @@ class ChatRepository(
                 "poll" to pollMap,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "replyTo" to replyMap,
-                "deleted" to false
+                "deleted" to false,
+                "deletedForEveryone" to false,
+                "forwarded" to forwarded,
+                "mentions" to cleanMentions.takeIf { it.isNotEmpty() },
+                "status" to "sent",
+                "deliveredTo" to emptyMap<String, Long>(),
+                "readBy" to emptyMap<String, Long>()
             ).filterValues { it != null }
 
             val preview = when (type) {
@@ -1541,6 +2178,7 @@ class ChatRepository(
                 MessageType.FILE -> "File: ${fileName ?: "Attachment"}"
                 MessageType.POLL -> "Poll: ${poll?.question ?: trimmed}"
                 MessageType.GIF -> trimmed.ifBlank { "GIF" }
+                MessageType.SYSTEM -> trimmed.ifBlank { "System update" }
             }.take(ChatSchemaConstants.MAX_MESSAGE_LENGTH)
 
             val chatRef = db.collection("chats").document(chatId)
@@ -1548,6 +2186,7 @@ class ChatRepository(
             val chatUpdates = mutableMapOf<String, Any>(
                 "lastMessageText" to preview,
                 "lastMessageSenderId" to senderId,
+                "lastMessageStatus" to "sent",
                 "lastMessageAt" to FieldValue.serverTimestamp(),
                 "unreadCount.$senderId" to 0
             )
@@ -1642,10 +2281,33 @@ class ChatRepository(
         }
     }
 
+    suspend fun deleteMessageForMe(
+        chatId: String,
+        messageId: String,
+        uid: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = "chats/$chatId/messages/$messageId"
+        try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Authenticated user mismatch." }
+            db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update("deletedForUids", FieldValue.arrayUnion(uid))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun softDeleteMessage(
         chatId: String,
         messageId: String,
-        isLatestMessage: Boolean
+        isLatestMessage: Boolean,
+        deletedByAdminName: String? = null
     ): Result<Unit> {
         val path = "chats/$chatId/messages/$messageId"
         return try {
@@ -1657,19 +2319,33 @@ class ChatRepository(
                 .collection("messages")
                 .document(messageId)
 
-            val batch = db.batch()
-            batch.update(
-                messageRef,
-                mapOf(
-                    "text" to ChatSchemaConstants.DELETED_MESSAGE_TEXT,
-                    "deleted" to true
-                )
+            val adminLabel = deletedByAdminName?.trim()?.takeIf { it.isNotBlank() }
+            val displayText = if (adminLabel != null) {
+                "This message was deleted by admin $adminLabel"
+            } else {
+                ChatSchemaConstants.DELETED_MESSAGE_TEXT
+            }
+
+            val msgUpdates = mutableMapOf<String, Any?>(
+                "text" to displayText,
+                "deleted" to true,
+                "deletedForEveryone" to true,
+                "mediaUrl" to null,
+                "mediaUrls" to emptyList<String>(),
+                "thumbnailUrl" to null,
+                "poll" to null
             )
+            if (adminLabel != null) {
+                msgUpdates["deletedByAdminName"] = adminLabel
+            }
+
+            val batch = db.batch()
+            batch.update(messageRef, msgUpdates)
             if (isLatestMessage) {
                 val chatRef = db.collection("chats").document(chatId)
                 batch.update(
                     chatRef,
-                    mapOf("lastMessageText" to ChatSchemaConstants.DELETED_MESSAGE_TEXT)
+                    mapOf("lastMessageText" to displayText)
                 )
             }
             batch.commit().await()
@@ -1680,6 +2356,34 @@ class ChatRepository(
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
+    }
+
+    suspend fun forwardMessageToChat(
+        targetChatId: String,
+        sourceMessage: ChatMessage,
+        senderProfile: UserProfile,
+        targetParticipantIds: List<String>
+    ): Result<String> {
+        val resetPoll = sourceMessage.poll?.let { p ->
+            p.copy(options = p.options.map { it.copy(votes = emptyList()) })
+        }
+        return sendRichMessage(
+            chatId = targetChatId,
+            senderId = senderProfile.uid,
+            senderName = senderProfile.displayName.ifBlank { senderProfile.username.ifBlank { "Morgan User" } },
+            type = sourceMessage.messageType,
+            text = sourceMessage.text,
+            mediaUrl = sourceMessage.mediaUrl,
+            mediaUrls = sourceMessage.mediaUrls.takeIf { it.isNotEmpty() },
+            thumbnailUrl = sourceMessage.thumbnailUrl,
+            fileName = sourceMessage.fileName,
+            fileSize = sourceMessage.fileSize,
+            durationSec = sourceMessage.durationSec,
+            poll = resetPoll,
+            replyTo = null,
+            otherParticipantIds = targetParticipantIds,
+            forwarded = true
+        )
     }
 
     suspend fun toggleReaction(
@@ -1752,7 +2456,8 @@ class ChatRepository(
                 messageRef,
                 mapOf(
                     "text" to trimmed,
-                    "edited" to true
+                    "edited" to true,
+                    "editedAt" to System.currentTimeMillis()
                 )
             )
             if (isLatestMessage) {
@@ -1772,7 +2477,10 @@ class ChatRepository(
     suspend fun pinMessage(
         chatId: String,
         messageId: String?,
-        snippet: String?
+        snippet: String?,
+        senderName: String? = null,
+        actorName: String? = null,
+        isGroup: Boolean = false
     ): Result<Unit> {
         val path = "chats/$chatId"
         return try {
@@ -1780,12 +2488,17 @@ class ChatRepository(
             val chatRef = db.collection("chats").document(chatId)
             val safeMessageId = messageId?.trim()?.takeIf { it.isNotBlank() }
             val safeSnippet = if (safeMessageId != null) snippet?.take(180) else null
+            val safeSender = if (safeMessageId != null) senderName?.take(60) else null
             chatRef.update(
                 mapOf(
                     "pinnedMessageId" to safeMessageId,
-                    "pinnedMessageText" to safeSnippet
+                    "pinnedMessageText" to safeSnippet,
+                    "pinnedMessageSender" to safeSender
                 )
             ).await()
+            if (isGroup && safeMessageId != null && !actorName.isNullOrBlank()) {
+                sendSystemMessage(chatId, "${actorName.trim()} pinned a message", updateLastMessage = false)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1849,6 +2562,19 @@ class ChatRepository(
             totalMediaUploaded = safeInt("totalMediaUploaded"),
             ludoMatchesPlayed = safeInt("ludoMatchesPlayed"),
             ludoWins = safeInt("ludoWins"),
+            ludoStats = run {
+                val rawStats = get("ludoStats") as? Map<*, *>
+                val legacyPlayed = safeInt("ludoMatchesPlayed")
+                val legacyWins = safeInt("ludoWins")
+                LudoProfileStats(
+                    gamesPlayed = maxOf((rawStats?.get("gamesPlayed") as? Number)?.toInt() ?: 0, legacyPlayed),
+                    gamesWon = maxOf((rawStats?.get("gamesWon") as? Number)?.toInt() ?: 0, legacyWins),
+                    totalCuts = (rawStats?.get("totalCuts") as? Number)?.toInt() ?: 0,
+                    currentWinStreak = (rawStats?.get("currentWinStreak") as? Number)?.toInt() ?: 0,
+                    bestWinStreak = (rawStats?.get("bestWinStreak") as? Number)?.toInt() ?: 0,
+                    lastRecordedMatchId = rawStats?.get("lastRecordedMatchId")?.toString().orEmpty()
+                )
+            },
             role = safeString("role"),
             isAdmin = safeBoolean("isAdmin"),
             isSuperAdmin = safeBoolean("isSuperAdmin"),
@@ -1930,6 +2656,11 @@ class ChatRepository(
             }
         }
 
+        val rawAdmins = get("adminIds") as? List<*>
+        val adminIds = rawAdmins?.mapNotNull { it as? String }.orEmpty()
+        val rawMuted = get("mutedBy") as? List<*>
+        val mutedBy = rawMuted?.mapNotNull { it as? String }.orEmpty()
+        val clearedAtBy = safeLongMap("clearedAtBy")
         val deliveryCursors = safeLongMap("deliveryCursors")
         val readCursors = safeLongMap("readCursors")
 
@@ -1942,18 +2673,30 @@ class ChatRepository(
             id = id,
             isGroup = safeBoolean("isGroup"),
             groupName = safeNullableString("groupName"),
+            groupDescription = safeString("groupDescription"),
+            groupIconUrl = safeString("groupIconUrl"),
+            createdBy = safeString("createdBy"),
+            adminIds = adminIds,
+            onlyAdminsCanSend = safeBoolean("onlyAdminsCanSend"),
+            onlyAdminsCanEditInfo = safeBoolean("onlyAdminsCanEditInfo"),
+            onlyAdminsCanAddMembers = safeBoolean("onlyAdminsCanAddMembers"),
             participantIds = participantIds,
             participantInfo = participantInfo,
             lastMessageText = safeString("lastMessageText"),
             lastMessageSenderId = safeString("lastMessageSenderId"),
+            lastMessageStatus = safeString("lastMessageStatus", "sent").ifBlank { "sent" },
             lastMessageAt = safeTimestamp("lastMessageAt", behavior),
             createdAt = safeTimestamp("createdAt", behavior),
             pinnedMessageId = safeNullableString("pinnedMessageId"),
             pinnedMessageText = safeNullableString("pinnedMessageText"),
+            pinnedMessageSender = safeNullableString("pinnedMessageSender"),
             lastReadAt = lastReadAt,
             unreadCount = unreadCount,
             deliveryCursors = deliveryCursors,
             readCursors = readCursors,
+            mutedBy = mutedBy,
+            clearedAtBy = clearedAtBy,
+            deletedForEveryone = safeBoolean("deletedForEveryone"),
             lastMessageTimestampMs = serverLastMessageTsMs
         )
     }
@@ -2003,6 +2746,18 @@ class ChatRepository(
             }
         }
 
+        val rawDeletedForUids = get("deletedForUids") as? List<*>
+        val deletedForUids = rawDeletedForUids?.mapNotNull { it as? String }.orEmpty()
+        val rawMentions = get("mentions") as? List<*>
+        val mentions = rawMentions?.mapNotNull { it as? String }.orEmpty()
+        val deliveredTo = safeLongMap("deliveredTo")
+        val readBy = safeLongMap("readBy")
+        val status = safeString("status", "sent").ifBlank { "sent" }
+        val deliveredAt = safeNullableLong("deliveredAt")
+            ?: safeTimestamp("deliveredAt", DocumentSnapshot.ServerTimestampBehavior.NONE)?.toDate()?.time
+        val readAt = safeNullableLong("readAt")
+            ?: safeTimestamp("readAt", DocumentSnapshot.ServerTimestampBehavior.NONE)?.toDate()?.time
+
         val exactServerTsMs = safeTimestamp(
             "createdAt",
             DocumentSnapshot.ServerTimestampBehavior.NONE
@@ -2023,9 +2778,20 @@ class ChatRepository(
             poll = pollData,
             reactions = reactions,
             edited = safeBoolean("edited"),
+            editedAt = safeNullableLong("editedAt"),
             createdAt = safeTimestamp("createdAt", behavior),
             replyTo = replyPreview,
             deleted = safeBoolean("deleted"),
+            deletedForEveryone = safeBoolean("deletedForEveryone"),
+            deletedByAdminName = safeNullableString("deletedByAdminName"),
+            deletedForUids = deletedForUids,
+            forwarded = safeBoolean("forwarded"),
+            mentions = mentions,
+            status = status,
+            deliveredAt = deliveredAt,
+            readAt = readAt,
+            deliveredTo = deliveredTo,
+            readBy = readBy,
             isPendingLocal = false,
             serverTimestampMs = exactServerTsMs
         )

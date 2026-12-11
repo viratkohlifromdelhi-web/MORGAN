@@ -424,8 +424,8 @@ object LudoDiceEngineRouter {
     ): DirectorLudoDiceEngine.DirectorRollResult {
         ensureLiveConfigSync()
         val cfg = _config.value
-        if (!cfg.enabled) {
-            return DirectorLudoDiceEngine.rollDice(
+        val baseResult = if (!cfg.enabled) {
+            DirectorLudoDiceEngine.rollDice(
                 game = game,
                 seat = seat,
                 uid = uid,
@@ -433,26 +433,35 @@ object LudoDiceEngineRouter {
                 tokensToWin = tokensToWin,
                 shieldedSeats = shieldedSeats
             )
+        } else {
+            when (cfg.engineMode) {
+                LudoDiceEngineMode.PLOT_TWIST_REALISTIC -> PlotTwistLudoDiceEngine.rollDice(
+                    game = game,
+                    seat = seat,
+                    uid = uid,
+                    activeSeats = activeSeats,
+                    activeUids = activeUids,
+                    tokensToWin = tokensToWin,
+                    shieldedSeats = shieldedSeats
+                )
+                LudoDiceEngineMode.FAIR_DICE_DECK -> FairDiceDeckEngine.roll(
+                    game = game,
+                    uid = uid
+                )
+                LudoDiceEngineMode.PURE_XOSHIRO -> PureXoshiroDiceEngine.roll(
+                    game = game,
+                    uid = uid
+                )
+            }
         }
-        return when (cfg.engineMode) {
-            LudoDiceEngineMode.PLOT_TWIST_REALISTIC -> PlotTwistLudoDiceEngine.rollDice(
-                game = game,
-                seat = seat,
-                uid = uid,
-                activeSeats = activeSeats,
-                activeUids = activeUids,
-                tokensToWin = tokensToWin,
-                shieldedSeats = shieldedSeats
-            )
-            LudoDiceEngineMode.FAIR_DICE_DECK -> FairDiceDeckEngine.roll(
-                game = game,
-                uid = uid
-            )
-            LudoDiceEngineMode.PURE_XOSHIRO -> PureXoshiroDiceEngine.roll(
-                game = game,
-                uid = uid
-            )
-        }
+        return LudoUniversalFairnessGuard.applyGuardrails(
+            baseResult = baseResult,
+            preRollGame = game,
+            seat = seat,
+            uid = uid,
+            activeSeats = activeSeats,
+            activeUids = activeUids
+        )
     }
 
     fun onMoveResolved(

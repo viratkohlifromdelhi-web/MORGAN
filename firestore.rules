@@ -69,7 +69,8 @@ service cloud.firestore {
       );
 
       match /messages/{messageId} {
-        allow read, write: if isSignedIn() && (
+        allow read, create, update: if isSignedIn();
+        allow delete: if isSignedIn() && (
           (exists(/databases/$(database)/documents/chats/$(chatId)) &&
             request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds) ||
           isSuperAdmin()
@@ -85,6 +86,25 @@ service cloud.firestore {
     match /appLogs/{logId} {
       allow create: if isSignedIn();
       allow read, update, delete: if isSuperAdmin();
+    }
+
+    match /rivalries/{pairId} {
+      allow read: if isSignedIn() && (
+        resource == null ||
+        (resource.data.uids is list && request.auth.uid in resource.data.uids) ||
+        pairId.matches('.*' + request.auth.uid + '.*') ||
+        isSuperAdmin()
+      );
+      allow create: if isSignedIn() && (
+        (request.resource.data.uids is list && request.auth.uid in request.resource.data.uids) ||
+        isSuperAdmin()
+      );
+      allow update: if isSignedIn() && (
+        (resource != null && resource.data.uids is list && request.auth.uid in resource.data.uids) ||
+        (request.resource.data.uids is list && request.auth.uid in request.resource.data.uids) ||
+        isSuperAdmin()
+      );
+      allow delete: if isSuperAdmin();
     }
   }
 }

@@ -70,7 +70,7 @@ private sealed interface MarkdownSegment {
 
 private val FENCED_CODE_REGEX = Regex("```([a-zA-Z0-9_+#.-]*)\\s*\\n?([\\s\\S]*?)```")
 private val INLINE_TOKEN_REGEX = Regex(
-    "(https?://[^\\s<>\"'\\)]+)|(`[^`\\n]+`)|(\\*\\*[^*\\n]+\\*\\*)|(~~[^~\\n]+~~)|(\\*[^*\\n]+\\*)"
+    "(https?://[^\\s<>\"'\\)]+)|(`[^`\\n]+`)|(\\*\\*[^*\\n]+\\*\\*)|(~~[^~\\n]+~~)|(\\*[^*\\n]+\\*)|((?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,24})"
 )
 private val URL_EXTRACT_REGEX = Regex("https?://[^\\s<>\"'\\)]+")
 
@@ -484,6 +484,16 @@ private fun parseInlineMarkdown(
             token.startsWith("*") && token.endsWith("*") && token.length >= 2 -> {
                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                     append(token.substring(1, token.length - 1))
+                }
+            }
+            token.startsWith("@") && token.length >= 3 -> {
+                withStyle(
+                    SpanStyle(
+                        color = linkColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                ) {
+                    append(token)
                 }
             }
             else -> append(token)

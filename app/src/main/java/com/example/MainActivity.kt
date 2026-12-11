@@ -119,6 +119,9 @@ import kotlinx.coroutines.launch
 sealed interface DeepLinkTarget {
     data class OpenChat(val chatId: String) : DeepLinkTarget
     data class OpenLudoRoom(val roomCode: String) : DeepLinkTarget
+    data class OpenSnakesRoom(val roomCode: String) : DeepLinkTarget
+    data class OpenChessRoom(val roomCode: String) : DeepLinkTarget
+    data class OpenDotsRoom(val roomCode: String) : DeepLinkTarget
 }
 
 class MainActivity : ComponentActivity() {
@@ -145,7 +148,22 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         val chatId = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_CHAT_ID)?.trim().orEmpty()
         val ludoRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_LUDO_ROOM)?.trim()?.uppercase().orEmpty()
+        val snakesRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_SNAKES_ROOM)?.trim()?.uppercase().orEmpty()
+        val chessRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_CHESS_ROOM)?.trim()?.uppercase().orEmpty()
+        val dotsRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_DOTS_ROOM)?.trim()?.uppercase().orEmpty()
         when {
+            chessRoom.isNotBlank() -> {
+                _pendingDeepLink.value = DeepLinkTarget.OpenChessRoom(chessRoom)
+                intent.removeExtra(AppNotificationManager.EXTRA_OPEN_CHESS_ROOM)
+            }
+            dotsRoom.isNotBlank() -> {
+                _pendingDeepLink.value = DeepLinkTarget.OpenDotsRoom(dotsRoom)
+                intent.removeExtra(AppNotificationManager.EXTRA_OPEN_DOTS_ROOM)
+            }
+            snakesRoom.isNotBlank() -> {
+                _pendingDeepLink.value = DeepLinkTarget.OpenSnakesRoom(snakesRoom)
+                intent.removeExtra(AppNotificationManager.EXTRA_OPEN_SNAKES_ROOM)
+            }
             ludoRoom.isNotBlank() -> {
                 _pendingDeepLink.value = DeepLinkTarget.OpenLudoRoom(ludoRoom)
                 intent.removeExtra(AppNotificationManager.EXTRA_OPEN_LUDO_ROOM)

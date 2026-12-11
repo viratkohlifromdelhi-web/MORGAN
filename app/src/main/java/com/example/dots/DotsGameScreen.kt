@@ -1,0 +1,1849 @@
+package com.example.dots
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Typeface
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.data.ChatRoom
+import com.example.data.FeedbackManager
+import com.example.data.UserProfile
+import com.example.data.VoiceCallManager
+import com.example.games.GameWaitingRoomView
+import com.example.games.WaitingRoomChatMessage
+import com.example.games.WaitingRoomSeat
+import com.example.ui.components.KineticStickerCard
+import com.example.ui.components.KineticStickerPack
+import com.example.ui.components.MorganPillButton
+import com.example.ui.components.MorganSquircleAvatar
+import com.example.ui.components.MorganTonalCard
+import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.withTabularDigits
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.random.Random
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private val DOTS_QUICK_EMOJIS = listOf("🙏", "🔥", "💀", "😂", "😤", "👏")
+
+private data class DotsConfettiParticle(
+    var x: Float,
+    var y: Float,
+    var vx: Float,
+    var vy: Float,
+    var rotation: Float,
+    var vRot: Float,
+    val width: Float,
+    val height: Float,
+    val color: Color
+)
+
+/**
+ * Tactile 2–4 player Dots & Boxes gameplay & waiting room screen.
+ *
+ * - While `phase == "waiting"`: renders [GameWaitingRoomView] with live RTDB room chat, quick
+ *   chips, stickers, Agora Voice, Copy/Invite, and Host Start Match.
+ * - While `phase == "playing"` or `"finished"`: renders the bespoke interactive [DotsBoardCanvas]
+ *   with forgiving tap + dot-to-dot drag edge claiming, 170ms animated edge drawing, 240ms spring
+ *   box-claim pop bursts & sparks, pitch-rising chain combo audio, Agora Live Voice, 6-emoji +
+ *   speech-pill chat dock, and Confetti Podium + Rematch.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DotsGameScreen(
+    uiState: DotsUiState,
+    currentUserId: String,
+    currentUserName: String,
+    availableChats: List<ChatRoom>,
+    directoryUsers: List<UserProfile>,
+    onStartMatch: () -> Unit,
+    onDrawEdge: (edgeKey: String) -> Unit,
+    onRequestRematch: () -> Unit,
+    onSendReaction: (String) -> Unit,
+    onSendChatMessage: (text: String, stickerId: String) -> Unit,
+    onSendDirectInvite: (targetUid: String) -> Unit,
+    onSendInviteToChat: (chatId: String, roomCode: String) -> Unit,
+    onLeaveRoom: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    val context = LocalContext.current
+    val room = uiState.room
+    val selectedTheme by DotsBoardThemePrefs.selectedTheme.collectAsStateWithLifecycle()
+    val soundEnabled by FeedbackManager.soundEnabled.collectAsStateWithLifecycle()
+    val hapticsEnabled by FeedbackManager.hapticsEnabled.collectAsStateWithLifecycle()
+    val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+
+    var showLeaveDialog by remember { mutableStateOf(false) }
+    var showInviteSheet by remember { mutableStateOf(false) }
+    var showChatDrawer by remember { mutableStateOf(false) }
+    var unreadChatCount by remember(room?.meta?.roomCode) { mutableIntStateOf(0) }
+    var lastSeenChatCount by remember(room?.meta?.roomCode) { mutableIntStateOf(0) }
+    var activeSpeechPill by remember(room?.meta?.roomCode) { mutableStateOf<DotsChatMessage?>(null) }
+    var activeReactionBubble by remember(room?.meta?.roomCode) { mutableStateOf<Pair<String, String>?>(null) }
+
+    val roomCode = room?.meta?.roomCode.orEmpty()
+    val voiceChannelId = remember(roomCode) {
+        VoiceCallManager.sanitizeChannelId("dots_${roomCode.uppercase()}")
+    }
+    val isInVoice = voiceState.isInChannel(voiceChannelId)
+
+    LaunchedEffect(isInVoice) {
+        FeedbackManager.setVoiceDucking(isInVoice)
+    }
+    DisposableEffect(voiceChannelId) {
+        onDispose {
+            if (VoiceCallManager.state.value.isInChannel(voiceChannelId)) {
+                VoiceCallManager.leaveChannel()
+                FeedbackManager.setVoiceDucking(false)
+            }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            VoiceCallManager.joinChannel(
+                channelId = voiceChannelId,
+                contextLabel = "Dots & Boxes #$roomCode",
+                firebaseUid = currentUserId,
+                displayName = currentUserName.ifBlank { "Player" },
+                defaultSpeaker = true
+            )
+        } else {
+            Toast.makeText(context, "Microphone permission is required for live voice.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun toggleVoice() {
+        FeedbackManager.playUiTap()
+        if (isInVoice) {
+            VoiceCallManager.leaveChannel()
+        } else {
+            val hasMic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                VoiceCallManager.joinChannel(
+                    channelId = voiceChannelId,
+                    contextLabel = "Dots & Boxes #$roomCode",
+                    firebaseUid = currentUserId,
+                    displayName = currentUserName.ifBlank { "Player" },
+                    defaultSpeaker = true
+                )
+            } else {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    BackHandler {
+        if (showChatDrawer) {
+            showChatDrawer = false
+        } else if (room != null && room.game.phaseEnum == DotsRoomStatus.PLAYING) {
+            showLeaveDialog = true
+        } else {
+            onLeaveRoom()
+        }
+    }
+
+    if (room == null) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(colors.canvas)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Text(
+                    text = if (uiState.roomMissingConfirmed) "Dots & Boxes room closed." else "Loading room…",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary
+                )
+                MorganPillButton(text = "Back to Games", onClick = onLeaveRoom)
+            }
+        }
+        return
+    }
+
+    // Waiting Room — uses shared GameWaitingRoomView with live room chat + Agora voice
+    if (room.game.phaseEnum == DotsRoomStatus.WAITING) {
+        val hostPlayer = room.players[room.meta.hostUid] ?: room.orderedPlayers.firstOrNull()
+        val seats = remember(room.players, room.meta.hostUid) {
+            room.orderedPlayers.map { p ->
+                WaitingRoomSeat(
+                    uid = p.uid,
+                    displayName = p.bestName,
+                    avatarUrl = p.avatarUrl,
+                    teamColor = p.color,
+                    isHost = p.uid == room.meta.hostUid,
+                    badgeText = p.initial
+                )
+            }
+        }
+        val waitingMessages = remember(room.chat) {
+            room.chat.map {
+                WaitingRoomChatMessage(
+                    id = it.id,
+                    senderUid = it.senderUid,
+                    senderName = it.senderName,
+                    text = it.text,
+                    stickerId = it.stickerId,
+                    isSystem = it.isSystem,
+                    timestamp = it.timestamp
+                )
+            }
+        }
+        GameWaitingRoomView(
+            gameTitle = "Dots & Boxes",
+            configPill = "Dots & Boxes · ${room.meta.gridSizeEnum.shortBadge} · ${room.meta.maxPlayers}P",
+            roomCode = room.meta.roomCode,
+            voiceChannelId = voiceChannelId,
+            currentUserId = currentUserId,
+            currentUserName = currentUserName,
+            hostUid = room.meta.hostUid,
+            hostName = hostPlayer?.bestName ?: "Host",
+            maxPlayers = room.meta.maxPlayers,
+            seats = seats,
+            messages = waitingMessages,
+            autoStartsOnFull = false,
+            onBack = onLeaveRoom,
+            onInviteFriends = { showInviteSheet = true },
+            onSendMessage = onSendChatMessage,
+            onStartMatch = onStartMatch,
+            onLeaveRoom = onLeaveRoom,
+            modifier = modifier
+        )
+
+        if (showInviteSheet) {
+            DotsInviteFriendSheet(
+                roomCode = room.meta.roomCode,
+                currentUserId = currentUserId,
+                availableChats = availableChats,
+                directoryUsers = directoryUsers,
+                onInviteUser = { targetUid ->
+                    onSendDirectInvite(targetUid)
+                    Toast.makeText(context, "Dots & Boxes invite sent!", Toast.LENGTH_SHORT).show()
+                },
+                onInviteChat = { chatId ->
+                    onSendInviteToChat(chatId, room.meta.roomCode)
+                    Toast.makeText(context, "Invite sent to chat!", Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = { showInviteSheet = false }
+            )
+        }
+        return
+    }
+
+    // Active / Finished Match UI
+    val game = room.game
+    val grid = room.meta.gridSizeEnum
+    val orderedPlayers = room.orderedPlayers
+    val myPlayer = room.players[currentUserId]
+    val isMyTurn = game.phaseEnum == DotsRoomStatus.PLAYING && game.currentTurnUid == currentUserId
+    val isFinished = game.phaseEnum == DotsRoomStatus.FINISHED
+    val turnPlayer = room.players[game.currentTurnUid]
+
+    // Track incoming chat messages for 6s speech pills
+    LaunchedEffect(room.chat.size) {
+        if (lastSeenChatCount == 0) {
+            lastSeenChatCount = room.chat.size
+            return@LaunchedEffect
+        }
+        if (room.chat.size > lastSeenChatCount) {
+            val newest = room.chat.lastOrNull()
+            lastSeenChatCount = room.chat.size
+            if (newest != null && !newest.isSystem && newest.senderUid != currentUserId) {
+                if (!showChatDrawer) {
+                    unreadChatCount++
+                    activeSpeechPill = newest
+                }
+            }
+        }
+    }
+    LaunchedEffect(activeSpeechPill?.id) {
+        if (activeSpeechPill != null) {
+            delay(6_000L)
+            activeSpeechPill = null
+        }
+    }
+    LaunchedEffect(showChatDrawer) {
+        if (showChatDrawer) {
+            unreadChatCount = 0
+            activeSpeechPill = null
+        }
+    }
+
+    // Reaction floating bubble
+    val latestReaction = remember(room.reactions) { room.reactions.values.maxByOrNull { it.timestamp } }
+    var lastReactionTs by remember(roomCode) { mutableLongStateOf(0L) }
+    LaunchedEffect(latestReaction?.timestamp) {
+        val r = latestReaction ?: return@LaunchedEffect
+        if (r.timestamp > lastReactionTs && System.currentTimeMillis() - r.timestamp < 8_000L) {
+            lastReactionTs = r.timestamp
+            val senderName = room.players[r.uid]?.bestName ?: "Friend"
+            activeReactionBubble = senderName to r.emoji
+            FeedbackManager.playEmojiPop()
+            delay(2_600L)
+            activeReactionBubble = null
+        }
+    }
+
+    // Soft 45-second countdown progress
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(game.phase, game.turnExpiresAt) {
+        if (game.phaseEnum == DotsRoomStatus.PLAYING && game.turnExpiresAt > 0L) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(200L)
+            }
+        }
+    }
+    val turnProgress = remember(game.turnExpiresAt, nowMs) {
+        if (game.turnExpiresAt <= 0L) 1f
+        else ((game.turnExpiresAt - nowMs).toFloat() / DotsRepository.TURN_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+    }
+
+    // Synced edge-draw (170ms) + box-claim spring pop (240ms) animations + Foley audio on moveSeq
+    val edgeDrawAnim = remember { Animatable(1f) }
+    val boxPopAnim = remember { Animatable(1f) }
+    val sparkAnim = remember { Animatable(1f) }
+    var animatedEdgeKey by remember(roomCode) { mutableStateOf("") }
+    var animatedBoxes by remember(roomCode) { mutableStateOf<List<String>>(emptyList()) }
+    var lastAnimatedSeq by remember(roomCode) { mutableIntStateOf(game.moveSeq) }
+
+    LaunchedEffect(game.moveSeq) {
+        if (game.moveSeq > lastAnimatedSeq && game.lastEdgeKey.isNotBlank()) {
+            lastAnimatedSeq = game.moveSeq
+            animatedEdgeKey = game.lastEdgeKey
+            animatedBoxes = game.lastClaimedBoxes
+
+            if (game.lastClaimedBoxes.isNotEmpty()) {
+                FeedbackManager.playDotsBoxClaim(game.currentChainCount.coerceAtLeast(game.lastClaimedBoxes.size))
+            } else {
+                FeedbackManager.playDotsLineDraw()
+            }
+
+            launch {
+                edgeDrawAnim.snapTo(0f)
+                edgeDrawAnim.animateTo(1f, tween(170, easing = FastOutSlowInEasing))
+            }
+            if (game.lastClaimedBoxes.isNotEmpty()) {
+                launch {
+                    boxPopAnim.snapTo(0.45f)
+                    boxPopAnim.animateTo(
+                        1f,
+                        spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    )
+                }
+                launch {
+                    sparkAnim.snapTo(0f)
+                    sparkAnim.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
+                }
+            }
+        }
+    }
+
+    // Victory fanfare when match ends
+    var celebratedFinishRound by remember(roomCode) { mutableIntStateOf(-1) }
+    LaunchedEffect(game.phase, game.roundNumber) {
+        if (game.phaseEnum == DotsRoomStatus.FINISHED && celebratedFinishRound != game.roundNumber) {
+            celebratedFinishRound = game.roundNumber
+            FeedbackManager.playVictoryFanfare()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.canvas)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // 1. Top App Bar (52dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                IconButton(
+                    onClick = {
+                        if (game.phaseEnum == DotsRoomStatus.PLAYING) showLeaveDialog = true
+                        else onLeaveRoom()
+                    },
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = colors.textPrimary
+                    )
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "#$roomCode",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = colors.accentGold
+                        )
+                        Text(
+                            text = "· ${grid.shortBadge}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                Surface(
+                    onClick = { toggleVoice() },
+                    shape = CircleShape,
+                    color = if (isInVoice) colors.secondary.copy(alpha = 0.22f) else colors.surfaceElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isInVoice) colors.secondary else colors.hairline.copy(alpha = 0.7f)
+                    ),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("dots_voice_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isInVoice && voiceState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                            contentDescription = "Live Voice",
+                            tint = if (isInVoice) colors.secondary else colors.textSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (isInVoice) "Live" else "Voice",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (isInVoice) colors.secondary else colors.textPrimary
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        val themes = DotsBoardTheme.entries
+                        val next = themes[(themes.indexOf(selectedTheme) + 1) % themes.size]
+                        DotsBoardThemePrefs.selectTheme(context, next)
+                        Toast.makeText(context, "Theme: ${next.label}", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Palette,
+                        contentDescription = "Switch board theme",
+                        tint = colors.accentGold,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = { FeedbackManager.setSoundEnabled(!soundEnabled) },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = if (soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                        contentDescription = "Toggle sound",
+                        tint = if (soundEnabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.5f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Vibration,
+                        contentDescription = "Toggle haptics",
+                        tint = if (hapticsEnabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.5f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // 2. Fixed 36dp Out-of-Board Status Ticker
+            val statusMessage = remember(game.phase, isMyTurn, turnPlayer, game.lastClaimedBoxes, game.currentChainCount) {
+                when {
+                    isFinished -> "Match complete! ${game.boxes.size}/${grid.totalBoxes} boxes claimed"
+                    game.lastClaimedBoxes.size >= 2 && game.lastMoveUid == currentUserId ->
+                        "🔥 DOUBLE BOX! Bonus Turn!"
+                    game.currentChainCount >= 3 && game.lastMoveUid == currentUserId ->
+                        "⚡ CHAIN ×${game.currentChainCount}! Keep going!"
+                    game.lastClaimedBoxes.isNotEmpty() && game.lastMoveUid == currentUserId ->
+                        "✨ Box Claimed! Bonus Turn!"
+                    isMyTurn -> "Your Turn · Draw a line"
+                    else -> "${turnPlayer?.bestName ?: "Friend"}'s Turn"
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (isMyTurn) colors.primary.copy(alpha = 0.15f) else colors.surfaceElevated,
+                border = BorderStroke(
+                    1.dp,
+                    if (isMyTurn) colors.primary.copy(alpha = 0.55f) else colors.hairline.copy(alpha = 0.65f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = statusMessage,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (isMyTurn) colors.primary else colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${game.boxes.size}/${grid.totalBoxes}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.ExtraBold
+                        ).withTabularDigits(),
+                        color = colors.accentGold
+                    )
+                }
+            }
+
+            // 3. Live Player Scoreboard Strip (2-4 compact pods)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                orderedPlayers.forEach { player ->
+                    val isTurn = game.phaseEnum == DotsRoomStatus.PLAYING && game.currentTurnUid == player.uid
+                    val score = game.scores[player.uid] ?: 0
+                    val isSpeaking = isInVoice && voiceState.speakingAgoraUids.contains(
+                        VoiceCallManager.toAgoraUid(player.uid)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isTurn) colors.surfaceElevated else colors.surface,
+                        border = BorderStroke(
+                            width = if (isTurn) 1.6.dp else 1.dp,
+                            color = if (isTurn) player.color else colors.hairline.copy(alpha = 0.65f)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            // Top team accent bar
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .background(player.color)
+                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(
+                                            width = if (isSpeaking) 2.dp else 1.dp,
+                                            color = if (isSpeaking) colors.secondary else player.color.copy(alpha = 0.7f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    MorganSquircleAvatar(
+                                        name = player.bestName,
+                                        photoUrl = player.avatarUrl,
+                                        size = 28.dp
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = player.bestName,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp
+                                        ),
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (player.uid == currentUserId) "You" else "P${player.seatIndex + 1}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                        color = player.color
+                                    )
+                                }
+                                Text(
+                                    text = "$score",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.ExtraBold
+                                    ).withTabularDigits(),
+                                    color = player.color
+                                )
+                            }
+                            // Thin bottom turn countdown bar
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .background(colors.hairline.copy(alpha = 0.25f))
+                            ) {
+                                if (isTurn) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(turnProgress)
+                                            .height(3.dp)
+                                            .background(player.color)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Interactive DotsBoardCanvas (Centered Square Board)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                val boardDp = minOf(maxWidth, maxHeight)
+                DotsBoardCanvas(
+                    grid = grid,
+                    theme = selectedTheme,
+                    edges = game.edges,
+                    boxes = game.boxes,
+                    players = room.players,
+                    myColor = myPlayer?.color ?: colors.primary,
+                    isMyTurn = isMyTurn,
+                    lastEdgeKey = game.lastEdgeKey,
+                    animatedEdgeKey = animatedEdgeKey,
+                    edgeDrawProgress = edgeDrawAnim.value,
+                    animatedBoxes = animatedBoxes,
+                    boxPopScale = boxPopAnim.value,
+                    sparkProgress = sparkAnim.value,
+                    onClaimEdge = { edgeKey -> onDrawEdge(edgeKey) },
+                    modifier = Modifier
+                        .size(boardDp)
+                        .testTag("dots_board_canvas")
+                )
+            }
+
+            // 5. Floating 54dp Reaction & Speech-Pill Chat Dock
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = colors.surfaceElevated,
+                border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.75f)),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        DOTS_QUICK_EMOJIS.forEach { emoji ->
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        FeedbackManager.playEmojiPop()
+                                        onSendReaction(emoji)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = emoji, fontSize = 20.sp)
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            showChatDrawer = true
+                        },
+                        shape = CircleShape,
+                        color = colors.primaryContainer,
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("dots_open_chat_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Chat,
+                                    contentDescription = "In-game chat",
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                if (unreadChatCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.danger)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Chat",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.primary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Reaction Floating Toast
+        AnimatedVisibility(
+            visible = activeReactionBubble != null,
+            enter = fadeIn() + scaleIn(initialScale = 0.7f),
+            exit = fadeOut() + scaleOut(targetScale = 0.8f),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 92.dp)
+        ) {
+            val pair = activeReactionBubble
+            if (pair != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.2.dp, colors.accentGold.copy(alpha = 0.7f)),
+                    shadowElevation = 8.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(text = pair.second, fontSize = 22.sp)
+                        Text(
+                            text = pair.first,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary
+                        )
+                    }
+                }
+            }
+        }
+
+        // 6-second Speech Pill for Incoming Chat
+        AnimatedVisibility(
+            visible = activeSpeechPill != null && !showChatDrawer,
+            enter = fadeIn() + scaleIn(initialScale = 0.9f),
+            exit = fadeOut() + scaleOut(targetScale = 0.92f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 66.dp, start = 18.dp, end = 18.dp)
+        ) {
+            val pill = activeSpeechPill
+            if (pill != null) {
+                Surface(
+                    onClick = { showChatDrawer = true },
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.2.dp, colors.primary.copy(alpha = 0.65f)),
+                    shadowElevation = 10.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "${pill.senderName}:",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = colors.primary
+                        )
+                        Text(
+                            text = if (pill.text.isNotBlank()) pill.text else "Sent a sticker ✨",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 220.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Victory Confetti & Ranked Podium Overlay
+        if (isFinished) {
+            DotsConfettiOverlay(modifier = Modifier.fillMaxSize())
+            val ranked = remember(orderedPlayers, game.scores) {
+                orderedPlayers.sortedByDescending { game.scores[it.uid] ?: 0 }
+            }
+            val isTie = game.winnerUids.size > 1
+            val topWinner = room.players[game.winnerUids.firstOrNull().orEmpty()]
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.56f)),
+                contentAlignment = Alignment.Center
+            ) {
+                MorganTonalCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.EmojiEvents,
+                            contentDescription = null,
+                            tint = colors.accentGold,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Text(
+                            text = if (isTie) {
+                                "It's a Tie!"
+                            } else if (currentUserId in game.winnerUids) {
+                                "You Won! 🏆"
+                            } else {
+                                "${topWinner?.bestName ?: "Friend"} Won!"
+                            },
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = colors.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            ranked.forEachIndexed { idx, player ->
+                                val score = game.scores[player.uid] ?: 0
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (idx == 0) player.color.copy(alpha = 0.16f) else colors.surfaceElevated,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (idx == 0) player.color else colors.hairline.copy(alpha = 0.6f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "#${idx + 1}",
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.ExtraBold
+                                            ),
+                                            color = if (idx == 0) colors.accentGold else colors.textSecondary
+                                        )
+                                        MorganSquircleAvatar(
+                                            name = player.bestName,
+                                            photoUrl = player.avatarUrl,
+                                            size = 32.dp
+                                        )
+                                        Text(
+                                            text = player.bestName,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.textPrimary,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "$score boxes",
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.ExtraBold
+                                            ).withTabularDigits(),
+                                            color = player.color
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val myReady = game.rematchReady[currentUserId] == true
+                        val readyCount = orderedPlayers.count { game.rematchReady[it.uid] == true }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            MorganPillButton(
+                                text = "Lobby",
+                                secondary = true,
+                                onClick = onLeaveRoom,
+                                height = 48.dp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MorganPillButton(
+                                text = if (myReady) "Ready ✓ ($readyCount/${orderedPlayers.size})" else "Rematch",
+                                enabled = !myReady,
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onRequestRematch()
+                                },
+                                height = 48.dp,
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .testTag("dots_rematch_button")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Isolated In-Game Chat Scrim Drawer
+        if (showChatDrawer) {
+            DotsInGameChatOverlay(
+                messages = room.chat,
+                currentUserId = currentUserId,
+                onSendMessage = onSendChatMessage,
+                onDismiss = { showChatDrawer = false }
+            )
+        }
+    }
+
+    if (showLeaveDialog) {
+        AlertDialog(
+            onDismissRequest = { showLeaveDialog = false },
+            containerColor = colors.surface,
+            title = { Text("Leave Dots & Boxes?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "If fewer than 2 players remain, this room will close.",
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLeaveDialog = false
+                        onLeaveRoom()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger)
+                ) { Text("Leave", color = Color.White) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeaveDialog = false }) { Text("Stay") }
+            }
+        )
+    }
+}
+
+/**
+ * 60fps Interactive Dots & Boxes Canvas supporting BOTH forgiving Tap-Near-Edge (`0.40 * cellSize`)
+ * and smooth Dot-to-Dot Drag with glowing dashed candidate preview.
+ */
+@Composable
+private fun DotsBoardCanvas(
+    grid: DotsGridSize,
+    theme: DotsBoardTheme,
+    edges: Map<String, String>,
+    boxes: Map<String, String>,
+    players: Map<String, DotsPlayer>,
+    myColor: Color,
+    isMyTurn: Boolean,
+    lastEdgeKey: String,
+    animatedEdgeKey: String,
+    edgeDrawProgress: Float,
+    animatedBoxes: List<String>,
+    boxPopScale: Float,
+    sparkProgress: Float,
+    onClaimEdge: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var canvasPx by remember { mutableIntStateOf(0) }
+    var dragStartDot by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var dragCandidateEdge by remember { mutableStateOf<String?>(null) }
+
+    fun dotCenter(r: Int, c: Int, boardPx: Float): Offset {
+        val pad = boardPx * 0.085f
+        val usable = boardPx - pad * 2f
+        val stepX = usable / grid.cols.toFloat()
+        val stepY = usable / grid.rows.toFloat()
+        return Offset(pad + c * stepX, pad + r * stepY)
+    }
+
+    fun findClosestUnclaimedEdge(tap: Offset, boardPx: Float): String? {
+        if (boardPx <= 0f) return null
+        val pad = boardPx * 0.085f
+        val usable = boardPx - pad * 2f
+        val cellSize = usable / maxOf(grid.rows, grid.cols).toFloat()
+        val threshold = cellSize * 0.40f
+
+        var bestKey: String? = null
+        var bestDist = threshold
+
+        fun distToSegment(p: Offset, a: Offset, b: Offset): Float {
+            val dx = b.x - a.x
+            val dy = b.y - a.y
+            val lenSq = dx * dx + dy * dy
+            if (lenSq <= 0.0001f) return hypot(p.x - a.x, p.y - a.y)
+            val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq).coerceIn(0f, 1f)
+            val projX = a.x + t * dx
+            val projY = a.y + t * dy
+            return hypot(p.x - projX, p.y - projY)
+        }
+
+        for (r in 0..grid.rows) {
+            for (c in 0 until grid.cols) {
+                val key = "h_${r}_${c}"
+                if (edges.containsKey(key)) continue
+                val d = distToSegment(tap, dotCenter(r, c, boardPx), dotCenter(r, c + 1, boardPx))
+                if (d < bestDist) {
+                    bestDist = d
+                    bestKey = key
+                }
+            }
+        }
+        for (r in 0 until grid.rows) {
+            for (c in 0..grid.cols) {
+                val key = "v_${r}_${c}"
+                if (edges.containsKey(key)) continue
+                val d = distToSegment(tap, dotCenter(r, c, boardPx), dotCenter(r + 1, c, boardPx))
+                if (d < bestDist) {
+                    bestDist = d
+                    bestKey = key
+                }
+            }
+        }
+        return bestKey
+    }
+
+    fun findNearestDot(pos: Offset, boardPx: Float): Pair<Int, Int>? {
+        if (boardPx <= 0f) return null
+        val pad = boardPx * 0.085f
+        val usable = boardPx - pad * 2f
+        val cellSize = usable / maxOf(grid.rows, grid.cols).toFloat()
+        var best: Pair<Int, Int>? = null
+        var bestDist = cellSize * 0.48f
+        for (r in 0..grid.rows) {
+            for (c in 0..grid.cols) {
+                val pt = dotCenter(r, c, boardPx)
+                val d = hypot(pos.x - pt.x, pos.y - pt.y)
+                if (d < bestDist) {
+                    bestDist = d
+                    best = r to c
+                }
+            }
+        }
+        return best
+    }
+
+    fun resolveDragEdge(startDot: Pair<Int, Int>, currentPos: Offset, boardPx: Float): String? {
+        val origin = dotCenter(startDot.first, startDot.second, boardPx)
+        val dx = currentPos.x - origin.x
+        val dy = currentPos.y - origin.y
+        val pad = boardPx * 0.085f
+        val cellSize = (boardPx - pad * 2f) / maxOf(grid.rows, grid.cols).toFloat()
+        if (hypot(dx, dy) < cellSize * 0.22f) return null
+
+        val candidate = if (abs(dx) >= abs(dy)) {
+            if (dx > 0 && startDot.second < grid.cols) "h_${startDot.first}_${startDot.second}"
+            else if (dx < 0 && startDot.second > 0) "h_${startDot.first}_${startDot.second - 1}"
+            else null
+        } else {
+            if (dy > 0 && startDot.first < grid.rows) "v_${startDot.first}_${startDot.second}"
+            else if (dy < 0 && startDot.first > 0) "v_${startDot.first - 1}_${startDot.second}"
+            else null
+        }
+        return candidate?.takeIf { !edges.containsKey(it) }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = theme.paperBg,
+        border = BorderStroke(2.dp, theme.frameBorder),
+        shadowElevation = 10.dp,
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { canvasPx = it.width }
+                .pointerInput(grid, edges, isMyTurn, canvasPx) {
+                    detectTapGestures { offset ->
+                        if (!isMyTurn || canvasPx <= 0) return@detectTapGestures
+                        val found = findClosestUnclaimedEdge(offset, canvasPx.toFloat())
+                        if (found != null) {
+                            onClaimEdge(found)
+                        } else {
+                            FeedbackManager.playInvalidAction()
+                        }
+                    }
+                }
+                .pointerInput(grid, edges, isMyTurn, canvasPx) {
+                    detectDragGestures(
+                        onDragStart = { start ->
+                            if (!isMyTurn || canvasPx <= 0) return@detectDragGestures
+                            dragStartDot = findNearestDot(start, canvasPx.toFloat())
+                            dragCandidateEdge = null
+                        },
+                        onDrag = { change, _ ->
+                            val startDot = dragStartDot ?: return@detectDragGestures
+                            change.consume()
+                            dragCandidateEdge = resolveDragEdge(startDot, change.position, canvasPx.toFloat())
+                        },
+                        onDragEnd = {
+                            val chosen = dragCandidateEdge
+                            dragStartDot = null
+                            dragCandidateEdge = null
+                            if (chosen != null && isMyTurn) {
+                                onClaimEdge(chosen)
+                            }
+                        },
+                        onDragCancel = {
+                            dragStartDot = null
+                            dragCandidateEdge = null
+                        }
+                    )
+                }
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val pad = w * 0.085f
+                val usable = w - pad * 2f
+                val stepX = usable / grid.cols.toFloat()
+                val stepY = usable / grid.rows.toFloat()
+                val strokeWidth = (stepX * 0.14f).coerceIn(7f, 15f)
+                val dotRadius = (stepX * 0.125f).coerceIn(6.5f, 12.5f)
+
+                fun pt(r: Int, c: Int) = Offset(pad + c * stepX, pad + r * stepY)
+
+                fun edgeEndpoints(key: String): Pair<Offset, Offset>? {
+                    val parts = key.split("_")
+                    if (parts.size != 3) return null
+                    val r = parts[1].toIntOrNull() ?: return null
+                    val c = parts[2].toIntOrNull() ?: return null
+                    return when (parts[0]) {
+                        "h" -> pt(r, c) to pt(r, c + 1)
+                        "v" -> pt(r, c) to pt(r + 1, c)
+                        else -> null
+                    }
+                }
+
+                // 1. Subtle unclaimed guide tracks so grid geometry is crisp
+                for (r in 0..grid.rows) {
+                    for (c in 0 until grid.cols) {
+                        drawLine(
+                            color = theme.guideLine,
+                            start = pt(r, c),
+                            end = pt(r, c + 1),
+                            strokeWidth = 2.5f,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+                for (r in 0 until grid.rows) {
+                    for (c in 0..grid.cols) {
+                        drawLine(
+                            color = theme.guideLine,
+                            start = pt(r, c),
+                            end = pt(r + 1, c),
+                            strokeWidth = 2.5f,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+
+                // 2. Claimed Boxes with Spring Pop + Monogram Initial + Radial Sparks
+                val monogramPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                    textAlign = AndroidPaint.Align.CENTER
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    textSize = (stepX * 0.36f).coerceIn(18f, 44f)
+                }
+
+                for ((boxKey, ownerUid) in boxes) {
+                    val parts = boxKey.split("_")
+                    if (parts.size != 3) continue
+                    val br = parts[1].toIntOrNull() ?: continue
+                    val bc = parts[2].toIntOrNull() ?: continue
+                    val owner = players[ownerUid]
+                    val ownerColor = owner?.color ?: myColor
+                    val isNewlyPopped = boxKey in animatedBoxes
+                    val scale = if (isNewlyPopped) boxPopScale else 1f
+
+                    val tl = pt(br, bc)
+                    val cx = tl.x + stepX * 0.5f
+                    val cy = tl.y + stepY * 0.5f
+                    val inset = stepX * 0.10f
+                    val boxW = (stepX - inset * 2f) * scale
+                    val boxH = (stepY - inset * 2f) * scale
+
+                    drawRoundRect(
+                        color = ownerColor.copy(alpha = theme.boxFillAlpha),
+                        topLeft = Offset(cx - boxW / 2f, cy - boxH / 2f),
+                        size = Size(boxW, boxH),
+                        cornerRadius = CornerRadius(stepX * 0.14f, stepX * 0.14f)
+                    )
+
+                    // Centered player monogram initial
+                    monogramPaint.color = if (theme.monogramTextOnDark) {
+                        ownerColor.copy(alpha = 0.96f).toArgb()
+                    } else {
+                        ownerColor.toArgb()
+                    }
+                    val fontMetrics = monogramPaint.fontMetrics
+                    val textY = cy - (fontMetrics.ascent + fontMetrics.descent) / 2f
+                    drawContext.canvas.nativeCanvas.drawText(
+                        owner?.initial ?: "P",
+                        cx,
+                        textY,
+                        monogramPaint
+                    )
+
+                    // Radial mini-sparks on newly claimed box
+                    if (isNewlyPopped && sparkProgress < 1f) {
+                        val sparkAlpha = (1f - sparkProgress).coerceIn(0f, 1f)
+                        val sparkDist = stepX * (0.18f + 0.40f * sparkProgress)
+                        for (k in 0 until 8) {
+                            val angle = (k * PI / 4.0).toFloat()
+                            val sx = cx + cos(angle) * sparkDist
+                            val sy = cy + sin(angle) * sparkDist
+                            drawCircle(
+                                color = ownerColor.copy(alpha = sparkAlpha),
+                                radius = (4.5f * (1f - sparkProgress * 0.5f)).coerceAtLeast(1.5f),
+                                center = Offset(sx, sy)
+                            )
+                        }
+                    }
+                }
+
+                // 3. Drag-to-Draw Dashed Glowing Candidate Line
+                dragCandidateEdge?.let { candKey ->
+                    val (a, b) = edgeEndpoints(candKey) ?: return@let
+                    drawLine(
+                        color = myColor.copy(alpha = 0.35f),
+                        start = a,
+                        end = b,
+                        strokeWidth = strokeWidth * 1.7f,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = myColor,
+                        start = a,
+                        end = b,
+                        strokeWidth = strokeWidth * 0.9f,
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
+                    )
+                }
+
+                // 4. Claimed Edges (with animated 0 -> 1 draw + soft last-move glow)
+                for ((edgeKey, ownerUid) in edges) {
+                    val (a, b) = edgeEndpoints(edgeKey) ?: continue
+                    val ownerColor = players[ownerUid]?.color ?: myColor
+                    val isLast = edgeKey == lastEdgeKey
+                    val t = if (edgeKey == animatedEdgeKey) edgeDrawProgress else 1f
+                    val endPt = Offset(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+
+                    if (isLast) {
+                        drawLine(
+                            color = ownerColor.copy(alpha = 0.36f),
+                            start = a,
+                            end = endPt,
+                            strokeWidth = strokeWidth * 2.0f,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                    drawLine(
+                        color = ownerColor,
+                        start = a,
+                        end = endPt,
+                        strokeWidth = strokeWidth,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // 5. Chamfered Ivory / Charcoal / Brass Dots on Top
+                for (r in 0..grid.rows) {
+                    for (c in 0..grid.cols) {
+                        val center = pt(r, c)
+                        val isDragOrigin = dragStartDot == (r to c)
+                        if (isDragOrigin) {
+                            drawCircle(
+                                color = myColor.copy(alpha = 0.35f),
+                                radius = dotRadius * 1.9f,
+                                center = center
+                            )
+                        }
+                        drawCircle(
+                            color = theme.dotBorder,
+                            radius = dotRadius + 1.8f,
+                            center = center
+                        )
+                        drawCircle(
+                            color = theme.dotFill,
+                            radius = dotRadius,
+                            center = center
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DotsInGameChatOverlay(
+    messages: List<DotsChatMessage>,
+    currentUserId: String,
+    onSendMessage: (text: String, stickerId: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = MorganTheme.colors
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    var draft by remember { mutableStateOf("") }
+    var showStickers by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            runCatching { listState.animateScrollToItem(messages.lastIndex) }
+        }
+    }
+
+    fun sendNow() {
+        val clean = draft.trim()
+        if (clean.isEmpty()) return
+        FeedbackManager.playMessageSent()
+        onSendMessage(clean, "")
+        draft = ""
+        showStickers = false
+        keyboardController?.hide()
+        focusManager.clearFocus(force = true)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable { onDismiss() }
+            .imePadding(),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Surface(
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            color = colors.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(370.dp)
+                .clickable(enabled = false) {}
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Room Chat",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = DisplayFontFamily,
+                            fontWeight = FontWeight.ExtraBold
+                        ),
+                        color = colors.textPrimary
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close chat", tint = colors.textSecondary)
+                    }
+                }
+
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(messages, key = { it.id }) { msg ->
+                        val isMine = msg.senderUid == currentUserId
+                        if (msg.isSystem || msg.senderUid == "system") {
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = msg.text,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        } else {
+                            val kinetic = remember(msg.stickerId) {
+                                if (msg.stickerId.isNotBlank()) {
+                                    KineticStickerPack.all.firstOrNull { it.id == msg.stickerId }
+                                } else null
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+                            ) {
+                                if (!isMine) {
+                                    Text(
+                                        text = msg.senderName,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.accentGold
+                                    )
+                                }
+                                if (kinetic != null) {
+                                    Box(modifier = Modifier.size(86.dp).clip(RoundedCornerShape(14.dp))) {
+                                        KineticStickerCard(sticker = kinetic, compact = true, modifier = Modifier.fillMaxSize())
+                                    }
+                                } else if (msg.stickerId.startsWith("http", ignoreCase = true)) {
+                                    AsyncImage(
+                                        model = msg.stickerId,
+                                        contentDescription = "Sticker",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.size(86.dp).clip(RoundedCornerShape(12.dp))
+                                    )
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (isMine) colors.primary else colors.surfaceElevated
+                                    ) {
+                                        Text(
+                                            text = msg.text,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isMine) colors.onPrimary else colors.textPrimary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = showStickers) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(KineticStickerPack.all.take(10), key = { it.id }) { st ->
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        FeedbackManager.playEmojiPop()
+                                        onSendMessage("", st.id)
+                                        showStickers = false
+                                    }
+                            ) {
+                                KineticStickerCard(sticker = st, compact = true, modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(onClick = { showStickers = !showStickers }, modifier = Modifier.size(38.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.EmojiEmotions,
+                            contentDescription = "Stickers",
+                            tint = if (showStickers) colors.primary else colors.textSecondary
+                        )
+                    }
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it.take(240) },
+                        placeholder = { Text("Message the room…", style = MaterialTheme.typography.bodySmall) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(22.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.primary,
+                            unfocusedBorderColor = colors.hairline.copy(alpha = 0.7f)
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendNow() }),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        onClick = { sendNow() },
+                        shape = CircleShape,
+                        color = colors.primary,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Send",
+                                tint = colors.onPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DotsInviteFriendSheet(
+    roomCode: String,
+    currentUserId: String,
+    availableChats: List<ChatRoom>,
+    directoryUsers: List<UserProfile>,
+    onInviteUser: (targetUid: String) -> Unit,
+    onInviteChat: (chatId: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = MorganTheme.colors
+    val friends = remember(directoryUsers, currentUserId) {
+        directoryUsers.filter { (it.uid.ifBlank { it.id }) != currentUserId && !it.hiddenFromWorld }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Invite Friends to Dots #$roomCode",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontFamily = DisplayFontFamily,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = colors.textPrimary
+            )
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(300.dp)
+            ) {
+                items(friends.take(25), key = { it.uid.ifBlank { it.id } }) { user ->
+                    val targetUid = user.uid.ifBlank { user.id }
+                    val matchingDm = availableChats.firstOrNull { !it.isGroup && targetUid in it.participantIds }
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            onInviteUser(targetUid)
+                            if (matchingDm != null) {
+                                onInviteChat(matchingDm.id)
+                            }
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceElevated,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            MorganSquircleAvatar(
+                                name = user.displayName.ifBlank { user.username },
+                                photoUrl = user.photoURL,
+                                size = 36.dp
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = user.displayName.ifBlank { user.username },
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (user.username.isNotBlank()) {
+                                    Text(
+                                        text = "@${user.username}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Send invite",
+                                tint = colors.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun DotsConfettiOverlay(modifier: Modifier = Modifier) {
+    val palette = remember {
+        listOf(
+            Color(0xFFE06D44),
+            Color(0xFF4AA97C),
+            Color(0xFFEAB308),
+            Color(0xFFE05A8D),
+            Color(0xFFFAF6F0)
+        )
+    }
+    var frameTick by remember { mutableIntStateOf(0) }
+    val particles = remember { mutableListOf<DotsConfettiParticle>() }
+
+    LaunchedEffect(Unit) {
+        val rng = Random(System.currentTimeMillis())
+        fun spawnWave(yStart: Float) {
+            repeat(42) {
+                val angle = rng.nextDouble(-PI * 0.85, -PI * 0.15)
+                val speed = rng.nextFloat() * 680f + 360f
+                particles.add(
+                    DotsConfettiParticle(
+                        x = 0.2f + rng.nextFloat() * 0.6f,
+                        y = yStart,
+                        vx = (cos(angle) * speed).toFloat(),
+                        vy = (sin(angle) * speed).toFloat(),
+                        rotation = rng.nextFloat() * 360f,
+                        vRot = rng.nextFloat() * 360f - 180f,
+                        width = rng.nextFloat() * 9f + 7f,
+                        height = rng.nextFloat() * 6f + 4f,
+                        color = palette[rng.nextInt(palette.size)]
+                    )
+                )
+            }
+        }
+        spawnWave(0.75f)
+        var spawnedSecond = false
+        var lastNs = 0L
+        var elapsedSec = 0f
+        while (elapsedSec < 4.2f) {
+            withFrameNanos { ns ->
+                if (lastNs == 0L) lastNs = ns
+                val dt = ((ns - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                lastNs = ns
+                elapsedSec += dt
+                if (!spawnedSecond && elapsedSec > 0.65f) {
+                    spawnedSecond = true
+                    spawnWave(0.65f)
+                }
+                for (p in particles) {
+                    p.x += (p.vx * dt) / 1000f
+                    p.y += (p.vy * dt) / 1000f
+                    p.vy += 1280f * dt
+                    p.rotation += p.vRot * dt
+                }
+                frameTick++
+            }
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        if (frameTick < 0) return@Canvas
+        for (p in particles) {
+            val px = p.x * size.width
+            val py = p.y * size.height
+            if (py > size.height + 40f) continue
+            rotate(degrees = p.rotation, pivot = Offset(px, py)) {
+                drawRect(
+                    color = p.color,
+                    topLeft = Offset(px - p.width / 2f, py - p.height / 2f),
+                    size = Size(p.width, p.height)
+                )
+            }
+        }
+    }
+}

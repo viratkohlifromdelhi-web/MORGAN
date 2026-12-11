@@ -1,0 +1,212 @@
+Snakes and Ladders (Moksha Patam, originating in ancient India) is mathematically very different from Ludo: standard Snakes and Ladders is a pure 101-state Markov chain (0 off-board through 100) where players have zero piece-choice decisions. Designing it well for multiplayer mobile play requires careful board geometry, smart end-game rules, and a dice engine built specifically for climb-and-slide drama rather than reusing Ludo's capture logic.
+1. Gameplay & Mathematical Research Blueprint
+Core Board Structure & Math
+ * Boustrophedon (Zigzag) 10×10 Grid: Squares run 1 → 10 left-to-right on the bottom row, 11 → 20 right-to-left on the second row, alternating upward until square 100 sits in the top-left corner.
+ * Target Game Length: Mathematical simulations of classic 10×10 boards (9 ladders, 10 snakes) average roughly 36–39 rolls per player (most commonly finishing near 20–48 turns depending on exact-finish rules and player count).
+ * Critical Rule Warning — Exact 100 vs. Bounce-Back: Under the exact roll to win rule, overshooting 100 keeps the piece in place and averages ~39 turns. Under bounce-back (e.g., rolling 5 on 97 moves 97 → 100 → 98), if multiple heavy snakes sit at 98, 95, and 93, Markov-chain analysis shows games can drag out dramatically. Offering Classic (Exact 100) as default and Rival Chaos (Bounce-Back + Tile Bump) as an optional room mode gives players both crisp pacing and high-chaos party rounds.
+ * No 6 Required to Enter: Unlike Ludo, authentic Snakes and Ladders starts every piece off-board at 0 and enters on any first roll 1..6 (0 + 4 = 4) so matches jump straight into action. Rolling a 6 grants a bonus roll, paired with the 3 consecutive 6s burn rule (cancelling the third roll and restoring the turn-start position) to stop runaway turns.
+Making Multiplayer Snakes & Ladders Feel Exciting (Not Passive)
+| Design Element | Classic Mode (Default) | Rival Chaos Mode (Optional) |
+|---|---|---|
+| Starting & Movement | Start at 0, enter on any 1..6, 1 pawn per player | Same, plus animated multi-stage hop → climb/slide |
+| Finishing 100 | Exact roll required (overshoot stays put) | Bounce-back (97 + 5 → 100 → 98, risking late snakes) |
+| Bonus Rolls | Extra roll on 6 (3 consecutive 6s burn the turn) | Extra roll on 6 AND on climbing a Ladder (momentum!) |
+| Player Interaction | Multiple pawns share squares peacefully | Tile Bump: Landing on a rival's square nudges them back 2 tiles (can trigger a snake or ladder behind them!) |
+3 Mathematically Verified 10×10 Boards (Zero Endpoint Collisions)
+Every snake head, snake tail, ladder base, and ladder top below occupies a strictly unique square (no infinite loops and no cheap direct-to-100 ladder):
+ * Classic Heritage (Balanced — 8 Ladders, 8 Snakes):
+   * Ladders: 4→25, 13→46, 21→39, 33→49, 42→63, 50→69, 62→81, 74→92
+   * Snakes: 27→5, 40→3, 43→18, 54→31, 66→45, 76→58, 89→53, 98→79
+ * Espresso Royal (Morgan Signature Theme — 9 Ladders, 8 Snakes):
+   * Ladders: 2→23, 8→34, 20→41, 28→76, 36→57, 51→72, 64→83, 71→91, 78→96
+   * Snakes: 17→7, 47→26, 56→37, 62→19, 73→52, 87→32, 94→75, 97→79
+ * Viper's Den (High Drama — 7 Giant Ladders, 9 Snakes):
+   * Ladders: 3→38, 11→49, 22→58, 35→74, 44→82, 59→88, 68→93
+   * Snakes: 29→9, 46→15, 55→25, 63→18, 77→42, 84→51, 91→61, 95→72, 99→41
+Dedicated Snakes & Ladders Dice Engine (SnakesLaddersDiceEngine)
+Controlled by its own live switch in Super Admin Console (adminOverrides/snakesDiceEngine), staying 100% symmetric across all players:
+ * Default OFF (Fair Shuffle Deck): Independent per-UID 18-face Fisher–Yates shuffle bag (Xoshiro256PlusPlus, reshuffled at <= 5 cards left)—pure, honest tabletop fairness with zero contextual bias.
+ * Optional ON (Dynamic Pacing Director):
+   * 3-Roll Pure Opening: Zero nudges on each player's first 3 rolls.
+   * Strict Assist-Parity Lock (assistedCount[uid]): No player can receive more than 1 nudge ahead of the least-assisted player; leaders (> 22 squares ahead) get neutral pure luck (never sabotaged).
+   * Non-Extreme Warm Softmax (T = 2.4, 11% floor / 24% ceiling): Fires on at most ~38% of eligible turns with a 3-turn cool-down after any snake or ladder, supporting 4 S&L-specific contexts:
+     * Post-Snake Recovery: Mild tempo warmth (+0.15 on 5, 6 or a ladder) 1–2 turns after a brutal snake drop (>= 20 squares).
+     * Quiet-Board Wakeup: If >= 6 table turns pass with zero snakes or ladders triggered, slight +0.14 lift on both reachable ladders and snakes so the board comes alive unpredictably.
+     * Endgame Stall Empathy: Keeps squares 95..99 completely natural for the first 3 overshoot turns, adding gentle exact-finish lift (+0.16) only if trapped for 4+ consecutive turns.
+     * Rival Photo-Finish: When 2+ players are past square 75, preserves full natural snake hazards so 98→79 and 97→79 stay thrilling right to the final roll.
+2. Implementation Plan (2 Back-to-Back Prompts for Google AI Studio)
+Splitting backend/lobby/engine from the custom 10×10 illustrated board/animations keeps AI Studio fast and leaves your existing Ludo code completely untouched.
+Prompt 1: Backend, Snakes & Ladders Dice Engine, Games Hub Lobby, Invites & Admin Controls (Chat Tab)
+Paste this first:
+Small fast edit only (skip lengthy automated/emulator tests). Add Part 1 of a full multiplayer **Snakes and Ladders** game into Morgan (completely isolated from existing Ludo rooms and logic): data models, 3 verified balanced 10x10 board presets, a dedicated symmetric `SnakesLaddersDiceEngine.kt`, Firebase RTDB `snakesRooms` repository + solo bot + online 2–4 player rooms, a unified **Games Hub** switcher inside the existing Ludo/Games tab (`Ludo` | `Snakes & Ladders`), room invites/notifications, and Super Admin controls/audit logs.
+
+STRICTLY PRESERVE all existing backend & app features: Firebase project (`gen-lang-client-0754090753`), Firestore named DB (`ai-studio-android-morgan-37aecb25-386b-481c-959f-ce91c61aed81`), RTDB (`https://gen-lang-client-0754090753-default-rtdb.firebaseio.com`), Supabase storage (`https://tjzgdzsasqrqukgmacho.supabase.co`, bucket `chat`), Agora Voice SDK (`ba2327683beb4b3088c888bf159964e5` / `f50da29173504e928a22f64d6e83542b`), `MorganTheme` (Espresso Dark / Oat Paper Light), `AppPreloader`, `AppNotificationManager`, `AppAuditLogger`, WhatsApp-style Group Chats & Message Info, Super Admin console, all 4 Ludo boards & Ludo gameplay (DO NOT alter `ludoRooms` or any Ludo rules), and `FeedbackManager` (`sfx_v4`).
+
+=====================================================================
+1. SNAKES & LADDERS MODELS & 3 VERIFIED 10x10 BOARDS (`SnakesModels.kt`, new)
+=====================================================================
+- Create `@Immutable` models for Snakes & Ladders:
+  - `enum class SnakesMode { CLASSIC, RIVAL_CHAOS }`
+    - `CLASSIC`: Exact roll to reach `100` (overshoot stays put), extra roll on `6` (3 consecutive `6`s burn turn & restore `turnStartPos`), peaceful shared squares.
+    - `RIVAL_CHAOS`: Overshooting `100` bounces back (`100 - (pos + dice - 100)`, triggering any snake landed on!), extra roll on `6` OR ladder climb (3-sixes burn still applies), AND **Tile Bump**: landing on an opponent's square (`2..99`, non-ladder/snake start) nudges that opponent back `2` squares (applying any snake/ladder at the bumped square!).
+  - `enum class SnakesBoardTheme { CLASSIC_HERITAGE, ESPRESSO_ROYAL, VIPERS_DEN }`
+    - Lock these 3 collision-free 10x10 presets (every endpoint strictly unique):
+      1. **`CLASSIC_HERITAGE`** (8 Ladders, 8 Snakes):
+         - Ladders: `4 to 25, 13 to 46, 21 to 39, 33 to 49, 42 to 63, 50 to 69, 62 to 81, 74 to 92`
+         - Snakes: `27 to 5, 40 to 3, 43 to 18, 54 to 31, 66 to 45, 76 to 58, 89 to 53, 98 to 79`
+      2. **`ESPRESSO_ROYAL`** (9 Ladders, 8 Snakes):
+         - Ladders: `2 to 23, 8 to 34, 20 to 41, 28 to 76, 36 to 57, 51 to 72, 64 to 83, 71 to 91, 78 to 96`
+         - Snakes: `17 to 7, 47 to 26, 56 to 37, 62 to 19, 73 to 52, 87 to 32, 94 to 75, 97 to 79`
+      3. **`VIPERS_DEN`** (7 Giant Ladders, 9 Snakes):
+         - Ladders: `3 to 38, 11 to 49, 22 to 58, 35 to 74, 44 to 82, 59 to 88, 68 to 93`
+         - Snakes: `29 to 9, 46 to 15, 55 to 25, 63 to 18, 77 to 42, 84 to 51, 91 to 61, 95 to 72, 99 to 41`
+  - Shared boustrophedon coordinate helper `squareToGridCell(square: Int): Pair<Int, Int>` (`row 0..9` top-to-bottom, `col 0..9` left-to-right):
+    - `val z = (square.coerceIn(1, 100) - 1)`
+    - `val rowFromBottom = z / 10`
+    - `val colInRow = z % 10`
+    - `val visualCol = if (rowFromBottom % 2 == 0) colInRow else 9 - colInRow`
+    - `val visualRow = 9 - rowFromBottom`
+  - `SnakesRoom`, `SnakesPlayer` (`uid`, `displayName`, `username`, `avatarUrl`, `seatIndex` `0..3`, `colorHex`, `isBot`), `SnakesLastRoll` (`rollId`, `rollerUid`, `value`, `fromPos`, `walkEndPos`, `finalPos`, `eventType` (`"NORMAL"` | `"LADDER"` | `"SNAKE"` | `"BOUNCE"` | `"OVERSHOOT"` | `"TRIPLE_SIX"` | `"BUMP"`), `bumpedVictimUid`, `bumpedToPos`, `timestamp`), `SnakesGameState` (`phase`, `currentTurnUid`, `actionSeq`, `consecutiveSixes`, `turnStartPos`, `winners`, `turnExpiresAt`, `lastRoll`, `rngState`).
+
+=====================================================================
+2. SYMMETRIC SNAKES & LADDERS DICE ENGINE (`SnakesLaddersDiceEngine.kt`, new)
+=====================================================================
+- Observe live Admin switch at RTDB `adminOverrides/snakesDiceEngine` (`enabled: Boolean = false`, `engineMode: String = "DYNAMIC_PACING"`):
+  - **When OFF (Default — Fair Shuffle Deck):**
+    - Independent per-UID 18-face Fisher–Yates shuffle bag (`3` copies of `1..6`, reshuffled when `<= 5` remain) using `Xoshiro256PlusPlus` seeded from `SecureRandom`. Zero contextual skew—100% pure tabletop fairness.
+  - **When ON (`DYNAMIC_PACING` — Symmetric & Non-Extreme):**
+    - Uses per-UID 18-face bag + Warm Softmax (`temperature = 2.4`) with strict fairness guardrails:
+      1. **3-Roll Opening Grace Period:** First 3 rolls per player (`playerRollCount[uid] < 3`) are strictly pure bag rolls.
+      2. **Assist-Parity Lock (`assistedCount[uid]`):** Skip all contextual utilities if `assistedCount[uid] > minAssistedCountAcrossActivePlayers`.
+      3. **Leader Neutrality:** If `uid` leads 2nd place by `> 22` squares, skip contextual lifts (never sabotage leaders).
+      4. **Low Intervention (`38%` check) + 3-Turn Cool-Down:** After any snake slide or ladder climb, enforce `directorCooldown[uid] = 3` pure-RNG turns.
+      5. **4 S&L Contexts (At Most ONE per roll, mild utilities `<= +0.16`, NEVER suppress snakes to zero):**
+         - *Post-Snake Recovery:* 1–2 turns after a major snake drop (`>= 20` squares), `+0.15` warmth on brisk faces (`5`, `6`) or a reachable ladder.
+         - *Quiet-Board Wakeup:* If `quietTurns >= 6` (zero snakes or ladders hit across table), `+0.14` warmth on BOTH reachable ladders and snakes so drama resumes naturally.
+         - *Endgame Stall Empathy:* Only if stuck in `95..99` for `>= 4` consecutive overshoot turns, `+0.16` lift on exact `100 - pos`.
+         - *Natural Hazards:* Never apply negative utility to snakes—snakes stay genuinely dangerous!
+      6. **Hard Clamp:** Clamp normalized probabilities strictly between **`11%` floor (`0.11`)** and **`24%` ceiling (`0.24`)**.
+- Always enforce authentic **3 consecutive `6`s = turn burned** (returning player to `turnStartPos` and advancing turn).
+
+=====================================================================
+3. RTDB REPOSITORY, VIEWMODEL, SOLO BOT & LOBBY INTEGRATION (`SnakesRepository.kt`, `SnakesViewModel.kt`, `LudoLobbyScreen.kt`)
+=====================================================================
+1. **Isolated RTDB Path (`snakesRooms/{roomCode}`):**
+   - Mirrors our proven atomic multi-path `updateChildren` architecture (`meta`, `players`, `positions/{uid}` starting at `0`, `connected/{uid}` with `onDisconnect().removeValue()`, `game`, `reactions/{uid}`, `chat/{msgId}`).
+   - **Single-Tap Smooth Turn Flow:** Unlike Ludo (4 pieces), Snakes & Ladders has 1 piece per player—so rolling the dice computes `fromPos -> walkEndPos -> finalPos` (including ladder climb / snake slide / bounce / rival bump / exact-100 win) atomically in ONE `updateChildren` commit and broadcasts `game/lastRoll` with all step coordinates so every device animates the exact sequence in sync!
+   - **Clean Room Exit & Auto-Close:** Leaving removes `connected/{uid}` and `players/{uid}`; if 0 players remain, host leaves while waiting, or `< 2` players remain mid-match, mark `meta/status = "closed"` & `game/phase = "closed"` and log `SNAKES_ROOM_CLOSED`.
+   - **Solo Practice vs Bot:** Include a 1-tap **"Solo vs Bot"** button creating a local/RTDB match against `@bot_viper` (auto-rolls after `1_200ms` on bot's turn) so the user can test immediately on one phone.
+   - **Friend Invites & Notifications (`AppNotificationManager.kt`, `NotificationWatcher.kt`):** Support inviting friends via RTDB `snakesInvites/{targetUid}/{inviteId}` firing heads-up Android notifications (`"🐍 Snakes & Ladders Invite from $fromName"`) that deep-link straight into the room.
+2. **Unified Games Hub Switcher (`LudoLobbyScreen.kt`):**
+   - Keep the existing bottom navigation dock clean without adding extra tabs: at the top of the Games/Ludo lobby screen, add a sleek `MorganTheme` sliding segmented pill switching between **`🎲 Ludo`** and **`🐍 Snakes & Ladders`**.
+   - Under **`🐍 Snakes & Ladders`**, show:
+     - **Classic vs Rival Chaos** mode toggle pill
+     - **3 Selectable Board Theme Cards** (`Classic Heritage`, `Espresso Royal`, `Viper's Den`) with mini color/snake-ladder badges
+     - **Create Room**, **Join by Room Code**, **Solo vs Bot**, **Invite Friend**, and live joinable open rooms list.
+   - Wire a basic functional placeholder or clean entry into `SnakesGameScreen` (we will upgrade the full illustrated HD board, animations, voice, and audio in Part 2!).
+3. **Super Admin Console & Audit Logs (`AdminScreen.kt`, `AdminViewModel.kt`, `AppAuditLogger.kt`):**
+   - Log `SNAKES_ROOM_CREATED`, `SNAKES_MATCH_STARTED`, `SNAKES_LADDER_CLIMB`, `SNAKES_SNAKE_BITE`, `SNAKES_MATCH_FINISHED`, `SNAKES_ROOM_CLOSED`, and `ADMIN_UPDATE_SNAKES_DICE` to `AppAuditLogger` (`category = "LUDO"` or `"GAMES"`).
+   - Inside **Admin → Ludo** tab (rename subtitle nicely to cover Games), add:
+     - A **"Snakes & Ladders Dice Engine"** toggle card synced live to `adminOverrides/snakesDiceEngine` (OFF = Fair Shuffle Deck, ON = Dynamic Pacing Director) with per-room fairness readout (`rolls` & `sixes`).
+     - Live & Closed **Snakes & Ladders Rooms** section with **Force Close / Delete Room** button.
+4. **Update `database.rules.json` & Build:**
+   - Add `snakesRooms` (`auth != null` read/write) and `snakesInvites` (`$targetUid` read by owner, write by `auth != null`) to `database.rules.json`.
+   - Keep `applicationId = "com.aistudio.morganchat.kmpzqx"`, increment `versionCode` by 1 in `app/build.gradle.kts`, and run `assembleDebug`.
+   - Reply concisely with build status (`PASS` / `FAIL`) and confirm `SnakesModels`, `SnakesLaddersDiceEngine`, `SnakesRepository`, Games Hub switcher, Solo vs Bot, and Admin controls compiled cleanly.
+
+Prompt 2: Illustrated HD 10×10 Board, Smooth Climb/Slide Animations, Custom Audio/Haptics, Agora Voice & In-Game Chat (Chat Tab)
+Run this right after Prompt 1 compiles cleanly to deliver the full premium Snakes & Ladders gameplay screen:
+Small fast edit only (skip lengthy automated/emulator tests). Build the complete, studio-grade `SnakesGameScreen.kt` and dedicated Snakes & Ladders audio/haptics in `FeedbackManager.kt`—featuring an offscreen-cached illustrated `10x10` boustrophedon board (curved wooden ladders & S-curved illustrated snakes), synchronized dice + tile-hop + ladder-climb + snake-slide animations, Agora Voice chat, rounded speech-pill in-game chat + stickers + 6-emoji dock, and Victory Confetti + Podium.
+
+STRICTLY PRESERVE all existing features: Firebase IDs, `MorganTheme`, `AppPreloader`, `AppNotificationManager`, `AppAuditLogger`, WhatsApp Group Chats, Super Admin console, ALL 4 Ludo boards & Ludo gameplay (untouched), `SnakesModels`, `SnakesLaddersDiceEngine`, `SnakesRepository`, and existing `FeedbackManager` (`sfx_v4`) Ludo sounds.
+
+=====================================================================
+1. CACHED ILLUSTRATED 10x10 BOARD (`SnakesBoardRenderer.kt`, new)
+=====================================================================
+Pre-render the entire static `10x10` board ONCE per `(boardSizePx, selectedTheme)` into a high-res offscreen `ImageBitmap` (`remember(boardSizePx, selectedTheme)`) for silky 60fps animations:
+
+1. **Crisp Checkerboard `10x10` Grid & Zigzag Guidance:**
+   - Render all 100 cells using `squareToGridCell(1..100)` with alternating warm tonal tiles tailored to the 3 themes:
+     - `CLASSIC_HERITAGE`: Warm ivory (`#FAF4E6`), sunlit cream (`#EFE3C8`), subtle sage/ochre accent stripes, deep royal bronze outer bezel.
+     - `ESPRESSO_ROYAL`: Warm espresso/cocoa (`#231E1A` / `#2E2722`) with champagne-gold tile numbers (`#E2B866`) and terracotta highlights matching `MorganTheme`.
+     - `VIPERS_DEN`: Deep emerald-slate (`#132420` / `#1B322C`) with warm jade/amber highlights and golden `100` crown square.
+   - Draw crisp tabular numbers (`1..100`) cleanly in the top-left corner of each square, a subtle golden **Crown/Trophy emblem** inside square **`100`**, a clean **`START`** accent on square `1`, and ultra-subtle directional row-turn chevrons on edge squares (`10→11`, `20→21`, etc.) so the zigzag flow is immediately readable.
+2. **Handcrafted Procedural Ladders (Drawn Between Exact Tile Centers):**
+   - For each `(startSq -> endSq)` ladder in the theme preset:
+     - Compute exact pixel centers `pStart` and `pEnd`, unit tangent vector, and perpendicular normal vector (`halfWidth ≈ cellSize * 0.24f`).
+     - Draw soft offset ground shadow first (`#33000000`), then two parallel rounded wooden/bamboo side rails with warm 2-tone wood highlight/shadow strokes (`#D49B54` / `#8A5622` — or brushed champagne-gold on `ESPRESSO_ROYAL`), and evenly spaced horizontal rungs every `~0.55 * cellSize` along the full length.
+3. **Expressive Illustrated S-Curved Snakes (Drawn Between Exact Tile Centers):**
+   - For each `(headSq -> tailSq)` snake in the theme preset, assign a distinct rich jewel-snake palette (Emerald/Lime, Ruby/Coral, Amber/Ochre, Royal Teal/Gold) so overlapping snakes stay easy to tell apart:
+     - Generate a graceful multi-wave **cubic Bézier S-curve** (`Path`) connecting `pHead` down to `pTail` with subtle sinusoidal perpendicular undulation.
+     - Stroke a soft ground shadow underneath, then draw a **tapered body** (thickest near head/mid-body, tapering cleanly to a pointed tail using progressive width segments or dual-contour path) with subtle diamond/chevron scale markings along the spine.
+     - Draw an expressive **rounded serpent head** cleanly oriented along the top tangent at `headSq`: cute glossy eyes with bright specular pupils, subtle nostril dots, and a tiny crimson forked tongue so players immediately spot which end is the head vs. the tail!
+
+=====================================================================
+2. MULTI-STAGE SYNCHRONIZED GAMEPLAY ANIMATIONS (`SnakesGameScreen.kt`)
+=====================================================================
+1. **3D Sculpted Pawns (`ClassicArenaPawnSpriteCache` Style) & Starting Dock:**
+   - Render each player's pawn using crisp supersampled 2.5D sculpted pawns (reusing our jewel-core pawn aesthetic in Ruby, Sapphire, Imperial Gold, and Emerald) with dynamic shrinking hop shadows.
+   - Pawns at `pos == 0` sit neatly in a tiny `"Start"` tray right beneath square `1`; when 2–4 pawns share a square, offset them cleanly in a mini-cluster (`0.78f` scale) so none hide behind another.
+2. **Exact Frame-Synced Animation Sequence (Driven by `room.game.lastRoll.rollId` Across ALL Devices):**
+   - Ignore initial hydration; whenever `rollId > lastAnimatedRollId`:
+     1. **Stage 1 — Synced Dice Tumble (`425ms`):** Call `withFrameNanos { }`, trigger `FeedbackManager.playDiceRoll(isRemote = !isMyRoll)`, tumble the active player's dice for `425ms`, snap to `lastRoll.value`, and play `playRollSix()` if `6`.
+     2. **Stage 2 — Tile-by-Tile Forward Hops (`180ms` per square):**
+        - Step sequentially `fromPos + 1 .. walkEndPos` (or bounce forward to `100` then backward in `RIVAL_CHAOS`), animating a vertical jump arc (`Animatable`) and firing `FeedbackManager.playTokenHop(stepIndex)` on every exact square landing!
+        - On `OVERSHOOT` (Classic mode, e.g. `98 + 4`): perform a subtle horizontal head-shake wobble on the pawn + `playInvalidAction()` + show `"Needed exact ${100 - fromPos}!"` in the fixed `38.dp` out-of-board status ticker.
+        - On `TRIPLE_SIX`: flash `"3 SIXES! Back to $finalPos"` in the ticker and slide cleanly back to `turnStartPos`.
+     3. **Stage 3 — Ladder Climb OR Snake Slide (If Triggered):**
+        - **Ladder Climb (`eventType == "LADDER"`):** Pause `160ms` on the ladder base with a warm golden sparkle burst, trigger `FeedbackManager.playLadderClimb()`, and glide the pawn briskly up the ladder's exact diagonal rail line (`~560ms` with gentle stepping bob + upward golden trail particles) to `finalPos`, posting `"🪜 [Name] climbed $walkEndPos → $finalPos!"` in the top ticker.
+        - **Snake Bite (`eventType == "SNAKE"`):** Pause `180ms` at the snake's head with a brief crimson flash + `4.dp` damped board micro-shake, trigger `FeedbackManager.playSnakeSlide()`, and smoothly follow the **exact Bézier S-curve path** of that snake (`~680ms` with slight wiggle wobble) all the way down to the tail `finalPos`, posting `"🐍 Ouch! [Name] slid $walkEndPos → $finalPos"` in the top ticker!
+        - **Tile Bump (`RIVAL_CHAOS`):** Briefly bounce the bumped rival backward `2` tiles with a crisp pop haptic.
+     4. **Stage 4 — Square `100` Victory Celebration:**
+        - On reaching `finalPos == 100`, trigger `FeedbackManager.playVictoryFanfare()`, launch our 2-wave physics **Confetti Cannon**, reveal the **Victory Podium Overlay** (`#1`, `#2`, etc. + Rematch & Back to Lobby), and trigger `playVictoryEncore()` after `650ms`.
+   - Always wrap animations in `try { ... } finally { displayedPositions = latestServerPositions }` so no piece can ever get stuck mid-climb or mid-slide.
+
+=====================================================================
+3. DEDICATED LADDER & SNAKE AUDIO/HAPTICS (`FeedbackManager.kt`)
+=====================================================================
+- Add two new studio-synthesized 44.1kHz 16-bit PCM sounds inside `FeedbackManager.kt` (cached in `sfx_v4/` alongside existing sounds, respecting `soundEnabled` and Agora `setVoiceDucking`):
+  1. **`playLadderClimb()` (~560ms):** Crisp ascending wooden marimba/xylophone arpeggio (`6` bright rapid rising notes `C5 → D5 → E5 → G5 → A5 → C6` with warm woody resonance) + 5 rapid rising `PRIMITIVE_TICK` haptic taps!
+  2. **`playSnakeSlide()` (~640ms):** Playful classic board-game downward pitch-glide (`880Hz → 175Hz` smooth descending whistle + subtle soft filtered hiss at onset + comical low muted boing settle at the tail) + descending undulating haptic buzz (`[0, 35, 30, 45, 30, 65]` @ `[0, 190, 0, 150, 0, 110]`).
+
+=====================================================================
+4. FULL MORGAN SOCIAL EXPERIENCE INSIDE `SnakesGameScreen.kt`
+=====================================================================
+- Reuse Morgan's exact polished non-overlapping layout (`Column` with `statusBarsPadding().navigationBarsPadding()`):
+  1. **Top App Bar:** Back, Room Code / Mode pill (`CLASSIC` / `CHAOS`), **Agora Live Voice** pill (channel `"snakes_${roomCode}"`, speaking rings on avatars, automatic SFX ducking), 3-Board Theme Switcher icon, Sound/Haptics toggles.
+  2. **Fixed `38.dp` Out-of-Board Status Ticker:** Always reserves `38.dp` height so alerts (`"Your Turn • Tap Dice"`, ladder climbs, snake bites, overshoots) never shift or cover the board.
+  3. **Player HUD Pods:** Clean pods showing `MorganSquircleAvatar`, Display Name, live square badge (`Sq 42 / 100`), clean full-bottom countdown progress bar (zero clipped stubs), and active player's tappable 3D Dice.
+  4. **In-Game Speech-Pill Chat, Stickers & 6-Emoji Floating Dock (`54.dp`):**
+     - Same clean `54.dp` floating bottom dock with 6 emoji-only buttons (`🙏 🔥 💀 😂 😤 👏`) + Terracotta-tinted Chat button with unread dot.
+     - Incoming text messages render in **rounded speech pills** (NOT tiny circles!), stay visible for `6_000ms`, tap to open the isolated in-game reply overlay (never resizing the board underneath), support stickers cleanly, and auto-hide the keyboard immediately on Send.
+
+=====================================================================
+5. BUILD & VERIFICATION REPORT
+=====================================================================
+- Keep `applicationId = "com.aistudio.morganchat.kmpzqx"`, increment `versionCode` by 1 in `app/build.gradle.kts`, and run `assembleDebug`.
+- Reply concisely with:
+  1. Build status (`PASS` / `FAIL`).
+  2. Confirmation that the offscreen-cached `10x10` illustrated board (all 3 themes), Bézier snake-slide & ladder-climb animations, `playLadderClimb()` / `playSnakeSlide()` sounds, Agora Voice, and speech-pill chat compiled cleanly.
+
+3. Add snakesRooms & snakesInvites to Firebase Realtime Database Rules
+After running Prompt 1, open Firebase Console (gen-lang-client-0754090753) → Build → Realtime Database → Rules, add these two blocks inside "rules" (right below "ludoInvites"), and click Publish:
+    "snakesRooms": {
+      ".read": "auth != null",
+      "$roomCode": {
+        ".write": "auth != null"
+      }
+    },
+    "snakesInvites": {
+      "$targetUid": {
+        ".read": "auth != null && auth.uid == $targetUid",
+        "$inviteId": {
+          ".write": "auth != null"
+        }
+      }
+    }
+
+Quick Test Right After Installing Part 2
+ * Open the Games / Ludo tab, flip the top pill to 🐍 Snakes & Ladders, and tap Solo vs Bot on Espresso Royal first—confirm square 1 sits bottom-left, square 100 sits top-left, pieces enter on any first roll 1..6, and rolling a 6 grants a bonus roll.
+ * Switch between Classic Heritage, Espresso Royal, and Viper's Den mid-match to inspect the wooden ladders, expressive S-curved snakes, and hop/climb/slide sound sync.
+ * Open Admin Console → Ludo / Games as aditya to confirm the live Snakes & Ladders Dice Engine toggle (OFF = Fair Shuffle Deck, ON = Dynamic Pacing Director) and room force-close work cleanly.
+Want to run Prompt 1 first, or would you like to add any custom house rule (such as a 1-time "Snake Shield" power-up per match in Chaos mode) before building?

@@ -602,10 +602,10 @@ internal fun ClassicArenaPawnPiece(
                 }
         ) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            val spriteW = (cellPx * 0.92f * scale).roundToInt().coerceAtLeast(12)
-            val spriteH = (cellPx * 1.15f * scale).roundToInt().coerceAtLeast(15)
+            val spriteW = (cellPx * 1.12f * scale).roundToInt().coerceAtLeast(14)
+            val spriteH = (cellPx * 1.40f * scale).roundToInt().coerceAtLeast(18)
 
-            // Anchor pedestal bottom cleanly at tile floor so crown rises ~20% above upper tile edge
+            // Anchor pedestal bottom cleanly at tile floor so crown rises ~28% above upper tile edge
             val floorY = center.y + cellPx * 0.25f * scale
             val dstLeft = (center.x - spriteW / 2f).roundToInt()
             val dstTop = (floorY - spriteH * 0.94f).roundToInt()

@@ -172,9 +172,19 @@ class ChatWorkspaceViewModel(
     )
     val gifPickerState: StateFlow<GifPickerState> = _gifPickerState.asStateFlow()
     private var typingClearJob: Job? = null
+    private var lastTypingWriteAtMs: Long = 0L
+    private var lastTypingWriteChatId: String? = null
     private val _isChatForegroundResumed = MutableStateFlow(false)
     private val syncedDeliveryCursors = mutableMapOf<String, Long>()
     private val syncedReadCursors = mutableMapOf<String, Long>()
+    private val markedDeliveredMsgIds = mutableSetOf<String>()
+    private val markedReadMsgIds = mutableSetOf<String>()
+
+    private val _isUploadingGroupIcon = MutableStateFlow(false)
+    val isUploadingGroupIcon: StateFlow<Boolean> = _isUploadingGroupIcon.asStateFlow()
+
+    private val _isGroupActionBusy = MutableStateFlow(false)
+    val isGroupActionBusy: StateFlow<Boolean> = _isGroupActionBusy.asStateFlow()
 
     private val _isPollModalOpen = MutableStateFlow(false)
     val isPollModalOpen: StateFlow<Boolean> = _isPollModalOpen.asStateFlow()
@@ -499,7 +509,7 @@ class ChatWorkspaceViewModel(
                     older = older,
                     live = live.messages,
                     optimistic = pending
-                )
+                ).filterNot { currentUserId in it.deletedForUids }
                 val canLoadMore = !exhaustedOlder &&
                     (oldestLoadedCursor != null) &&
                     (live.mightHaveMore || older.isNotEmpty())
@@ -538,67 +548,144 @@ class ChatWorkspaceViewModel(
             }
         }
         // Step 2 (Delivered): Whenever this device receives an incoming chat update while online,
-        // advance deliveryCursors.{currentUserId} even if the chat is not currently open.
+        // advance deliveryCursors.{currentUserId} (and lastMessageStatus for 1-on-1) even if the chat is not open.
         viewModelScope.launch {
             chatsState.collect { state ->
                 val chats = (state as? UiState.Success)?.data ?: return@collect
                 chats.forEach { chat ->
                     val incomingTs = chat.lastMessageTimestampMs
                     val isIncoming = chat.lastMessageSenderId.isNotBlank() &&
-                        chat.lastMessageSenderId != currentUserId
+                        chat.lastMessageSenderId != currentUserId &&
+                        chat.lastMessageSenderId != ChatSchemaConstants.SYSTEM_SENDER_ID
                     val remoteDeliveryCursor = chat.deliveryCursors[currentUserId] ?: 0L
                     val localDeliveryCursor = syncedDeliveryCursors[chat.id] ?: 0L
                     if (isIncoming && incomingTs > 0L && incomingTs > remoteDeliveryCursor && incomingTs > localDeliveryCursor) {
                         syncedDeliveryCursors[chat.id] = incomingTs
+                        val shouldMarkLastDelivered = !chat.isGroup &&
+                            (chat.lastMessageStatus.isBlank() || chat.lastMessageStatus.equals("sent", ignoreCase = true))
                         launch {
-                            repository.markChatDelivered(chat.id, currentUserId, incomingTs)
-                                .onFailure {
-                                    if (syncedDeliveryCursors[chat.id] == incomingTs) {
-                                        syncedDeliveryCursors.remove(chat.id)
-                                    }
+                            repository.markChatDelivered(
+                                chatId = chat.id,
+                                uid = currentUserId,
+                                timestampMs = incomingTs,
+                                markLastMessageDelivered = shouldMarkLastDelivered
+                            ).onFailure {
+                                if (syncedDeliveryCursors[chat.id] == incomingTs) {
+                                    syncedDeliveryCursors.remove(chat.id)
                                 }
+                            }
                         }
                     }
                 }
             }
         }
-        // Step 3 (Seen): ONLY when ConversationPane is open AND lifecycle is RESUMED,
-        // advance both deliveryCursors and readCursors to the newest incoming server timestamp.
+        // Step 3 (Seen) + per-message deliveredTo / readBy / status receipts:
+        // ONLY when ConversationPane is open AND lifecycle is RESUMED.
         viewModelScope.launch {
             combine(activeChat, activeMessagesState, _isChatForegroundResumed) { chat, msgState, isResumed ->
                 Triple(chat, msgState.messages, isResumed)
             }.collect { (chat, messages, isResumed) ->
-                if (!isResumed || chat == null) return@collect
+                if (chat == null) return@collect
+
+                // Mark incoming messages delivered whenever loaded while not yet RESUMED
+                val undeliveredMsgs = messages.filter { msg ->
+                    !msg.isSystemMessage &&
+                        !msg.isPendingLocal &&
+                        msg.senderId.isNotBlank() &&
+                        msg.senderId != currentUserId &&
+                        (msg.deliveredTo[currentUserId] ?: 0L) <= 0L &&
+                        (msg.readBy[currentUserId] ?: 0L) <= 0L &&
+                        "${chat.id}:${msg.id}" !in markedDeliveredMsgIds
+                }
+                if (undeliveredMsgs.isNotEmpty() && !isResumed) {
+                    undeliveredMsgs.forEach { markedDeliveredMsgIds.add("${chat.id}:${it.id}") }
+                    launch {
+                        repository.markMessagesDelivered(
+                            chatId = chat.id,
+                            uid = currentUserId,
+                            messages = undeliveredMsgs,
+                            isGroup = chat.isGroup,
+                            participantIds = chat.participantIds
+                        ).onFailure {
+                            undeliveredMsgs.forEach { markedDeliveredMsgIds.remove("${chat.id}:${it.id}") }
+                        }
+                    }
+                }
+
+                if (!isResumed) return@collect
+
+                // Mark ALL incoming unread messages read (and delivered if missing) in one batch
+                val unreadMsgList = messages.filter { msg ->
+                    !msg.isSystemMessage &&
+                        !msg.isPendingLocal &&
+                        msg.senderId.isNotBlank() &&
+                        msg.senderId != currentUserId &&
+                        (msg.readBy[currentUserId] ?: 0L) <= 0L &&
+                        "${chat.id}:${msg.id}" !in markedReadMsgIds
+                }
+                if (unreadMsgList.isNotEmpty()) {
+                    unreadMsgList.forEach {
+                        markedReadMsgIds.add("${chat.id}:${it.id}")
+                        markedDeliveredMsgIds.add("${chat.id}:${it.id}")
+                    }
+                    launch {
+                        repository.markMessagesRead(
+                            chatId = chat.id,
+                            uid = currentUserId,
+                            messages = unreadMsgList,
+                            isGroup = chat.isGroup,
+                            participantIds = chat.participantIds
+                        ).onFailure {
+                            unreadMsgList.forEach { markedReadMsgIds.remove("${chat.id}:${it.id}") }
+                        }
+                    }
+                }
+
                 val latestIncomingMsgTs = messages
                     .asSequence()
                     .filter { it.senderId.isNotBlank() && it.senderId != currentUserId && it.serverTimestampMs > 0L }
                     .maxOfOrNull { it.serverTimestampMs } ?: 0L
-                val latestIncomingChatTs = if (
-                    chat.lastMessageSenderId.isNotBlank() && chat.lastMessageSenderId != currentUserId
-                ) {
-                    chat.lastMessageTimestampMs
-                } else {
-                    0L
-                }
+                val isLastIncoming = chat.lastMessageSenderId.isNotBlank() &&
+                    chat.lastMessageSenderId != currentUserId &&
+                    chat.lastMessageSenderId != ChatSchemaConstants.SYSTEM_SENDER_ID
+                val latestIncomingChatTs = if (isLastIncoming) chat.lastMessageTimestampMs else 0L
                 val targetTs = maxOf(latestIncomingMsgTs, latestIncomingChatTs)
                 val remoteReadCursor = chat.readCursors[currentUserId] ?: 0L
                 val localReadCursor = syncedReadCursors[chat.id] ?: 0L
-                if (targetTs > 0L && targetTs > remoteReadCursor && targetTs > localReadCursor) {
-                    syncedReadCursors[chat.id] = targetTs
-                    if (targetTs > (syncedDeliveryCursors[chat.id] ?: 0L)) {
-                        syncedDeliveryCursors[chat.id] = targetTs
-                    }
-                    launch {
-                        repository.markChatRead(chat.id, currentUserId, targetTs)
-                            .onFailure {
+                val otherRecipientsForLast = chat.participantIds.filter {
+                    it.isNotBlank() && it != chat.lastMessageSenderId
+                }
+                val allOthersReadLast = isLastIncoming && (
+                    !chat.isGroup || (
+                        otherRecipientsForLast.isNotEmpty() && otherRecipientsForLast.all { uid ->
+                            uid == currentUserId || (targetTs > 0L && (chat.readCursors[uid] ?: 0L) >= targetTs)
+                        }
+                    )
+                )
+                if (targetTs > 0L && (targetTs > remoteReadCursor || (allOthersReadLast && !chat.lastMessageStatus.equals("read", ignoreCase = true))) && targetTs >= localReadCursor) {
+                    val alreadySyncedSame = targetTs == localReadCursor &&
+                        (!allOthersReadLast || chat.lastMessageStatus.equals("read", ignoreCase = true))
+                    if (!alreadySyncedSame) {
+                        syncedReadCursors[chat.id] = targetTs
+                        if (targetTs > (syncedDeliveryCursors[chat.id] ?: 0L)) {
+                            syncedDeliveryCursors[chat.id] = targetTs
+                        }
+                        launch {
+                            repository.markChatRead(
+                                chatId = chat.id,
+                                uid = currentUserId,
+                                timestampMs = targetTs,
+                                markLastMessageRead = allOthersReadLast
+                            ).onFailure {
                                 if (syncedReadCursors[chat.id] == targetTs) {
                                     syncedReadCursors.remove(chat.id)
                                 }
                             }
+                        }
                     }
                 } else if (chat.unreadCountFor(currentUserId) > 0 && targetTs == 0L) {
                     launch {
-                        repository.markChatRead(chat.id, currentUserId, 0L)
+                        repository.markChatRead(chat.id, currentUserId, 0L, markLastMessageRead = false)
                     }
                 }
             }
@@ -798,6 +885,8 @@ class ChatWorkspaceViewModel(
     fun clearTypingStatus(chatId: String? = _selectedChatId.value) {
         typingClearJob?.cancel()
         typingClearJob = null
+        lastTypingWriteAtMs = 0L
+        lastTypingWriteChatId = null
         val targetChatId = chatId?.takeIf { it.isNotBlank() } ?: return
         repository.setTypingStatus(
             chatId = targetChatId,
@@ -845,21 +934,33 @@ class ChatWorkspaceViewModel(
             val chatId = _selectedChatId.value ?: return
             typingClearJob?.cancel()
             if (newText.isBlank()) {
+                lastTypingWriteAtMs = 0L
+                lastTypingWriteChatId = null
                 repository.setTypingStatus(
                     chatId = chatId,
                     uid = currentUserId,
                     isTyping = false
                 )
             } else {
-                val myDisplayName = currentUserProfile.value?.displayName.orEmpty()
-                repository.setTypingStatus(
-                    chatId = chatId,
-                    uid = currentUserId,
-                    displayName = myDisplayName,
-                    isTyping = true
-                )
+                val now = System.currentTimeMillis()
+                val shouldPublish = lastTypingWriteChatId != chatId || (now - lastTypingWriteAtMs) >= 1_500L
+                if (shouldPublish) {
+                    lastTypingWriteAtMs = now
+                    lastTypingWriteChatId = chatId
+                    val myDisplayName = currentUserProfile.value?.displayName
+                        ?.ifBlank { currentUserProfile.value?.username.orEmpty() }
+                        .orEmpty()
+                    repository.setTypingStatus(
+                        chatId = chatId,
+                        uid = currentUserId,
+                        displayName = myDisplayName,
+                        isTyping = true
+                    )
+                }
                 typingClearJob = viewModelScope.launch {
-                    delay(3000L)
+                    delay(3_500L)
+                    lastTypingWriteAtMs = 0L
+                    lastTypingWriteChatId = null
                     repository.setTypingStatus(
                         chatId = chatId,
                         uid = currentUserId,
@@ -881,7 +982,12 @@ class ChatWorkspaceViewModel(
     }
 
     fun startEditing(message: ChatMessage) {
-        if (message.deleted || message.senderId != currentUserId || message.messageType != MessageType.TEXT) return
+        if (!message.canBeEditedBy(currentUserId)) {
+            if (message.senderId == currentUserId && message.messageType == MessageType.TEXT && !message.isDeletedEffective) {
+                _snackbarEvents.tryEmit("Messages can only be edited within 15 minutes of sending.")
+            }
+            return
+        }
         _replyTarget.value = null
         _editingTarget.value = message
         _composerText.value = message.text
@@ -914,13 +1020,23 @@ class ChatWorkspaceViewModel(
     }
 
     fun pinMessage(message: ChatMessage) {
-        val chatId = _selectedChatId.value ?: return
-        if (message.deleted) return
+        val chat = activeChat.value ?: return
+        if (message.isDeletedEffective || message.isSystemMessage) return
+        val isSuperAdmin = com.example.admin.SuperAdminIdentity.isSuperAdminUser(currentUserProfile.value)
+        if (!chat.canPinMessages(currentUserId, isSuperAdmin)) {
+            _snackbarEvents.tryEmit("Only group admins can pin messages.")
+            return
+        }
+        val actorName = currentUserProfile.value?.displayName?.ifBlank { currentUserProfile.value?.username.orEmpty() }
+            ?: "Someone"
         viewModelScope.launch {
             repository.pinMessage(
-                chatId = chatId,
+                chatId = chat.id,
                 messageId = message.id,
-                snippet = message.previewSnippet()
+                snippet = message.previewSnippet(),
+                senderName = message.senderName,
+                actorName = actorName,
+                isGroup = chat.isGroup
             ).onSuccess {
                 _snackbarEvents.tryEmit("Message pinned")
             }.onFailure { err ->
@@ -930,9 +1046,14 @@ class ChatWorkspaceViewModel(
     }
 
     fun unpinMessage() {
-        val chatId = _selectedChatId.value ?: return
+        val chat = activeChat.value ?: return
+        val isSuperAdmin = com.example.admin.SuperAdminIdentity.isSuperAdminUser(currentUserProfile.value)
+        if (!chat.canPinMessages(currentUserId, isSuperAdmin)) {
+            _snackbarEvents.tryEmit("Only group admins can unpin messages.")
+            return
+        }
         viewModelScope.launch {
-            repository.pinMessage(chatId = chatId, messageId = null, snippet = null)
+            repository.pinMessage(chatId = chat.id, messageId = null, snippet = null, senderName = null)
         }
     }
 
@@ -1004,6 +1125,12 @@ class ChatWorkspaceViewModel(
 
     fun sendMessage() {
         val chatId = _selectedChatId.value ?: return
+        val currentRoom = activeChat.value
+        val isSuperAdmin = com.example.admin.SuperAdminIdentity.isSuperAdminUser(currentUserProfile.value)
+        if (currentRoom != null && !currentRoom.canSendMessages(currentUserId, isSuperAdmin)) {
+            _snackbarEvents.tryEmit("Only group admins can send messages.")
+            return
+        }
         val text = _composerText.value.trim()
         if (text.isEmpty()) return
 
@@ -1038,7 +1165,12 @@ class ChatWorkspaceViewModel(
 
         val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
         val reply = buildCurrentReplyPreview()
-        val otherParticipantIds = activeChat.value?.participantIds.orEmpty()
+        val otherParticipantIds = currentRoom?.participantIds.orEmpty()
+        val mentionedUids = if (currentRoom?.isGroup == true) {
+            extractMentionedUids(text, currentRoom)
+        } else {
+            emptyList()
+        }
 
         // 0ms optimistic send: pre-generate exact Firestore message ID so there is zero flicker on commit
         val messageId = runCatching { repository.newMessageId(chatId) }
@@ -1052,6 +1184,7 @@ class ChatWorkspaceViewModel(
             createdAt = Timestamp.now(),
             replyTo = reply,
             deleted = false,
+            mentions = mentionedUids,
             isPendingLocal = true,
             deliveryStatus = MessageDeliveryStatus.SENDING
         )
@@ -1066,6 +1199,22 @@ class ChatWorkspaceViewModel(
             message = optimisticMessage,
             otherParticipantIds = otherParticipantIds
         )
+    }
+
+    private fun extractMentionedUids(text: String, room: ChatRoom): List<String> {
+        val matches = Regex("@([A-Za-z0-9_]{2,24})").findAll(text)
+            .map { it.groupValues[1].lowercase(Locale.US) }
+            .toSet()
+        if (matches.isEmpty()) return emptyList()
+        return room.participantInfo.entries.mapNotNull { (uid, summary) ->
+            val handle = summary.username.trim().lowercase(Locale.US)
+            val firstWord = summary.displayName.trim().substringBefore(" ").lowercase(Locale.US)
+            if ((handle.isNotBlank() && handle in matches) || (firstWord.isNotBlank() && firstWord in matches)) {
+                uid
+            } else {
+                null
+            }
+        }.distinct()
     }
 
     private fun commitOptimisticMessage(
@@ -1083,7 +1232,9 @@ class ChatWorkspaceViewModel(
                 mediaUrl = message.mediaUrl,
                 replyTo = message.replyTo,
                 otherParticipantIds = otherParticipantIds,
-                messageId = message.id
+                messageId = message.id,
+                forwarded = message.forwarded,
+                mentions = message.mentions
             )
             result.onSuccess { sentId ->
                 _pendingMessages.update { list -> list.filterNot { it.id == message.id } }
@@ -1144,6 +1295,72 @@ class ChatWorkspaceViewModel(
                 _snackbarEvents.tryEmit("Ludo invite sent to ${targetChat?.displayTitle(currentUserId) ?: "chat"}!")
             }.onFailure { err ->
                 _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send Ludo invite")
+            }
+        }
+    }
+
+    fun sendSnakesInviteToChat(chatId: String, roomCode: String) {
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val targetChat = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+        val normalized = roomCode.trim().uppercase()
+        val inviteText = "🐍 Join my Snakes & Ladders room: #$normalized"
+        viewModelScope.launch {
+            repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.TEXT,
+                text = inviteText,
+                replyTo = null,
+                otherParticipantIds = targetChat?.participantIds.orEmpty()
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Snakes & Ladders invite sent to ${targetChat?.displayTitle(currentUserId) ?: "chat"}!")
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send Snakes invite")
+            }
+        }
+    }
+
+    fun sendChessInviteToChat(chatId: String, roomCode: String) {
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val targetChat = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+        val normalized = roomCode.trim().uppercase()
+        val inviteText = "♟️ Join my Chess match: #$normalized"
+        viewModelScope.launch {
+            repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.TEXT,
+                text = inviteText,
+                replyTo = null,
+                otherParticipantIds = targetChat?.participantIds.orEmpty()
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Chess invite sent to ${targetChat?.displayTitle(currentUserId) ?: "chat"}!")
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send Chess invite")
+            }
+        }
+    }
+
+    fun sendDotsInviteToChat(chatId: String, roomCode: String) {
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val targetChat = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+        val normalized = roomCode.trim().uppercase()
+        val inviteText = "✏️ Join my Dots & Boxes room: #$normalized"
+        viewModelScope.launch {
+            repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.TEXT,
+                text = inviteText,
+                replyTo = null,
+                otherParticipantIds = targetChat?.participantIds.orEmpty()
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Dots & Boxes invite sent to ${targetChat?.displayTitle(currentUserId) ?: "chat"}!")
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send Dots & Boxes invite")
             }
         }
     }
@@ -1672,9 +1889,38 @@ class ChatWorkspaceViewModel(
         }
     }
 
-    fun deleteMessage(message: ChatMessage) {
+    fun deleteMessageForMe(message: ChatMessage) {
         val chatId = _selectedChatId.value ?: return
-        if (message.senderId != currentUserId || message.deleted || message.isPendingLocal) return
+        if (message.isPendingLocal || message.isSystemMessage) return
+        viewModelScope.launch {
+            repository.deleteMessageForMe(chatId, message.id, currentUserId)
+                .onSuccess {
+                    _olderMessages.update { list -> list.filterNot { it.id == message.id } }
+                    _snackbarEvents.tryEmit("Deleted for you")
+                }
+                .onFailure { err ->
+                    _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't hide message")
+                }
+        }
+    }
+
+    fun deleteMessage(message: ChatMessage) {
+        val chat = activeChat.value ?: return
+        val chatId = chat.id
+        if (message.isDeletedEffective || message.isPendingLocal || message.isSystemMessage) return
+
+        val isOwn = message.senderId == currentUserId
+        val isSuperAdmin = com.example.admin.SuperAdminIdentity.isSuperAdminUser(currentUserProfile.value)
+        val canAdminDelete = chat.isGroup && (chat.isGroupAdmin(currentUserId) || isSuperAdmin)
+        if (!isOwn && !canAdminDelete) return
+
+        val deletedByAdminName = if (!isOwn) {
+            currentUserProfile.value?.displayName?.trim()?.takeIf { it.isNotBlank() }
+                ?: currentUserProfile.value?.username?.trim()?.takeIf { it.isNotBlank() }
+                ?: "Admin"
+        } else {
+            null
+        }
 
         val messages = activeMessagesState.value.messages
         val isLatest = messages.lastOrNull { !it.isPendingLocal }?.id == message.id
@@ -1683,19 +1929,34 @@ class ChatWorkspaceViewModel(
             val result = repository.softDeleteMessage(
                 chatId = chatId,
                 messageId = message.id,
-                isLatestMessage = isLatest
+                isLatestMessage = isLatest,
+                deletedByAdminName = deletedByAdminName
             )
             result.onSuccess {
                 ActivityLogger.log(
                     eventType = ActivityLogEvent.MESSAGE_DELETED,
                     screen = "Conversation",
-                    payload = mapOf("chatId" to chatId, "messageId" to message.id),
+                    payload = mapOf(
+                        "chatId" to chatId,
+                        "messageId" to message.id,
+                        "adminModerated" to (!isOwn)
+                    ),
                     uidOverride = currentUserId
                 )
+                val displayText = if (deletedByAdminName != null) {
+                    "This message was deleted by admin $deletedByAdminName"
+                } else {
+                    ChatSchemaConstants.DELETED_MESSAGE_TEXT
+                }
                 _olderMessages.update { list ->
                     list.map { item ->
                         if (item.id == message.id) {
-                            item.copy(text = ChatSchemaConstants.DELETED_MESSAGE_TEXT, deleted = true)
+                            item.copy(
+                                text = displayText,
+                                deleted = true,
+                                deletedForEveryone = true,
+                                deletedByAdminName = deletedByAdminName
+                            )
                         } else {
                             item
                         }
@@ -1704,6 +1965,355 @@ class ChatWorkspaceViewModel(
             }.onFailure { err ->
                 _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't delete message")
             }
+        }
+    }
+
+    fun forwardMessage(sourceMessage: ChatMessage, targetChat: ChatRoom) {
+        if (sourceMessage.isDeletedEffective || sourceMessage.isSystemMessage) return
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val isSuperAdmin = com.example.admin.SuperAdminIdentity.isSuperAdminUser(sender)
+        if (!targetChat.canSendMessages(currentUserId, isSuperAdmin)) {
+            _snackbarEvents.tryEmit("Only admins can send messages in ${targetChat.displayTitle(currentUserId)}.")
+            return
+        }
+        viewModelScope.launch {
+            repository.forwardMessageToChat(
+                targetChatId = targetChat.id,
+                sourceMessage = sourceMessage,
+                senderProfile = sender,
+                targetParticipantIds = targetChat.participantIds
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Forwarded to ${targetChat.displayTitle(currentUserId)}")
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't forward message")
+            }
+        }
+    }
+
+    // --- WhatsApp-Grade Group Create & Group Info / Admin Management ---
+
+    fun ensureDirectoryUsersLoaded() {
+        if (com.example.data.AppPreloader.usersById.value.size <= 1 && !worldLoadedOnce) {
+            refreshWorldUsers()
+        }
+    }
+
+    fun createGroupWithIdentity(
+        context: Context,
+        groupName: String,
+        groupDescription: String,
+        selectedMembers: List<UserProfile>,
+        iconUri: Uri?,
+        onCreated: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (_isGroupActionBusy.value) return
+        val cleanName = groupName.trim()
+        if (cleanName.isEmpty()) {
+            onError("Enter a group name.")
+            return
+        }
+        if (selectedMembers.isEmpty()) {
+            onError("Select at least one member.")
+            return
+        }
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        viewModelScope.launch {
+            _isGroupActionBusy.value = true
+            val preChatId = repository.newChatId()
+            var uploadedIconUrl = ""
+            if (iconUri != null) {
+                val compressed = MediaProcessor.compressImageUri(context, iconUri).getOrNull()
+                if (compressed != null) {
+                    val uploaded = storageService.uploadGroupIcon(
+                        chatId = preChatId,
+                        bytes = compressed.bytes,
+                        contentType = compressed.contentType
+                    )
+                    uploaded.onSuccess { uploadedIconUrl = it.publicUrl }
+                        .onFailure { err ->
+                            _snackbarEvents.tryEmit("Group icon upload skipped: ${err.localizedMessage ?: "error"}")
+                        }
+                }
+            }
+            val result = repository.createGroupChat(
+                currentUser = me,
+                groupName = cleanName,
+                otherMembers = selectedMembers,
+                groupDescription = groupDescription,
+                groupIconUrl = uploadedIconUrl,
+                preallocatedChatId = preChatId
+            )
+            _isGroupActionBusy.value = false
+            result.onSuccess { chatId ->
+                ActivityLogger.log(
+                    eventType = ActivityLogEvent.GROUP_CREATED,
+                    screen = "CreateGroup",
+                    payload = mapOf(
+                        "chatId" to chatId,
+                        "groupName" to cleanName,
+                        "memberCount" to (selectedMembers.size + 1)
+                    ),
+                    uidOverride = currentUserId
+                )
+                selectChat(chatId)
+                onCreated(chatId)
+            }.onFailure { err ->
+                val exact = DiagnosticErrorFormatter.format(err, "Create group failed")
+                onError(exact)
+                reportExactError("Create group failed", err)
+            }
+        }
+    }
+
+    fun updateActiveGroupInfo(newName: String, newDescription: String, onDone: () -> Unit = {}) {
+        val chat = activeChat.value ?: return
+        if (!chat.isGroup) return
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val actorName = me.displayName.ifBlank { me.username.ifBlank { "Someone" } }
+        viewModelScope.launch {
+            _isGroupActionBusy.value = true
+            repository.updateGroupInfo(
+                chatId = chat.id,
+                actorName = actorName,
+                newName = newName,
+                newDescription = newDescription,
+                previousName = chat.groupName.orEmpty(),
+                previousDescription = chat.groupDescription
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Group info updated")
+                onDone()
+            }.onFailure { err ->
+                reportExactError("Update group info failed", err)
+            }
+            _isGroupActionBusy.value = false
+        }
+    }
+
+    fun uploadActiveGroupIcon(context: Context, uri: Uri) {
+        val chat = activeChat.value ?: return
+        if (!chat.isGroup || _isUploadingGroupIcon.value) return
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val actorName = me.displayName.ifBlank { me.username.ifBlank { "Someone" } }
+        viewModelScope.launch {
+            _isUploadingGroupIcon.value = true
+            val compressed = MediaProcessor.compressImageUri(context, uri).getOrElse { err ->
+                _isUploadingGroupIcon.value = false
+                reportExactError("Read group icon failed", err)
+                return@launch
+            }
+            val uploaded = storageService.uploadGroupIcon(
+                chatId = chat.id,
+                bytes = compressed.bytes,
+                contentType = compressed.contentType
+            ).getOrElse { err ->
+                _isUploadingGroupIcon.value = false
+                reportExactError("Group icon upload failed", err)
+                return@launch
+            }
+            repository.updateGroupIcon(chat.id, actorName, uploaded.publicUrl)
+                .onSuccess { _snackbarEvents.tryEmit("Group icon updated") }
+                .onFailure { err -> reportExactError("Save group icon failed", err) }
+            _isUploadingGroupIcon.value = false
+        }
+    }
+
+    fun removeActiveGroupIcon() {
+        val chat = activeChat.value ?: return
+        if (!chat.isGroup || _isUploadingGroupIcon.value) return
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val actorName = me.displayName.ifBlank { me.username.ifBlank { "Someone" } }
+        viewModelScope.launch {
+            _isUploadingGroupIcon.value = true
+            repository.updateGroupIcon(chat.id, actorName, "")
+                .onSuccess { _snackbarEvents.tryEmit("Group icon removed") }
+                .onFailure { err -> reportExactError("Remove group icon failed", err) }
+            _isUploadingGroupIcon.value = false
+        }
+    }
+
+    fun updateActiveGroupPermission(
+        onlyAdminsCanSend: Boolean? = null,
+        onlyAdminsCanEditInfo: Boolean? = null,
+        onlyAdminsCanAddMembers: Boolean? = null
+    ) {
+        val chat = activeChat.value ?: return
+        if (!chat.isGroup) return
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val actorName = me.displayName.ifBlank { me.username.ifBlank { "An admin" } }
+        viewModelScope.launch {
+            repository.updateGroupPermissions(
+                chatId = chat.id,
+                actorName = actorName,
+                onlyAdminsCanSend = onlyAdminsCanSend,
+                onlyAdminsCanEditInfo = onlyAdminsCanEditInfo,
+                onlyAdminsCanAddMembers = onlyAdminsCanAddMembers
+            ).onFailure { err ->
+                reportExactError("Update group permission failed", err)
+            }
+        }
+    }
+
+    fun addMembersToActiveGroup(members: List<UserProfile>, onDone: () -> Unit = {}) {
+        val chat = activeChat.value ?: return
+        if (!chat.isGroup || members.isEmpty()) return
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val actorName = me.displayName.ifBlank { me.username.ifBlank { "Someone" } }
+        viewModelScope.launch {
+            _isGroupActionBusy.value = true
+            repository.addGroupMembers(
+                chatId = chat.id,
+                actorUid = currentUserId,
+                actorUsername = me.username,
+                actorName = actorName,
+                newMembers = members
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Added ${members.size} member${if (members.size == 1) "" else "s"}")
+                onDone()
+            }.onFailure { err ->
+                reportExactError("Add members failed", err)
+            }
+            _isGroupActionBusy.value = false
+        }
+    }
+
+    fun removeMemberFromActiveGroup(targetUid: String, targetName: String) {
+        val chat = activeChat.value ?: return
+        if (!chat.isGroup) return
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val isSuperAdmin = com.example.admin.SuperAdminIdentity.isSuperAdminUser(me)
+        if (chat.isCreator(targetUid) && !isSuperAdmin) {
+            _snackbarEvents.tryEmit("The group creator cannot be removed.")
+            return
+        }
+        val actorName = me.displayName.ifBlank { me.username.ifBlank { "An admin" } }
+        viewModelScope.launch {
+            repository.removeGroupMember(
+                chatId = chat.id,
+                actorUid = currentUserId,
+                actorUsername = me.username,
+                actorName = actorName,
+                targetUid = targetUid,
+                targetName = targetName
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Removed $targetName")
+            }.onFailure { err ->
+                reportExactError("Remove member failed", err)
+            }
+        }
+    }
+
+    fun makeMemberGroupAdmin(targetUid: String, targetName: String) {
+        val chat = activeChat.value ?: return
+        if (!chat.isGroup) return
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val actorName = me.displayName.ifBlank { me.username.ifBlank { "An admin" } }
+        viewModelScope.launch {
+            repository.makeGroupAdmin(
+                chatId = chat.id,
+                actorUid = currentUserId,
+                actorUsername = me.username,
+                actorName = actorName,
+                targetUid = targetUid,
+                targetName = targetName
+            ).onSuccess {
+                _snackbarEvents.tryEmit("$targetName is now a group admin")
+            }.onFailure { err ->
+                reportExactError("Promote admin failed", err)
+            }
+        }
+    }
+
+    fun dismissMemberGroupAdmin(targetUid: String, targetName: String) {
+        val chat = activeChat.value ?: return
+        if (!chat.isGroup) return
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val isSuperAdmin = com.example.admin.SuperAdminIdentity.isSuperAdminUser(me)
+        if (chat.isCreator(targetUid) && !isSuperAdmin) {
+            _snackbarEvents.tryEmit("The group creator cannot be dismissed as admin.")
+            return
+        }
+        val actorName = me.displayName.ifBlank { me.username.ifBlank { "An admin" } }
+        viewModelScope.launch {
+            repository.dismissGroupAdmin(
+                chatId = chat.id,
+                actorUid = currentUserId,
+                actorUsername = me.username,
+                actorName = actorName,
+                targetUid = targetUid,
+                targetName = targetName
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Dismissed $targetName as admin")
+            }.onFailure { err ->
+                reportExactError("Dismiss admin failed", err)
+            }
+        }
+    }
+
+    fun toggleMuteActiveChat() {
+        val chat = activeChat.value ?: return
+        val nextMute = !chat.isMutedBy(currentUserId)
+        viewModelScope.launch {
+            repository.toggleMuteChat(chat.id, currentUserId, nextMute)
+                .onSuccess {
+                    _snackbarEvents.tryEmit(if (nextMute) "Notifications muted" else "Notifications unmuted")
+                }
+                .onFailure { err ->
+                    reportExactError("Mute setting failed", err)
+                }
+        }
+    }
+
+    fun exitActiveGroup(onExited: () -> Unit = {}) {
+        val chat = activeChat.value ?: return
+        if (!chat.isGroup || _isGroupActionBusy.value) return
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val myName = me.displayName.ifBlank { me.username.ifBlank { "Someone" } }
+        viewModelScope.launch {
+            _isGroupActionBusy.value = true
+            repository.exitGroup(
+                chatId = chat.id,
+                uid = currentUserId,
+                actorUsername = me.username,
+                myName = myName,
+                currentParticipants = chat.participantIds,
+                currentAdmins = chat.adminIds,
+                participantInfo = chat.participantInfo
+            ).onSuccess {
+                _snackbarEvents.tryEmit("You left ${chat.displayTitle(currentUserId)}")
+                selectChat(null)
+                onExited()
+            }.onFailure { err ->
+                reportExactError("Exit group failed", err)
+            }
+            _isGroupActionBusy.value = false
+        }
+    }
+
+    fun deleteActiveGroup(onDeleted: () -> Unit = {}) {
+        val chat = activeChat.value ?: return
+        if (!chat.isGroup || _isGroupActionBusy.value) return
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val isSuperAdmin = com.example.admin.SuperAdminIdentity.isSuperAdminUser(me)
+        if (!chat.isGroupAdmin(currentUserId) && !isSuperAdmin) {
+            _snackbarEvents.tryEmit("Only group admins can delete this group.")
+            return
+        }
+        viewModelScope.launch {
+            _isGroupActionBusy.value = true
+            repository.deleteGroupForEveryone(
+                chatId = chat.id,
+                actorUid = currentUserId,
+                actorUsername = me.username,
+                groupName = chat.displayTitle(currentUserId)
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Group deleted")
+                selectChat(null)
+                onDeleted()
+            }.onFailure { err ->
+                reportExactError("Delete group failed", err)
+            }
+            _isGroupActionBusy.value = false
         }
     }
 
@@ -1759,6 +2369,7 @@ class ChatWorkspaceViewModel(
                 }
                 MessageType.GIF ->
                     "Haha, great reaction! $sentText ✨"
+                MessageType.SYSTEM -> return@launch
                 MessageType.TEXT -> when {
                     lower.contains("http://") || lower.contains("https://") ->
                         "Nice link! Notice the domain preview card rendered right below your bubble."

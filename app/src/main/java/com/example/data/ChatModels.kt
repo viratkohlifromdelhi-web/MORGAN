@@ -48,6 +48,22 @@ enum class MessageDeliveryStatus {
 
 @Keep
 @IgnoreExtraProperties
+@Immutable
+data class LudoProfileStats(
+    val gamesPlayed: Int = 0,
+    val gamesWon: Int = 0,
+    val totalCuts: Int = 0,
+    val currentWinStreak: Int = 0,
+    val bestWinStreak: Int = 0,
+    val lastRecordedMatchId: String = ""
+) {
+    @get:Exclude
+    val winPercent: Int
+        get() = if (gamesPlayed <= 0) 0 else ((gamesWon * 100f) / gamesPlayed.toFloat()).toInt().coerceIn(0, 100)
+}
+
+@Keep
+@IgnoreExtraProperties
 data class UserProfile(
     @DocumentId val id: String = "",
     val uid: String = "",
@@ -79,6 +95,7 @@ data class UserProfile(
     val totalMediaUploaded: Int = 0,
     val ludoMatchesPlayed: Int = 0,
     val ludoWins: Int = 0,
+    val ludoStats: LudoProfileStats = LudoProfileStats(),
     val role: String = "",
     @get:PropertyName("isAdmin")
     @PropertyName("isAdmin")
@@ -96,6 +113,13 @@ data class UserProfile(
             email.isNotBlank() -> "@${email.substringBefore("@")}"
             else -> "@morgan"
         }
+
+    @get:Exclude
+    val effectiveLudoStats: LudoProfileStats
+        get() = ludoStats.copy(
+            gamesPlayed = maxOf(ludoStats.gamesPlayed, ludoMatchesPlayed),
+            gamesWon = maxOf(ludoStats.gamesWon, ludoWins)
+        )
 }
 
 @Keep
@@ -189,6 +213,7 @@ data class ChatRoom(
     val participantInfo: Map<String, ParticipantSummary> = emptyMap(),
     val lastMessageText: String = "",
     val lastMessageSenderId: String = "",
+    val lastMessageStatus: String = "sent",
     @ServerTimestamp val lastMessageAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     val pinnedMessageId: String? = null,
@@ -254,29 +279,72 @@ data class ChatRoom(
         isSendingLocal: Boolean = false,
         isFailedLocal: Boolean = false,
         messageDeliveredTo: Map<String, Long> = emptyMap(),
-        messageReadBy: Map<String, Long> = emptyMap()
+        messageReadBy: Map<String, Long> = emptyMap(),
+        messageStatus: String = "",
+        messageDeliveredAt: Long? = null,
+        messageReadAt: Long? = null,
+        useRoomLastStatusFallback: Boolean = false
     ): MessageDeliveryStatus {
         if (isFailedLocal) return MessageDeliveryStatus.FAILED
         if (isSendingLocal) return MessageDeliveryStatus.SENDING
-        if (messageTimestampMs <= 0L && messageDeliveredTo.isEmpty() && messageReadBy.isEmpty()) {
-            return MessageDeliveryStatus.SENT
-        }
         val otherUids = participantIds.filter { it.isNotBlank() && it != currentUserId }
         if (otherUids.isEmpty()) return MessageDeliveryStatus.SENT
+
+        val effectiveStatus = messageStatus.ifBlank {
+            if (useRoomLastStatusFallback) lastMessageStatus else ""
+        }
+
+        if (!isGroup) {
+            val otherUid = otherUids.firstOrNull()
+            val directRead = otherUid != null && (messageReadBy[otherUid] ?: 0L) > 0L
+            val cursorRead = otherUid != null && messageTimestampMs > 0L &&
+                (readCursors[otherUid] ?: 0L) >= messageTimestampMs
+            if (directRead || cursorRead || effectiveStatus.equals("read", ignoreCase = true) || (messageReadAt ?: 0L) > 0L) {
+                return MessageDeliveryStatus.SEEN
+            }
+            val directDel = otherUid != null && (messageDeliveredTo[otherUid] ?: 0L) > 0L
+            val cursorDel = otherUid != null && messageTimestampMs > 0L &&
+                ((deliveryCursors[otherUid] ?: 0L) >= messageTimestampMs || (readCursors[otherUid] ?: 0L) >= messageTimestampMs)
+            if (directDel || cursorDel || effectiveStatus.equals("delivered", ignoreCase = true) || (messageDeliveredAt ?: 0L) > 0L) {
+                return MessageDeliveryStatus.DELIVERED
+            }
+            return MessageDeliveryStatus.SENT
+        }
+
         val allSeen = otherUids.all { uid ->
             val directRead = (messageReadBy[uid] ?: 0L) > 0L
             val cursorRead = messageTimestampMs > 0L && (readCursors[uid] ?: 0L) >= messageTimestampMs
             directRead || cursorRead
         }
-        if (allSeen) return MessageDeliveryStatus.SEEN
+        if (allSeen || (useRoomLastStatusFallback && effectiveStatus.equals("read", ignoreCase = true))) {
+            return MessageDeliveryStatus.SEEN
+        }
         val allDelivered = otherUids.all { uid ->
             val directDel = (messageDeliveredTo[uid] ?: 0L) > 0L || (messageReadBy[uid] ?: 0L) > 0L
             val cursorDel = messageTimestampMs > 0L &&
                 ((deliveryCursors[uid] ?: 0L) >= messageTimestampMs || (readCursors[uid] ?: 0L) >= messageTimestampMs)
             directDel || cursorDel
         }
-        return if (allDelivered) MessageDeliveryStatus.DELIVERED else MessageDeliveryStatus.SENT
+        return if (allDelivered || (useRoomLastStatusFallback && effectiveStatus.equals("delivered", ignoreCase = true))) {
+            MessageDeliveryStatus.DELIVERED
+        } else {
+            MessageDeliveryStatus.SENT
+        }
     }
+
+    fun resolveOutgoingTickState(msg: ChatMessage, myUid: String): MessageDeliveryStatus =
+        receiptStatusFor(
+            currentUserId = myUid,
+            messageTimestampMs = msg.serverTimestampMs,
+            isSendingLocal = msg.isSendingLocal,
+            isFailedLocal = msg.isFailedLocal,
+            messageDeliveredTo = msg.deliveredTo,
+            messageReadBy = msg.readBy,
+            messageStatus = msg.status,
+            messageDeliveredAt = msg.deliveredAt,
+            messageReadAt = msg.readAt,
+            useRoomLastStatusFallback = false
+        )
 
     fun seenCountFor(message: ChatMessage): Pair<Int, Int> {
         val otherUids = participantIds.filter { it.isNotBlank() && it != message.senderId }
@@ -396,6 +464,9 @@ data class ChatMessage(
     val deletedForUids: List<String> = emptyList(),
     val forwarded: Boolean = false,
     val mentions: List<String> = emptyList(),
+    val status: String = "sent",
+    val deliveredAt: Long? = null,
+    val readAt: Long? = null,
     val deliveredTo: Map<String, Long> = emptyMap(),
     val readBy: Map<String, Long> = emptyMap(),
     @get:Exclude val isPendingLocal: Boolean = false,

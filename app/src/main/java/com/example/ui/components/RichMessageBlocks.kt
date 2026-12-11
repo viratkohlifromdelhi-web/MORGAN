@@ -719,7 +719,8 @@ fun PollMessageBlock(
     currentUserId: String,
     isOwnMessage: Boolean,
     textColor: Color,
-    onToggleVote: (String, String) -> Unit
+    onToggleVote: (String, String) -> Unit,
+    onViewVotes: () -> Unit = {}
 ) {
     val isLightBubble = textColor.luminance() < 0.5f
     val totalVotes = poll.totalVotes
@@ -833,6 +834,24 @@ fun PollMessageBlock(
                         )
                     }
                 }
+            }
+        }
+
+        if (totalVotes > 0) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onViewVotes)
+                    .padding(vertical = 5.dp)
+                    .testTag("poll_view_votes_${message.id}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "View votes ($totalVotes)",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = textColor.copy(alpha = 0.92f)
+                )
             }
         }
     }

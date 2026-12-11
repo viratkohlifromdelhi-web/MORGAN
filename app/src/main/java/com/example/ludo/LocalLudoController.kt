@@ -78,6 +78,9 @@ class LocalLudoController(
     private val _adminOverrides = MutableStateFlow(LudoAdminOverrides())
     val adminOverrides: StateFlow<LudoAdminOverrides> = _adminOverrides.asStateFlow()
 
+    private val _activeSoundboardEvent = MutableStateFlow<LudoSoundboardEvent?>(null)
+    val activeSoundboardEvent: StateFlow<LudoSoundboardEvent?> = _activeSoundboardEvent.asStateFlow()
+
     private var humanUid: String = "local_human"
     private var humanUsername: String = "you"
     private var humanDisplayName: String = "You"
@@ -89,9 +92,34 @@ class LocalLudoController(
     private var rollJob: Job? = null
     private var autoActionJob: Job? = null
     private var bannerJob: Job? = null
+    private var soundboardPillJob: Job? = null
+    private var lastSoundboardSentAtMs: Long = 0L
     private var lastHandledTurnActionKey: String? = null
     private var estimatedAnimEndAtMs: Long = 0L
     private var msgCounter: Int = 0
+
+    fun triggerSoundboardSting(sting: LudoSoundboardSting) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastSoundboardSentAtMs < 3_000L) return
+        lastSoundboardSentAtMs = now
+        FeedbackManager.playSoundboardSting(sting.key)
+        val handle = humanUsername.ifBlank { humanDisplayName.ifBlank { "You" } }
+        val event = LudoSoundboardEvent(
+            id = "local_${now}_${sting.key}",
+            uid = humanUid,
+            username = handle,
+            stingKey = sting.key,
+            timestamp = System.currentTimeMillis()
+        )
+        _activeSoundboardEvent.value = event
+        soundboardPillJob?.cancel()
+        soundboardPillJob = scope.launch {
+            delay(2_500L)
+            if (_activeSoundboardEvent.value?.id == event.id) {
+                _activeSoundboardEvent.value = null
+            }
+        }
+    }
 
     private fun buildTurnActionKey(game: LudoGameState, seat: Int): String =
         "${game.seq}_${game.diceValue}_$seat"
@@ -543,12 +571,24 @@ class LocalLudoController(
             ignoreTripleSixPenalty = ignoreTripleSix
         ) ?: return
 
+        val seatToUid = state.activeSeats.associateWith { s -> state.playerBySeat(s)?.uid ?: "seat_$s" }
         val pityKey = state.playerBySeat(seat)?.uid ?: "seat_$seat"
         val prevPity = state.game.pity[pityKey] ?: 0
         val prevRecent = state.game.recentRolls[pityKey].orEmpty()
-        val updatedRng = nextRngState ?: state.game.rngState.copy(
+        val baseRng = nextRngState ?: state.game.rngState.copy(
             recentRolls = state.game.rngState.recentRolls + (pityKey to (state.game.rngState.recentRolls[pityKey].orEmpty() + dice).takeLast(4)),
             rollsSinceSix = state.game.rngState.rollsSinceSix + (pityKey to if (dice == 6) 0 else ((state.game.rngState.rollsSinceSix[pityKey] ?: prevPity) + 1))
+        )
+        val (updatedRng, updatedStats) = LudoUniversalFairnessGuard.updateAfterRoll(
+            preRollGame = state.game,
+            postRollState = outcome.nextState,
+            rngState = baseRng,
+            seat = seat,
+            uid = pityKey,
+            dice = dice,
+            wasTripleSixBurn = outcome.wasTripleSix,
+            validTokenIndices = outcome.validTokenIndices,
+            seatToUid = seatToUid
         )
         val nextLastRoll = LudoLastRoll(
             rollId = state.game.lastRoll.rollId + 1L,
@@ -561,6 +601,7 @@ class LocalLudoController(
         val nextGame = outcome.nextState.copy(
             lastRoll = nextLastRoll,
             rngState = updatedRng,
+            matchStats = updatedStats,
             pity = state.game.pity + (pityKey to LudoMathEngine.nextPityCount(prevPity, dice)),
             recentRolls = state.game.recentRolls + (pityKey to LudoMathEngine.nextRecentRolls(prevRecent, dice))
         )
@@ -641,11 +682,23 @@ class LocalLudoController(
             victimOldStep = victimOldStep,
             movedOffSafeStar = fromGlobal != null && fromGlobal in LudoEngine.SAFE_GLOBAL_INDICES && !landedSafe
         )
+        val seatToUid = state.activeSeats.associateWith { s -> state.playerBySeat(s)?.uid ?: "seat_$s" }
+        val updatedStats = LudoUniversalFairnessGuard.updateAfterMove(
+            prevStats = state.game.matchStats,
+            postMoveState = outcome.nextState,
+            moverUid = moverUid,
+            victimUid = victimUid,
+            captured = outcome.captured,
+            landedSafeStar = landedSafe,
+            totalMatchRolls = updatedRng.totalMatchRolls,
+            seatToUid = seatToUid
+        )
         applyMoveOutcome(
             outcome.copy(
                 nextState = outcome.nextState.copy(
                     lastRoll = state.game.lastRoll,
-                    rngState = updatedRng
+                    rngState = updatedRng,
+                    matchStats = updatedStats
                 )
             )
         )
@@ -655,8 +708,8 @@ class LocalLudoController(
         val landedAction = outcome.nextState.lastAction
         val isUnlock = landedAction.fromStep == LudoEngine.BASE_STEP && landedAction.toStep == LudoEngine.START_STEP
         val hops = if (isUnlock) 1 else (landedAction.toStep - landedAction.fromStep).coerceAtLeast(1)
-        val moveAnimMs = (if (isUnlock) 260L else hops * 210L) +
-            (if (outcome.captured) 580L else 0L) + 250L
+        val moveAnimMs = (if (isUnlock) 340L else hops * 310L) +
+            (if (outcome.captured) 640L else 0L) + 250L
         estimatedAnimEndAtMs = SystemClock.elapsedRealtime() + moveAnimMs
 
         val playersSnapshot = _boardState.value.players

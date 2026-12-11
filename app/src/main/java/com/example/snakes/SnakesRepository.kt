@@ -1,0 +1,888 @@
+package com.example.snakes
+
+import android.util.Log
+import com.example.data.AppAuditLogger
+import com.example.data.FirebaseProvider
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ValueEventListener
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.tasks.await
+import java.security.SecureRandom
+import java.util.UUID
+
+/**
+ * Result of resolving a single dice roll deterministically for both RTDB multiplayer and Solo vs Bot.
+ */
+data class SnakesRollResolution(
+    val lastRoll: SnakesLastRoll,
+    val updatedPositions: Map<String, Int>,
+    val nextTurnUid: String,
+    val nextConsecutiveSixes: Int,
+    val nextTurnStartPos: Int,
+    val nextPhase: SnakesGamePhase,
+    val nextStatus: SnakesRoomStatus,
+    val winnerUid: String,
+    val finishOrder: List<String>,
+    val statusText: String,
+    val grantedExtraTurn: Boolean
+)
+
+/**
+ * Pure, deterministic Snakes & Ladders turn-resolution engine supporting
+ * [SnakesMode.CLASSIC] and [SnakesMode.RIVAL_CHAOS].
+ */
+object SnakesRulesEngine {
+    fun resolveRoll(
+        room: SnakesRoom,
+        rollerUid: String,
+        diceValue: Int,
+        preset: SnakesBoardPreset,
+        nowMs: Long = System.currentTimeMillis()
+    ): SnakesRollResolution {
+        val roller = room.players[rollerUid]
+        val rollerName = roller?.bestName ?: "Player"
+        val ordered = room.orderedPlayers
+        val currentPositions = room.positions.toMutableMap()
+        val fromPos = (currentPositions[rollerUid] ?: 0).coerceIn(0, 100)
+        val turnStartPos = if (room.game.consecutiveSixes == 0) fromPos else room.game.turnStartPos.coerceIn(0, 100)
+        val rollId = "${nowMs}_${UUID.randomUUID().toString().take(6)}"
+
+        // 1. Triple-6 burn rule (always enforced in both modes)
+        if (diceValue == 6 && room.game.consecutiveSixes + 1 >= 3) {
+            currentPositions[rollerUid] = turnStartPos
+            val nextUid = nextPlayerUid(ordered, rollerUid)
+            val nextStart = currentPositions[nextUid] ?: 0
+            val lastRoll = SnakesLastRoll(
+                rollId = rollId,
+                rollerUid = rollerUid,
+                value = diceValue,
+                fromPos = fromPos,
+                walkEndPos = fromPos,
+                finalPos = turnStartPos,
+                eventType = SnakesEventType.TRIPLE_SIX,
+                timestamp = nowMs
+            )
+            return SnakesRollResolution(
+                lastRoll = lastRoll,
+                updatedPositions = currentPositions,
+                nextTurnUid = nextUid,
+                nextConsecutiveSixes = 0,
+                nextTurnStartPos = nextStart,
+                nextPhase = SnakesGamePhase.ROLLING,
+                nextStatus = SnakesRoomStatus.PLAYING,
+                winnerUid = room.game.winnerUid,
+                finishOrder = room.game.finishOrder,
+                statusText = "$rollerName rolled three 6s! Back to Sq $turnStartPos",
+                grantedExtraTurn = false
+            )
+        }
+
+        val tentative = fromPos + diceValue
+        var walkEndPos: Int
+        var finalPos: Int
+        var eventType: SnakesEventType
+        var bouncedOff100 = false
+
+        if (tentative > 100) {
+            if (room.meta.mode == SnakesMode.CLASSIC) {
+                // Classic exact-100 rule: overshoot stays put
+                val nextUid = nextPlayerUid(ordered, rollerUid)
+                val nextStart = currentPositions[nextUid] ?: 0
+                val lastRoll = SnakesLastRoll(
+                    rollId = rollId,
+                    rollerUid = rollerUid,
+                    value = diceValue,
+                    fromPos = fromPos,
+                    walkEndPos = fromPos,
+                    finalPos = fromPos,
+                    eventType = SnakesEventType.OVERSHOOT,
+                    timestamp = nowMs
+                )
+                return SnakesRollResolution(
+                    lastRoll = lastRoll,
+                    updatedPositions = currentPositions,
+                    nextTurnUid = nextUid,
+                    nextConsecutiveSixes = 0,
+                    nextTurnStartPos = nextStart,
+                    nextPhase = SnakesGamePhase.ROLLING,
+                    nextStatus = SnakesRoomStatus.PLAYING,
+                    winnerUid = room.game.winnerUid,
+                    finishOrder = room.game.finishOrder,
+                    statusText = "$rollerName needs exact ${100 - fromPos} to crown 100",
+                    grantedExtraTurn = false
+                )
+            } else {
+                // Rival Chaos bounce-back off 100
+                bouncedOff100 = true
+                walkEndPos = (100 - (tentative - 100)).coerceIn(1, 99)
+                val snakeTail = preset.snakes[walkEndPos]
+                val ladderTop = preset.ladders[walkEndPos]
+                when {
+                    snakeTail != null -> {
+                        finalPos = snakeTail
+                        eventType = SnakesEventType.SNAKE
+                    }
+                    ladderTop != null -> {
+                        finalPos = ladderTop
+                        eventType = SnakesEventType.LADDER
+                    }
+                    else -> {
+                        finalPos = walkEndPos
+                        eventType = SnakesEventType.BOUNCE
+                    }
+                }
+            }
+        } else {
+            walkEndPos = tentative
+            val ladderTop = preset.ladders[walkEndPos]
+            val snakeTail = preset.snakes[walkEndPos]
+            when {
+                ladderTop != null -> {
+                    finalPos = ladderTop
+                    eventType = SnakesEventType.LADDER
+                }
+                snakeTail != null -> {
+                    finalPos = snakeTail
+                    eventType = SnakesEventType.SNAKE
+                }
+                else -> {
+                    finalPos = walkEndPos
+                    eventType = SnakesEventType.NORMAL
+                }
+            }
+        }
+
+        currentPositions[rollerUid] = finalPos
+
+        // Rival Chaos Tile Bump: landing on another player's tile (2..99) nudges them back 2 tiles
+        var bumpedVictimUid = ""
+        var bumpedToPos = 0
+        var bumpedVictimName = ""
+        if (room.meta.mode == SnakesMode.RIVAL_CHAOS && finalPos in 2..99) {
+            val victim = ordered.firstOrNull { p ->
+                p.uid != rollerUid && (currentPositions[p.uid] ?: 0) == finalPos
+            }
+            if (victim != null) {
+                val rawNudge = (finalPos - 2).coerceAtLeast(1)
+                val resolvedNudge = preset.ladders[rawNudge] ?: preset.snakes[rawNudge] ?: rawNudge
+                currentPositions[victim.uid] = resolvedNudge
+                bumpedVictimUid = victim.uid
+                bumpedToPos = resolvedNudge
+                bumpedVictimName = victim.bestName
+                if (eventType == SnakesEventType.NORMAL) {
+                    eventType = SnakesEventType.BUMP
+                }
+            }
+        }
+
+        val lastRoll = SnakesLastRoll(
+            rollId = rollId,
+            rollerUid = rollerUid,
+            value = diceValue,
+            fromPos = fromPos,
+            walkEndPos = walkEndPos,
+            finalPos = finalPos,
+            eventType = eventType,
+            bumpedVictimUid = bumpedVictimUid,
+            bumpedToPos = bumpedToPos,
+            timestamp = nowMs
+        )
+
+        // Victory check
+        if (finalPos >= 100) {
+            val updatedFinish = (room.game.finishOrder + rollerUid).distinct()
+            val remainingByPos = ordered
+                .filter { it.uid !in updatedFinish }
+                .sortedByDescending { currentPositions[it.uid] ?: 0 }
+                .map { it.uid }
+            val finalRankings = updatedFinish + remainingByPos
+            return SnakesRollResolution(
+                lastRoll = lastRoll,
+                updatedPositions = currentPositions,
+                nextTurnUid = rollerUid,
+                nextConsecutiveSixes = 0,
+                nextTurnStartPos = 100,
+                nextPhase = SnakesGamePhase.FINISHED,
+                nextStatus = SnakesRoomStatus.FINISHED,
+                winnerUid = rollerUid,
+                finishOrder = finalRankings,
+                statusText = "$rollerName reached Crown 100 and won!",
+                grantedExtraTurn = false
+            )
+        }
+
+        val extraRollForSix = diceValue == 6
+        val extraRollForLadder = room.meta.mode == SnakesMode.RIVAL_CHAOS && eventType == SnakesEventType.LADDER
+        val grantedExtraTurn = extraRollForSix || extraRollForLadder
+
+        val nextUid = if (grantedExtraTurn) rollerUid else nextPlayerUid(ordered, rollerUid)
+        val nextSixes = if (extraRollForSix) room.game.consecutiveSixes + 1 else 0
+        val nextStart = if (extraRollForSix) turnStartPos else (currentPositions[nextUid] ?: 0)
+
+        val statusText = when {
+            eventType == SnakesEventType.LADDER && extraRollForLadder ->
+                "$rollerName climbed $walkEndPos → $finalPos! Bonus roll!"
+            eventType == SnakesEventType.LADDER ->
+                "$rollerName climbed ladder $walkEndPos → $finalPos!"
+            eventType == SnakesEventType.SNAKE && bouncedOff100 ->
+                "$rollerName bounced to $walkEndPos & slid down to $finalPos!"
+            eventType == SnakesEventType.SNAKE ->
+                "Oh no! $rollerName slid from $walkEndPos down to $finalPos"
+            eventType == SnakesEventType.BUMP ->
+                "$rollerName bumped $bumpedVictimName back to Sq $bumpedToPos!"
+            eventType == SnakesEventType.BOUNCE ->
+                "$rollerName bounced off 100 back to Sq $finalPos"
+            bumpedVictimUid.isNotBlank() ->
+                "$rollerName hit Sq $finalPos & bumped $bumpedVictimName to $bumpedToPos!"
+            extraRollForSix ->
+                "$rollerName rolled a 6 → Sq $finalPos! Roll again!"
+            else ->
+                "$rollerName rolled $diceValue → Sq $finalPos"
+        }
+
+        return SnakesRollResolution(
+            lastRoll = lastRoll,
+            updatedPositions = currentPositions,
+            nextTurnUid = nextUid,
+            nextConsecutiveSixes = nextSixes,
+            nextTurnStartPos = nextStart,
+            nextPhase = SnakesGamePhase.ROLLING,
+            nextStatus = SnakesRoomStatus.PLAYING,
+            winnerUid = room.game.winnerUid,
+            finishOrder = room.game.finishOrder,
+            statusText = statusText,
+            grantedExtraTurn = grantedExtraTurn
+        )
+    }
+
+    private fun nextPlayerUid(ordered: List<SnakesPlayer>, currentUid: String): String {
+        if (ordered.isEmpty()) return currentUid
+        val idx = ordered.indexOfFirst { it.uid == currentUid }
+        if (idx < 0) return ordered.first().uid
+        return ordered[(idx + 1) % ordered.size].uid
+    }
+}
+
+/**
+ * Isolated Firebase Realtime Database repository for Snakes & Ladders (`snakesRooms/{roomCode}`
+ * and `snakesInvites/{targetUid}`). Never reads or writes `ludoRooms`.
+ */
+class SnakesRepository(
+    private val rtdbProvider: () -> FirebaseDatabase? = {
+        FirebaseProvider.getRealtimeDatabase().getOrNull()
+    }
+) {
+    companion object {
+        private const val TAG = "SnakesRepository"
+        const val NODE_SNAKES_ROOMS = "snakesRooms"
+        const val NODE_SNAKES_INVITES = "snakesInvites"
+        private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        private val codeRng = SecureRandom()
+    }
+
+    private fun requireRtdb(): FirebaseDatabase =
+        rtdbProvider() ?: throw IllegalStateException("Realtime Database is not available.")
+
+    private fun generateRoomCode(): String = buildString(6) {
+        repeat(6) {
+            append(CODE_ALPHABET[codeRng.nextInt(CODE_ALPHABET.length)])
+        }
+    }
+
+    suspend fun createRoom(
+        hostUid: String,
+        username: String,
+        displayName: String,
+        photoUrl: String,
+        maxPlayers: Int,
+        mode: SnakesMode,
+        theme: SnakesBoardTheme
+    ): Result<String> {
+        return try {
+            val db = requireRtdb()
+            val roomCode = generateRoomCode()
+            val nowMs = System.currentTimeMillis()
+            val safeName = displayName.trim().ifBlank { username.trim().removePrefix("@").ifBlank { "Player" } }
+
+            val payload = mapOf(
+                "meta" to mapOf(
+                    "roomCode" to roomCode,
+                    "hostUid" to hostUid,
+                    "maxPlayers" to maxPlayers.coerceIn(2, 4),
+                    "mode" to mode.wire,
+                    "boardTheme" to theme.wire,
+                    "status" to SnakesRoomStatus.WAITING.wire,
+                    "createdAt" to nowMs,
+                    "lastActivityAt" to nowMs,
+                    "isSoloBot" to false
+                ),
+                "players" to mapOf(
+                    hostUid to mapOf(
+                        "uid" to hostUid,
+                        "username" to username.trim(),
+                        "displayName" to safeName,
+                        "photoUrl" to photoUrl.trim(),
+                        "seat" to 0,
+                        "isBot" to false,
+                        "joinedAt" to nowMs
+                    )
+                ),
+                "positions" to mapOf(hostUid to 0),
+                "connected" to mapOf(hostUid to true),
+                "game" to mapOf(
+                    "turnUid" to hostUid,
+                    "phase" to SnakesGamePhase.WAITING.wire,
+                    "diceValue" to 0,
+                    "consecutiveSixes" to 0,
+                    "turnStartPos" to 0,
+                    "winnerUid" to "",
+                    "finishOrder" to emptyList<String>(),
+                    "statusText" to "Waiting for players in #$roomCode…",
+                    "turnStartedAt" to nowMs,
+                    "turnNumber" to 0
+                )
+            )
+
+            val roomRef = db.getReference(NODE_SNAKES_ROOMS).child(roomCode)
+            roomRef.setValue(payload).await()
+            attachDisconnectPresence(roomCode, hostUid)
+
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_SNAKES,
+                action = "SNAKES_ROOM_CREATED",
+                actorUid = hostUid,
+                actorUsername = username,
+                summary = "Created Snakes & Ladders room #$roomCode (${mode.label}, ${theme.label})",
+                details = mapOf(
+                    "mode" to mode.wire,
+                    "boardTheme" to theme.wire,
+                    "maxPlayers" to maxPlayers.coerceIn(2, 4)
+                ),
+                roomCode = roomCode
+            )
+            Result.success(roomCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinRoom(
+        rawCode: String,
+        uid: String,
+        username: String,
+        displayName: String,
+        photoUrl: String
+    ): Result<String> {
+        val roomCode = rawCode.trim().uppercase()
+        if (roomCode.length < 4) {
+            return Result.failure(IllegalArgumentException("Enter a valid room code."))
+        }
+        return try {
+            val db = requireRtdb()
+            val roomRef = db.getReference(NODE_SNAKES_ROOMS).child(roomCode)
+            val snap = roomRef.get().await()
+            if (!snap.exists()) {
+                return Result.failure(IllegalStateException("Snakes room #$roomCode was not found."))
+            }
+            val parsed = parseRoom(snap, roomCode)
+            if (parsed.meta.status == SnakesRoomStatus.CLOSED) {
+                return Result.failure(IllegalStateException("Room #$roomCode is already closed."))
+            }
+            val nowMs = System.currentTimeMillis()
+            if (!parsed.players.containsKey(uid)) {
+                if (parsed.meta.status != SnakesRoomStatus.WAITING) {
+                    return Result.failure(IllegalStateException("Match #$roomCode has already started."))
+                }
+                if (parsed.players.size >= parsed.meta.maxPlayers) {
+                    return Result.failure(IllegalStateException("Room #$roomCode is full."))
+                }
+                val takenSeats = parsed.players.values.map { it.seat }.toSet()
+                val freeSeat = (0 until parsed.meta.maxPlayers).firstOrNull { it !in takenSeats }
+                    ?: return Result.failure(IllegalStateException("No seats remaining in #$roomCode."))
+                val safeName = displayName.trim().ifBlank { username.trim().removePrefix("@").ifBlank { "Player" } }
+                val updates = mapOf<String, Any>(
+                    "players/$uid" to mapOf(
+                        "uid" to uid,
+                        "username" to username.trim(),
+                        "displayName" to safeName,
+                        "photoUrl" to photoUrl.trim(),
+                        "seat" to freeSeat,
+                        "isBot" to false,
+                        "joinedAt" to nowMs
+                    ),
+                    "positions/$uid" to 0,
+                    "connected/$uid" to true,
+                    "meta/lastActivityAt" to nowMs
+                )
+                roomRef.updateChildren(updates).await()
+            } else {
+                roomRef.updateChildren(
+                    mapOf(
+                        "connected/$uid" to true,
+                        "meta/lastActivityAt" to nowMs
+                    )
+                ).await()
+            }
+            attachDisconnectPresence(roomCode, uid)
+            Result.success(roomCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun startMatch(room: SnakesRoom, actorUid: String, actorUsername: String): Result<Unit> {
+        return try {
+            val ordered = room.orderedPlayers
+            if (ordered.size < 2) {
+                return Result.failure(IllegalStateException("Need at least 2 players to start."))
+            }
+            val db = requireRtdb()
+            val roomCode = room.meta.roomCode
+            val nowMs = System.currentTimeMillis()
+            val firstPlayer = ordered.first()
+            val resetPositions = ordered.associate { it.uid to 0 }
+            val updates = mapOf<String, Any>(
+                "meta/status" to SnakesRoomStatus.PLAYING.wire,
+                "meta/lastActivityAt" to nowMs,
+                "positions" to resetPositions,
+                "game" to mapOf(
+                    "turnUid" to firstPlayer.uid,
+                    "phase" to SnakesGamePhase.ROLLING.wire,
+                    "diceValue" to 0,
+                    "consecutiveSixes" to 0,
+                    "turnStartPos" to 0,
+                    "winnerUid" to "",
+                    "finishOrder" to emptyList<String>(),
+                    "statusText" to "${firstPlayer.bestName}'s turn — tap dice to roll!",
+                    "turnStartedAt" to nowMs,
+                    "turnNumber" to 0
+                )
+            )
+            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).updateChildren(updates).await()
+            SnakesLaddersDiceEngine.clearRoomState(roomCode)
+
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_SNAKES,
+                action = "SNAKES_MATCH_STARTED",
+                actorUid = actorUid,
+                actorUsername = actorUsername,
+                summary = "Started Snakes & Ladders #$roomCode with ${ordered.size} players",
+                details = mapOf(
+                    "playerCount" to ordered.size,
+                    "mode" to room.meta.mode.wire,
+                    "boardTheme" to room.meta.boardTheme.wire
+                ),
+                roomCode = roomCode
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Single-commit atomic dice roll + movement + ladder/snake/bump resolution.
+     */
+    suspend fun commitRoll(
+        room: SnakesRoom,
+        rollerUid: String,
+        rollerUsername: String,
+        diceValue: Int,
+        preset: SnakesBoardPreset
+    ): Result<SnakesRollResolution> {
+        return try {
+            val db = requireRtdb()
+            val roomCode = room.meta.roomCode
+            val nowMs = System.currentTimeMillis()
+            val res = SnakesRulesEngine.resolveRoll(
+                room = room,
+                rollerUid = rollerUid,
+                diceValue = diceValue,
+                preset = preset,
+                nowMs = nowMs
+            )
+            val nextTurnNumber = room.game.turnNumber + 1
+            val lastRollMap = mapOf(
+                "rollId" to res.lastRoll.rollId,
+                "rollerUid" to res.lastRoll.rollerUid,
+                "value" to res.lastRoll.value,
+                "fromPos" to res.lastRoll.fromPos,
+                "walkEndPos" to res.lastRoll.walkEndPos,
+                "finalPos" to res.lastRoll.finalPos,
+                "eventType" to res.lastRoll.eventType.wire,
+                "bumpedVictimUid" to res.lastRoll.bumpedVictimUid,
+                "bumpedToPos" to res.lastRoll.bumpedToPos,
+                "timestamp" to res.lastRoll.timestamp
+            )
+            val updates = linkedMapOf<String, Any>(
+                "meta/lastActivityAt" to nowMs,
+                "meta/status" to res.nextStatus.wire,
+                "positions" to res.updatedPositions,
+                "game/turnUid" to res.nextTurnUid,
+                "game/phase" to res.nextPhase.wire,
+                "game/diceValue" to diceValue,
+                "game/consecutiveSixes" to res.nextConsecutiveSixes,
+                "game/turnStartPos" to res.nextTurnStartPos,
+                "game/winnerUid" to res.winnerUid,
+                "game/finishOrder" to res.finishOrder,
+                "game/statusText" to res.statusText,
+                "game/turnStartedAt" to nowMs,
+                "game/turnNumber" to nextTurnNumber,
+                "game/lastRoll" to lastRollMap
+            )
+            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).updateChildren(updates).await()
+            SnakesLaddersDiceEngine.recordOutcome(roomCode, rollerUid, nextTurnNumber, res.lastRoll)
+
+            // Log notable audit milestones (ladder climbs, snake bites, match finish)
+            when (res.lastRoll.eventType) {
+                SnakesEventType.LADDER -> AppAuditLogger.log(
+                    category = AppAuditLogger.CAT_SNAKES,
+                    action = "SNAKES_LADDER_CLIMB",
+                    actorUid = rollerUid,
+                    actorUsername = rollerUsername,
+                    summary = "Climbed ladder ${res.lastRoll.walkEndPos} → ${res.lastRoll.finalPos} in #$roomCode",
+                    details = mapOf("from" to res.lastRoll.walkEndPos, "to" to res.lastRoll.finalPos),
+                    roomCode = roomCode
+                )
+                SnakesEventType.SNAKE -> AppAuditLogger.log(
+                    category = AppAuditLogger.CAT_SNAKES,
+                    action = "SNAKES_SNAKE_BITE",
+                    actorUid = rollerUid,
+                    actorUsername = rollerUsername,
+                    summary = "Slid down snake ${res.lastRoll.walkEndPos} → ${res.lastRoll.finalPos} in #$roomCode",
+                    details = mapOf("from" to res.lastRoll.walkEndPos, "to" to res.lastRoll.finalPos),
+                    roomCode = roomCode
+                )
+                else -> Unit
+            }
+            if (res.nextPhase == SnakesGamePhase.FINISHED) {
+                AppAuditLogger.log(
+                    category = AppAuditLogger.CAT_SNAKES,
+                    action = "SNAKES_MATCH_FINISHED",
+                    actorUid = rollerUid,
+                    actorUsername = rollerUsername,
+                    summary = "${room.players[rollerUid]?.bestName ?: "Winner"} won Snakes & Ladders #$roomCode!",
+                    details = mapOf("turns" to nextTurnNumber, "mode" to room.meta.mode.wire),
+                    roomCode = roomCode
+                )
+            }
+            Result.success(res)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateRoomTheme(roomCode: String, theme: SnakesBoardTheme): Result<Unit> = runCatching {
+        val db = requireRtdb()
+        db.getReference(NODE_SNAKES_ROOMS).child(roomCode)
+            .updateChildren(
+                mapOf(
+                    "meta/boardTheme" to theme.wire,
+                    "meta/lastActivityAt" to System.currentTimeMillis()
+                )
+            ).await()
+    }
+
+    suspend fun sendReaction(roomCode: String, uid: String, emoji: String): Result<Unit> = runCatching {
+        val db = requireRtdb()
+        val nowMs = System.currentTimeMillis()
+        db.getReference(NODE_SNAKES_ROOMS).child(roomCode)
+            .child("reactions").child(uid)
+            .setValue(mapOf("emoji" to emoji, "timestamp" to nowMs))
+            .await()
+    }
+
+    suspend fun sendChatMessage(
+        roomCode: String,
+        senderUid: String,
+        senderName: String,
+        seat: Int,
+        text: String,
+        isSticker: Boolean = false
+    ): Result<Unit> = runCatching {
+        val clean = text.trim()
+        if (clean.isBlank()) return@runCatching
+        val db = requireRtdb()
+        val nowMs = System.currentTimeMillis()
+        val chatRef = db.getReference(NODE_SNAKES_ROOMS).child(roomCode).child("chat").push()
+        chatRef.setValue(
+            mapOf(
+                "senderUid" to senderUid,
+                "senderName" to senderName.ifBlank { "Player" },
+                "seat" to seat,
+                "text" to clean.take(240),
+                "isSticker" to isSticker,
+                "timestamp" to nowMs
+            )
+        ).await()
+    }
+
+    suspend fun sendInvites(
+        targetUids: List<String>,
+        roomCode: String,
+        fromUid: String,
+        fromName: String,
+        mode: SnakesMode,
+        theme: SnakesBoardTheme
+    ) {
+        val db = rtdbProvider() ?: return
+        val nowMs = System.currentTimeMillis()
+        val normalizedCode = roomCode.trim().uppercase()
+        targetUids.distinct().filter { it.isNotBlank() && it != fromUid }.forEach { targetUid ->
+            runCatching {
+                db.getReference(NODE_SNAKES_INVITES).child(targetUid).push()
+                    .setValue(
+                        mapOf(
+                            "roomCode" to normalizedCode,
+                            "fromUid" to fromUid,
+                            "fromName" to fromName.ifBlank { "A friend" },
+                            "mode" to mode.wire,
+                            "theme" to theme.wire,
+                            "timestamp" to nowMs
+                        )
+                    ).await()
+            }
+        }
+    }
+
+    suspend fun leaveRoomCleanly(
+        room: SnakesRoom?,
+        uid: String,
+        username: String
+    ) {
+        val roomCode = room?.meta?.roomCode?.trim()?.uppercase().orEmpty()
+        if (roomCode.isBlank()) return
+        val db = rtdbProvider() ?: return
+        val roomRef = db.getReference(NODE_SNAKES_ROOMS).child(roomCode)
+        val nowMs = System.currentTimeMillis()
+        runCatching {
+            roomRef.child("connected").child(uid).onDisconnect().cancel().await()
+            roomRef.child("connected").child(uid).removeValue().await()
+
+            val remainingConnected = room?.connectedUids.orEmpty() - uid
+            val remainingPlayers = room?.players.orEmpty().keys - uid
+            val shouldClose = remainingConnected.isEmpty() ||
+                (room?.meta?.status == SnakesRoomStatus.WAITING && room.meta.hostUid == uid && remainingPlayers.isEmpty())
+
+            if (shouldClose) {
+                roomRef.updateChildren(
+                    mapOf(
+                        "meta/status" to SnakesRoomStatus.CLOSED.wire,
+                        "meta/closedAt" to nowMs,
+                        "meta/closedReason" to "All players left",
+                        "meta/lastActivityAt" to nowMs,
+                        "game/phase" to SnakesGamePhase.CLOSED.wire
+                    )
+                ).await()
+                AppAuditLogger.log(
+                    category = AppAuditLogger.CAT_SNAKES,
+                    action = "SNAKES_ROOM_CLOSED",
+                    actorUid = uid,
+                    actorUsername = username,
+                    summary = "Closed Snakes & Ladders room #$roomCode",
+                    roomCode = roomCode
+                )
+            } else if (room?.meta?.status == SnakesRoomStatus.WAITING) {
+                val updates = mutableMapOf<String, Any?>(
+                    "players/$uid" to null,
+                    "positions/$uid" to null,
+                    "meta/lastActivityAt" to nowMs
+                )
+                if (room.meta.hostUid == uid) {
+                    val nextHost = room.orderedPlayers.firstOrNull { it.uid != uid }?.uid
+                    if (!nextHost.isNullOrBlank()) {
+                        updates["meta/hostUid"] = nextHost
+                    }
+                }
+                roomRef.updateChildren(updates).await()
+            } else if (room?.meta?.status == SnakesRoomStatus.PLAYING && room.game.turnUid == uid) {
+                val nextActive = room.orderedPlayers.firstOrNull { it.uid != uid && it.uid in remainingConnected }
+                    ?: room.orderedPlayers.firstOrNull { it.uid != uid }
+                if (nextActive != null) {
+                    roomRef.updateChildren(
+                        mapOf(
+                            "game/turnUid" to nextActive.uid,
+                            "game/consecutiveSixes" to 0,
+                            "game/turnStartedAt" to nowMs,
+                            "meta/lastActivityAt" to nowMs
+                        )
+                    ).await()
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "leaveRoomCleanly failed for #$roomCode: ${err.message}")
+        }
+    }
+
+    fun attachDisconnectPresence(roomCode: String, uid: String) {
+        val db = rtdbProvider() ?: return
+        runCatching {
+            val connRef = db.getReference(NODE_SNAKES_ROOMS)
+                .child(roomCode)
+                .child("connected")
+                .child(uid)
+            connRef.onDisconnect().removeValue()
+            connRef.setValue(true)
+        }
+    }
+
+    fun observeRoom(roomCode: String): Flow<Result<SnakesRoom?>> = callbackFlow {
+        val db = rtdbProvider()
+        if (db == null) {
+            trySend(Result.failure(IllegalStateException("Realtime Database is not available.")))
+            close()
+            return@callbackFlow
+        }
+        val normalized = roomCode.trim().uppercase()
+        val ref = db.getReference(NODE_SNAKES_ROOMS).child(normalized)
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                if (!snapshot.exists()) {
+                    trySend(Result.success(null))
+                } else {
+                    trySend(Result.success(parseRoom(snapshot, normalized)))
+                }
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                trySend(Result.failure(Exception("RTDB snakesRooms/$normalized cancelled: ${error.message}", error.toException())))
+            }
+        }
+        ref.addValueEventListener(listener)
+        awaitClose { ref.removeEventListener(listener) }
+    }
+
+    fun parseRoom(snap: DataSnapshot, fallbackCode: String): SnakesRoom {
+        val metaSnap = snap.child("meta")
+        val meta = SnakesRoomMeta(
+            roomCode = (metaSnap.child("roomCode").value as? String)?.trim()?.ifBlank { fallbackCode } ?: fallbackCode,
+            hostUid = (metaSnap.child("hostUid").value as? String)?.trim().orEmpty(),
+            maxPlayers = ((metaSnap.child("maxPlayers").value as? Number)?.toInt() ?: 4).coerceIn(2, 4),
+            mode = SnakesMode.fromWire(metaSnap.child("mode").value as? String),
+            boardTheme = SnakesBoardTheme.fromWire(metaSnap.child("boardTheme").value as? String),
+            status = SnakesRoomStatus.fromWire(metaSnap.child("status").value as? String),
+            createdAt = (metaSnap.child("createdAt").value as? Number)?.toLong() ?: 0L,
+            lastActivityAt = (metaSnap.child("lastActivityAt").value as? Number)?.toLong() ?: 0L,
+            closedAt = (metaSnap.child("closedAt").value as? Number)?.toLong() ?: 0L,
+            closedReason = (metaSnap.child("closedReason").value as? String)?.trim().orEmpty(),
+            isSoloBot = metaSnap.child("isSoloBot").value as? Boolean ?: false
+        )
+
+        val players = LinkedHashMap<String, SnakesPlayer>()
+        snap.child("players").children.forEach { child ->
+            val pUid = child.key?.trim().orEmpty()
+            if (pUid.isBlank()) return@forEach
+            players[pUid] = SnakesPlayer(
+                uid = pUid,
+                username = (child.child("username").value as? String)?.trim().orEmpty(),
+                displayName = (child.child("displayName").value as? String)?.trim().orEmpty(),
+                photoUrl = (child.child("photoUrl").value as? String)?.trim().orEmpty(),
+                seat = ((child.child("seat").value as? Number)?.toInt() ?: players.size).coerceIn(0, 3),
+                isBot = child.child("isBot").value as? Boolean ?: false,
+                joinedAt = (child.child("joinedAt").value as? Number)?.toLong() ?: 0L
+            )
+        }
+
+        val positions = LinkedHashMap<String, Int>()
+        snap.child("positions").children.forEach { child ->
+            val pUid = child.key?.trim().orEmpty()
+            if (pUid.isNotBlank()) {
+                positions[pUid] = ((child.value as? Number)?.toInt() ?: 0).coerceIn(0, 100)
+            }
+        }
+        players.keys.forEach { uid -> positions.putIfAbsent(uid, 0) }
+
+        val connected = LinkedHashSet<String>()
+        snap.child("connected").children.forEach { child ->
+            val cUid = child.key?.trim().orEmpty()
+            if (cUid.isNotBlank() && child.value == true) {
+                connected.add(cUid)
+            }
+        }
+
+        val gameSnap = snap.child("game")
+        val lastRollSnap = gameSnap.child("lastRoll")
+        val lastRoll = if (lastRollSnap.exists()) {
+            SnakesLastRoll(
+                rollId = (lastRollSnap.child("rollId").value as? String)?.trim().orEmpty(),
+                rollerUid = (lastRollSnap.child("rollerUid").value as? String)?.trim().orEmpty(),
+                value = (lastRollSnap.child("value").value as? Number)?.toInt() ?: 0,
+                fromPos = (lastRollSnap.child("fromPos").value as? Number)?.toInt() ?: 0,
+                walkEndPos = (lastRollSnap.child("walkEndPos").value as? Number)?.toInt() ?: 0,
+                finalPos = (lastRollSnap.child("finalPos").value as? Number)?.toInt() ?: 0,
+                eventType = SnakesEventType.fromWire(lastRollSnap.child("eventType").value as? String),
+                bumpedVictimUid = (lastRollSnap.child("bumpedVictimUid").value as? String)?.trim().orEmpty(),
+                bumpedToPos = (lastRollSnap.child("bumpedToPos").value as? Number)?.toInt() ?: 0,
+                timestamp = (lastRollSnap.child("timestamp").value as? Number)?.toLong() ?: 0L
+            )
+        } else {
+            null
+        }
+
+        val finishOrder = gameSnap.child("finishOrder").children
+            .mapNotNull { it.value as? String }
+            .filter { it.isNotBlank() }
+
+        val game = SnakesGameState(
+            turnUid = (gameSnap.child("turnUid").value as? String)?.trim().orEmpty(),
+            phase = SnakesGamePhase.fromWire(gameSnap.child("phase").value as? String),
+            diceValue = (gameSnap.child("diceValue").value as? Number)?.toInt() ?: 0,
+            consecutiveSixes = (gameSnap.child("consecutiveSixes").value as? Number)?.toInt() ?: 0,
+            turnStartPos = (gameSnap.child("turnStartPos").value as? Number)?.toInt() ?: 0,
+            winnerUid = (gameSnap.child("winnerUid").value as? String)?.trim().orEmpty(),
+            finishOrder = finishOrder,
+            statusText = (gameSnap.child("statusText").value as? String)?.trim().orEmpty(),
+            turnStartedAt = (gameSnap.child("turnStartedAt").value as? Number)?.toLong() ?: 0L,
+            turnNumber = (gameSnap.child("turnNumber").value as? Number)?.toInt() ?: 0,
+            lastRoll = lastRoll
+        )
+
+        val reactions = LinkedHashMap<String, SnakesReaction>()
+        snap.child("reactions").children.forEach { child ->
+            val rUid = child.key?.trim().orEmpty()
+            val emoji = (child.child("emoji").value as? String)?.trim().orEmpty()
+            val ts = (child.child("timestamp").value as? Number)?.toLong() ?: 0L
+            if (rUid.isNotBlank() && emoji.isNotBlank()) {
+                reactions[rUid] = SnakesReaction(uid = rUid, emoji = emoji, timestamp = ts)
+            }
+        }
+
+        val chatMessages = snap.child("chat").children.mapNotNull { child ->
+            val id = child.key?.trim().orEmpty()
+            val text = (child.child("text").value as? String)?.trim().orEmpty()
+            if (id.isBlank() || text.isBlank()) return@mapNotNull null
+            SnakesChatMessage(
+                id = id,
+                senderUid = (child.child("senderUid").value as? String)?.trim().orEmpty(),
+                senderName = (child.child("senderName").value as? String)?.trim().orEmpty(),
+                seat = ((child.child("seat").value as? Number)?.toInt() ?: 0).coerceIn(0, 3),
+                text = text,
+                isSticker = child.child("isSticker").value as? Boolean ?: false,
+                timestamp = (child.child("timestamp").value as? Number)?.toLong() ?: 0L
+            )
+        }.sortedBy { it.timestamp }.takeLast(60)
+
+        return SnakesRoom(
+            meta = meta,
+            players = players,
+            positions = positions,
+            connectedUids = connected,
+            game = game,
+            reactions = reactions,
+            chatMessages = chatMessages
+        )
+    }
+}

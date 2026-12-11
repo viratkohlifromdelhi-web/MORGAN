@@ -13,8 +13,7 @@
       "$chatId": {
         ".read": "auth != null",
         "$uid": {
-          ".write": "auth != null && auth.uid == $uid",
-          ".validate": "!newData.exists() || newData.isNumber()"
+          ".write": "auth != null && auth.uid == $uid"
         }
       }
     },
@@ -44,6 +43,10 @@
           ".write": "auth != null"
         },
         "reactions": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
+        "soundboard": {
           ".read": "auth != null",
           ".write": "auth != null"
         },
@@ -84,6 +87,90 @@
         }
       }
     },
+    "snakesRooms": {
+      ".read": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
+      "$roomCode": {
+        ".read": "auth != null",
+        ".write": "auth != null",
+        "meta": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
+        "players": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
+        "positions": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
+        "connected": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
+        "game": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
+        "reactions": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
+        "chat": {
+          ".indexOn": ["timestamp"],
+          ".read": "auth != null",
+          ".write": "auth != null"
+        }
+      }
+    },
+    "snakesInvites": {
+      "$targetUid": {
+        ".read": "auth != null && auth.uid == $targetUid",
+        "$inviteId": {
+          ".write": "auth != null && (auth.uid == $targetUid || !data.exists())"
+        }
+      }
+    },
+    "chessRooms": {
+      ".read": "auth != null",
+      "$roomCode": {
+        ".read": "auth != null",
+        ".write": "auth != null",
+        "chat": {
+          ".indexOn": ["timestamp"],
+          ".read": "auth != null",
+          ".write": "auth != null"
+        }
+      }
+    },
+    "chessInvites": {
+      "$targetUid": {
+        ".read": "auth != null && auth.uid == $targetUid",
+        "$inviteId": {
+          ".write": "auth != null && (auth.uid == $targetUid || !data.exists())"
+        }
+      }
+    },
+    "dotsRooms": {
+      ".read": "auth != null",
+      "$roomCode": {
+        ".read": "auth != null",
+        ".write": "auth != null",
+        "chat": {
+          ".indexOn": ["timestamp"],
+          ".read": "auth != null",
+          ".write": "auth != null"
+        }
+      }
+    },
+    "dotsInvites": {
+      "$targetUid": {
+        ".read": "auth != null && auth.uid == $targetUid",
+        "$inviteId": {
+          ".write": "auth != null && (auth.uid == $targetUid || !data.exists())"
+        }
+      }
+    },
     "adminOverrides": {
       ".read": "auth != null",
       ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
@@ -95,6 +182,22 @@
         },
         "engineMode": {
           ".validate": "newData.isString() && (newData.val() == 'PLOT_TWIST_REALISTIC' || newData.val() == 'FAIR_DICE_DECK' || newData.val() == 'PURE_XOSHIRO')"
+        },
+        "updatedAt": {
+          ".validate": "newData.isNumber()"
+        },
+        "updatedBy": {
+          ".validate": "newData.isString()"
+        }
+      },
+      "snakesDiceEngine": {
+        ".read": "auth != null",
+        ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
+        "enabled": {
+          ".validate": "newData.isBoolean()"
+        },
+        "engineMode": {
+          ".validate": "newData.isString() && (newData.val() == 'DYNAMIC_PACING' || newData.val() == 'FAIR_SHUFFLE_DECK')"
         },
         "updatedAt": {
           ".validate": "newData.isNumber()"

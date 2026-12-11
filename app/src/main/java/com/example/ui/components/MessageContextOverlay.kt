@@ -23,14 +23,19 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -52,7 +57,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ChatMessage
-import com.example.data.MessageType
 import com.example.ui.theme.MorganThemeDefaults
 
 private val QUICK_EMOJIS = listOf("❤️", "😂", "🔥", "😮", "😢", "🙏")
@@ -62,12 +66,20 @@ fun MessageContextOverlay(
     target: ChatMessage?,
     currentUserId: String,
     isPinned: Boolean,
+    isGroupChat: Boolean = false,
+    canEdit: Boolean = false,
+    canPin: Boolean = true,
+    canDeleteForEveryone: Boolean = false,
+    seenSummary: String? = null,
     onDismiss: () -> Unit,
     onReact: (ChatMessage, String) -> Unit,
+    onInfo: (ChatMessage) -> Unit = {},
     onReply: (ChatMessage) -> Unit,
+    onForward: (ChatMessage) -> Unit = {},
     onCopy: (ChatMessage) -> Unit,
     onEdit: (ChatMessage) -> Unit,
     onPinToggle: (ChatMessage) -> Unit,
+    onDeleteForMe: (ChatMessage) -> Unit = {},
     onDelete: (ChatMessage) -> Unit
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -79,24 +91,26 @@ fun MessageContextOverlay(
     ) {
         val message = target ?: return@AnimatedVisibility
         val isOwn = message.senderId == currentUserId
+        val isDeleted = message.isDeletedEffective
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.52f))
+                .background(Color.Black.copy(alpha = 0.56f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss
                 )
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 28.dp),
+                .padding(horizontal = 20.dp, vertical = 24.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(
                 modifier = Modifier
                     .widthIn(max = 340.dp)
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -106,7 +120,7 @@ fun MessageContextOverlay(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Floating Emoji Reaction Pill Bar with Spring Entrance
-                if (!message.deleted) {
+                if (!isDeleted && !message.isSystemMessage) {
                     AnimatedVisibility(
                         visible = true,
                         enter = scaleIn(
@@ -165,7 +179,7 @@ fun MessageContextOverlay(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                         Text(
-                            text = message.senderName.ifBlank { "Member" },
+                            text = if (isOwn) "You" else message.senderName.ifBlank { "Member" },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = if (isOwn) chatColors.outgoingTimestamp else MaterialTheme.colorScheme.primary
                         )
@@ -181,21 +195,54 @@ fun MessageContextOverlay(
                 }
 
                 // Clean Action Card Below Bubble
-                if (!message.deleted) {
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        tonalElevation = 6.dp,
-                        shadowElevation = 10.dp,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .widthIn(max = 260.dp)
-                            .fillMaxWidth()
-                            .testTag("message_context_actions")
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            val itemColors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 10.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .widthIn(max = 276.dp)
+                        .fillMaxWidth()
+                        .testTag("message_context_actions")
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        val itemColors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        var hasAbove = false
 
+                        if (!isDeleted && !message.isSystemMessage) {
+                            if (isOwn || isGroupChat) {
+                                ListItem(
+                                    headlineContent = { Text("Info") },
+                                    supportingContent = if (!seenSummary.isNullOrBlank()) {
+                                        {
+                                            Text(
+                                                text = seenSummary,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    } else null,
+                                    leadingContent = {
+                                        Icon(
+                                            Icons.Outlined.Info,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    colors = itemColors,
+                                    modifier = Modifier
+                                        .clickable {
+                                            onInfo(message)
+                                            onDismiss()
+                                        }
+                                        .testTag("message_action_info")
+                                )
+                                hasAbove = true
+                            }
+
+                            if (hasAbove) HorizontalDivider(color = dividerColor)
                             ListItem(
                                 headlineContent = { Text(stringResource(R.string.action_reply)) },
                                 leadingContent = {
@@ -213,10 +260,26 @@ fun MessageContextOverlay(
                                     }
                                     .testTag("message_action_reply")
                             )
+                            hasAbove = true
+
+                            HorizontalDivider(color = dividerColor)
+                            ListItem(
+                                headlineContent = { Text("Forward") },
+                                leadingContent = {
+                                    Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = null)
+                                },
+                                colors = itemColors,
+                                modifier = Modifier
+                                    .clickable {
+                                        onForward(message)
+                                        onDismiss()
+                                    }
+                                    .testTag("message_action_forward")
+                            )
 
                             val hasCopyable = message.text.isNotBlank() || !message.mediaUrl.isNullOrBlank()
                             if (hasCopyable) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                HorizontalDivider(color = dividerColor)
                                 ListItem(
                                     headlineContent = { Text(stringResource(R.string.action_copy)) },
                                     leadingContent = {
@@ -232,8 +295,8 @@ fun MessageContextOverlay(
                                 )
                             }
 
-                            if (isOwn && message.messageType == MessageType.TEXT) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            if (canEdit) {
+                                HorizontalDivider(color = dividerColor)
                                 ListItem(
                                     headlineContent = { Text(stringResource(R.string.action_edit)) },
                                     leadingContent = {
@@ -249,50 +312,70 @@ fun MessageContextOverlay(
                                 )
                             }
 
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            ListItem(
-                                headlineContent = {
-                                    Text(
-                                        stringResource(if (isPinned) R.string.action_unpin else R.string.action_pin)
-                                    )
-                                },
-                                leadingContent = {
-                                    Icon(Icons.Outlined.PushPin, contentDescription = null)
-                                },
-                                colors = itemColors,
-                                modifier = Modifier
-                                    .clickable {
-                                        onPinToggle(message)
-                                        onDismiss()
-                                    }
-                                    .testTag("message_action_pin")
-                            )
-
-                            if (isOwn) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            if (canPin) {
+                                HorizontalDivider(color = dividerColor)
                                 ListItem(
                                     headlineContent = {
                                         Text(
-                                            text = stringResource(R.string.action_delete),
-                                            color = MaterialTheme.colorScheme.error
+                                            stringResource(if (isPinned) R.string.action_unpin else R.string.action_pin)
                                         )
                                     },
                                     leadingContent = {
-                                        Icon(
-                                            Icons.Outlined.DeleteOutline,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
+                                        Icon(Icons.Outlined.PushPin, contentDescription = null)
                                     },
                                     colors = itemColors,
                                     modifier = Modifier
                                         .clickable {
-                                            onDelete(message)
+                                            onPinToggle(message)
                                             onDismiss()
                                         }
-                                        .testTag("message_action_delete")
+                                        .testTag("message_action_pin")
                                 )
                             }
+                        }
+
+                        if (!message.isSystemMessage) {
+                            if (hasAbove) HorizontalDivider(color = dividerColor)
+                            ListItem(
+                                headlineContent = { Text("Delete for Me") },
+                                leadingContent = {
+                                    Icon(Icons.Outlined.VisibilityOff, contentDescription = null)
+                                },
+                                colors = itemColors,
+                                modifier = Modifier
+                                    .clickable {
+                                        onDeleteForMe(message)
+                                        onDismiss()
+                                    }
+                                    .testTag("message_action_delete_for_me")
+                            )
+                            hasAbove = true
+                        }
+
+                        if (!isDeleted && canDeleteForEveryone) {
+                            if (hasAbove) HorizontalDivider(color = dividerColor)
+                            ListItem(
+                                headlineContent = {
+                                    Text(
+                                        text = if (isOwn) "Delete for Everyone" else "Delete for Everyone (Admin)",
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                leadingContent = {
+                                    Icon(
+                                        Icons.Outlined.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                colors = itemColors,
+                                modifier = Modifier
+                                    .clickable {
+                                        onDelete(message)
+                                        onDismiss()
+                                    }
+                                    .testTag("message_action_delete")
+                            )
                         }
                     }
                 }
@@ -300,3 +383,4 @@ fun MessageContextOverlay(
         }
     }
 }
+
