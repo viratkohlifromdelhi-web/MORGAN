@@ -1,7 +1,10 @@
 package com.example.data
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.DatabaseReference
@@ -126,6 +129,11 @@ object VoiceCallManager {
             return
         }
 
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            _state.update { it.copy(errorMessage = "Microphone permission is required for live voice.") }
+            return
+        }
+
         val appId = AgoraTokenBuilder.resolveAppId()
         val appCertificate = AgoraTokenBuilder.resolveAppCertificate()
         if (appId == null || appCertificate == null) {
@@ -187,6 +195,8 @@ object VoiceCallManager {
             }
 
             try {
+                engine.setChannelProfile(Constants.CHANNEL_PROFILE_COMMUNICATION)
+                engine.setClientRole(Constants.CLIENT_ROLE_BROADCASTER)
                 engine.enableAudio()
                 engine.setAudioProfile(
                     Constants.AUDIO_PROFILE_SPEECH_STANDARD,

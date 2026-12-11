@@ -45,8 +45,8 @@ android {
     applicationId = "com.aistudio.morganchat.kmpzqx"
     minSdk = 26
     targetSdk = 36
-    versionCode = 51
-    versionName = "1.50"
+    versionCode = 52
+    versionName = "1.51"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
@@ -58,12 +58,6 @@ android {
       "PUSH_DISPATCH_URL",
       "\"${(resolveBuildSecret("PUSH_DISPATCH_URL") ?: "https://tjzgdzsasqrqukgmacho.supabase.co/functions/v1/send-push").replace("\\", "\\\\").replace("\"", "\\\"")}\""
     )
-    resolveBuildSecret("AGORA_APP_ID")?.let { appId ->
-      buildConfigField("String", "AGORA_APP_ID", "\"${appId.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
-    }
-    resolveBuildSecret("AGORA_APP_CERTIFICATE")?.let { cert ->
-      buildConfigField("String", "AGORA_APP_CERTIFICATE", "\"${cert.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
-    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -219,9 +213,13 @@ dependencies {
   // "ksp"(libs.moshi.kotlin.codegen)
 }
 
-tasks.register<Copy>("syncRepoApk") {
-  dependsOn("assembleDebug")
+val syncRepoApk = tasks.register<Copy>("syncRepoApk") {
+  mustRunAfter("assembleDebug")
   from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
   into(rootProject.layout.projectDirectory.dir("releases"))
   rename { "morgan-latest.apk" }
+}
+
+afterEvaluate {
+  tasks.findByName("assembleDebug")?.finalizedBy(syncRepoApk)
 }

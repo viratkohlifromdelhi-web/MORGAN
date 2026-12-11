@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -11,11 +12,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
@@ -100,7 +103,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -156,12 +161,16 @@ fun FloatingPillComposer(
 ) {
     val colors = MorganTheme.colors
     val haptics = LocalHapticFeedback.current
-    val dispatchSendKeepingKeyboard = {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val dispatchSend = {
         if (composerText.isNotBlank() && editingTarget == null) {
-            // Instant 0ms haptic + crisp send pop right on finger tap while keeping keyboard smoothly open
+            // Instant 0ms haptic + crisp send pop right on finger tap
             FeedbackManager.playMessageSent()
         }
         onSendMessage()
+        keyboardController?.hide()
+        focusManager.clearFocus(force = true)
     }
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
@@ -527,8 +536,14 @@ fun FloatingPillComposer(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .animateContentSize()
                                     .heightIn(min = 48.dp)
-                                    .padding(vertical = 12.dp, horizontal = 2.dp),
+                                    .padding(
+                                        start = 2.dp,
+                                        end = if (composerText.isEmpty()) 4.dp else 12.dp,
+                                        top = 10.dp,
+                                        bottom = 10.dp
+                                    ),
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 val inputStyle = ChatMessageBodyStyle.copy(
@@ -554,7 +569,7 @@ fun FloatingPillComposer(
                                     ),
                                     keyboardActions = KeyboardActions(
                                         onSend = {
-                                            if (composerText.isNotBlank()) dispatchSendKeepingKeyboard()
+                                            if (composerText.isNotBlank()) dispatchSend()
                                         }
                                     ),
                                     modifier = Modifier
@@ -565,7 +580,7 @@ fun FloatingPillComposer(
                                                 event.key == Key.Enter &&
                                                 !event.isShiftPressed
                                             ) {
-                                                if (composerText.isNotBlank()) dispatchSendKeepingKeyboard()
+                                                if (composerText.isNotBlank()) dispatchSend()
                                                 true
                                             } else {
                                                 false
@@ -575,49 +590,60 @@ fun FloatingPillComposer(
                                 )
                             }
 
-                            IconButton(
-                                onClick = onTakePhoto,
-                                enabled = !isUploading,
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .testTag("camera_capture_button")
+                            AnimatedVisibility(
+                                visible = composerText.isEmpty(),
+                                enter = fadeIn(tween(150)) + expandHorizontally(expandFrom = Alignment.End),
+                                exit = fadeOut(tween(120)) + shrinkHorizontally(shrinkTowards = Alignment.End)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.PhotoCamera,
-                                    contentDescription = "Take photo",
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
+                                Row(
+                                    modifier = Modifier.height(48.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(
+                                        onClick = onTakePhoto,
+                                        enabled = !isUploading,
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .testTag("camera_capture_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.PhotoCamera,
+                                            contentDescription = "Take photo",
+                                            tint = colors.textSecondary,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    }
 
-                            IconButton(
-                                onClick = onToggleQuickMediaStrip,
-                                enabled = !isUploading,
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .testTag("quick_media_strip_toggle")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.PhotoLibrary,
-                                    contentDescription = stringResource(R.string.chats_media_strip_desc),
-                                    tint = if (showQuickMediaStrip) colors.primary else colors.textSecondary,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
+                                    IconButton(
+                                        onClick = onToggleQuickMediaStrip,
+                                        enabled = !isUploading,
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .testTag("quick_media_strip_toggle")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.PhotoLibrary,
+                                            contentDescription = stringResource(R.string.chats_media_strip_desc),
+                                            tint = if (showQuickMediaStrip) colors.primary else colors.textSecondary,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    }
 
-                            IconButton(
-                                onClick = onOpenGifPicker,
-                                enabled = !isUploading,
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .testTag("gif_picker_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.GifBox,
-                                    contentDescription = stringResource(R.string.chats_gif_desc),
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(21.dp)
-                                )
+                                    IconButton(
+                                        onClick = onOpenGifPicker,
+                                        enabled = !isUploading,
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .testTag("gif_picker_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GifBox,
+                                            contentDescription = stringResource(R.string.chats_gif_desc),
+                                            tint = colors.textSecondary,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -697,7 +723,7 @@ fun FloatingPillComposer(
                                         FeedbackManager.playMessageSent()
                                         onSendVoiceRecording()
                                     }
-                                    composerText.isNotBlank() -> dispatchSendKeepingKeyboard()
+                                    composerText.isNotBlank() -> dispatchSend()
                                     else -> onStartVoiceTap()
                                 }
                             }
