@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - "**"
-    paths-ignore:
-      - "releases/morgan-latest.apk"
   workflow_dispatch:
 
 permissions:
