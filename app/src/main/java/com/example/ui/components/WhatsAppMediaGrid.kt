@@ -309,12 +309,12 @@ private fun MediaGridTile(
         if (previewUrl.isBlank()) {
             null
         } else {
-            ImageRequest.Builder(context)
-                .data(previewUrl)
-                .apply {
-                    if (needsLocalVideoFrameDecode) decoderFactory(VideoFrameDecoder.Factory())
-                }
-                .build()
+            MorganImageRequests.buildChatThumbnailRequest(
+                context = context,
+                url = previewUrl,
+                maxPx = MorganImageRequests.CHAT_THUMB_MAX_PX,
+                enableVideoFrameDecoder = needsLocalVideoFrameDecode
+            )
         }
     }
 
@@ -330,6 +330,7 @@ private fun MediaGridTile(
         if (request != null) {
             AsyncImage(
                 model = request,
+                imageLoader = rememberMorganGifImageLoader(),
                 contentDescription = if (item.isVideo) "Video attachment" else "Photo attachment",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

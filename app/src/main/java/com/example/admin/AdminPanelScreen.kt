@@ -957,6 +957,8 @@ fun AdminPanelScreen(
 
                     AdminSectionTab.CONTROLS -> {
                         AdminControlsAndSecurityTab(
+                            uid = uid,
+                            adminHandle = adminHandle,
                             settings = settings,
                             onToggleMaster = onToggleMaster,
                             onToggleManualDice = onToggleManualDice,
@@ -1043,6 +1045,8 @@ private fun exportAdminJson(
 
 @Composable
 private fun AdminControlsAndSecurityTab(
+    uid: String,
+    adminHandle: String,
     settings: AdminSettings,
     onToggleMaster: (Boolean) -> Unit,
     onToggleManualDice: (Boolean) -> Unit,
@@ -1067,6 +1071,7 @@ private fun AdminControlsAndSecurityTab(
     var showPasswords by remember { mutableStateOf(false) }
     var isUpdatingPassword by remember { mutableStateOf(false) }
     var passwordBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var showStartupPermissionsSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -1075,6 +1080,21 @@ private fun AdminControlsAndSecurityTab(
             .widthIn(max = 640.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 00. Live Notifications & Push Health Diagnostics (with 1-tap self-test)
+        com.example.ui.components.PushDiagnosticsCard(
+            uid = uid,
+            displayName = adminHandle,
+            onOpenStartupPermissions = { showStartupPermissionsSheet = true },
+            onFeedback = onShowSnackbar
+        )
+
+        if (showStartupPermissionsSheet) {
+            com.example.ui.components.StartupPermissionsSheet(
+                onDismiss = { showStartupPermissionsSheet = false },
+                onMaybeLater = { showStartupPermissionsSheet = false }
+            )
+        }
+
         // 0. Instant Solo / Sandbox Ludo Tester CTA
         MorganCard(
             containerColor = colors.surface,

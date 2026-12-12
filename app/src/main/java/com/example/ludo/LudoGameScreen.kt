@@ -103,6 +103,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -2750,60 +2751,78 @@ private fun TumblingDiceBox(
         ),
         label = "dice_scale"
     )
-    val tumbleAngle by pulse.animateFloat(
-        initialValue = -22f,
-        targetValue = 22f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(90, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "dice_tumble_wobble"
-    )
-    val spinAngle by animateFloatAsState(
-        targetValue = if (isRolling) 360f else 0f,
-        animationSpec = if (isRolling) tween(460, easing = FastOutSlowInEasing) else spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "dice_spin"
-    )
-    val landPopScale = remember { Animatable(1f) }
+    val rotX = remember { Animatable(0f) }
+    val rotY = remember { Animatable(0f) }
+    val rotZ = remember { Animatable(0f) }
+    val bounceY = remember { Animatable(0f) }
+    val squashX = remember { Animatable(1f) }
+    val squashY = remember { Animatable(1f) }
     val sixGlowAlpha = remember { Animatable(0f) }
+
     LaunchedEffect(isRolling, diceValue) {
-        if (!isRolling && diceValue in 1..6 && isProminent) {
-            landPopScale.snapTo(if (diceValue == 6) 1.32f else 1.18f)
+        if (isRolling) {
+            sixGlowAlpha.snapTo(0f)
+            kotlinx.coroutines.coroutineScope {
+                launch {
+                    rotZ.animateTo(
+                        targetValue = rotZ.value + 540f,
+                        animationSpec = tween(durationMillis = 440, easing = FastOutSlowInEasing)
+                    )
+                }
+                launch {
+                    rotX.animateTo(
+                        targetValue = rotX.value + 360f,
+                        animationSpec = tween(durationMillis = 440, easing = FastOutSlowInEasing)
+                    )
+                }
+                launch {
+                    rotY.animateTo(
+                        targetValue = rotY.value + 360f,
+                        animationSpec = tween(durationMillis = 440, easing = FastOutSlowInEasing)
+                    )
+                }
+                launch {
+                    bounceY.animateTo(-22f, tween(115, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(0f, tween(105, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(-9f, tween(90, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(0f, tween(85, easing = FastOutSlowInEasing))
+                }
+            }
+        } else if (diceValue in 1..6 && isProminent) {
+            rotX.snapTo(0f)
+            rotY.snapTo(0f)
+            rotZ.snapTo(0f)
+            bounceY.snapTo(0f)
+            squashX.snapTo(if (diceValue == 6) 1.24f else 1.12f)
+            squashY.snapTo(if (diceValue == 6) 0.82f else 0.88f)
             if (diceValue == 6) {
                 sixGlowAlpha.snapTo(1f)
             } else {
                 sixGlowAlpha.snapTo(0f)
             }
-            landPopScale.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            )
+            kotlinx.coroutines.coroutineScope {
+                launch { squashX.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring) }
+                launch { squashY.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring) }
+            }
             if (diceValue == 6) {
                 sixGlowAlpha.animateTo(
                     targetValue = 0.45f,
                     animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing)
                 )
             }
-        } else if (isRolling) {
-            sixGlowAlpha.snapTo(0f)
+        } else {
+            rotX.snapTo(0f)
+            rotY.snapTo(0f)
+            rotZ.snapTo(0f)
+            bounceY.snapTo(0f)
+            squashX.snapTo(1f)
+            squashY.snapTo(1f)
         }
     }
 
     val face = diceValue.coerceIn(1, 6)
     val showQuestion = diceValue == 0 && !isRolling
     val isGoldSix = face == 6 && !isRolling && !showQuestion && isProminent
-    val effectiveScale = when {
-        isRolling -> 1.10f
-        canRoll -> readyScale
-        isProminent -> landPopScale.value
-        else -> 1f
-    }
     val boxSize = if (isProminent || canRoll) 48.dp else 40.dp
     val canvasSize = if (isProminent || canRoll) 43.dp else 34.dp
     val diceAlpha = if (isProminent || canRoll) 1f else 0.72f
@@ -2811,9 +2830,17 @@ private fun TumblingDiceBox(
     Box(
         modifier = Modifier
             .size(boxSize)
-            .alpha(diceAlpha)
-            .scale(effectiveScale)
-            .rotate(if (isRolling) spinAngle + tumbleAngle else 0f)
+            .graphicsLayer {
+                cameraDistance = 12f * density
+                alpha = diceAlpha
+                val baseScale = if (canRoll && !isRolling) readyScale else 1f
+                scaleX = baseScale * squashX.value
+                scaleY = baseScale * squashY.value
+                rotationX = rotX.value
+                rotationY = rotY.value
+                rotationZ = rotZ.value
+                translationY = bounceY.value
+            }
             .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = canRoll) {
                 onRoll()

@@ -124,8 +124,11 @@ import com.example.R
 import com.example.data.ChatMessage
 import com.example.data.ChatSchemaConstants
 import com.example.data.FeedbackManager
+import androidx.compose.ui.graphics.graphicsLayer
+import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -381,8 +384,9 @@ fun FloatingPillComposer(
                             color = colors.surfaceElevated,
                             modifier = Modifier.size(60.dp)
                         ) {
-                            AsyncImage(
-                                model = url,
+                            MorganCachedImage(
+                                url = url,
+                                targetSizeDp = 60.dp,
                                 contentDescription = "Recent chat media",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -567,7 +571,7 @@ fun FloatingPillComposer(
                                         .size(38.dp)
                                         .clip(CircleShape)
                                         .background(colors.primary)
-                                        .clickable(enabled = !isUploading, onClick = onOpenAttachments)
+                                        .morganBounceClick(pressedScale = 0.90f, enabled = !isUploading, onClick = onOpenAttachments)
                                         .testTag("attach_button"),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -688,7 +692,7 @@ fun FloatingPillComposer(
                                         modifier = Modifier
                                             .size(36.dp)
                                             .clip(CircleShape)
-                                            .clickable(enabled = !isUploading, onClick = onTakePhoto)
+                                            .morganBounceClick(pressedScale = 0.90f, enabled = !isUploading, onClick = onTakePhoto)
                                             .testTag("camera_capture_button"),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -704,7 +708,7 @@ fun FloatingPillComposer(
                                         modifier = Modifier
                                             .size(36.dp)
                                             .clip(CircleShape)
-                                            .clickable(enabled = !isUploading, onClick = onToggleQuickMediaStrip)
+                                            .morganBounceClick(pressedScale = 0.90f, enabled = !isUploading, onClick = onToggleQuickMediaStrip)
                                             .testTag("quick_media_strip_toggle"),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -720,7 +724,7 @@ fun FloatingPillComposer(
                                         modifier = Modifier
                                             .size(36.dp)
                                             .clip(CircleShape)
-                                            .clickable(enabled = !isUploading, onClick = onOpenGifPicker)
+                                            .morganBounceClick(pressedScale = 0.90f, enabled = !isUploading, onClick = onOpenGifPicker)
                                             .testTag("gif_picker_button"),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -744,8 +748,8 @@ fun FloatingPillComposer(
                 val interactionSource = remember { MutableInteractionSource() }
                 val isPressed by interactionSource.collectIsPressedAsState()
                 val fabScale by animateFloatAsState(
-                    targetValue = if (isPressed && !isUploading) 0.92f else 1f,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                    targetValue = if (isPressed && !isUploading) 0.90f else 1f,
+                    animationSpec = MorganMotion.TactilePressSpring,
                     label = "composer_fab_scale"
                 )
 
@@ -799,8 +803,12 @@ fun FloatingPillComposer(
                 Box(
                     modifier = Modifier
                         .size(52.dp)
-                        .scale(fabScale * sendLaunchBounce.value)
-                        .alpha(if (editingTarget != null && !canConfirmEdit) 0.42f else 1f)
+                        .graphicsLayer {
+                            val s = fabScale * sendLaunchBounce.value
+                            scaleX = s
+                            scaleY = s
+                            alpha = if (editingTarget != null && !canConfirmEdit) 0.42f else 1f
+                        }
                         .clip(CircleShape)
                         .background(fabBg)
                         .clickable(

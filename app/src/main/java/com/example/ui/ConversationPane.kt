@@ -67,9 +67,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DoNotDisturb
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -90,9 +97,9 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -120,9 +127,11 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -142,6 +151,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -194,8 +205,11 @@ import com.example.ui.components.VideoMessageBlock
 import com.example.ui.components.WhatsAppMediaGrid
 import com.example.ui.components.canRenderInlineTimestamp
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.FloatingHeartBurst
+import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -256,11 +270,19 @@ fun ConversationPane(
     onDeleteMessageForMe: (ChatMessage) -> Unit = {},
     onForwardMessage: (ChatMessage, ChatRoom) -> Unit = { _, _ -> },
     onSendMediaBatch: (List<PendingMediaDraft>, String) -> Unit = { _, _ -> },
+    onDeleteChat: () -> Unit = {},
     chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL,
     onSelectChatTheme: (MorganChatTheme) -> Unit = {},
     recentlySentMessageIds: Set<String> = emptySet(),
     openSearchTrigger: Int = 0,
     startVoiceTrigger: Int = 0,
+    isOtherUserBlockedByMe: Boolean = false,
+    isCurrentUserBlockedByOther: Boolean = false,
+    onUnblockOtherUser: () -> Unit = {},
+    onOpenContactProfile: () -> Unit = {},
+    isChatMuted: Boolean = false,
+    onToggleMuteChat: () -> Unit = {},
+    precomputedMessageItems: List<UiMessageItem>? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -563,14 +585,26 @@ fun ConversationPane(
         }
     }
 
-    val dayKeys = remember(filteredMessages) {
-        filteredMessages.map { ChatSchemaConstants.dayBucketKey(it.createdAt) }
-    }
-    val displayItems = remember(filteredMessages, dayKeys) {
-        buildChatDisplayItems(filteredMessages, dayKeys)
-    }
-    val reversedDisplayItems = remember(displayItems) {
-        displayItems.asReversed()
+    val uiItems = remember(
+        precomputedMessageItems,
+        searchQuery,
+        filteredMessages,
+        chat.id,
+        chat.isGroup,
+        chat.participantInfo,
+        chat.readCursors,
+        chat.deliveryCursors,
+        currentUserId
+    ) {
+        if (searchQuery.isBlank() && precomputedMessageItems != null) {
+            precomputedMessageItems
+        } else {
+            UiDisplayModelMapper.buildReversedUiMessageItems(
+                messages = filteredMessages,
+                chat = chat,
+                currentUserId = currentUserId
+            )
+        }
     }
 
     val title = chat.displayTitle(currentUserId)
@@ -710,18 +744,24 @@ fun ConversationPane(
                         Spacer(modifier = Modifier.width(12.dp))
                     }
 
+                    val isDmBlocked = !chat.isGroup && !chat.isDemoChat &&
+                        (isOtherUserBlockedByMe || isCurrentUserBlockedByOther)
+                    val canOpenHeaderProfile = chat.isGroup || (!chat.isDemoChat)
+
                     Row(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(14.dp))
                             .then(
-                                if (chat.isGroup) {
+                                if (canOpenHeaderProfile) {
                                     Modifier
                                         .clickable {
                                             FeedbackManager.playUiTap()
-                                            onOpenGroupInfo()
+                                            if (chat.isGroup) onOpenGroupInfo() else onOpenContactProfile()
                                         }
-                                        .testTag("chat_group_header_button")
+                                        .testTag(
+                                            if (chat.isGroup) "chat_group_header_button" else "chat_contact_header_button"
+                                        )
                                 } else {
                                     Modifier
                                 }
@@ -731,12 +771,12 @@ fun ConversationPane(
                     ) {
                         MorganSquircleAvatar(
                             name = title,
-                            photoUrl = photoUrl,
+                            photoUrl = if (isCurrentUserBlockedByOther) "" else photoUrl,
                             size = 38.dp,
                             seed = chat.id,
                             isGroup = chat.isGroup,
-                            isOnline = !chat.isGroup && (dmPresence.isOnline || chat.isDemoChat),
-                            isVoiceActive = isInThisChatVoice || otherVoiceParticipants.isNotEmpty()
+                            isOnline = !chat.isGroup && !isDmBlocked && (dmPresence.isOnline || chat.isDemoChat),
+                            isVoiceActive = !isDmBlocked && (isInThisChatVoice || otherVoiceParticipants.isNotEmpty())
                         )
 
                         Spacer(modifier = Modifier.width(10.dp))
@@ -759,6 +799,33 @@ fun ConversationPane(
                                 overflow = TextOverflow.Ellipsis
                             )
                             when {
+                                isOtherUserBlockedByMe -> {
+                                    Text(
+                                        text = "Blocked",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.SansSerif,
+                                            fontSize = 12.sp,
+                                            lineHeight = 15.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            letterSpacing = 0.sp
+                                        ),
+                                        color = Color(0xFFFF646E).copy(alpha = 0.85f),
+                                        maxLines = 1
+                                    )
+                                }
+                                isCurrentUserBlockedByOther -> {
+                                    Text(
+                                        text = "Morgan Chat",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.SansSerif,
+                                            fontSize = 12.sp,
+                                            lineHeight = 15.sp,
+                                            letterSpacing = 0.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
                                 typingLabel != null -> {
                                     Text(
                                         text = typingLabel,
@@ -834,7 +901,9 @@ fun ConversationPane(
                     if (canUseLiveVoice) {
                         IconButton(
                             onClick = {
-                                if (isInThisChatVoice) {
+                                if (isDmBlocked) {
+                                    onShowSnackbar("Action unavailable")
+                                } else if (isInThisChatVoice) {
                                     FeedbackManager.playUiTap()
                                     VoiceCallManager.toggleMute()
                                 } else {
@@ -846,13 +915,14 @@ fun ConversationPane(
                                 .testTag("header_pill_voice_call")
                         ) {
                             Icon(
-                                imageVector = if (isInThisChatVoice || otherVoiceParticipants.isNotEmpty()) {
+                                imageVector = if (!isDmBlocked && (isInThisChatVoice || otherVoiceParticipants.isNotEmpty())) {
                                     Icons.Rounded.GraphicEq
                                 } else {
                                     Icons.Rounded.HeadsetMic
                                 },
                                 contentDescription = if (isInThisChatVoice) "Live voice active" else "Start or join live voice",
                                 tint = when {
+                                    isDmBlocked -> MorganTheme.colors.textSecondary.copy(alpha = 0.4f)
                                     isInThisChatVoice -> MorganTheme.colors.secondary
                                     otherVoiceParticipants.isNotEmpty() -> MorganTheme.colors.secondary
                                     else -> MorganTheme.colors.textSecondary
@@ -864,9 +934,16 @@ fun ConversationPane(
 
                     // Single crisp Ludo icon button
                     IconButton(
-                        onClick = onInviteToLudo,
+                        onClick = {
+                            if (isDmBlocked) {
+                                onShowSnackbar("Action unavailable")
+                            } else {
+                                onInviteToLudo()
+                            }
+                        },
                         modifier = Modifier
                             .size(48.dp)
+                            .alpha(if (isDmBlocked) 0.42f else 1f)
                             .testTag("header_pill_ludo")
                     ) {
                         LudoTopBarEmblem(
@@ -875,10 +952,13 @@ fun ConversationPane(
                         )
                     }
 
-                    // Overflow menu button (Search, Pin, Chat Lock, Theme)
+                    // Custom Frosted Glass Overflow Popover (240.dp)
                     Box {
                         IconButton(
-                            onClick = { isOverflowMenuOpen = true },
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                isOverflowMenuOpen = true
+                            },
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("chat_overflow_menu_button")
@@ -891,69 +971,33 @@ fun ConversationPane(
                             )
                         }
 
-                        DropdownMenu(
-                            expanded = isOverflowMenuOpen,
-                            onDismissRequest = { isOverflowMenuOpen = false },
-                            containerColor = MorganTheme.colors.surface
-                        ) {
-                            if (chat.isGroup) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "Group Info",
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Info,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    },
-                                    onClick = {
-                                        isOverflowMenuOpen = false
-                                        onOpenGroupInfo()
-                                    },
-                                    modifier = Modifier.testTag("header_pill_group_info")
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (isSearchOpen) "Close Search" else "Search",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                onClick = {
+                        if (isOverflowMenuOpen) {
+                            ChatOverflowGlassPopover(
+                                chat = chat,
+                                chatTheme = chatTheme,
+                                isSearchOpen = isSearchOpen,
+                                isChatMuted = isChatMuted,
+                                isChatLocked = isChatLocked,
+                                hasPinnedMessage = !chat.pinnedMessageText.isNullOrBlank(),
+                                isAdminSpectating = isAdminSpectating,
+                                isExitAndDelete = chat.isGroup && !chat.isGroupAdmin(currentUserId) && !isSuperAdmin,
+                                onDismiss = { isOverflowMenuOpen = false },
+                                onToggleSearch = {
                                     isOverflowMenuOpen = false
                                     isSearchOpen = !isSearchOpen
                                     if (!isSearchOpen) searchQuery = ""
                                 },
-                                modifier = Modifier.testTag("header_pill_search")
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (!chat.pinnedMessageText.isNullOrBlank()) "Jump to Pinned" else "Pin Message",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
+                                onToggleMute = {
+                                    isOverflowMenuOpen = false
+                                    FeedbackManager.playUiTap()
+                                    onToggleMuteChat()
                                 },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.PushPin,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                onOpenProfileOrGroupInfo = {
+                                    isOverflowMenuOpen = false
+                                    FeedbackManager.playUiTap()
+                                    if (chat.isGroup) onOpenGroupInfo() else onOpenContactProfile()
                                 },
-                                onClick = {
+                                onPinnedMessages = {
                                     isOverflowMenuOpen = false
                                     val pinnedId = chat.pinnedMessageId
                                     if (pinnedId != null) {
@@ -967,47 +1011,21 @@ fun ConversationPane(
                                         onShowSnackbar("Long-press any message to pin it to this chat.")
                                     }
                                 },
-                                modifier = Modifier.testTag("header_pill_pin")
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (isChatLocked) "Unlock Chat" else "Chat Lock",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (isChatLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                onClick = {
+                                onToggleLock = {
                                     isOverflowMenuOpen = false
+                                    FeedbackManager.playUiTap()
                                     isChatLocked = !isChatLocked
                                 },
-                                modifier = Modifier.testTag("header_pill_lock")
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Chat Theme: ${chatTheme.displayLabel}",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Palette,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                onClick = {
+                                onOpenChatTheme = {
                                     isOverflowMenuOpen = false
+                                    FeedbackManager.playUiTap()
                                     isChatThemeDialogOpen = true
                                 },
-                                modifier = Modifier.testTag("chat_theme_switch_button")
+                                onDeleteChat = {
+                                    isOverflowMenuOpen = false
+                                    FeedbackManager.playUiTap()
+                                    onDeleteChat()
+                                }
                             )
                         }
 
@@ -1241,7 +1259,9 @@ fun ConversationPane(
             ) {
                 if (chatColors.isMidnightCarnival) {
                     MidnightCarnivalWallpaper(
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {}
                     )
                 }
 
@@ -1339,51 +1359,13 @@ fun ConversationPane(
 
                             // Reversed display items: index 0 = newest message or clustered media album at bottom
                             items(
-                                count = reversedDisplayItems.size,
-                                key = { revIdx -> reversedDisplayItems[revIdx].key },
-                                contentType = { revIdx ->
-                                    val entry = reversedDisplayItems[revIdx]
-                                    val m = entry.representative
-                                    "${entry.kindTag}_${m.type}_${m.senderId == currentUserId}"
-                                }
+                                count = uiItems.size,
+                                key = { revIdx -> uiItems[revIdx].key },
+                                contentType = { revIdx -> uiItems[revIdx].contentType }
                             ) { revIdx ->
-                                val chronoIndex = displayItems.size - 1 - revIdx
-                                val entry = reversedDisplayItems[revIdx]
-                                val msg = entry.representative
-                                val firstMsg = entry.firstMessage
-                                val prevEntry = displayItems.getOrNull(chronoIndex - 1)
-                                val nextEntry = displayItems.getOrNull(chronoIndex + 1)
-                                val prev = prevEntry?.representative
-                                val next = nextEntry?.firstMessage
-
-                                // Deduplicate date headers strictly by calendar day (yyyy-MM-dd)
-                                val currentDay = entry.dayKey
-                                val prevDay = prevEntry?.dayKey
-                                val nextDay = nextEntry?.dayKey
-                                val showDayDivider = chronoIndex == 0 || currentDay != prevDay
-
-                                // Smart 3-minute consecutive same-sender message grouping (never group system pills)
-                                val groupedWithPrev = !showDayDivider &&
-                                    !firstMsg.isSystemMessage &&
-                                    prev != null &&
-                                    !prev.isSystemMessage &&
-                                    prev.senderId == firstMsg.senderId &&
-                                    ChatSchemaConstants.isWithinGroupingWindow(prev.createdAt, firstMsg.createdAt, maxGapMillis = 180_000L)
-                                val groupedWithNext = !msg.isSystemMessage &&
-                                    next != null &&
-                                    !next.isSystemMessage &&
-                                    nextDay == currentDay &&
-                                    next.senderId == msg.senderId &&
-                                    ChatSchemaConstants.isWithinGroupingWindow(msg.createdAt, next.createdAt, maxGapMillis = 180_000L)
-
-                                val topGap = if (groupedWithPrev) 3.dp else 12.dp
-                                val senderPhoto = chat.participantInfo[msg.senderId]?.photoURL.orEmpty()
-                                val receiptStatus = if (msg.senderId == currentUserId && !msg.isSystemMessage) {
-                                    chat.resolveOutgoingTickState(msg = msg, myUid = currentUserId)
-                                } else {
-                                    MessageDeliveryStatus.SENT
-                                }
-                                val clusteredMediaItems = (entry as? ChatDisplayItem.MediaAlbumCluster)?.items
+                                val item = uiItems[revIdx]
+                                val msg = item.message
+                                val topGap = if (!item.isFirstInGroup) 3.dp else 12.dp
 
                                 Column(
                                     modifier = Modifier
@@ -1396,14 +1378,14 @@ fun ConversationPane(
                                             )
                                         )
                                 ) {
-                                    if (showDayDivider) {
+                                    if (item.showDayDivider) {
                                         DayDividerPill(
-                                            label = ChatSchemaConstants.formatDayHeader(firstMsg.createdAt),
+                                            label = item.dayHeaderLabel,
                                             modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
                                         )
                                     }
 
-                                    if (msg.isSystemMessage) {
+                                    if (item.isSystemMessage) {
                                         SystemEventPill(
                                             text = msg.text.ifBlank { "Group updated" },
                                             modifier = Modifier.padding(vertical = 6.dp)
@@ -1411,17 +1393,21 @@ fun ConversationPane(
                                     } else {
                                         SwipeableMessageBubbleRow(
                                             message = msg,
-                                            overrideMediaItems = clusteredMediaItems,
+                                            overrideMediaItems = item.groupedMediaItems,
+                                            precomputedTime = item.formattedTime,
+                                            precomputedEmojiOnlyCount = item.emojiOnlyCount,
+                                            precomputedLudoCode = item.ludoInviteCode,
+                                            precomputedResolvedMedia = item.resolvedMediaItems,
                                             currentUserId = currentUserId,
-                                            senderPhotoUrl = senderPhoto,
-                                            isGroupChat = chat.isGroup,
-                                            isOwnMessage = msg.senderId == currentUserId,
+                                            senderPhotoUrl = item.senderPhotoUrl,
+                                            isGroupChat = item.isGroupChat,
+                                            isOwnMessage = item.isOwnMessage,
                                             isRecentlySent = msg.id in recentlySentMessageIds,
                                             isHighlighted = highlightedMessageId == msg.id,
-                                            receiptStatus = receiptStatus,
-                                            showSenderName = chat.isGroup && msg.senderId != currentUserId && !groupedWithPrev,
-                                            isFirstInGroup = !groupedWithPrev,
-                                            isLastInGroup = !groupedWithNext,
+                                            receiptStatus = item.receiptStatus,
+                                            showSenderName = item.showSenderName,
+                                            isFirstInGroup = item.isFirstInGroup,
+                                            isLastInGroup = item.isLastInGroup,
                                             audioState = audioState,
                                             onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
                                             onAudioSeek = { msgId, frac -> playbackManager.seekToFraction(msgId, frac) },
@@ -1435,13 +1421,13 @@ fun ConversationPane(
                                                     items = mediaList,
                                                     initialIndex = tappedIndex,
                                                     senderName = if (sourceMsg.senderId == currentUserId) "You" else sourceMsg.senderName.ifBlank { title },
-                                                    timestampLabel = ChatSchemaConstants.formatMessageTime(sourceMsg.createdAt),
-                                                    caption = if (clusteredMediaItems != null) "" else sourceMsg.text
+                                                    timestampLabel = item.formattedTime,
+                                                    caption = if (item.groupedMediaItems != null) "" else sourceMsg.text
                                                 )
                                             },
                                             onCopyCode = { onCopyCode() },
                                             onJumpToQuotedMessage = { quotedId ->
-                                                val targetIdx = reversedDisplayItems.indexOfFirst { it.containsMessageId(quotedId) }
+                                                val targetIdx = uiItems.indexOfFirst { it.containsMessageId(quotedId) }
                                                 if (targetIdx >= 0) {
                                                     highlightedMessageId = quotedId
                                                     scope.launch { listState.animateScrollToItem(targetIdx) }
@@ -1643,9 +1629,88 @@ fun ConversationPane(
                 }
             }
 
-            // 3. Opaque Bottom Composer with @mention autocomplete OR Announcement Lock Banner
+            // 3. Opaque Bottom Composer with @mention autocomplete OR Blocked / Announcement Lock Banner
             val canSendInChat = chat.canSendMessages(currentUserId, isSuperAdmin)
-            if (!canSendInChat) {
+            val isDmBlockedBottom = !chat.isGroup && !chat.isDemoChat &&
+                (isOtherUserBlockedByMe || isCurrentUserBlockedByOther)
+            if (isDmBlockedBottom) {
+                Surface(
+                    color = chatColors.opaqueBarBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dm_blocked_bottom_bar")
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(color = chatColors.barHairline, thickness = 0.5.dp)
+                        if (isOtherUserBlockedByMe) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Block,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFF646E),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "You blocked $title.",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MorganTheme.colors.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = {
+                                        FeedbackManager.playUiTap()
+                                        onUnblockOtherUser()
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MorganTheme.colors.primary,
+                                        contentColor = MorganTheme.colors.onPrimary
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 40.dp)
+                                        .testTag("dm_blocked_unblock_button")
+                                ) {
+                                    Text(
+                                        text = "Unblock",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 15.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Block,
+                                    contentDescription = null,
+                                    tint = MorganTheme.colors.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "You can't send messages to this user.",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MorganTheme.colors.textSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (!canSendInChat) {
                 Surface(
                     color = chatColors.opaqueBarBg,
                     modifier = Modifier
@@ -1893,7 +1958,8 @@ fun ConversationPane(
                 if (chat.pinnedMessageId == msg.id) onUnpinMessage() else onPinMessage(msg)
             },
             onDeleteForMe = { msg -> onDeleteMessageForMe(msg) },
-            onDelete = { msg -> onDeleteMessage(msg) }
+            onDelete = { msg -> onDeleteMessage(msg) },
+            chatTheme = chatTheme
         )
     }
 
@@ -2069,6 +2135,10 @@ private fun SystemEventPill(
 private fun SwipeableMessageBubbleRow(
     message: ChatMessage,
     overrideMediaItems: List<MediaItem>? = null,
+    precomputedTime: String? = null,
+    precomputedEmojiOnlyCount: Int? = null,
+    precomputedLudoCode: String? = null,
+    precomputedResolvedMedia: List<MediaItem>? = null,
     currentUserId: String,
     senderPhotoUrl: String,
     isGroupChat: Boolean,
@@ -2138,26 +2208,11 @@ private fun SwipeableMessageBubbleRow(
         }
     }
 
-    // Double-tap heart pop-scale animation
-    val heartPopScale = remember { Animatable(0f) }
-    val heartPopAlpha = remember { Animatable(0f) }
+    // Double-tap heart burst trigger (runs strictly in GPU graphicsLayer inside FloatingHeartBurst)
+    var heartBurstCount by remember(message.id) { mutableIntStateOf(0) }
     val triggerHeartBurst = {
         onDoubleTapHeart()
-        scope.launch {
-            heartPopScale.snapTo(0.4f)
-            heartPopAlpha.snapTo(1f)
-            heartPopScale.animateTo(
-                targetValue = 1.25f,
-                animationSpec = spring(dampingRatio = 0.55f, stiffness = 520f)
-            )
-            heartPopScale.animateTo(
-                targetValue = 1.0f,
-                animationSpec = tween(110)
-            )
-            delay(180L)
-            heartPopAlpha.animateTo(0f, tween(180))
-            heartPopScale.snapTo(0f)
-        }
+        heartBurstCount += 1
     }
 
     // Subtle highlight pulse when jumping to a quoted message
@@ -2168,7 +2223,7 @@ private fun SwipeableMessageBubbleRow(
     )
 
     val triggerThresholdPx = with(density) { 40.dp.toPx() }
-    val maxSwipePx = with(density) { 56.dp.toPx() }
+    val maxSwipePx = with(density) { 58.dp.toPx() }
 
     // Instagram-inspired clustered pill corners: 22.dp outer, tight 5.dp touching inner corners
     val bubbleShape = if (isOwnMessage) {
@@ -2190,13 +2245,15 @@ private fun SwipeableMessageBubbleRow(
     val textColor = if (isOwnMessage) chatColors.onOutgoingBubble else chatColors.onIncomingBubble
     val timeColor = if (isOwnMessage) chatColors.outgoingTimestamp else chatColors.incomingTimestamp
     val isDeleted = message.isDeletedEffective
-    val ludoInviteCode = if (!isDeleted && message.messageType == MessageType.TEXT) {
+    val ludoInviteCode = if (precomputedLudoCode != null || precomputedTime != null) {
+        precomputedLudoCode
+    } else if (!isDeleted && message.messageType == MessageType.TEXT) {
         LudoInviteCodec.extractRoomCode(message.text)
     } else {
         null
     }
 
-    val resolvedMedia = remember(message.id, message.mediaItems, message.mediaUrls, message.mediaUrl, overrideMediaItems) {
+    val resolvedMedia = precomputedResolvedMedia ?: remember(message.id, message.mediaItems, message.mediaUrls, message.mediaUrl, overrideMediaItems) {
         overrideMediaItems ?: if (message.messageType == MessageType.IMAGE || message.messageType == MessageType.VIDEO) {
             message.resolvedMediaItems()
         } else {
@@ -2207,7 +2264,7 @@ private fun SwipeableMessageBubbleRow(
     val isCaptionlessMedia = isCompactMediaGrid && (overrideMediaItems != null || message.text.isBlank())
 
     // Bubbleless large emoji-only messages (1..5 emojis only, no reply/forward/media)
-    val emojiOnlyCount = remember(message.id, message.text, message.type, isDeleted, message.replyTo, message.forwarded) {
+    val emojiOnlyCount = precomputedEmojiOnlyCount ?: remember(message.id, message.text, message.type, isDeleted, message.replyTo, message.forwarded) {
         if (!isDeleted &&
             !message.forwarded &&
             message.messageType == MessageType.TEXT &&
@@ -2228,8 +2285,6 @@ private fun SwipeableMessageBubbleRow(
         message.messageType in setOf(MessageType.IMAGE, MessageType.GIF) -> 196.dp
         else -> 58.dp
     }
-
-    val swipeProgress = (dragOffsetX.value / triggerThresholdPx).coerceIn(0f, 1f)
 
     Box(
         modifier = modifier
@@ -2256,8 +2311,8 @@ private fun SwipeableMessageBubbleRow(
                             dragOffsetX.animateTo(
                                 targetValue = 0f,
                                 animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
+                                    dampingRatio = 0.72f,
+                                    stiffness = 520f
                                 )
                             )
                         }
@@ -2265,11 +2320,19 @@ private fun SwipeableMessageBubbleRow(
                     },
                     onDragCancel = {
                         hapticTriggered = false
-                        scope.launch { dragOffsetX.animateTo(0f, spring()) }
+                        scope.launch {
+                            dragOffsetX.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = 0.72f,
+                                    stiffness = 520f
+                                )
+                            )
+                        }
                     },
                     onHorizontalDrag = { _, dragAmount ->
-                        // Smooth right-drag up to 56.dp with soft spring resistance
-                        val resistance = if (dragOffsetX.value > triggerThresholdPx) 0.42f else 0.78f
+                        // Smooth rubber-band right-drag with progressive resistance past threshold
+                        val resistance = if (dragOffsetX.value > triggerThresholdPx) 0.35f else 0.55f
                         val next = (dragOffsetX.value + dragAmount * resistance).coerceIn(0f, maxSwipePx)
                         scope.launch { dragOffsetX.snapTo(next) }
                         if (next >= triggerThresholdPx && !hapticTriggered) {
@@ -2280,27 +2343,30 @@ private fun SwipeableMessageBubbleRow(
                 )
             }
     ) {
-        // Circular Swipe-to-Reply Indicator revealed on left edge while dragging right
-        if (swipeProgress > 0.08f) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shadowElevation = 2.dp,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 6.dp)
-                    .size(34.dp)
-                    .scale(0.62f + 0.38f * swipeProgress)
-                    .alpha(swipeProgress)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Reply,
-                        contentDescription = "Swipe to reply",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(18.dp)
-                    )
+        // Circular Swipe-to-Reply Indicator — strictly graphicsLayer deferred (0 recompositions on drag)
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            shadowElevation = 2.dp,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 6.dp)
+                .size(34.dp)
+                .graphicsLayer {
+                    val p = (dragOffsetX.value / triggerThresholdPx).coerceIn(0f, 1f)
+                    val s = 0.62f + 0.38f * p
+                    scaleX = s
+                    scaleY = s
+                    alpha = if (p > 0.06f) p else 0f
                 }
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Reply,
+                    contentDescription = "Swipe to reply",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
 
@@ -2368,6 +2434,7 @@ private fun SwipeableMessageBubbleRow(
                         Spacer(modifier = Modifier.height(3.dp))
                         MessageMetaStamp(
                             message = message,
+                            precomputedTime = precomputedTime,
                             isOwnMessage = isOwnMessage,
                             receiptStatus = receiptStatus,
                             timeColor = chatColors.incomingTimestamp,
@@ -2404,6 +2471,7 @@ private fun SwipeableMessageBubbleRow(
                             ) {
                                 MessageMetaStamp(
                                     message = message,
+                                    precomputedTime = precomputedTime,
                                     isOwnMessage = isOwnMessage,
                                     receiptStatus = receiptStatus,
                                     timeColor = chatColors.datePillText,
@@ -2413,15 +2481,10 @@ private fun SwipeableMessageBubbleRow(
                                 )
                             }
                         }
-                        if (heartPopAlpha.value > 0.02f) {
-                            Text(
-                                text = "❤️",
-                                fontSize = 30.sp,
-                                modifier = Modifier
-                                    .scale(heartPopScale.value)
-                                    .alpha(heartPopAlpha.value)
-                            )
-                        }
+                        FloatingHeartBurst(
+                            burstTrigger = heartBurstCount,
+                            fontSizeSp = 32f
+                        )
                     }
                 } else {
                     val bubbleBgModifier = when {
@@ -2474,6 +2537,7 @@ private fun SwipeableMessageBubbleRow(
                                         metaContent = {
                                             MessageMetaStamp(
                                                 message = message,
+                                                precomputedTime = precomputedTime,
                                                 isOwnMessage = isOwnMessage,
                                                 receiptStatus = receiptStatus,
                                                 timeColor = timeColor,
@@ -2558,6 +2622,7 @@ private fun SwipeableMessageBubbleRow(
                                                 {
                                                     MessageMetaStamp(
                                                         message = message,
+                                                        precomputedTime = precomputedTime,
                                                         isOwnMessage = isOwnMessage,
                                                         receiptStatus = receiptStatus,
                                                         timeColor = Color.White,
@@ -2671,6 +2736,7 @@ private fun SwipeableMessageBubbleRow(
 
                                         MessageMetaStamp(
                                             message = message,
+                                            precomputedTime = precomputedTime,
                                             isOwnMessage = isOwnMessage,
                                             receiptStatus = receiptStatus,
                                             timeColor = timeColor,
@@ -2687,19 +2753,14 @@ private fun SwipeableMessageBubbleRow(
                             }
                         }
 
-                        if (heartPopAlpha.value > 0.02f) {
-                            Text(
-                                text = "❤️",
-                                fontSize = 28.sp,
-                                modifier = Modifier
-                                    .scale(heartPopScale.value)
-                                    .alpha(heartPopAlpha.value)
-                            )
-                        }
+                        FloatingHeartBurst(
+                            burstTrigger = heartBurstCount,
+                            fontSizeSp = 30f
+                        )
                     }
                 }
 
-                // Corner-Tucked Reaction Pills with pop-scale entrance
+                // Corner-Tucked Reaction Pills with GPU-deferred spring pop entrance
                 if (message.reactions.isNotEmpty() && !isDeleted) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -2714,12 +2775,12 @@ private fun SwipeableMessageBubbleRow(
                             val chipScale = remember(message.id, emoji) { Animatable(0.45f) }
                             LaunchedEffect(message.id, emoji, uids.size) {
                                 chipScale.animateTo(
-                                    targetValue = 1.22f,
-                                    animationSpec = spring(dampingRatio = 0.55f, stiffness = 560f)
+                                    targetValue = 1.24f,
+                                    animationSpec = MorganMotion.ReactionPopSpring
                                 )
                                 chipScale.animateTo(
                                     targetValue = 1f,
-                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f)
+                                    animationSpec = MorganMotion.TactilePressSpring
                                 )
                             }
                             Surface(
@@ -2735,9 +2796,17 @@ private fun SwipeableMessageBubbleRow(
                                 ),
                                 shadowElevation = 2.dp,
                                 modifier = Modifier
-                                    .scale(chipScale.value)
+                                    .graphicsLayer {
+                                        val s = chipScale.value
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                                    .morganBounceClick(
+                                        pressedScale = 0.90f,
+                                        haptic = true,
+                                        onClick = { onReactionChipClick(emoji) }
+                                    )
                                     .clip(CircleShape)
-                                    .clickable { onReactionChipClick(emoji) }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -2777,6 +2846,7 @@ private fun MessageMetaStamp(
     timeColor: Color,
     onRetryFailed: () -> Unit,
     isStandalone: Boolean = false,
+    precomputedTime: String? = null,
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -2799,7 +2869,7 @@ private fun MessageMetaStamp(
             )
         }
         Text(
-            text = ChatSchemaConstants.formatMessageTime(message.createdAt),
+            text = precomputedTime ?: ChatSchemaConstants.formatMessageTime(message.createdAt),
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = 10.5.sp,
                 lineHeight = 13.sp,

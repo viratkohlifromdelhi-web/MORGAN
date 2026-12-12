@@ -1,6 +1,7 @@
 package com.example.chess
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -28,6 +30,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -254,20 +257,64 @@ fun ChessLobbySection(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            // Mini 2x2 chess swatch
+                            // Mini 2x2 board preview with live Neo sprites
+                            val whiteKnight = remember {
+                                ChessPieceSpriteCache.getSprite(ChessPieceType.KNIGHT, ChessSide.WHITE, 96)
+                            }
+                            val blackKing = remember {
+                                ChessPieceSpriteCache.getSprite(ChessPieceType.KING, ChessSide.BLACK, 96)
+                            }
                             Column(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(44.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .border(1.5.dp, theme.frameHairline, RoundedCornerShape(8.dp))
+                                    .border(1.2.dp, theme.frameHairline.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
                             ) {
                                 Row(modifier = Modifier.weight(1f)) {
-                                    Box(modifier = Modifier.weight(1f).height(19.dp).background(theme.lightSquare))
-                                    Box(modifier = Modifier.weight(1f).height(19.dp).background(theme.darkSquare))
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(22.dp)
+                                            .background(theme.lightSquare),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Image(
+                                            bitmap = blackKing,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(1.5.dp)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(22.dp)
+                                            .background(theme.darkSquare)
+                                    )
                                 }
                                 Row(modifier = Modifier.weight(1f)) {
-                                    Box(modifier = Modifier.weight(1f).height(19.dp).background(theme.darkSquare))
-                                    Box(modifier = Modifier.weight(1f).height(19.dp).background(theme.lightSquare))
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(22.dp)
+                                            .background(theme.darkSquare),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Image(
+                                            bitmap = whiteKnight,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(1.5.dp)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(22.dp)
+                                            .background(theme.lightSquare)
+                                    )
                                 }
                             }
                             Column(modifier = Modifier.weight(1f)) {

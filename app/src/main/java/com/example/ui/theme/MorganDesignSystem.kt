@@ -125,7 +125,8 @@ fun MorganCard(
 }
 
 /**
- * Compact borderless 40.dp circular header icon button with warm tonal fill.
+ * Compact 38.dp circular header icon button with warm tonal fill, subtle 1.dp hairline rim,
+ * and spring tactile press physics.
  */
 @Composable
 fun MorganHeaderIconButton(
@@ -133,22 +134,35 @@ fun MorganHeaderIconButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    tint: Color = MorganTheme.colors.textPrimary,
+    tint: Color = if (MorganTheme.colors.isDark) Color(0xFFF4EBDC) else MorganTheme.colors.textPrimary,
     highlighted: Boolean = false
 ) {
     val colors = MorganTheme.colors
-    val bg = if (highlighted) colors.primaryContainer else colors.surfaceElevated
+    val bg = when {
+        highlighted -> colors.primaryContainer
+        colors.isDark -> Color(0xFF221D1A)
+        else -> Color(0xFFECE4D6)
+    }
+    val borderColor = when {
+        highlighted -> colors.primary.copy(alpha = 0.28f)
+        colors.isDark -> Color(0x16FFFFFF)
+        else -> Color(0x14000000)
+    }
     val effectiveTint = if (highlighted) colors.primary else tint
     Surface(
-        onClick = {
-            FeedbackManager.playUiTap()
-            onClick()
-        },
         shape = CircleShape,
         color = bg,
+        border = BorderStroke(1.dp, borderColor),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        modifier = modifier.size(40.dp)
+        modifier = modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .morganBounceClick(
+                pressedScale = 0.90f,
+                playSound = true,
+                onClick = onClick
+            )
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -162,27 +176,43 @@ fun MorganHeaderIconButton(
 }
 
 /**
- * Custom-content overload of [MorganHeaderIconButton] for rich emblems (such as Ludo).
+ * Custom-content overload of [MorganHeaderIconButton] for harmonized header emblems.
  */
 @Composable
 fun MorganHeaderIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     highlighted: Boolean = false,
+    accentFilled: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colors = MorganTheme.colors
-    val bg = if (highlighted) colors.primaryContainer else colors.surfaceElevated
+    val bg = when {
+        accentFilled -> colors.primary
+        highlighted -> colors.primaryContainer
+        colors.isDark -> Color(0xFF221D1A)
+        else -> Color(0xFFECE4D6)
+    }
+    val borderColor = when {
+        accentFilled -> Color(0x24FFFFFF)
+        highlighted -> colors.primary.copy(alpha = 0.28f)
+        colors.isDark -> Color(0x16FFFFFF)
+        else -> Color(0x14000000)
+    }
     Surface(
-        onClick = {
-            FeedbackManager.playUiTap()
-            onClick()
-        },
         shape = CircleShape,
         color = bg,
+        border = BorderStroke(1.dp, borderColor),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        modifier = modifier.size(40.dp)
+        modifier = modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .morganBounceClick(
+                pressedScale = 0.90f,
+                playSound = true,
+                onClick = onClick
+            )
     ) {
         Box(contentAlignment = Alignment.Center) {
             content()
@@ -191,7 +221,8 @@ fun MorganHeaderIconButton(
 }
 
 /**
- * Sleek borderless pill filter chip with warm tonal contrast (`primary` active, `surfaceElevated` inactive).
+ * Crisp 34.dp pill filter chip with warm terracotta active state and lifted hairline-bordered
+ * unselected surface so pills read cleanly even at low screen brightness.
  */
 @Composable
 fun MorganFilterChip(
@@ -202,22 +233,43 @@ fun MorganFilterChip(
     leadingDotColor: Color? = null
 ) {
     val colors = MorganTheme.colors
-    val bg = if (selected) colors.primary else colors.surfaceElevated
-    val fg = if (selected) colors.onPrimary else colors.textSecondary
+    val bg = when {
+        selected -> colors.primary
+        colors.isDark -> Color(0xFF1F1B18)
+        else -> Color(0xFFEFE7DA)
+    }
+    val fg = when {
+        selected -> Color(0xFFFFF8F2)
+        colors.isDark -> Color(0xFFC9BEB2)
+        else -> Color(0xFF52473E)
+    }
+    val border = if (selected) {
+        null
+    } else {
+        BorderStroke(
+            width = 1.dp,
+            color = if (colors.isDark) Color(0x1AFFFFFF) else Color(0x14000000)
+        )
+    }
+    val pillShape = RoundedCornerShape(999.dp)
 
     Surface(
-        onClick = {
-            FeedbackManager.playUiTap()
-            onClick()
-        },
-        shape = CircleShape,
+        shape = pillShape,
         color = bg,
+        border = border,
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        modifier = modifier.height(34.dp)
+        modifier = modifier
+            .height(34.dp)
+            .clip(pillShape)
+            .morganBounceClick(
+                pressedScale = 0.94f,
+                playSound = true,
+                onClick = onClick
+            )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
+            modifier = Modifier.padding(horizontal = 15.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -232,7 +284,7 @@ fun MorganFilterChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 12.5.sp,
+                    fontSize = 13.sp,
                     lineHeight = 16.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     letterSpacing = 0.sp

@@ -44,6 +44,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -61,6 +62,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -208,6 +210,11 @@ class ChatWorkspaceViewModel(
     private val _isGroupActionBusy = MutableStateFlow(false)
     val isGroupActionBusy: StateFlow<Boolean> = _isGroupActionBusy.asStateFlow()
 
+    private val _isDeletingChat = MutableStateFlow(false)
+    val isDeletingChat: StateFlow<Boolean> = _isDeletingChat.asStateFlow()
+
+    private val _locallyDeletedChatIds = MutableStateFlow<Set<String>>(emptySet())
+
     private val _isPollModalOpen = MutableStateFlow(false)
     val isPollModalOpen: StateFlow<Boolean> = _isPollModalOpen.asStateFlow()
 
@@ -246,6 +253,8 @@ class ChatWorkspaceViewModel(
 
     private val _profileRefreshTrigger = MutableStateFlow(0)
     private val _localProfilePatch = MutableStateFlow<UserProfile?>(null)
+    private val _optimisticBlockedAdded = MutableStateFlow<Set<String>>(emptySet())
+    private val _optimisticBlockedRemoved = MutableStateFlow<Set<String>>(emptySet())
 
     private val _worldState = MutableStateFlow(
         WorldDirectoryState(
@@ -284,13 +293,15 @@ class ChatWorkspaceViewModel(
                 }
         },
         _localProfilePatch,
-        com.example.data.AppPreloader.cachedCurrentUserProfile
-    ) { remote, localPatch, cachedProfile ->
+        com.example.data.AppPreloader.cachedCurrentUserProfile,
+        _optimisticBlockedAdded,
+        _optimisticBlockedRemoved
+    ) { remote, localPatch, cachedProfile, blockedAdded, blockedRemoved ->
         if (remote != null) {
             com.example.data.AppPreloader.updateCachedProfile(remote)
         }
         val base = remote ?: cachedProfile?.takeIf { it.uid == currentUserId || it.id == currentUserId }
-        when {
+        val merged = when {
             base != null && localPatch != null -> base.copy(
                 displayName = localPatch.displayName.ifBlank { base.displayName },
                 contactEmail = localPatch.contactEmail,
@@ -304,6 +315,12 @@ class ChatWorkspaceViewModel(
             base != null -> base
             localPatch != null -> localPatch
             else -> fallbackCurrentUserProfile()
+        }
+        if (blockedAdded.isEmpty() && blockedRemoved.isEmpty()) {
+            merged
+        } else {
+            val effectiveBlocked = (merged.blockedUids.toSet() + blockedAdded - blockedRemoved).toList()
+            merged.copy(blockedUids = effectiveBlocked)
         }
     }.stateIn(
         scope = viewModelScope,
@@ -341,8 +358,14 @@ class ChatWorkspaceViewModel(
 
     val chatsState: StateFlow<UiState<List<ChatRoom>>> = combine(
         repository.observeUserChats(currentUserId),
-        deletedUserIds
-    ) { rooms, deletedIds ->
+        deletedUserIds,
+        _locallyDeletedChatIds
+    ) { rawRooms, deletedIds, locallyDeletedChats ->
+        val rooms = if (locallyDeletedChats.isEmpty()) {
+            rawRooms
+        } else {
+            rawRooms.filterNot { it.id in locallyDeletedChats }
+        }
         val resolved = if (deletedIds.isEmpty()) {
             rooms
         } else {
@@ -436,6 +459,58 @@ class ChatWorkspaceViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = UserPresenceInfo()
+        )
+
+    val activeDmOtherProfile: StateFlow<UserProfile?> = activeChat
+        .map { chat ->
+            if (chat == null || chat.isGroup || chat.isDemoChat) ""
+            else chat.participantIds.firstOrNull { it != currentUserId }.orEmpty()
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { otherUid ->
+            if (otherUid.isBlank()) {
+                flowOf(null)
+            } else {
+                val cached = com.example.data.AppPreloader.usersById.value[otherUid]
+                repository.observeUserProfile(otherUid)
+                    .catch { emit(cached) }
+                    .map { it ?: cached }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = null
+        )
+
+    val blockedUsers: StateFlow<List<UserProfile>> = currentUserProfile
+        .map { it?.blockedUids.orEmpty().filter { uid -> uid.isNotBlank() }.distinct() }
+        .distinctUntilChanged()
+        .flatMapLatest { blockedIds ->
+            if (blockedIds.isEmpty()) {
+                flowOf(emptyList())
+            } else {
+                kotlinx.coroutines.flow.flow {
+                    val cached = blockedIds.mapNotNull { com.example.data.AppPreloader.usersById.value[it] }
+                    if (cached.isNotEmpty()) emit(cached)
+                    val fetched = runCatching { repository.fetchUsersByIds(blockedIds) }.getOrNull().orEmpty()
+                    val byId = (cached + fetched).associateBy { it.uid }
+                    val resolved = blockedIds.map { uid ->
+                        byId[uid] ?: UserProfile(
+                            id = uid,
+                            uid = uid,
+                            displayName = "Morgan User",
+                            username = uid.take(8)
+                        )
+                    }
+                    emit(resolved)
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
         )
 
     private sealed interface LiveMessagesStream {
@@ -566,6 +641,55 @@ class ChatWorkspaceViewModel(
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
         initialValue = ActiveMessagesState()
     )
+
+    /**
+     * Off-main-thread pre-computed chat list rows (formatted timestamps, previews, online/unread/tick state).
+     */
+    val uiChatRows: StateFlow<List<UiChatRow>> = combine(
+        chatsState,
+        onlineUserIds,
+        homeTypingByChatId
+    ) { state, onlineIds, typingMap ->
+        val rooms = (state as? UiState.Success)?.data ?: return@combine emptyList()
+        UiDisplayModelMapper.buildUiChatRows(
+            chats = rooms,
+            currentUserId = currentUserId,
+            onlineUserIds = onlineIds,
+            typingByChatId = typingMap
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiDisplayModelMapper.buildUiChatRows(
+                chats = com.example.data.AppPreloader.cachedChats.value,
+                currentUserId = currentUserId,
+                onlineUserIds = emptySet(),
+                typingByChatId = emptyMap()
+            )
+        )
+
+    /**
+     * Off-main-thread pre-computed reversed UiMessageItems for the active conversation.
+     */
+    val uiMessageItems: StateFlow<List<UiMessageItem>> = combine(
+        activeChat,
+        activeMessagesState
+    ) { chat, msgState ->
+        if (chat == null || msgState.messages.isEmpty()) return@combine emptyList()
+        UiDisplayModelMapper.buildReversedUiMessageItems(
+            messages = msgState.messages,
+            chat = chat,
+            currentUserId = currentUserId
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
 
     init {
         syncUserProfileOnce()
@@ -994,6 +1118,14 @@ class ChatWorkspaceViewModel(
         if (newText.length <= ChatSchemaConstants.MAX_MESSAGE_LENGTH) {
             _composerText.value = newText
             val chatId = _selectedChatId.value ?: return
+            val room = activeChat.value
+            if (room != null && !room.isGroup && !room.isDemoChat) {
+                val otherUid = room.participantIds.firstOrNull { it != currentUserId }.orEmpty()
+                if (otherUid.isNotBlank() && isBlockedWith(otherUid)) {
+                    clearTypingStatus(chatId)
+                    return
+                }
+            }
             typingClearJob?.cancel()
             if (newText.isBlank()) {
                 lastTypingWriteAtMs = 0L
@@ -1198,6 +1330,13 @@ class ChatWorkspaceViewModel(
         if (currentRoom != null && !currentRoom.canSendMessages(currentUserId, isSuperAdmin)) {
             _snackbarEvents.tryEmit("Only group admins can send messages.")
             return
+        }
+        if (currentRoom != null && !currentRoom.isGroup && !currentRoom.isDemoChat) {
+            val otherUid = currentRoom.participantIds.firstOrNull { it != currentUserId }.orEmpty()
+            if (otherUid.isNotBlank() && isBlockedWith(otherUid)) {
+                _snackbarEvents.tryEmit("You can't send messages to this user.")
+                return
+            }
         }
         val text = _composerText.value.trim()
         if (text.isEmpty()) return
@@ -2437,6 +2576,10 @@ class ChatWorkspaceViewModel(
 
     fun toggleMuteActiveChat() {
         val chat = activeChat.value ?: return
+        toggleMuteChat(chat)
+    }
+
+    fun toggleMuteChat(chat: ChatRoom) {
         val nextMute = !chat.isMutedBy(currentUserId)
         viewModelScope.launch {
             repository.toggleMuteChat(chat.id, currentUserId, nextMute)
@@ -2446,6 +2589,81 @@ class ChatWorkspaceViewModel(
                 .onFailure { err ->
                     reportExactError("Mute setting failed", err)
                 }
+        }
+    }
+
+    fun deleteChatCompletely(
+        context: Context,
+        chat: ChatRoom,
+        onDeleted: () -> Unit = {}
+    ) {
+        if (_isDeletingChat.value || _isGroupActionBusy.value) return
+        val me = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val isSuperAdmin = com.example.admin.SuperAdminIdentity.isSuperAdminUser(me)
+        val canHardDelete = !chat.isGroup || chat.isGroupAdmin(currentUserId) || isSuperAdmin
+
+        viewModelScope.launch {
+            _isDeletingChat.value = true
+            _isGroupActionBusy.value = true
+            try {
+                if (canHardDelete) {
+                    val summary = repository.deleteChatCompletely(
+                        chatId = chat.id,
+                        currentUid = currentUserId,
+                        actorUsername = me.username,
+                        context = context.applicationContext
+                    )
+                    if (summary.success) {
+                        _locallyDeletedChatIds.update { it + chat.id }
+                        if (_selectedChatId.value == chat.id) {
+                            selectChat(null)
+                        }
+                        val msgWord = if (summary.deletedMessagesCount == 1) "message" else "messages"
+                        val mediaSuffix = if (summary.deletedMediaCount > 0) {
+                            val fileWord = if (summary.deletedMediaCount == 1) "media file" else "media files"
+                            " & ${summary.deletedMediaCount} $fileWord"
+                        } else {
+                            ""
+                        }
+                        _snackbarEvents.tryEmit(
+                            "Deleted chat, ${summary.deletedMessagesCount} $msgWord$mediaSuffix"
+                        )
+                        onDeleted()
+                    } else {
+                        _snackbarEvents.tryEmit(summary.errorMessage ?: "Delete chat failed")
+                    }
+                } else {
+                    val myName = me.displayName.ifBlank { me.username.ifBlank { "Someone" } }
+                    repository.exitGroup(
+                        chatId = chat.id,
+                        uid = currentUserId,
+                        actorUsername = me.username,
+                        myName = myName,
+                        currentParticipants = chat.participantIds,
+                        currentAdmins = chat.adminIds,
+                        participantInfo = chat.participantInfo
+                    ).onSuccess {
+                        _locallyDeletedChatIds.update { it + chat.id }
+                        com.example.data.AppPreloader.removeDeletedChat(chat.id)
+                        com.example.data.OfflineSnapshotStore.removeChatSnapshot(
+                            context = context.applicationContext,
+                            uid = currentUserId,
+                            chatId = chat.id
+                        )
+                        com.example.data.AppNotificationManager.cancelChatNotification(chat.id)
+                        if (_selectedChatId.value == chat.id) {
+                            selectChat(null)
+                        }
+                        _snackbarEvents.tryEmit("Exited & removed ${chat.displayTitle(currentUserId)}")
+                        onDeleted()
+                    }.onFailure { err ->
+                        reportExactError("Exit group failed", err)
+                    }
+                }
+            } finally {
+                _isDeletingChat.value = false
+                _isGroupActionBusy.value = false
+            }
         }
     }
 
@@ -2492,6 +2710,8 @@ class ChatWorkspaceViewModel(
                 actorUsername = me.username,
                 groupName = chat.displayTitle(currentUserId)
             ).onSuccess {
+                _locallyDeletedChatIds.update { it + chat.id }
+                com.example.data.AppPreloader.removeDeletedChat(chat.id)
                 _snackbarEvents.tryEmit("Group deleted")
                 selectChat(null)
                 onDeleted()
@@ -3196,6 +3416,134 @@ class ChatWorkspaceViewModel(
 
     fun emitSnackbar(message: String) {
         _snackbarEvents.tryEmit(message)
+    }
+
+    // --- Block / Unblock, Report & Contact Profile helpers ---
+
+    fun isUserBlockedByMe(otherUid: String): Boolean {
+        val target = otherUid.trim()
+        if (target.isBlank() || target == currentUserId) return false
+        return target in currentUserProfile.value?.blockedUids.orEmpty()
+    }
+
+    fun isCurrentUserBlockedBy(otherUid: String): Boolean {
+        val target = otherUid.trim()
+        if (target.isBlank() || target == currentUserId) return false
+        val activeOther = activeDmOtherProfile.value?.takeIf { it.uid == target }
+        val cachedOther = activeOther ?: com.example.data.AppPreloader.usersById.value[target]
+        return currentUserId in cachedOther?.blockedUids.orEmpty() ||
+            target in currentUserProfile.value?.blockedBy.orEmpty()
+    }
+
+    fun isBlockedWith(otherUid: String): Boolean =
+        isUserBlockedByMe(otherUid) || isCurrentUserBlockedBy(otherUid)
+
+    fun observeContactProfile(uid: String): kotlinx.coroutines.flow.Flow<UserProfile?> {
+        val clean = uid.trim()
+        if (clean.isBlank()) return flowOf(null)
+        val cached = com.example.data.AppPreloader.usersById.value[clean]
+        return repository.observeUserProfile(clean)
+            .catch { emit(cached) }
+            .map { remote ->
+                if (remote != null) {
+                    com.example.data.AppPreloader.updateCachedUsers(listOf(remote))
+                }
+                remote ?: cached
+            }
+    }
+
+    fun observeContactPresence(uid: String): kotlinx.coroutines.flow.Flow<UserPresenceInfo> {
+        val clean = uid.trim()
+        if (clean.isBlank()) return flowOf(UserPresenceInfo())
+        return repository.observeUserPresence(clean).catch { emit(UserPresenceInfo()) }
+    }
+
+    suspend fun loadChatMediaMessages(chatId: String): List<ChatMessage> {
+        val clean = chatId.trim()
+        if (clean.isBlank()) return emptyList()
+        return repository.fetchChatMediaMessages(clean, limit = 60L)
+    }
+
+    fun blockUser(
+        targetUid: String,
+        targetUsername: String = "",
+        onDone: () -> Unit = {}
+    ) {
+        val cleanTarget = targetUid.trim()
+        if (cleanTarget.isBlank() || cleanTarget == currentUserId) return
+        val actorName = currentUserProfile.value?.username.orEmpty()
+        _optimisticBlockedRemoved.update { it - cleanTarget }
+        _optimisticBlockedAdded.update { it + cleanTarget }
+        clearTypingStatus()
+        viewModelScope.launch {
+            repository.blockUser(
+                myUid = currentUserId,
+                targetUid = cleanTarget,
+                actorUsername = actorName,
+                targetUsername = targetUsername
+            ).onSuccess {
+                _snackbarEvents.tryEmit("User blocked")
+                onDone()
+            }.onFailure { err ->
+                _optimisticBlockedAdded.update { it - cleanTarget }
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't block user")
+            }
+        }
+    }
+
+    fun unblockUser(
+        targetUid: String,
+        targetUsername: String = "",
+        onDone: () -> Unit = {}
+    ) {
+        val cleanTarget = targetUid.trim()
+        if (cleanTarget.isBlank() || cleanTarget == currentUserId) return
+        val actorName = currentUserProfile.value?.username.orEmpty()
+        _optimisticBlockedAdded.update { it - cleanTarget }
+        _optimisticBlockedRemoved.update { it + cleanTarget }
+        viewModelScope.launch {
+            repository.unblockUser(
+                myUid = currentUserId,
+                targetUid = cleanTarget,
+                actorUsername = actorName,
+                targetUsername = targetUsername
+            ).onSuccess {
+                _snackbarEvents.tryEmit("User unblocked")
+                onDone()
+            }.onFailure { err ->
+                _optimisticBlockedRemoved.update { it - cleanTarget }
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't unblock user")
+            }
+        }
+    }
+
+    fun reportUser(
+        targetUid: String,
+        targetUsername: String,
+        reason: String,
+        note: String = "",
+        chatId: String = "",
+        onDone: () -> Unit = {}
+    ) {
+        val cleanTarget = targetUid.trim()
+        if (cleanTarget.isBlank() || cleanTarget == currentUserId) return
+        val actorName = currentUserProfile.value?.username.orEmpty()
+        viewModelScope.launch {
+            repository.reportUser(
+                reporterUid = currentUserId,
+                reporterUsername = actorName,
+                targetUid = cleanTarget,
+                targetUsername = targetUsername,
+                reason = reason,
+                note = note,
+                chatId = chatId
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Report submitted. Thank you for keeping Morgan safe.")
+                onDone()
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't submit report")
+            }
+        }
     }
 
     private fun buildCurrentReplyPreview(): ReplyPreview? = _replyTarget.value?.let { target ->

@@ -93,6 +93,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
@@ -455,22 +456,16 @@ fun DotsGameScreen(
 
             launch {
                 edgeDrawAnim.snapTo(0f)
-                edgeDrawAnim.animateTo(1f, tween(140, easing = FastOutSlowInEasing))
+                edgeDrawAnim.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring)
             }
             if (game.lastClaimedBoxes.isNotEmpty()) {
                 launch {
-                    boxPopAnim.snapTo(0.45f)
-                    boxPopAnim.animateTo(
-                        1f,
-                        spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    )
+                    boxPopAnim.snapTo(0.35f)
+                    boxPopAnim.animateTo(1f, com.example.ui.theme.MorganMotion.ReactionPopSpring)
                 }
                 launch {
                     sparkAnim.snapTo(0f)
-                    sparkAnim.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+                    sparkAnim.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
                 }
             }
         }
@@ -1294,6 +1289,44 @@ private fun DotsBoardCanvas(
                     )
                 }
         ) {
+            // Static Guide Tracks Layer — isolated in its own GPU RenderNode
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {}
+            ) {
+                val w = size.width
+                val pad = w * 0.085f
+                val usable = w - pad * 2f
+                val stepX = usable / grid.cols.toFloat()
+                val stepY = usable / grid.rows.toFloat()
+                fun pt(r: Int, c: Int) = Offset(pad + c * stepX, pad + r * stepY)
+
+                for (r in 0..grid.rows) {
+                    for (c in 0 until grid.cols) {
+                        drawLine(
+                            color = theme.guideLine,
+                            start = pt(r, c),
+                            end = pt(r, c + 1),
+                            strokeWidth = 2.5f,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+                for (r in 0 until grid.rows) {
+                    for (c in 0..grid.cols) {
+                        drawLine(
+                            color = theme.guideLine,
+                            start = pt(r, c),
+                            end = pt(r + 1, c),
+                            strokeWidth = 2.5f,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+            }
+
+            // Dynamic Claimed Boxes, Ink Edges & Interactive Vertex Dots Layer
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val pad = w * 0.085f
@@ -1317,31 +1350,7 @@ private fun DotsBoardCanvas(
                     }
                 }
 
-                // 1. Subtle unclaimed guide tracks so grid geometry is crisp
-                for (r in 0..grid.rows) {
-                    for (c in 0 until grid.cols) {
-                        drawLine(
-                            color = theme.guideLine,
-                            start = pt(r, c),
-                            end = pt(r, c + 1),
-                            strokeWidth = 2.5f,
-                            cap = StrokeCap.Round
-                        )
-                    }
-                }
-                for (r in 0 until grid.rows) {
-                    for (c in 0..grid.cols) {
-                        drawLine(
-                            color = theme.guideLine,
-                            start = pt(r, c),
-                            end = pt(r + 1, c),
-                            strokeWidth = 2.5f,
-                            cap = StrokeCap.Round
-                        )
-                    }
-                }
-
-                // 2. Claimed Boxes with Spring Pop + Monogram Initial + Radial Sparks
+                // 2. Claimed Boxes with ReactionPopSpring + Staggered Chain Micro-Glow + Monogram Initial
                 val monogramPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
                     textAlign = AndroidPaint.Align.CENTER
                     typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -1355,8 +1364,13 @@ private fun DotsBoardCanvas(
                     val bc = parts[2].toIntOrNull() ?: continue
                     val owner = players[ownerUid]
                     val ownerColor = owner?.color ?: myColor
-                    val isNewlyPopped = boxKey in animatedBoxes
-                    val scale = if (isNewlyPopped) boxPopScale else 1f
+                    val animIdx = animatedBoxes.indexOf(boxKey)
+                    val isNewlyPopped = animIdx >= 0
+                    val scale = if (isNewlyPopped) {
+                        (boxPopScale - animIdx * 0.04f).coerceAtLeast(0.35f)
+                    } else {
+                        1f
+                    }
 
                     val tl = pt(br, bc)
                     val cx = tl.x + stepX * 0.5f
@@ -1364,6 +1378,16 @@ private fun DotsBoardCanvas(
                     val inset = stepX * 0.10f
                     val boxW = (stepX - inset * 2f) * scale
                     val boxH = (stepY - inset * 2f) * scale
+
+                    if (isNewlyPopped && animatedBoxes.size >= 2 && sparkProgress < 1f) {
+                        val glowAlpha = (1f - sparkProgress) * 0.34f
+                        drawRoundRect(
+                            color = Color(0xFFFFD166).copy(alpha = glowAlpha),
+                            topLeft = Offset(cx - boxW * 0.56f, cy - boxH * 0.56f),
+                            size = Size(boxW * 1.12f, boxH * 1.12f),
+                            cornerRadius = CornerRadius(stepX * 0.18f, stepX * 0.18f)
+                        )
+                    }
 
                     drawRoundRect(
                         color = ownerColor.copy(alpha = theme.boxFillAlpha),
@@ -1424,18 +1448,34 @@ private fun DotsBoardCanvas(
                     )
                 }
 
-                // 4. Claimed Edges (with animated 0 -> 1 draw + soft last-move glow)
+                // 4. Claimed Edges (midpoint-outward ink snap with GamePhysicsSpring + soft last-move glow)
+                val pulsedVertices = hashSetOf<Pair<Int, Int>>()
+                if (animatedEdgeKey.isNotBlank() && edgeDrawProgress in 0.01f..1.15f) {
+                    val parts = animatedEdgeKey.split("_")
+                    if (parts.size == 3) {
+                        val er = parts[1].toIntOrNull()
+                        val ec = parts[2].toIntOrNull()
+                        if (er != null && ec != null) {
+                            pulsedVertices.add(er to ec)
+                            if (parts[0] == "h") pulsedVertices.add(er to (ec + 1))
+                            else if (parts[0] == "v") pulsedVertices.add((er + 1) to ec)
+                        }
+                    }
+                }
+
                 for ((edgeKey, ownerUid) in edges) {
                     val (a, b) = edgeEndpoints(edgeKey) ?: continue
                     val ownerColor = players[ownerUid]?.color ?: myColor
                     val isLast = edgeKey == lastEdgeKey
-                    val t = if (edgeKey == animatedEdgeKey) edgeDrawProgress else 1f
-                    val endPt = Offset(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+                    val t = if (edgeKey == animatedEdgeKey) edgeDrawProgress.coerceIn(0f, 1f) else 1f
+                    val mid = Offset((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f)
+                    val startPt = Offset(mid.x + (a.x - mid.x) * t, mid.y + (a.y - mid.y) * t)
+                    val endPt = Offset(mid.x + (b.x - mid.x) * t, mid.y + (b.y - mid.y) * t)
 
                     if (isLast) {
                         drawLine(
                             color = ownerColor.copy(alpha = 0.36f),
-                            start = a,
+                            start = startPt,
                             end = endPt,
                             strokeWidth = strokeWidth * 2.0f,
                             cap = StrokeCap.Round
@@ -1443,18 +1483,21 @@ private fun DotsBoardCanvas(
                     }
                     drawLine(
                         color = ownerColor,
-                        start = a,
+                        start = startPt,
                         end = endPt,
                         strokeWidth = strokeWidth,
                         cap = StrokeCap.Round
                     )
                 }
 
-                // 5. Chamfered Ivory / Charcoal / Brass Dots on Top
+                // 5. Chamfered Ivory / Charcoal / Brass Dots on Top (with spring pulse on connected vertices)
+                val vertexPulseMul = 1f + 0.24f * kotlin.math.sin(edgeDrawProgress.coerceIn(0f, 1f) * PI).toFloat()
                 for (r in 0..grid.rows) {
                     for (c in 0..grid.cols) {
                         val center = pt(r, c)
                         val isDragOrigin = dragStartDot == (r to c)
+                        val isConnectedPulse = (r to c) in pulsedVertices
+                        val rScaled = if (isConnectedPulse) dotRadius * vertexPulseMul else dotRadius
                         if (isDragOrigin) {
                             drawCircle(
                                 color = myColor.copy(alpha = 0.35f),
@@ -1464,12 +1507,12 @@ private fun DotsBoardCanvas(
                         }
                         drawCircle(
                             color = theme.dotBorder,
-                            radius = dotRadius + 1.8f,
+                            radius = rScaled + 1.8f,
                             center = center
                         )
                         drawCircle(
                             color = theme.dotFill,
-                            radius = dotRadius,
+                            radius = rScaled,
                             center = center
                         )
                     }

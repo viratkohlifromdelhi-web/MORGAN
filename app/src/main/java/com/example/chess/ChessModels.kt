@@ -114,6 +114,17 @@ enum class ChessBoardTheme(
     val coordOnLight: Color,
     val coordOnDark: Color
 ) {
+    TOURNAMENT_GREEN(
+        wire = "TOURNAMENT_GREEN",
+        label = "Classic Green",
+        subtitle = "Tournament cream & sage green (Neo)",
+        lightSquare = Color(0xFFEEEED2),
+        darkSquare = Color(0xFF769656),
+        frameOuter = Color(0xFF283320),
+        frameHairline = Color(0xFF769656),
+        coordOnLight = Color(0xFF769656),
+        coordOnDark = Color(0xFFEEEED2)
+    ),
     ESPRESSO_WALNUT(
         wire = "ESPRESSO_WALNUT",
         label = "Espresso Walnut",
@@ -150,7 +161,7 @@ enum class ChessBoardTheme(
 
     companion object {
         fun fromWire(raw: String?): ChessBoardTheme =
-            entries.firstOrNull { it.wire.equals(raw, ignoreCase = true) } ?: ESPRESSO_WALNUT
+            entries.firstOrNull { it.wire.equals(raw, ignoreCase = true) } ?: TOURNAMENT_GREEN
     }
 }
 
@@ -213,7 +224,7 @@ data class ChessRoomMeta(
     val hostUid: String = "",
     val status: String = ChessRoomStatus.WAITING.wire,
     val timeControl: String = ChessTimeControl.BLITZ_5_0.wire,
-    val boardTheme: String = ChessBoardTheme.ESPRESSO_WALNUT.wire,
+    val boardTheme: String = ChessBoardTheme.TOURNAMENT_GREEN.wire,
     val createdAt: Long = 0L,
     val lastActivityAt: Long = 0L,
     val closedReason: String = ""
@@ -276,7 +287,7 @@ data class ChessOpenRoomSummary(
 @Immutable
 data class ChessLobbyUiState(
     val selectedTimeControl: ChessTimeControl = ChessTimeControl.BLITZ_5_0,
-    val selectedTheme: ChessBoardTheme = ChessBoardTheme.ESPRESSO_WALNUT,
+    val selectedTheme: ChessBoardTheme = ChessBoardTheme.TOURNAMENT_GREEN,
     val preferredSide: ChessPreferredSide = ChessPreferredSide.WHITE,
     val joinCodeInput: String = "",
     val isBusy: Boolean = false,
@@ -296,15 +307,24 @@ data class ChessUiState(
 object ChessBoardThemePrefs {
     private const val PREFS = "morgan_chess_prefs"
     private const val KEY_THEME = "chess_board_theme"
+    private const val KEY_MIGRATED_NEO_DEFAULT = "chess_theme_neo_v1_default"
 
-    private val _selectedTheme = MutableStateFlow(ChessBoardTheme.ESPRESSO_WALNUT)
+    private val _selectedTheme = MutableStateFlow(ChessBoardTheme.TOURNAMENT_GREEN)
     val selectedTheme: StateFlow<ChessBoardTheme> = _selectedTheme.asStateFlow()
 
     fun init(context: Context) {
-        val raw = runCatching {
+        val prefs = runCatching {
             context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_THEME, null)
         }.getOrNull()
+        if (prefs != null && !prefs.getBoolean(KEY_MIGRATED_NEO_DEFAULT, false)) {
+            prefs.edit()
+                .putString(KEY_THEME, ChessBoardTheme.TOURNAMENT_GREEN.wire)
+                .putBoolean(KEY_MIGRATED_NEO_DEFAULT, true)
+                .apply()
+            _selectedTheme.value = ChessBoardTheme.TOURNAMENT_GREEN
+            return
+        }
+        val raw = runCatching { prefs?.getString(KEY_THEME, null) }.getOrNull()
         _selectedTheme.value = ChessBoardTheme.fromWire(raw)
     }
 
@@ -314,6 +334,7 @@ object ChessBoardThemePrefs {
             context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_THEME, theme.wire)
+                .putBoolean(KEY_MIGRATED_NEO_DEFAULT, true)
                 .apply()
         }
     }

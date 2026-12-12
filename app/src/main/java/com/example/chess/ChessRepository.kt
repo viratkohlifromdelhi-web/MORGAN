@@ -749,7 +749,7 @@ class ChessRepository {
             hostUid = metaSnap.child("hostUid").value as? String ?: "",
             status = metaSnap.child("status").value as? String ?: ChessRoomStatus.WAITING.wire,
             timeControl = metaSnap.child("timeControl").value as? String ?: ChessTimeControl.BLITZ_5_0.wire,
-            boardTheme = metaSnap.child("boardTheme").value as? String ?: ChessBoardTheme.ESPRESSO_WALNUT.wire,
+            boardTheme = metaSnap.child("boardTheme").value as? String ?: ChessBoardTheme.TOURNAMENT_GREEN.wire,
             createdAt = (metaSnap.child("createdAt").value as? Number)?.toLong() ?: 0L,
             lastActivityAt = (metaSnap.child("lastActivityAt").value as? Number)?.toLong() ?: 0L,
             closedReason = metaSnap.child("closedReason").value as? String ?: ""

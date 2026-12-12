@@ -29,8 +29,8 @@ object OfflineSnapshotStore {
     private const val TAG = "OfflineSnapshotStore"
     private const val ROOT_DIR_NAME = "offline_snapshots_v1"
     private const val MAX_CHATS = 40
-    private const val MAX_MESSAGE_CHATS = 15
-    private const val MAX_MESSAGES_PER_CHAT = 50
+    private const val MAX_MESSAGE_CHATS = 20
+    private const val MAX_MESSAGES_PER_CHAT = 60
     private const val MAX_DIRECTORY_USERS = 120
     private const val MAX_RIVALRIES = 60
 
@@ -188,6 +188,32 @@ object OfflineSnapshotStore {
             }
             atomicWriteText(rivalriesFile(context, cleanUid), arr.toString())
         }.onFailure { Log.w(TAG, "saveRivalries failed: ${it.message}") }
+    }
+
+    /**
+     * Permanently removes a deleted chat and its cached messages from local offline disk snapshots.
+     */
+    suspend fun removeChatSnapshot(context: Context, uid: String, chatId: String) = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        val cleanChatId = chatId.trim()
+        if (cleanUid.isBlank() || cleanChatId.isBlank()) return@withContext
+        runCatching {
+            val remainingChats = readChats(context, cleanUid).filterNot { it.id == cleanChatId }
+            val chatsArr = JSONArray()
+            remainingChats.forEach { chatsArr.put(encodeChatRoom(it)) }
+            atomicWriteText(chatsFile(context, cleanUid), chatsArr.toString())
+
+            val msgMap = readMessagesMap(context, cleanUid).toMutableMap()
+            if (msgMap.remove(cleanChatId) != null) {
+                val root = JSONObject()
+                msgMap.forEach { (cid, list) ->
+                    val arr = JSONArray()
+                    list.forEach { arr.put(encodeChatMessage(it)) }
+                    root.put(cid, arr)
+                }
+                atomicWriteText(messagesFile(context, cleanUid), root.toString())
+            }
+        }.onFailure { Log.w(TAG, "removeChatSnapshot failed for $cleanChatId: ${it.message}") }
     }
 
     /**
@@ -349,6 +375,8 @@ object OfflineSnapshotStore {
             put("isSuperAdmin", u.isSuperAdmin)
             put("hiddenFromWorld", u.hiddenFromWorld)
             put("hasPasswordLinked", u.hasPasswordLinked)
+            put("blockedUids", JSONArray(u.blockedUids))
+            put("blockedBy", JSONArray(u.blockedBy))
         }
     }
 
@@ -394,7 +422,9 @@ object OfflineSnapshotStore {
             isAdmin = obj.optBoolean("isAdmin", false),
             isSuperAdmin = obj.optBoolean("isSuperAdmin", false),
             hiddenFromWorld = obj.optBoolean("hiddenFromWorld", false),
-            hasPasswordLinked = obj.optBoolean("hasPasswordLinked", false)
+            hasPasswordLinked = obj.optBoolean("hasPasswordLinked", false),
+            blockedUids = decodeStringList(obj.optJSONArray("blockedUids")),
+            blockedBy = decodeStringList(obj.optJSONArray("blockedBy"))
         )
     }
 

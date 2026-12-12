@@ -52,6 +52,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
@@ -152,13 +153,15 @@ fun MorganSquircleAvatar(
             label = "voice_ring_alpha"
         )
         Box(
-            modifier = modifier
-                .size(size + 6.dp)
-                .clip(MorganSquircleShape)
-                .border(2.dp, colors.secondary.copy(alpha = ringAlpha), MorganSquircleShape)
-                .padding(3.dp),
+            modifier = modifier.size(size + 6.dp),
             contentAlignment = Alignment.Center
         ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer { alpha = ringAlpha }
+                    .border(2.dp, colors.secondary, MorganSquircleShape)
+            )
             MorganAvatar(
                 name = name,
                 photoUrl = photoUrl,

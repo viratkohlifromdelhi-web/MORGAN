@@ -8,6 +8,7 @@ import com.example.ludo.LudoChampionEntry
 import com.example.ludo.LudoRepository
 import com.example.ludo.LudoRivalryRecord
 import com.example.ui.components.MorganGifImageLoader
+import com.example.ui.components.MorganImageRequests
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
@@ -40,9 +41,9 @@ object AppPreloader {
     private const val TAG = "AppPreloader"
     private const val PREFS_NAME = "morgan_instant_cache_v1"
     private const val KEY_MUTED_CHATS_PREFIX = "muted_chats_"
-    private const val RECENT_CHATS_PREFETCH_LIMIT = 15
-    private const val RECENT_MESSAGES_PER_CHAT = 45L
-    private const val MAX_MEDIA_PREFETCHES = 48
+    private const val RECENT_CHATS_PREFETCH_LIMIT = 20
+    private const val RECENT_MESSAGES_PER_CHAT = 60L
+    private const val MAX_MEDIA_PREFETCHES = 56
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -135,8 +136,8 @@ object AppPreloader {
             }
             _isInitialCacheReady.value = true
 
-            // Immediately warm top-10 chat avatars into Coil memory cache for zero-frame avatar pop-in
-            warmTopChatAvatars(appCtx, _cachedChats.value.take(10))
+            // Immediately warm top-20 chat avatars into Coil memory cache at exact downsampled avatar bucket sizes
+            warmTopChatAvatars(appCtx, _cachedChats.value.take(20))
         }
     }
 
@@ -206,13 +207,28 @@ object AppPreloader {
 
     fun updateCachedMessages(chatId: String, messages: List<ChatMessage>) {
         if (chatId.isBlank()) return
-        val trimmed = messages.takeLast(50)
+        val trimmed = messages.takeLast(60)
         _cachedMessagesByChatId.update { current ->
             current + (chatId to trimmed)
         }
         val uid = activeUid
         val ctx = appContextRef
         if (!uid.isNullOrBlank() && ctx != null) {
+            scheduleMessagesPersist(ctx, uid)
+        }
+    }
+
+    fun removeDeletedChat(chatId: String) {
+        val cleanChatId = chatId.trim()
+        if (cleanChatId.isBlank()) return
+        _cachedChats.update { list -> list.filterNot { it.id == cleanChatId } }
+        _cachedMessagesByChatId.update { map ->
+            if (cleanChatId in map) map - cleanChatId else map
+        }
+        val uid = activeUid
+        val ctx = appContextRef
+        if (!uid.isNullOrBlank() && ctx != null) {
+            scheduleChatsPersist(ctx, uid, _cachedChats.value)
             scheduleMessagesPersist(ctx, uid)
         }
     }
@@ -296,7 +312,7 @@ object AppPreloader {
             if (cacheChats.isNotEmpty()) {
                 _cachedChats.value = cacheChats
                 scheduleChatsPersist(appCtx, cleanUid, cacheChats)
-                warmTopChatAvatars(appCtx, cacheChats.take(10))
+                warmTopChatAvatars(appCtx, cacheChats.take(20))
             }
             if (cacheUsers.isNotEmpty()) {
                 updateCachedUsers(cacheUsers)
@@ -379,14 +395,16 @@ object AppPreloader {
             }
 
             val imageLoader = MorganGifImageLoader.get(appCtx)
+            // Warm avatars at exact downsampled bucket sizes (120px header & 192px chat row)
+            warmTopChatAvatars(appCtx, _cachedChats.value.take(20))
             val maxPrefetch = if (isLowData) 16 else MAX_MEDIA_PREFETCHES
             imageUrls.take(maxPrefetch).forEach { url ->
                 runCatching {
-                    val req = ImageRequest.Builder(appCtx)
-                        .data(url)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .build()
+                    val req = MorganImageRequests.buildChatThumbnailRequest(
+                        context = appCtx,
+                        url = url,
+                        maxPx = MorganImageRequests.CHAT_THUMB_MAX_PX
+                    )
                     imageLoader.enqueue(req)
                 }
             }
@@ -401,20 +419,30 @@ object AppPreloader {
         if (topChats.isEmpty()) return
         val imageLoader = MorganGifImageLoader.get(appCtx)
         val urls = LinkedHashSet<String>()
+        _cachedCurrentUserProfile.value?.photoURL?.takeIf { it.startsWith("http") }?.let { urls.add(it) }
         topChats.forEach { room ->
             if (room.groupIconUrl.startsWith("http")) urls.add(room.groupIconUrl)
             room.participantInfo.values.forEach { info ->
                 if (info.photoURL.startsWith("http")) urls.add(info.photoURL)
             }
         }
-        urls.take(18).forEach { url ->
+        urls.take(24).forEach { url ->
             runCatching {
-                val req = ImageRequest.Builder(appCtx)
-                    .data(url)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .build()
-                imageLoader.enqueue(req)
+                // Match ChatList row (52.dp -> 192px) and Conversation header (38.dp -> 120px) buckets
+                imageLoader.enqueue(
+                    MorganImageRequests.buildAvatarRequest(
+                        context = appCtx,
+                        url = url,
+                        bucketPx = MorganImageRequests.AVATAR_MEDIUM_PX
+                    )
+                )
+                imageLoader.enqueue(
+                    MorganImageRequests.buildAvatarRequest(
+                        context = appCtx,
+                        url = url,
+                        bucketPx = MorganImageRequests.AVATAR_SMALL_PX
+                    )
+                )
             }
         }
     }
@@ -475,7 +503,7 @@ object AppPreloader {
         messagesPersistJob?.cancel()
         messagesPersistJob = scope.launch {
             delay(350L)
-            val priorityIds = _cachedChats.value.take(15).map { it.id }
+            val priorityIds = _cachedChats.value.take(20).map { it.id }
             OfflineSnapshotStore.saveMessagesMap(
                 context = context,
                 uid = uid,

@@ -83,7 +83,7 @@ object ChessBoardCache {
             style = Paint.Style.FILL
         }
 
-        val coordSize = (cell * 0.21f).coerceIn(14f, 30f)
+        val coordSize = (cell * 0.205f).coerceIn(13f, 28f)
         val coordOnLightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = theme.coordOnLight.toArgb()
             textSize = coordSize
@@ -97,10 +97,15 @@ object ChessBoardCache {
             fontFeatureSettings = "tnum"
         }
 
-        // Subtle warm wood/linen micro-sheen on dark squares
-        val grainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x10FFFFFF
-            style = Paint.Style.FILL
+        // Keep Tournament Green 100% flat & crisp with zero inner gridlines or faux sheen
+        val drawWoodSheen = theme == ChessBoardTheme.ESPRESSO_WALNUT
+        val grainPaint = if (drawWoodSheen) {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0x0CFFFFFF
+                style = Paint.Style.FILL
+            }
+        } else {
+            null
         }
 
         for (row in 0 until 8) {
@@ -109,12 +114,13 @@ object ChessBoardCache {
                 val top = row * cell
                 val right = (col + 1) * cell
                 val bottom = (row + 1) * cell
+                // a8 (row 0, col 0) and h1 (row 7, col 7) are ALWAYS light squares (#EEEED2)
                 val isLight = ((row + col) % 2) == 0
 
                 canvas.drawRect(left, top, right, bottom, if (isLight) lightPaint else darkPaint)
-                if (!isLight) {
+                if (!isLight && grainPaint != null) {
                     canvas.drawRect(
-                        RectF(left, top, right, top + cell * 0.06f),
+                        RectF(left, top, right, top + cell * 0.05f),
                         grainPaint
                     )
                 }
@@ -126,8 +132,8 @@ object ChessBoardCache {
                     coordPaint.textAlign = Paint.Align.LEFT
                     canvas.drawText(
                         rankChar.toString(),
-                        left + cell * 0.08f,
-                        top + coordSize * 1.05f,
+                        left + cell * 0.075f,
+                        top + coordSize * 1.02f,
                         coordPaint
                     )
                 }
@@ -137,8 +143,8 @@ object ChessBoardCache {
                     coordPaint.textAlign = Paint.Align.RIGHT
                     canvas.drawText(
                         fileChar.toString(),
-                        right - cell * 0.08f,
-                        bottom - cell * 0.08f,
+                        right - cell * 0.075f,
+                        bottom - cell * 0.075f,
                         coordPaint
                     )
                 }

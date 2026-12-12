@@ -290,38 +290,30 @@ private fun SinglePhotoTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shimmerBrush = rememberShimmerBrush()
-    val gifLoader = rememberMorganGifImageLoader()
     Surface(
         color = Color.Black.copy(alpha = 0.08f),
         modifier = modifier.clickable(enabled = url.isNotBlank(), onClick = onClick)
     ) {
-        SubcomposeAsyncImage(
-            model = url,
-            imageLoader = gifLoader,
+        MorganCachedImage(
+            url = url,
+            targetSizeDp = 240.dp,
+            maxPxCap = MorganImageRequests.CHAT_THUMB_MAX_PX,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
-            loading = {
+            fallback = {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .heightIn(min = 120.dp)
-                        .background(shimmerBrush)
-                )
-            },
-            error = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .heightIn(min = 120.dp),
+                        .background(Color.Black.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.BrokenImage,
-                        contentDescription = "Unable to load image",
-                        tint = textColor.copy(alpha = 0.65f),
-                        modifier = Modifier.size(26.dp)
+                        contentDescription = "Loading image",
+                        tint = textColor.copy(alpha = 0.45f),
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
@@ -353,10 +345,10 @@ fun VideoMessageBlock(
             contentAlignment = Alignment.Center
         ) {
             if (posterUrl.isNotBlank()) {
-                val gifLoader = rememberMorganGifImageLoader()
-                SubcomposeAsyncImage(
-                    model = posterUrl,
-                    imageLoader = gifLoader,
+                MorganCachedImage(
+                    url = posterUrl,
+                    targetSizeDp = 240.dp,
+                    maxPxCap = MorganImageRequests.CHAT_THUMB_MAX_PX,
                     contentDescription = "Video thumbnail",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

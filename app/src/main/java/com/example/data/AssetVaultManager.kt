@@ -5,6 +5,8 @@ import android.util.Log
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.BuildConfig
+import com.example.chess.ChessBoardCache
+import com.example.chess.ChessBoardTheme
 import com.example.chess.ChessEngineHelper
 import com.example.chess.ChessPieceSpriteCache
 import com.example.chess.ChessPieceType
@@ -117,6 +119,10 @@ object AssetVaultManager {
                         ChessPieceSpriteCache.getSprite(pieceType, side)
                     }
                 }
+                val dm = appCtx.resources.displayMetrics
+                val chessBoardPx = (minOf(dm.widthPixels, dm.heightPixels) - (24 * dm.density).toInt())
+                    .coerceIn(512, 1080)
+                ChessBoardCache.getOrCreate(chessBoardPx, ChessBoardTheme.TOURNAMENT_GREEN, isFlipped = false)
             }.onFailure { Log.d(TAG, "Chess sprite warm-up skipped: ${it.message}") }
 
             // Touch game rules helpers lazily off main thread so first move has zero class-init hitch

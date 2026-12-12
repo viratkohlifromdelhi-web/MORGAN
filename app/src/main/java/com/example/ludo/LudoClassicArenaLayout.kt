@@ -91,6 +91,7 @@ import com.example.ui.components.KineticStickerMiniPill
 import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.rememberMorganGifImageLoader
 import com.example.ui.components.rememberShimmerBrush
+import kotlinx.coroutines.launch
 
 /**
  * Full-screen Royal Blue & Teal diagonal patterned Ludo geometric wallpaper matching the
@@ -1188,28 +1189,59 @@ private fun ClassicArenaCenterDiceTray(
     onRollDice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scale by animateFloatAsState(
-        targetValue = if (isRolling) 1.08f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "classic_dice_scale"
-    )
-    val spinDeg = if (isRolling) {
-        val t = rememberInfiniteTransition(label = "classic_dice_spin")
-        t.animateFloat(
-            initialValue = -16f,
-            targetValue = 16f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 120, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "classic_dice_rot"
-        ).value
-    } else {
-        0f
+    val rotX = remember { androidx.compose.animation.core.Animatable(0f) }
+    val rotY = remember { androidx.compose.animation.core.Animatable(0f) }
+    val rotZ = remember { androidx.compose.animation.core.Animatable(0f) }
+    val bounceY = remember { androidx.compose.animation.core.Animatable(0f) }
+    val squashX = remember { androidx.compose.animation.core.Animatable(1f) }
+    val squashY = remember { androidx.compose.animation.core.Animatable(1f) }
+
+    androidx.compose.runtime.LaunchedEffect(isRolling, diceValue) {
+        if (isRolling) {
+            kotlinx.coroutines.coroutineScope {
+                launch {
+                    rotZ.animateTo(
+                        targetValue = rotZ.value + 540f,
+                        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                    )
+                }
+                launch {
+                    rotX.animateTo(
+                        targetValue = rotX.value + 360f,
+                        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                    )
+                }
+                launch {
+                    rotY.animateTo(
+                        targetValue = rotY.value + 360f,
+                        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                    )
+                }
+                launch {
+                    // 2-bounce parabolic tabletop throw arc
+                    bounceY.animateTo(-26f, tween(115, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(0f, tween(105, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(-11f, tween(90, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(0f, tween(85, easing = FastOutSlowInEasing))
+                }
+            }
+        } else {
+            // Crisp tabletop landing squash & rebound with GamePhysicsSpring
+            rotX.snapTo(0f)
+            rotY.snapTo(0f)
+            rotZ.snapTo(0f)
+            bounceY.snapTo(0f)
+            if (diceValue in 1..6) {
+                squashX.snapTo(if (diceValue == 6) 1.18f else 1.12f)
+                squashY.snapTo(if (diceValue == 6) 0.84f else 0.88f)
+                kotlinx.coroutines.coroutineScope {
+                    launch { squashX.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring) }
+                    launch { squashY.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring) }
+                }
+            }
+        }
     }
+
     val glowPulse = if (canRoll && !pauseIdleAnimations) {
         val t = rememberInfiniteTransition(label = "classic_dice_ready_pulse")
         t.animateFloat(
@@ -1263,12 +1295,19 @@ private fun ClassicArenaCenterDiceTray(
                 .padding(11.dp),
             contentAlignment = Alignment.Center
         ) {
-            // Team-tinted 3D beveled die cube
+            // Team-tinted 3D beveled die cube — all physics strictly inside GPU graphicsLayer
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .scale(scale)
-                    .graphicsLayer { rotationZ = spinDeg }
+                    .graphicsLayer {
+                        cameraDistance = 12f * density
+                        rotationX = rotX.value
+                        rotationY = rotY.value
+                        rotationZ = rotZ.value
+                        translationY = bounceY.value
+                        scaleX = squashX.value
+                        scaleY = squashY.value
+                    }
             ) {
                 val w = size.width
                 val h = size.height

@@ -10,9 +10,10 @@ import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.TimeZone
 
@@ -107,7 +108,9 @@ data class UserProfile(
     val hiddenFromWorld: Boolean = false,
     val hasPasswordLinked: Boolean = false,
     val fcmToken: String = "",
-    val fcmTokens: List<String> = emptyList()
+    val fcmTokens: List<String> = emptyList(),
+    val blockedUids: List<String> = emptyList(),
+    val blockedBy: List<String> = emptyList()
 ) {
     @get:Exclude
     val handleLabel: String
@@ -669,15 +672,28 @@ object ChatSchemaConstants {
         return tokens.take(24)
     }
 
+    private val FMT_TIME_12H: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val FMT_MONTH_DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+    private val FMT_DAY_MONTH: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.US)
+    private val FMT_MONTH_YEAR: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM yyyy", Locale.US)
+    private val FMT_FULL_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+    private val FMT_WEEKDAY_MONTH_DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
+    private val FMT_ISO_DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
+
+    private fun Timestamp.toMillisFast(): Long = seconds * 1000L + nanoseconds / 1_000_000L
+
     fun formatJoinedRelative(timestamp: Timestamp?, nowMillis: Long = System.currentTimeMillis()): String {
-        val date = timestamp?.toDate() ?: return "Joined recently"
-        val diffDays = ((nowMillis - date.time).coerceAtLeast(0L) / 86_400_000L).toInt()
+        val tsMs = timestamp?.toMillisFast() ?: return "Joined recently"
+        val diffDays = ((nowMillis - tsMs).coerceAtLeast(0L) / 86_400_000L).toInt()
         return when {
             diffDays == 0 -> "Joined today"
             diffDays == 1 -> "Joined yesterday"
             diffDays < 7 -> "Joined ${diffDays}d ago"
             diffDays < 30 -> "Joined ${diffDays / 7}w ago"
-            else -> "Joined ${SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(date)}"
+            else -> {
+                val zdt = Instant.ofEpochMilli(tsMs).atZone(ZoneId.systemDefault())
+                "Joined ${FMT_MONTH_YEAR.format(zdt)}"
+            }
         }
     }
 
@@ -706,72 +722,70 @@ object ChatSchemaConstants {
         return String.format(Locale.US, "%d:%02d", mins, secs)
     }
 
-    fun formatRelativeTimestamp(timestamp: Timestamp?): String {
-        val date = timestamp?.toDate() ?: return ""
-        val now = Calendar.getInstance()
-        val target = Calendar.getInstance().apply { time = date }
-        val diffMillis = (now.timeInMillis - target.timeInMillis).coerceAtLeast(0L)
+    fun formatRelativeTimestamp(timestamp: Timestamp?, nowMillis: Long = System.currentTimeMillis()): String {
+        val tsMs = timestamp?.toMillisFast() ?: return ""
+        val zone = ZoneId.systemDefault()
+        val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zone)
+        val targetZdt = Instant.ofEpochMilli(tsMs).atZone(zone)
+        val diffMillis = (nowMillis - tsMs).coerceAtLeast(0L)
         val diffMinutes = diffMillis / 60_000L
+
+        val nowDate: LocalDate = nowZdt.toLocalDate()
+        val targetDate: LocalDate = targetZdt.toLocalDate()
 
         return when {
             diffMinutes < 1 -> "Now"
             diffMinutes < 60 -> "${diffMinutes}m"
-            isSameDay(now, target) -> SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
-            isYesterday(now, target) -> "Yesterday"
-            now.get(Calendar.YEAR) == target.get(Calendar.YEAR) ->
-                SimpleDateFormat("MMM d", Locale.getDefault()).format(date)
-            else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(date)
+            targetDate == nowDate -> FMT_TIME_12H.format(targetZdt)
+            targetDate == nowDate.minusDays(1) -> "Yesterday"
+            targetDate.year == nowDate.year -> FMT_MONTH_DAY.format(targetZdt)
+            else -> FMT_FULL_DATE.format(targetZdt)
         }
     }
 
-    fun formatReceiptTimestamp(timestampMs: Long): String {
+    fun formatReceiptTimestamp(timestampMs: Long, nowMillis: Long = System.currentTimeMillis()): String {
         if (timestampMs <= 0L) return ""
-        val date = Date(timestampMs)
-        val now = Calendar.getInstance()
-        val target = Calendar.getInstance().apply { time = date }
-        val timePart = SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
+        val zone = ZoneId.systemDefault()
+        val nowDate = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+        val targetZdt = Instant.ofEpochMilli(timestampMs).atZone(zone)
+        val targetDate = targetZdt.toLocalDate()
+        val timePart = FMT_TIME_12H.format(targetZdt)
         return when {
-            isSameDay(now, target) -> "Today, $timePart"
-            isYesterday(now, target) -> "Yesterday, $timePart"
-            else -> "${SimpleDateFormat("d MMM", Locale.getDefault()).format(date)}, $timePart"
+            targetDate == nowDate -> "Today, $timePart"
+            targetDate == nowDate.minusDays(1) -> "Yesterday, $timePart"
+            else -> "${FMT_DAY_MONTH.format(targetZdt)}, $timePart"
         }
     }
 
     fun formatMessageTime(timestamp: Timestamp?): String {
-        val date = timestamp?.toDate() ?: Date()
-        return SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
+        val tsMs = timestamp?.toMillisFast() ?: System.currentTimeMillis()
+        val zdt = Instant.ofEpochMilli(tsMs).atZone(ZoneId.systemDefault())
+        return FMT_TIME_12H.format(zdt)
     }
 
-    fun formatDayHeader(timestamp: Timestamp?): String {
-        val date = timestamp?.toDate() ?: Date()
-        val now = Calendar.getInstance()
-        val target = Calendar.getInstance().apply { time = date }
+    fun formatDayHeader(timestamp: Timestamp?, nowMillis: Long = System.currentTimeMillis()): String {
+        val tsMs = timestamp?.toMillisFast() ?: nowMillis
+        val zone = ZoneId.systemDefault()
+        val nowDate = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+        val targetZdt = Instant.ofEpochMilli(tsMs).atZone(zone)
+        val targetDate = targetZdt.toLocalDate()
         return when {
-            isSameDay(now, target) -> "Today"
-            isYesterday(now, target) -> "Yesterday"
-            now.get(Calendar.YEAR) == target.get(Calendar.YEAR) ->
-                SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(date)
-            else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(date)
+            targetDate == nowDate -> "Today"
+            targetDate == nowDate.minusDays(1) -> "Yesterday"
+            targetDate.year == nowDate.year -> FMT_WEEKDAY_MONTH_DAY.format(targetZdt)
+            else -> FMT_FULL_DATE.format(targetZdt)
         }
     }
 
     fun dayBucketKey(timestamp: Timestamp?): String {
-        val date = timestamp?.toDate() ?: Date()
-        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date)
+        val tsMs = timestamp?.toMillisFast() ?: System.currentTimeMillis()
+        val zdt = Instant.ofEpochMilli(tsMs).atZone(ZoneId.systemDefault())
+        return FMT_ISO_DAY.format(zdt)
     }
 
     fun isWithinGroupingWindow(earlier: Timestamp?, later: Timestamp?, maxGapMillis: Long = 120_000L): Boolean {
         if (earlier == null || later == null) return true
-        val diff = kotlin.math.abs(later.toDate().time - earlier.toDate().time)
+        val diff = kotlin.math.abs(later.toMillisFast() - earlier.toMillisFast())
         return diff <= maxGapMillis
-    }
-
-    private fun isSameDay(a: Calendar, b: Calendar): Boolean =
-        a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
-            a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
-
-    private fun isYesterday(now: Calendar, target: Calendar): Boolean {
-        val yesterday = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
-        return isSameDay(yesterday, target)
     }
 }

@@ -111,10 +111,14 @@ import com.example.data.AppPreloader
 import com.example.data.BackgroundDeliveryWorker
 import com.example.data.MorganLiveSyncService
 import com.example.data.NotificationWatcher
+import com.example.data.PermissionHelper
+import com.example.data.PushDiagnosticsStore
 import com.example.data.PushDispatcher
+import com.example.ui.components.StartupPermissionsSheet
 import com.example.ui.theme.NoirGradientAmber
 import com.example.ui.theme.NoirGradientPurple
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -408,34 +412,7 @@ fun MorganAppRoot(
         scope.launch { themePreferences.setOledPureBlack(enabled) }
     }
 
-    // One-time Obsidian Startup Permissions prompt (Notifications + Mic/Bluetooth; Photo Picker needs zero permissions)
-    val startupPrefs = remember(context) {
-        context.applicationContext.getSharedPreferences("morgan_startup_prefs", Context.MODE_PRIVATE)
-    }
-    val permissionsToRequest = remember {
-        buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            add(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                add(Manifest.permission.BLUETOOTH_CONNECT)
-            }
-        }
-    }
-    var showStartupPermissionModal by rememberSaveable {
-        val alreadyPrompted = startupPrefs.getBoolean("startup_permissions_prompted", false)
-        val allGranted = permissionsToRequest.all { perm ->
-            ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
-        }
-        mutableStateOf(!alreadyPrompted && !allGranted)
-    }
-    val startupPermissionsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { _ ->
-        startupPrefs.edit().putBoolean("startup_permissions_prompted", true).apply()
-        showStartupPermissionModal = false
-    }
+    var showStartupPermissionsSheet by rememberSaveable { mutableStateOf(false) }
 
     MorganTheme(themeSettings = themeSettings) {
         Surface(modifier = Modifier.fillMaxSize()) {
@@ -523,13 +500,24 @@ fun MorganAppRoot(
                                         // with ZERO synchronous disk I/O on Dispatchers.Main.
                                         LaunchedEffect(uid) {
                                             val appCtx = context.applicationContext
+                                            val initialName = user.displayName.orEmpty().ifBlank {
+                                                user.email?.substringBefore("@").orEmpty()
+                                            }
+                                            PushDiagnosticsStore.saveCurrentUser(appCtx, uid, initialName)
                                             AppPreloader.hydrateFromDiskAsync(appCtx, uid)
                                             AppNotificationManager.cancelLiveSyncNotification(appCtx)
                                             NotificationWatcher.start(appCtx, uid)
                                             MorganLiveSyncService.start(appCtx, uid)
-                                            PushDispatcher.syncFcmToken(appCtx, uid)
+                                            PushDispatcher.syncFcmToken(appCtx, uid, initialName)
                                             BackgroundDeliveryWorker.schedulePeriodicFallback(appCtx)
                                             AppPreloader.startPreload(appCtx, uid)
+
+                                            launch {
+                                                delay(450L)
+                                                if (PermissionHelper.shouldAutoShowStartupPermissions(appCtx)) {
+                                                    showStartupPermissionsSheet = true
+                                                }
+                                            }
 
                                             launch(Dispatchers.IO) {
                                                 // Auto-heal Super Admin role document in Firestore so rules checking role == 'super_admin' always pass
@@ -596,167 +584,17 @@ fun MorganAppRoot(
                     }
                 }
 
-                // Editorial Startup Permissions Overlay (shown once on first launch)
-                if (showStartupPermissionModal) {
-                    MorganStartupPermissionsModal(
-                        onAllowAll = {
-                            startupPermissionsLauncher.launch(permissionsToRequest.toTypedArray())
-                        },
-                        onContinueLater = {
-                            startupPrefs.edit().putBoolean("startup_permissions_prompted", true).apply()
-                            showStartupPermissionModal = false
+                // Editorial Startup Permissions Sheet (triggered ~450ms after login when Alerts or Battery are missing)
+                if (showStartupPermissionsSheet) {
+                    StartupPermissionsSheet(
+                        onDismiss = { showStartupPermissionsSheet = false },
+                        onMaybeLater = {
+                            PermissionHelper.markStartupPermissionsDismissed(context.applicationContext)
+                            showStartupPermissionsSheet = false
                         }
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun MorganStartupPermissionsModal(
-    onAllowAll: () -> Unit,
-    onContinueLater: () -> Unit
-) {
-    val colors = MorganTheme.colors
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.68f))
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(20.dp)
-            .testTag("startup_permissions_modal"),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = colors.surface,
-            shadowElevation = 16.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 420.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    com.example.ui.components.MorganMonogramMark(size = 40.dp)
-                    Column {
-                        Text(
-                            text = "Set Up Morgan",
-                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "Live alerts & crystal-clear voice",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textSecondary
-                        )
-                    }
-                }
-
-                Text(
-                    text = "Enable live alerts and voice chat once so messages, Ludo invites, and party audio work seamlessly.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
-                )
-
-                StartupPermissionRow(
-                    icon = Icons.Rounded.NotificationsActive,
-                    tint = colors.accentGold,
-                    title = "Live Chat & Ludo Alerts",
-                    subtitle = "Instant notifications when friends message you or invite you to a Ludo room."
-                )
-                StartupPermissionRow(
-                    icon = Icons.Rounded.Mic,
-                    tint = colors.primary,
-                    title = "Low-Latency Voice Chat",
-                    subtitle = "Microphone & Bluetooth audio for live Chat and Ludo voice rooms."
-                )
-                StartupPermissionRow(
-                    icon = Icons.Rounded.PhotoLibrary,
-                    tint = colors.secondary,
-                    title = "Private Photo Sharing",
-                    subtitle = "Uses Android's built-in Photo Picker — no full gallery permission needed."
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                com.example.ui.components.MorganPillButton(
-                    text = "Allow Permissions",
-                    onClick = onAllowAll,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("startup_permissions_allow_button")
-                )
-
-                TextButton(
-                    onClick = onContinueLater,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("startup_permissions_continue_button")
-                ) {
-                    Text(
-                        text = "Continue",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.textSecondary
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StartupPermissionRow(
-    icon: ImageVector,
-    tint: Color,
-    title: String,
-    subtitle: String
-) {
-    val colors = MorganTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.surfaceElevated)
-            .padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(tint.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = colors.textPrimary
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary
-            )
         }
     }
 }

@@ -65,7 +65,10 @@ service cloud.firestore {
         isSuperAdmin()
       );
       allow delete: if isSuperAdmin() || (
-        isSignedIn() && resource != null && resource.data.adminIds is list && request.auth.uid in resource.data.adminIds
+        isSignedIn() && resource != null && (
+          (resource.data.adminIds is list && request.auth.uid in resource.data.adminIds) ||
+          (resource.data.isGroup != true && resource.data.participantIds is list && request.auth.uid in resource.data.participantIds)
+        )
       );
 
       match /messages/{messageId} {
@@ -105,6 +108,11 @@ service cloud.firestore {
         isSuperAdmin()
       );
       allow delete: if isSuperAdmin();
+    }
+
+    match /reports/{reportId} {
+      allow create: if isSignedIn() && request.resource.data.reporterUid == request.auth.uid;
+      allow read, update, delete: if isSuperAdmin();
     }
   }
 }

@@ -11,43 +11,58 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class PushDispatchResult(
+    val isSuccess: Boolean,
+    val httpCode: Int,
+    val responseBody: String,
+    val recipientCount: Int,
+    val error: String = ""
+)
+
 /**
- * Fire-and-forget push notification dispatcher & FCM device token manager.
+ * Application-scoped push notification dispatcher & FCM device token manager.
  *
- * - Syncs each user's FCM token to Firestore `users/{uid}` (`fcmToken` + `fcmTokens` array)
- *   using exclusively `FirebaseProvider.getFirestore(...)`.
- * - Removes the device's FCM token cleanly on sign-out BEFORE `firebaseAuth.signOut()`.
- * - Dispatches high-priority data-only FCM notifications via Supabase Edge Function
- *   (`BuildConfig.PUSH_DISPATCH_URL`) using async OkHttp so the UI thread is never blocked.
+ * - Syncs each user's FCM token to the named Firestore DB
+ *   (`ai-studio-android-morgan-37aecb25-386b-481c-959f-ce91c61aed81`) under `users/{uid}`
+ *   with BOTH `fcmToken`, `fcmTokens = arrayUnion(token)`, and `fcmUpdatedAt = System.currentTimeMillis()`.
+ * - Dispatches high-priority **data-only** FCM notifications via Supabase Edge Function
+ *   `https://tjzgdzsasqrqukgmacho.supabase.co/functions/v1/send-push` with proper Supabase
+ *   `apikey` + `Authorization: Bearer <supabase_key>` + optional `x-firebase-token` headers,
+ *   exponential backoff retries (`1s`, `3s`), strictly String-only `data` map values, and full
+ *   live diagnostics persisted to [PushDiagnosticsStore].
+ * - NEVER skips dispatching based on RTDB online presence (RTDB presence can remain stale for
+ *   15–60s after closing an app); the receiving device decides whether to suppress the banner.
  */
 object PushDispatcher {
     private const val TAG = "PushDispatcher"
-    private const val PREFS_NAME = "morgan_fcm_prefs"
+    private const val LEGACY_PREFS_NAME = "morgan_fcm_prefs"
     private const val KEY_LAST_TOKEN = "last_fcm_token"
     private const val DEFAULT_DISPATCH_URL =
         "https://tjzgdzsasqrqukgmacho.supabase.co/functions/v1/send-push"
+    private const val PLACEHOLDER_SUPABASE_KEY = "YOUR_SUPABASE_PUBLISHABLE_KEY"
+    private const val DEFAULT_SUPABASE_PUBLISHABLE_KEY =
+        "sb_publishable_GiLSel7MhyJbEk4JqFGGnQ_hWskzdod"
 
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
-            .writeTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(7, TimeUnit.SECONDS)
             .build()
     }
 
@@ -56,6 +71,10 @@ object PushDispatcher {
 
     @Volatile
     private var cachedLocalToken: String? = null
+
+    fun bindContext(context: Context) {
+        appContextRef = context.applicationContext
+    }
 
     private fun resolveDispatchUrl(): String {
         val configured = runCatching { BuildConfig.PUSH_DISPATCH_URL }.getOrNull()?.trim().orEmpty()
@@ -66,23 +85,52 @@ object PushDispatcher {
         }
     }
 
-    fun syncFcmToken(context: Context, uid: String) {
+    private fun resolveSupabaseKey(): String {
+        val fromConfig = runCatching { BuildConfig.SUPABASE_PUBLISHABLE_KEY }.getOrNull()?.trim().orEmpty()
+        return if (fromConfig.isBlank() || fromConfig == PLACEHOLDER_SUPABASE_KEY) {
+            DEFAULT_SUPABASE_PUBLISHABLE_KEY
+        } else {
+            fromConfig
+        }
+    }
+
+    fun syncFcmToken(context: Context, uid: String, displayName: String = "") {
         val cleanUid = uid.trim()
         if (cleanUid.isBlank()) return
         val appCtx = context.applicationContext
         appContextRef = appCtx
+        PushDiagnosticsStore.saveCurrentUser(appCtx, cleanUid, displayName)
 
         scope.launch {
-            runCatching {
-                val token = FirebaseMessaging.getInstance().token.await()?.trim().orEmpty()
-                if (token.isNotBlank()) {
-                    saveFcmTokenInternal(appCtx, cleanUid, token)
-                }
-            }.onFailure { err ->
-                Log.w(TAG, "FCM token fetch failed for $cleanUid: ${err.message}")
-            }
+            refreshFcmTokenNow(appCtx, cleanUid)
         }
     }
+
+    suspend fun refreshFcmTokenNow(context: Context, uid: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            val cleanUid = uid.trim()
+            if (cleanUid.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Missing UID"))
+            }
+            val appCtx = context.applicationContext
+            appContextRef = appCtx
+            runCatching {
+                val token = FirebaseMessaging.getInstance().token.await()?.trim().orEmpty()
+                if (token.isBlank()) {
+                    PushDiagnosticsStore.recordTokenSync(appCtx, "", "Empty token returned by FCM")
+                    throw IllegalStateException("FCM returned an empty token")
+                }
+                saveFcmTokenInternal(appCtx, cleanUid, token)
+                token
+            }.onFailure { err ->
+                Log.w(TAG, "FCM token fetch failed for $cleanUid: ${err.message}")
+                PushDiagnosticsStore.recordTokenSync(
+                    appCtx,
+                    cachedLocalToken.orEmpty(),
+                    "Token fetch error: ${err.message}"
+                )
+            }
+        }
 
     fun saveFcmToken(context: Context, uid: String, token: String) {
         val cleanUid = uid.trim()
@@ -99,12 +147,19 @@ object PushDispatcher {
     private suspend fun saveFcmTokenInternal(appCtx: Context, uid: String, token: String) {
         cachedLocalToken = token
         runCatching {
-            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            appCtx.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_LAST_TOKEN, token)
                 .apply()
         }
-        val db = FirebaseProvider.getFirestore(appCtx).getOrNull() ?: return
+        PushDiagnosticsStore.recordTokenSync(appCtx, token, "Syncing to named DB…")
+
+        val db = FirebaseProvider.getFirestore(appCtx).getOrNull()
+        if (db == null) {
+            PushDiagnosticsStore.recordTokenSync(appCtx, token, "Firestore unavailable")
+            return
+        }
+        val now = System.currentTimeMillis()
         runCatching {
             db.collection("users")
                 .document(uid)
@@ -112,29 +167,35 @@ object PushDispatcher {
                     mapOf(
                         "fcmToken" to token,
                         "fcmTokens" to FieldValue.arrayUnion(token),
-                        "fcmUpdatedAt" to FieldValue.serverTimestamp()
+                        "fcmUpdatedAt" to now
                     ),
                     SetOptions.merge()
                 )
                 .await()
+            PushDiagnosticsStore.recordTokenSync(appCtx, token, "Synced to named DB")
         }.onFailure { err ->
             Log.w(TAG, "Failed saving FCM token to users/$uid: ${err.message}")
+            PushDiagnosticsStore.recordTokenSync(appCtx, token, "DB save failed: ${err.message}")
         }
     }
 
     /**
-     * Removes this device's FCM token from `users/{uid}` BEFORE `firebaseAuth.signOut()`.
+     * Removes ONLY this device's FCM token from `users/{uid}` BEFORE `firebaseAuth.signOut()`.
      * Bounded by a short timeout so logout is never stalled offline.
      */
     suspend fun removeFcmTokenOnSignOut(context: Context?, uid: String?) {
         val cleanUid = uid?.trim().orEmpty()
-        if (cleanUid.isBlank()) return
         val appCtx = context?.applicationContext ?: appContextRef
+        if (appCtx != null) {
+            PushDiagnosticsStore.clearCurrentUser(appCtx)
+        }
+        if (cleanUid.isBlank()) return
 
         val token = cachedLocalToken?.takeIf { it.isNotBlank() }
+            ?: appCtx?.let { PushDiagnosticsStore.getSavedToken(it) }
             ?: appCtx?.let { ctx ->
                 runCatching {
-                    ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    ctx.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
                         .getString(KEY_LAST_TOKEN, null)
                         ?.trim()
                 }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -182,30 +243,61 @@ object PushDispatcher {
 
         scope.launch {
             runCatching {
-                val tokens = collectRecipientTokens(cleanRecipients)
-                if (tokens.isEmpty()) return@launch
+                val tokens = collectRecipientTokens(
+                    recipientUids = cleanRecipients,
+                    excludeSelfToken = true,
+                    senderId = senderId,
+                    enforceBlockList = !isGroup
+                )
+                if (tokens.isEmpty()) {
+                    PushDiagnosticsStore.recordOutgoingPush(
+                        context = appContextRef,
+                        httpCode = 0,
+                        responseBody = "",
+                        recipientCount = 0,
+                        error = "No recipient FCM tokens found for ${cleanRecipients.joinToString(",")}"
+                    )
+                    return@launch
+                }
 
                 val senderPhoto = AppPreloader.usersById.value[senderId]?.photoURL.orEmpty()
+                val safeSender = senderName.ifBlank { "Morgan Friend" }
+                val safePreview = preview.take(240)
+                val nowStr = System.currentTimeMillis().toString()
                 val dataObj = JSONObject().apply {
                     put("type", "chat_message")
                     put("chatId", chatId)
                     put("messageId", messageId)
                     put("senderId", senderId)
-                    put("senderName", senderName.ifBlank { "Morgan Friend" })
+                    put("senderName", safeSender)
                     put("senderPhotoUrl", senderPhoto)
-                    put("preview", preview.take(240))
+                    put("preview", safePreview)
+                    put("body", safePreview)
+                    put("title", if (isGroup && groupName.isNotBlank()) "$safeSender · $groupName" else safeSender)
                     put("isGroup", isGroup.toString())
                     put("groupName", groupName)
                     put("mediaType", mediaType.ifBlank { "text" })
+                    put("timestamp", nowStr)
+                    put("priority", "high")
+                    put("dataOnly", "true")
                 }
 
-                postPushPayload(
+                postPushPayloadWithRetry(
                     tokens = tokens,
                     recipientUids = cleanRecipients,
+                    title = if (isGroup && groupName.isNotBlank()) "$safeSender · $groupName" else safeSender,
+                    body = safePreview,
                     data = dataObj
                 )
             }.onFailure { err ->
                 Log.w(TAG, "notifyNewMessage dispatch error: ${err.message}")
+                PushDiagnosticsStore.recordOutgoingPush(
+                    context = appContextRef,
+                    httpCode = 0,
+                    responseBody = "",
+                    recipientCount = cleanRecipients.size,
+                    error = err.message ?: "Dispatch exception"
+                )
             }
         }
     }
@@ -227,21 +319,33 @@ object PushDispatcher {
 
         scope.launch {
             runCatching {
-                val tokens = collectRecipientTokens(cleanRecipients)
+                val tokens = collectRecipientTokens(
+                    recipientUids = cleanRecipients,
+                    excludeSelfToken = true,
+                    senderId = senderId,
+                    enforceBlockList = true
+                )
                 if (tokens.isEmpty()) return@launch
 
+                val safeSender = senderName.ifBlank { "Friend" }
+                val safePreview = preview.take(240)
                 val dataObj = JSONObject().apply {
                     put("type", "game_invite")
                     put("gameType", gameType.trim().lowercase().ifBlank { "ludo" })
                     put("roomCode", cleanCode)
                     put("senderId", senderId)
-                    put("senderName", senderName.ifBlank { "Friend" })
-                    put("preview", preview.take(240))
+                    put("senderName", safeSender)
+                    put("preview", safePreview)
+                    put("timestamp", System.currentTimeMillis().toString())
+                    put("priority", "high")
+                    put("dataOnly", "true")
                 }
 
-                postPushPayload(
+                postPushPayloadWithRetry(
                     tokens = tokens,
                     recipientUids = cleanRecipients,
+                    title = "$safeSender invited you to play",
+                    body = safePreview,
                     data = dataObj
                 )
             }.onFailure { err ->
@@ -250,61 +354,168 @@ object PushDispatcher {
         }
     }
 
-    private suspend fun collectRecipientTokens(recipientUids: List<String>): List<String> {
+    /**
+     * 1-tap live Push Diagnostics test: refreshes this device's FCM token, syncs it to the named
+     * Firestore DB, and invokes `send-push` targeting ONLY this device so you can verify closed-app
+     * delivery and exact HTTP response status/body in seconds.
+     */
+    suspend fun sendTestPushToSelf(
+        context: Context,
+        uid: String,
+        displayName: String = "Morgan Push Test"
+    ): PushDispatchResult = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) {
+            return@withContext PushDispatchResult(
+                isSuccess = false,
+                httpCode = 0,
+                responseBody = "",
+                recipientCount = 0,
+                error = "Not signed in"
+            )
+        }
+
+        val tokenRes = refreshFcmTokenNow(appCtx, cleanUid)
+        val token = tokenRes.getOrNull()?.trim().orEmpty()
+        if (token.isBlank()) {
+            val err = tokenRes.exceptionOrNull()?.message ?: "Unable to fetch FCM token"
+            PushDiagnosticsStore.recordOutgoingPush(appCtx, 0, "", 0, err)
+            return@withContext PushDispatchResult(
+                isSuccess = false,
+                httpCode = 0,
+                responseBody = "",
+                recipientCount = 0,
+                error = err
+            )
+        }
+
+        val now = System.currentTimeMillis()
+        val dataObj = JSONObject().apply {
+            put("type", "chat_message")
+            put("isTest", "true")
+            put("chatId", "push_self_test_$cleanUid")
+            put("messageId", "test_$now")
+            put("senderId", cleanUid)
+            put("senderName", displayName.ifBlank { "Morgan Push Test" })
+            put("senderPhotoUrl", "")
+            put("preview", "Test push delivered cleanly! Your background notifications are active.")
+            put("isGroup", "false")
+            put("groupName", "")
+            put("mediaType", "text")
+            put("timestamp", now.toString())
+            put("priority", "high")
+            put("dataOnly", "true")
+        }
+
+        postPushPayloadWithRetry(
+            tokens = listOf(token),
+            recipientUids = listOf(cleanUid),
+            title = "Morgan Push Test",
+            body = "Test push delivered cleanly!",
+            data = dataObj
+        )
+    }
+
+    private suspend fun collectRecipientTokens(
+        recipientUids: List<String>,
+        excludeSelfToken: Boolean,
+        senderId: String = "",
+        enforceBlockList: Boolean = false
+    ): List<String> {
         val tokens = LinkedHashSet<String>()
         val db = FirebaseProvider.getFirestore(appContextRef).getOrNull()
         val preloaded = AppPreloader.usersById.value
+        val senderBlockedUids: Set<String> = if (enforceBlockList && senderId.isNotBlank()) {
+            val cachedSender = AppPreloader.cachedCurrentUserProfile.value
+            if (cachedSender != null && (cachedSender.uid == senderId || cachedSender.id == senderId)) {
+                cachedSender.blockedUids.toSet()
+            } else {
+                emptySet()
+            }
+        } else {
+            emptySet()
+        }
 
         for (uid in recipientUids.take(32)) {
+            if (enforceBlockList && uid in senderBlockedUids) {
+                Log.d(TAG, "Skipping push to blocked user $uid")
+                continue
+            }
             var foundAny = false
+            var isBlockedByRecipient = false
             if (db != null) {
                 val snap = runCatching {
-                    withTimeoutOrNull(3_000L) {
+                    withTimeoutOrNull(3_500L) {
                         db.collection("users").document(uid).get().await()
                     }
                 }.getOrNull()
                 if (snap != null && snap.exists()) {
-                    val single = snap.getString("fcmToken")?.trim().orEmpty()
-                    if (single.isNotBlank()) {
-                        tokens.add(single)
-                        foundAny = true
+                    if (enforceBlockList && senderId.isNotBlank()) {
+                        val theirBlocked = (snap.get("blockedUids") as? List<*>)
+                            ?.mapNotNull { it as? String }
+                            .orEmpty()
+                        if (senderId in theirBlocked) {
+                            isBlockedByRecipient = true
+                        }
                     }
-                    val arr = (snap.get("fcmTokens") as? List<*>)
-                        ?.mapNotNull { (it as? String)?.trim() }
-                        ?.filter { it.isNotBlank() }
-                        .orEmpty()
-                    if (arr.isNotEmpty()) {
-                        tokens.addAll(arr)
-                        foundAny = true
+                    if (!isBlockedByRecipient) {
+                        val single = snap.getString("fcmToken")?.trim().orEmpty()
+                        if (single.isNotBlank()) {
+                            tokens.add(single)
+                            foundAny = true
+                        }
+                        val arr = (snap.get("fcmTokens") as? List<*>)
+                            ?.mapNotNull { (it as? String)?.trim() }
+                            ?.filter { it.isNotBlank() }
+                            .orEmpty()
+                        if (arr.isNotEmpty()) {
+                            tokens.addAll(arr)
+                            foundAny = true
+                        }
                     }
                 }
+            }
+            if (isBlockedByRecipient) {
+                Log.d(TAG, "Skipping push: recipient $uid blocked sender $senderId")
+                continue
             }
             if (!foundAny) {
                 val cached = preloaded[uid]
                 if (cached != null) {
+                    if (enforceBlockList && senderId.isNotBlank() && senderId in cached.blockedUids) {
+                        continue
+                    }
                     cached.fcmToken.trim().takeIf { it.isNotBlank() }?.let { tokens.add(it) }
                     cached.fcmTokens.map { it.trim() }.filter { it.isNotBlank() }.forEach { tokens.add(it) }
                 }
             }
         }
 
-        // Never send a push back to this exact device token if somehow shared
-        cachedLocalToken?.takeIf { it.isNotBlank() }?.let { local ->
-            tokens.remove(local)
+        if (excludeSelfToken) {
+            cachedLocalToken?.takeIf { it.isNotBlank() }?.let { local ->
+                tokens.remove(local)
+            }
         }
         return tokens.toList()
     }
 
-    private suspend fun postPushPayload(
+    private suspend fun postPushPayloadWithRetry(
         tokens: List<String>,
         recipientUids: List<String>,
+        title: String,
+        body: String,
         data: JSONObject
-    ) {
+    ): PushDispatchResult {
         val url = resolveDispatchUrl()
-        if (url.isBlank() || tokens.isEmpty()) return
+        if (url.isBlank() || tokens.isEmpty()) {
+            return PushDispatchResult(false, 0, "", 0, "No dispatch URL or tokens")
+        }
 
-        val idToken = runCatching {
-            withTimeoutOrNull(2_500L) {
+        val supabaseKey = resolveSupabaseKey()
+        val firebaseIdToken = runCatching {
+            withTimeoutOrNull(2_000L) {
                 FirebaseProvider.getAuth(appContextRef).getOrNull()
                     ?.currentUser
                     ?.getIdToken(false)
@@ -313,32 +524,89 @@ object PushDispatcher {
             }
         }.getOrNull()?.trim().orEmpty()
 
+        // Ensure every single value in `data` is strictly a String (FCM HTTP v1 rejects non-strings with 400)
+        val cleanStringData = JSONObject()
+        val keys = data.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = data.opt(k)
+            cleanStringData.put(k, if (v == null || v === JSONObject.NULL) "" else v.toString())
+        }
+
         val bodyJson = JSONObject().apply {
             put("tokens", JSONArray(tokens))
             put("recipientUids", JSONArray(recipientUids))
-            put("data", data)
-        }
+            put("databaseId", FirebaseProvider.FIRESTORE_DATABASE_ID)
+            put("priority", "high")
+            put("dataOnly", true)
+            put("title", title)
+            put("body", body)
+            put("data", cleanStringData)
+        }.toString()
 
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .post(bodyJson.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .header("Content-Type", "application/json")
-        if (idToken.isNotBlank()) {
-            reqBuilder.header("Authorization", "Bearer $idToken")
-        }
+        val backoffDelaysMs = longArrayOf(0L, 1_000L, 3_000L)
+        var lastResult = PushDispatchResult(false, 0, "", tokens.size, "Not attempted")
 
-        httpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                Log.w(TAG, "Push dispatch HTTP failure: ${e.message}")
+        for (attempt in backoffDelaysMs.indices) {
+            if (backoffDelaysMs[attempt] > 0L) {
+                delay(backoffDelaysMs[attempt])
+            }
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                .header("Content-Type", "application/json")
+                .header("apikey", supabaseKey)
+                .header("Authorization", "Bearer $supabaseKey")
+            if (firebaseIdToken.isNotBlank()) {
+                reqBuilder.header("x-firebase-token", firebaseIdToken)
             }
 
-            override fun onResponse(call: Call, response: Response) {
-                response.use { res ->
-                    if (!res.isSuccessful) {
-                        Log.w(TAG, "Push dispatch non-2xx: HTTP ${res.code}")
+            try {
+                httpClient.newCall(reqBuilder.build()).execute().use { res ->
+                    val respText = runCatching { res.body?.string().orEmpty() }.getOrDefault("")
+                    val ok = res.isSuccessful
+                    lastResult = PushDispatchResult(
+                        isSuccess = ok,
+                        httpCode = res.code,
+                        responseBody = respText.take(360),
+                        recipientCount = tokens.size,
+                        error = if (ok) "" else "HTTP ${res.code}: ${respText.take(160).ifBlank { res.message }}"
+                    )
+                    PushDiagnosticsStore.recordOutgoingPush(
+                        context = appContextRef,
+                        httpCode = res.code,
+                        responseBody = respText,
+                        recipientCount = tokens.size,
+                        error = lastResult.error
+                    )
+                    if (ok) {
+                        return lastResult
+                    }
+                    Log.w(TAG, "Push dispatch attempt ${attempt + 1} non-2xx: HTTP ${res.code} | ${respText.take(200)}")
+                    // Don't retry client 4xx errors (except 408 / 429)
+                    if (res.code in 400..499 && res.code != 408 && res.code != 429) {
+                        return lastResult
                     }
                 }
+            } catch (e: IOException) {
+                val msg = e.message ?: "Network error"
+                Log.w(TAG, "Push dispatch attempt ${attempt + 1} IO failure: $msg")
+                lastResult = PushDispatchResult(
+                    isSuccess = false,
+                    httpCode = 0,
+                    responseBody = "",
+                    recipientCount = tokens.size,
+                    error = msg
+                )
+                PushDiagnosticsStore.recordOutgoingPush(
+                    context = appContextRef,
+                    httpCode = 0,
+                    responseBody = "",
+                    recipientCount = tokens.size,
+                    error = msg
+                )
             }
-        })
+        }
+        return lastResult
     }
 }

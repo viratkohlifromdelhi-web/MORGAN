@@ -1914,6 +1914,186 @@ class ChatRepository(
         }
     }
 
+    data class DeleteChatResult(
+        val deletedMessagesCount: Int = 0,
+        val deletedMediaCount: Int = 0,
+        val success: Boolean = false,
+        val errorMessage: String? = null
+    )
+
+    /**
+     * Permanently deletes a chat, ALL of its message documents, ALL shared media files
+     * (images, videos, collages, thumbnails, voice notes, group icons) from Supabase Storage,
+     * RTDB typing/voice state, local offline snapshots, notifications, and Coil cache entries.
+     */
+    suspend fun deleteChatCompletely(
+        chatId: String,
+        currentUid: String,
+        actorUsername: String = "",
+        context: Context? = null
+    ): DeleteChatResult = withContext(Dispatchers.IO) {
+        val cleanChatId = chatId.trim()
+        if (cleanChatId.isBlank()) {
+            return@withContext DeleteChatResult(success = false, errorMessage = "Invalid chat ID")
+        }
+        val path = "chats/$cleanChatId"
+        try {
+            val uid = requireUserId()
+            val storageService = MediaStorageService()
+            val chatRef = db.collection("chats").document(cleanChatId)
+
+            // Step 1: Read chat metadata + ALL messages in 400-doc batches & gather all media URLs
+            val chatSnap = runCatching { chatRef.get().await() }.getOrNull()
+            val mediaUrlsToEvict = LinkedHashSet<String>()
+            val storagePathsToDelete = LinkedHashSet<String>()
+
+            fun collectUrl(raw: String?) {
+                val u = raw?.trim().orEmpty()
+                if (u.isBlank()) return
+                mediaUrlsToEvict.add(u)
+                storageService.extractStoragePathFromUrl(u)?.let { storagePathsToDelete.add(it) }
+            }
+
+            collectUrl(chatSnap?.getString("groupIconUrl"))
+
+            val allMessageRefs = mutableListOf<com.google.firebase.firestore.DocumentReference>()
+            var lastMsgDoc: com.google.firebase.firestore.DocumentSnapshot? = null
+            while (true) {
+                var query = chatRef.collection("messages").limit(400)
+                if (lastMsgDoc != null) {
+                    query = query.startAfter(lastMsgDoc)
+                }
+                val pageSnap = query.get().await()
+                if (pageSnap.isEmpty) break
+
+                for (doc in pageSnap.documents) {
+                    allMessageRefs.add(doc.reference)
+                    collectUrl(doc.getString("mediaUrl"))
+                    collectUrl(doc.getString("imageUrl"))
+                    collectUrl(doc.getString("videoUrl"))
+                    collectUrl(doc.getString("thumbnailUrl"))
+                    collectUrl(doc.getString("mediaThumbnailUrl"))
+                    collectUrl(doc.getString("audioUrl"))
+                    collectUrl(doc.getString("voiceUrl"))
+                    collectUrl(doc.getString("fileUrl"))
+
+                    val urlsList = doc.get("mediaUrls") as? List<*>
+                    urlsList?.forEach { collectUrl(it as? String) }
+
+                    val mediaItems = doc.get("mediaItems") as? List<*>
+                    mediaItems?.forEach { entry ->
+                        val map = entry as? Map<*, *> ?: return@forEach
+                        collectUrl(map["url"] as? String)
+                        collectUrl(map["thumbnailUrl"] as? String)
+                    }
+                }
+                lastMsgDoc = pageSnap.documents.last()
+                if (pageSnap.size() < 400) break
+            }
+
+            // Step 2: Delete ALL collected photos/videos/thumbnails/voice notes from Supabase Storage
+            val deletedMediaCount = if (storagePathsToDelete.isNotEmpty()) {
+                runCatching {
+                    storageService.deleteMediaFiles(storagePathsToDelete.toList())
+                }.getOrDefault(0)
+            } else {
+                0
+            }
+
+            // Step 3: Batch-delete ALL Firestore messages + subcollections + parent chat document
+            var deletedMessagesCount = 0
+            for (chunk in allMessageRefs.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { ref -> batch.delete(ref) }
+                batch.commit().await()
+                deletedMessagesCount += chunk.size
+            }
+
+            // Clean optional subcollections (`typing`, `polls`) if present
+            listOf("typing", "polls").forEach { subCol ->
+                runCatching {
+                    val subSnap = chatRef.collection(subCol).limit(200).get().await()
+                    if (!subSnap.isEmpty) {
+                        val subBatch = db.batch()
+                        subSnap.documents.forEach { subBatch.delete(it.reference) }
+                        subBatch.commit().await()
+                    }
+                }
+            }
+
+            // Delete parent chat document (with clean fallback if older Firestore rule blocks 1-on-1 delete)
+            val parentDeleteResult = runCatching { chatRef.delete().await() }
+            if (parentDeleteResult.isFailure) {
+                Log.w(TAG, "Direct chat doc delete failed (${parentDeleteResult.exceptionOrNull()?.message}); applying tombstone fallback")
+                chatRef.update(
+                    mapOf(
+                        "deletedForEveryone" to true,
+                        "participantIds" to emptyList<String>(),
+                        "adminIds" to emptyList<String>(),
+                        "lastMessageText" to "",
+                        "lastMessageSenderId" to ChatSchemaConstants.SYSTEM_SENDER_ID,
+                        "groupIconUrl" to "",
+                        "lastMessageAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            // Step 4: Clean up Firebase Realtime Database (RTDB typing + voice presence for this chat)
+            runCatching {
+                val rtdb = FirebaseProvider.rtdb(context)
+                rtdb.getReference("typing").child(cleanChatId).removeValue()
+                rtdb.getReference("voiceChannels").child(VoiceCallManager.chatChannelId(cleanChatId)).removeValue()
+            }
+
+            // Step 5: Purge local offline snapshots, active notifications & Coil media cache
+            if (context != null) {
+                val appCtx = context.applicationContext
+                runCatching { OfflineSnapshotStore.removeChatSnapshot(appCtx, uid, cleanChatId) }
+                runCatching { AppPreloader.removeDeletedChat(cleanChatId) }
+                runCatching { AppNotificationManager.cancelChatNotification(cleanChatId) }
+                if (mediaUrlsToEvict.isNotEmpty()) {
+                    runCatching {
+                        val loader = com.example.ui.components.MorganGifImageLoader.get(appCtx)
+                        mediaUrlsToEvict.forEach { url ->
+                            loader.memoryCache?.remove(coil.memory.MemoryCache.Key(url))
+                            loader.diskCache?.remove(url)
+                        }
+                    }
+                }
+            } else {
+                runCatching { AppPreloader.removeDeletedChat(cleanChatId) }
+                runCatching { AppNotificationManager.cancelChatNotification(cleanChatId) }
+            }
+
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_CHAT,
+                action = "CHAT_DELETED",
+                actorUid = currentUid.ifBlank { uid },
+                actorUsername = actorUsername,
+                summary = "@${actorUsername.ifBlank { uid.take(8) }} permanently deleted chat ($deletedMessagesCount msgs, $deletedMediaCount media)",
+                details = mapOf(
+                    "chatId" to cleanChatId,
+                    "deletedMessagesCount" to deletedMessagesCount,
+                    "deletedMediaCount" to deletedMediaCount
+                )
+            )
+
+            DeleteChatResult(
+                deletedMessagesCount = deletedMessagesCount,
+                deletedMediaCount = deletedMediaCount,
+                success = true
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            DeleteChatResult(
+                success = false,
+                errorMessage = e.localizedMessage ?: "Couldn't delete chat"
+            )
+        }
+    }
+
     suspend fun markMessagesDelivered(
         chatId: String,
         uid: String,
@@ -2113,6 +2293,18 @@ class ChatRepository(
                 require(trimmed.length <= ChatSchemaConstants.MAX_MESSAGE_LENGTH) {
                     "Caption must be ${ChatSchemaConstants.MAX_MESSAGE_LENGTH} characters or fewer."
                 }
+            }
+
+            // Block enforcement for 1-on-1 direct conversations
+            val dmOtherUid = otherParticipantIds
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != senderId }
+                .takeIf { it.size == 1 && !chatId.startsWith("group_") && !isDemoBot }
+                ?.firstOrNull()
+            if (dmOtherUid != null && isBlockedBetween(senderId, dmOtherUid)) {
+                return@withContext Result.failure(
+                    IllegalStateException("Messaging is unavailable because this conversation is blocked.")
+                )
             }
 
             val messagesCollection = db.collection("chats")
@@ -2651,7 +2843,9 @@ class ChatRepository(
             hiddenFromWorld = safeBoolean("hiddenFromWorld"),
             hasPasswordLinked = safeBoolean("hasPasswordLinked"),
             fcmToken = safeString("fcmToken"),
-            fcmTokens = (get("fcmTokens") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() }.orEmpty()
+            fcmTokens = (get("fcmTokens") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() }.orEmpty(),
+            blockedUids = (get("blockedUids") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() }.orEmpty(),
+            blockedBy = (get("blockedBy") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() }.orEmpty()
         )
     }
 
@@ -2952,6 +3146,196 @@ class ChatRepository(
                 } ?: return@forEach
                 put(key, value)
             }
+        }
+    }
+
+    // --- Block / Unblock / Report User & Shared Media ---
+
+    suspend fun isBlockedBetween(myUid: String, otherUid: String): Boolean {
+        val cleanMe = myUid.trim()
+        val cleanOther = otherUid.trim()
+        if (cleanMe.isBlank() || cleanOther.isBlank() || cleanMe == cleanOther) return false
+
+        val cachedMe = AppPreloader.cachedCurrentUserProfile.value
+        if (cachedMe != null && (cachedMe.uid == cleanMe || cachedMe.id == cleanMe)) {
+            if (cleanOther in cachedMe.blockedUids || cleanOther in cachedMe.blockedBy) return true
+        }
+        val cachedOther = AppPreloader.usersById.value[cleanOther]
+        if (cachedOther != null && cleanMe in cachedOther.blockedUids) return true
+
+        val meSnap = runCatching { db.collection("users").document(cleanMe).get().await() }.getOrNull()
+        val myBlocked = (meSnap?.get("blockedUids") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+        if (cleanOther in myBlocked) return true
+
+        val otherSnap = runCatching { db.collection("users").document(cleanOther).get().await() }.getOrNull()
+        val theirBlocked = (otherSnap?.get("blockedUids") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+        return cleanMe in theirBlocked
+    }
+
+    suspend fun blockUser(
+        myUid: String,
+        targetUid: String,
+        actorUsername: String = "",
+        targetUsername: String = ""
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanMe = myUid.trim()
+        val cleanTarget = targetUid.trim()
+        if (cleanMe.isBlank() || cleanTarget.isBlank() || cleanMe == cleanTarget) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid user to block"))
+        }
+        try {
+            val uid = requireUserId()
+            check(uid == cleanMe) { "Unauthorized block write" }
+            db.collection("users").document(cleanMe)
+                .set(
+                    mapOf(
+                        "blockedUids" to FieldValue.arrayUnion(cleanTarget),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+                .await()
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_CHAT,
+                action = "USER_BLOCKED",
+                actorUid = cleanMe,
+                actorUsername = actorUsername,
+                summary = "@${actorUsername.ifBlank { cleanMe.take(8) }} blocked @${targetUsername.ifBlank { cleanTarget.take(8) }}",
+                details = mapOf("targetUid" to cleanTarget, "targetUsername" to targetUsername)
+            )
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unblockUser(
+        myUid: String,
+        targetUid: String,
+        actorUsername: String = "",
+        targetUsername: String = ""
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanMe = myUid.trim()
+        val cleanTarget = targetUid.trim()
+        if (cleanMe.isBlank() || cleanTarget.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid user to unblock"))
+        }
+        try {
+            val uid = requireUserId()
+            check(uid == cleanMe) { "Unauthorized unblock write" }
+            db.collection("users").document(cleanMe)
+                .set(
+                    mapOf(
+                        "blockedUids" to FieldValue.arrayRemove(cleanTarget),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+                .await()
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_CHAT,
+                action = "USER_UNBLOCKED",
+                actorUid = cleanMe,
+                actorUsername = actorUsername,
+                summary = "@${actorUsername.ifBlank { cleanMe.take(8) }} unblocked @${targetUsername.ifBlank { cleanTarget.take(8) }}",
+                details = mapOf("targetUid" to cleanTarget, "targetUsername" to targetUsername)
+            )
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reportUser(
+        reporterUid: String,
+        reporterUsername: String,
+        targetUid: String,
+        targetUsername: String,
+        reason: String,
+        note: String = "",
+        chatId: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanReporter = reporterUid.trim()
+        val cleanTarget = targetUid.trim()
+        if (cleanReporter.isBlank() || cleanTarget.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid report target"))
+        }
+        try {
+            val uid = requireUserId()
+            check(uid == cleanReporter) { "Unauthorized report write" }
+            val reportRef = db.collection("reports").document()
+            val cleanReason = reason.trim().ifBlank { "Other" }.take(60)
+            val cleanNote = note.trim().take(500)
+            val payload = mapOf(
+                "reportId" to reportRef.id,
+                "reporterUid" to cleanReporter,
+                "reporterUsername" to reporterUsername.trim(),
+                "targetUid" to cleanTarget,
+                "targetUsername" to targetUsername.trim(),
+                "reason" to cleanReason,
+                "note" to cleanNote,
+                "chatId" to chatId.trim(),
+                "status" to "open",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAtMs" to System.currentTimeMillis()
+            )
+            reportRef.set(payload).await()
+            AppAuditLogger.log(
+                category = AppAuditLogger.CAT_ADMIN,
+                action = "USER_REPORTED",
+                actorUid = cleanReporter,
+                actorUsername = reporterUsername,
+                summary = "@${reporterUsername.ifBlank { cleanReporter.take(8) }} reported @${targetUsername.ifBlank { cleanTarget.take(8) }} ($cleanReason)",
+                details = mapOf(
+                    "reportId" to reportRef.id,
+                    "targetUid" to cleanTarget,
+                    "reason" to cleanReason,
+                    "note" to cleanNote
+                )
+            )
+            Result.success(reportRef.id)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchChatMediaMessages(chatId: String, limit: Long = 60L): List<ChatMessage> = withContext(Dispatchers.IO) {
+        val cleanChatId = chatId.trim()
+        if (cleanChatId.isBlank()) return@withContext emptyList()
+        val cached = AppPreloader.cachedMessagesByChatId.value[cleanChatId]
+            .orEmpty()
+            .filter { !it.isDeletedEffective && (it.messageType == MessageType.IMAGE || it.messageType == MessageType.VIDEO || it.resolvedMediaItems().isNotEmpty()) }
+            .sortedByDescending { it.serverTimestampMs }
+        val remote = runCatching {
+            val snap = db.collection("chats")
+                .document(cleanChatId)
+                .collection("messages")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit)
+                .get()
+                .await()
+            snap.documents
+                .mapNotNull { runCatching { it.toChatMessage() }.getOrNull() }
+                .filter { !it.isDeletedEffective && (it.messageType == MessageType.IMAGE || it.messageType == MessageType.VIDEO || it.resolvedMediaItems().isNotEmpty()) }
+        }.getOrDefault(emptyList())
+        if (remote.isNotEmpty()) remote else cached
+    }
+
+    suspend fun fetchUsersByIds(uids: List<String>): List<UserProfile> = withContext(Dispatchers.IO) {
+        val cleanIds = uids.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(50)
+        if (cleanIds.isEmpty()) return@withContext emptyList()
+        val preloaded = AppPreloader.usersById.value
+        cleanIds.mapNotNull { targetUid ->
+            val remote = runCatching {
+                val snap = db.collection("users").document(targetUid).get().await()
+                if (snap.exists()) snap.toUserProfile() else null
+            }.getOrNull()
+            remote ?: preloaded[targetUid] ?: UserProfile(
+                id = targetUid,
+                uid = targetUid,
+                displayName = "Morgan User",
+                username = targetUid.take(8)
+            )
         }
     }
 

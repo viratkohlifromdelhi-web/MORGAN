@@ -18,16 +18,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
-import coil.request.ImageRequest
 import com.example.data.ChatSchemaConstants
+import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.EarthAvatarClay
 import com.example.ui.theme.EarthAvatarMoss
 import com.example.ui.theme.EarthAvatarOchre
@@ -51,6 +51,11 @@ private val EditorialEarthAvatarColors: List<Color> = listOf(
     EarthAvatarSlate
 )
 
+private val DefaultGroupGradientTop = Color(0xFF382E29)
+private val DefaultGroupGradientBottom = Color(0xFF241E1B)
+private val DefaultGroupGlyphTint = Color(0xFFEBE1D0)
+private val EmeraldOnlineDot = Color(0xFF4ADE80)
+
 /**
  * Deterministic warm earth-toned fill for a user handle/name (zero neon blue/purple).
  */
@@ -66,12 +71,14 @@ fun avatarColorForSeed(seed: String): Color {
 
 fun avatarGradientForSeed(seed: String): List<Color> {
     val base = avatarColorForSeed(seed)
-    return listOf(base, base)
+    val lightTop = lerp(base, Color.White, 0.06f)
+    return listOf(lightTop, base)
 }
 
 /**
- * Editorial Squircle Avatar (`RoundedCornerShape(34%)`) with Coil crossfade, warm earth-toned
- * fallback monogram initials, optional sage online dot with canvas cutout, and optional accent ring.
+ * Editorial Squircle Avatar (`RoundedCornerShape(34%)`) with crisp 1.dp hairline rim,
+ * subtle vertical tonal gradient monogram fallback, warm espresso-slate default group container,
+ * and crisp 11.dp emerald online dot with canvas cutout.
  */
 @Composable
 fun MorganAvatar(
@@ -84,9 +91,18 @@ fun MorganAvatar(
     isOnline: Boolean = false,
     hasGradientRing: Boolean = false
 ) {
-    val context = LocalContext.current
     val colors = MorganTheme.colors
-    val avatarFill = remember(seed, name) { avatarColorForSeed(seed.ifBlank { name }) }
+    val monogramBrush = remember(seed, name) {
+        Brush.verticalGradient(avatarGradientForSeed(seed.ifBlank { name }))
+    }
+    val groupBrush = remember {
+        Brush.verticalGradient(listOf(DefaultGroupGradientTop, DefaultGroupGradientBottom))
+    }
+    val hairlineRimColor = if (colors.isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        Color.Black.copy(alpha = 0.08f)
+    }
     val outerSize = if (hasGradientRing) size + 6.dp else size
 
     Box(
@@ -107,38 +123,47 @@ fun MorganAvatar(
                     }
                 )
                 .clip(MorganSquircleShape)
-                .background(avatarFill),
+                .background(if (isGroup && photoUrl.isBlank()) groupBrush else monogramBrush),
             contentAlignment = Alignment.Center
         ) {
             when {
-                isGroup -> {
+                isGroup && photoUrl.isBlank() -> {
                     Icon(
                         imageVector = Icons.Rounded.Groups,
                         contentDescription = "$name group avatar",
-                        tint = EspressoOnPrimary,
+                        tint = DefaultGroupGlyphTint,
                         modifier = Modifier.size(size * 0.48f)
                     )
                 }
 
                 photoUrl.isNotBlank() -> {
-                    val request = remember(photoUrl) {
-                        ImageRequest.Builder(context)
-                            .data(photoUrl)
-                            .crossfade(true)
-                            .build()
-                    }
-                    SubcomposeAsyncImage(
-                        model = request,
-                        contentDescription = "$name profile picture",
+                    MorganCachedImage(
+                        url = photoUrl,
+                        targetSizeDp = size,
+                        contentDescription = if (isGroup) "$name group avatar" else "$name profile picture",
                         contentScale = ContentScale.Crop,
+                        useAvatarBuckets = true,
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(MorganSquircleShape),
-                        loading = {
-                            MonogramInitials(name = name, size = size)
-                        },
-                        error = {
-                            MonogramInitials(name = name, size = size)
+                        fallback = {
+                            if (isGroup) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(groupBrush),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Groups,
+                                        contentDescription = "$name group avatar",
+                                        tint = DefaultGroupGlyphTint,
+                                        modifier = Modifier.size(size * 0.48f)
+                                    )
+                                }
+                            } else {
+                                MonogramInitials(name = name, size = size)
+                            }
                         }
                     )
                 }
@@ -147,20 +172,27 @@ fun MorganAvatar(
                     MonogramInitials(name = name, size = size)
                 }
             }
+
+            // Crisp 1.dp subtle hairline rim drawn above photo/monogram so dark photos never blend into canvas
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(width = 1.dp, color = hairlineRimColor, shape = MorganSquircleShape)
+            )
         }
 
         if (isOnline && !isGroup) {
-            val dotSize = (size * 0.27f).coerceIn(10.dp, 15.dp)
+            val dotSize = if (size >= 48.dp) 11.dp else (size * 0.24f).coerceIn(9.dp, 11.dp)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .offset(x = 2.dp, y = 2.dp)
-                    .size(dotSize)
+                    .size(dotSize + 4.dp)
                     .clip(CircleShape)
                     .background(colors.canvas)
                     .padding(2.dp)
                     .clip(CircleShape)
-                    .background(colors.secondary)
+                    .background(EmeraldOnlineDot)
             )
         }
     }
@@ -175,8 +207,10 @@ private fun MonogramInitials(
     Text(
         text = ChatSchemaConstants.initialsFor(name),
         style = MaterialTheme.typography.titleSmall.copy(
+            fontFamily = DisplayFontFamily,
             fontSize = fontSize,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.2.sp
         ),
         color = EspressoOnPrimary,
         maxLines = 1

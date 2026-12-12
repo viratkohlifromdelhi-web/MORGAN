@@ -13,10 +13,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Handles interactive notification shade actions without forcing the user to leave their screen:
- * - Inline Quick Reply (`ACTION_INLINE_REPLY`) -> sends message directly to Firestore & updates the thread
- * - Mark as Read (`ACTION_MARK_READ`) -> advances read cursor & dismisses notification cleanly
- * - Dismiss Ludo Invite (`ACTION_DISMISS_LUDO`) -> cancels the Ludo room notification
+ * Handles interactive WhatsApp-style notification shade actions cleanly even on cold wakes:
+ * - Inline Quick Reply (`ACTION_INLINE_REPLY`) -> sends message to Firestore named DB, fires
+ *   `PushDispatcher`, and updates the stacked `MessagingStyle` notification with "You: <reply>".
+ * - Mark as Read (`ACTION_MARK_READ`) -> advances read cursor + `readBy.{uid}` / `status = "read"`
+ *   on Firestore named DB and dismisses notification + clears unread buffer.
+ * - Dismiss Ludo Invite (`ACTION_DISMISS_LUDO`) -> cancels the Ludo room notification.
  */
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -40,11 +42,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 receiverScope.launch {
                     try {
                         FirebaseProvider.ensureInitialized(appCtx)
+                        PushDispatcher.bindContext(appCtx)
                         val user = FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser
                             ?: runCatching { Firebase.auth.currentUser }.getOrNull()
-                        val uid = user?.uid?.trim().orEmpty()
+                        val uid = user?.uid?.trim()?.takeIf { it.isNotBlank() }
+                            ?: PushDiagnosticsStore.resolveCurrentUid(appCtx).orEmpty()
                         if (uid.isNotBlank()) {
                             val senderName = user?.displayName?.trim()?.takeIf { it.isNotBlank() }
+                                ?: PushDiagnosticsStore.getSavedDisplayName(appCtx)
                                 ?: user?.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
                                 ?: "You"
                             val repo = ChatRepository(appCtx)
@@ -58,7 +63,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             if (sendRes.isSuccess) {
                                 FeedbackManager.init(appCtx)
                                 FeedbackManager.playMessageSent()
-                                AppNotificationManager.appendOwnReplyToNotification(
+                                AppNotificationManager.appendOwnReplyToNotificationSuspend(
                                     chatId = chatId,
                                     replyText = replyText
                                 )
@@ -87,8 +92,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 receiverScope.launch {
                     try {
                         FirebaseProvider.ensureInitialized(appCtx)
-                        val uid = FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser?.uid
-                            ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull().orEmpty()
+                        val uid = PushDiagnosticsStore.resolveCurrentUid(appCtx).orEmpty()
                         if (uid.isNotBlank()) {
                             ChatRepository(appCtx).markChatRead(chatId, uid, System.currentTimeMillis())
                         }

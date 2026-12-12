@@ -17,12 +17,16 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -31,17 +35,32 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -95,9 +114,16 @@ import com.example.ui.components.FloatingPillNavDock
 import com.example.ui.components.MorganInAppNotificationBanner
 import com.example.ui.components.MorganNavigationRail
 import com.example.ui.components.WorkspaceNavTab
+import com.example.data.ChatRoom
+import com.example.data.FeedbackManager
+import com.example.ui.components.MorganSquircleAvatar
+import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganChatWindowTheme
+import com.example.ui.theme.MorganMotion
+import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MorganWorkspaceScreen(
     viewModel: ChatWorkspaceViewModel,
@@ -122,9 +148,11 @@ fun MorganWorkspaceScreen(
     val privateDetails by viewModel.privateDetails.collectAsStateWithLifecycle()
     val recentSessions by viewModel.recentSessions.collectAsStateWithLifecycle()
     val chatsState by viewModel.chatsState.collectAsStateWithLifecycle()
+    val uiChatRows by viewModel.uiChatRows.collectAsStateWithLifecycle()
     val selectedChatId by viewModel.selectedChatId.collectAsStateWithLifecycle()
     val activeChat by viewModel.activeChat.collectAsStateWithLifecycle()
     val messagesState by viewModel.activeMessagesState.collectAsStateWithLifecycle()
+    val uiMessageItems by viewModel.uiMessageItems.collectAsStateWithLifecycle()
     val recentlySentMessageIds by viewModel.recentlySentMessageIds.collectAsStateWithLifecycle()
     val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
     val composerText by viewModel.composerText.collectAsStateWithLifecycle()
@@ -147,6 +175,7 @@ fun MorganWorkspaceScreen(
     val onlineUserIds by viewModel.onlineUserIds.collectAsStateWithLifecycle()
     val deletedUserIds by viewModel.deletedUserIds.collectAsStateWithLifecycle()
     val isGroupActionBusy by viewModel.isGroupActionBusy.collectAsStateWithLifecycle()
+    val isDeletingChat by viewModel.isDeletingChat.collectAsStateWithLifecycle()
     val isUploadingGroupIcon by viewModel.isUploadingGroupIcon.collectAsStateWithLifecycle()
     val preloadedUsersMap by com.example.data.AppPreloader.usersById.collectAsStateWithLifecycle()
     val directoryUsers = remember(worldState.users, preloadedUsersMap) {
@@ -158,6 +187,8 @@ fun MorganWorkspaceScreen(
     val activeChatTypingMembers by viewModel.activeChatTypingMembers.collectAsStateWithLifecycle()
     val homeTypingByChatId by viewModel.homeTypingByChatId.collectAsStateWithLifecycle()
     val activeDmPresence by viewModel.activeDmPresence.collectAsStateWithLifecycle()
+    val activeDmOtherProfile by viewModel.activeDmOtherProfile.collectAsStateWithLifecycle()
+    val blockedUsers by viewModel.blockedUsers.collectAsStateWithLifecycle()
     val allVoicePresenceFlow = remember(viewModel.currentUserId) {
         VoiceCallManager.observeAllVoicePresence()
     }
@@ -173,13 +204,17 @@ fun MorganWorkspaceScreen(
     var isAdminPanelOpen by remember { mutableStateOf(false) }
     var isCreateGroupOpen by remember { mutableStateOf(false) }
     var isGroupInfoOpen by remember { mutableStateOf(false) }
+    var contactProfileUid by remember { mutableStateOf<String?>(null) }
     var groupMemberProfileTarget by remember { mutableStateOf<UserProfile?>(null) }
     var chatSearchTrigger by remember { mutableIntStateOf(0) }
     var chatVoiceTrigger by remember { mutableIntStateOf(0) }
     var showSoloLudoSetupSheet by remember { mutableStateOf(false) }
+    var contextMenuChat by remember { mutableStateOf<ChatRoom?>(null) }
+    var pendingDeleteChat by remember { mutableStateOf<ChatRoom?>(null) }
 
     LaunchedEffect(selectedChatId) {
         isGroupInfoOpen = false
+        contactProfileUid = null
     }
 
     val isCurrentUserAdmin = SuperAdminIdentity.isSuperAdminUser(currentUser)
@@ -420,23 +455,28 @@ fun MorganWorkspaceScreen(
     }
 
     val handleInviteWorldUserToLudo: (UserProfile) -> Unit = { target ->
-        val profile = currentUser
-        val existingCode = ludoBoardState.activeRoomCode
-        isLudoOverlayOpen = true
-        if (existingCode == null) {
-            ludoViewModel.createRoom(
-                username = profile?.username.orEmpty(),
-                displayName = profile?.displayName.orEmpty(),
-                photoUrl = profile?.photoURL.orEmpty()
-            )
-            viewModel.emitSnackbar("Ludo lobby opened — tap Invite to notify @${target.username.ifBlank { target.displayName }}!")
+        val targetUid = target.uid.ifBlank { target.id }
+        if (viewModel.isBlockedWith(targetUid) || viewModel.currentUserId in target.blockedUids) {
+            viewModel.emitSnackbar("Action unavailable")
         } else {
-            ludoViewModel.sendDirectLudoInvites(
-                targetUids = listOf(target.uid.ifBlank { target.id }),
-                roomCode = existingCode,
-                fromName = currentUserDisplayName.ifBlank { "Friend" }
-            )
-            viewModel.emitSnackbar("Sent live Ludo invite ($existingCode) to @${target.username.ifBlank { target.displayName }}!")
+            val profile = currentUser
+            val existingCode = ludoBoardState.activeRoomCode
+            isLudoOverlayOpen = true
+            if (existingCode == null) {
+                ludoViewModel.createRoom(
+                    username = profile?.username.orEmpty(),
+                    displayName = profile?.displayName.orEmpty(),
+                    photoUrl = profile?.photoURL.orEmpty()
+                )
+                viewModel.emitSnackbar("Ludo lobby opened — tap Invite to notify @${target.username.ifBlank { target.displayName }}!")
+            } else {
+                ludoViewModel.sendDirectLudoInvites(
+                    targetUids = listOf(targetUid),
+                    roomCode = existingCode,
+                    fromName = currentUserDisplayName.ifBlank { "Friend" }
+                )
+                viewModel.emitSnackbar("Sent live Ludo invite ($existingCode) to @${target.username.ifBlank { target.displayName }}!")
+            }
         }
     }
 
@@ -461,7 +501,14 @@ fun MorganWorkspaceScreen(
     val handleInviteActiveChatToLudo: () -> Unit = {
         val currentRoomCode = ludoBoardState.activeRoomCode?.trim()?.uppercase()
         val chat = activeChat
-        if (currentRoomCode != null && chat != null) {
+        val dmOtherUid = if (chat != null && !chat.isGroup && !chat.isDemoChat) {
+            chat.participantIds.firstOrNull { it != viewModel.currentUserId }.orEmpty()
+        } else {
+            ""
+        }
+        if (dmOtherUid.isNotBlank() && viewModel.isBlockedWith(dmOtherUid)) {
+            viewModel.emitSnackbar("Action unavailable")
+        } else if (currentRoomCode != null && chat != null) {
             viewModel.sendLudoInviteToChat(chat.id, currentRoomCode)
             ludoViewModel.sendDirectLudoInvites(
                 targetUids = chat.participantIds,
@@ -629,6 +676,8 @@ fun MorganWorkspaceScreen(
                                     passwordUpdateError = passwordUpdateError,
                                     onClearPasswordUpdateError = viewModel::clearPasswordUpdateError,
                                     onUpdatePassword = viewModel::updateAccountPassword,
+                                    blockedUsers = blockedUsers,
+                                    onUnblockUser = { target -> viewModel.unblockUser(target.uid, target.username) },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -648,6 +697,7 @@ fun MorganWorkspaceScreen(
                                         }
                                     },
                                     onSelectChat = viewModel::selectChat,
+                                    onLongPressChat = { chat -> contextMenuChat = chat },
                                     onOpenNewChat = viewModel::openNewChatModal,
                                     onOpenCreateGroup = {
                                         viewModel.ensureDirectoryUsersLoaded()
@@ -663,6 +713,7 @@ fun MorganWorkspaceScreen(
                                     onlineUserIds = onlineUserIds,
                                     typingByChatId = homeTypingByChatId,
                                     activeVoiceByChannel = activeVoiceByChannel,
+                                    uiChatRows = uiChatRows,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -685,6 +736,17 @@ fun MorganWorkspaceScreen(
                                     chatTheme = themeSettings.chatTheme,
                                     updateSystemBars = false
                                 ) {
+                                    val dmOtherUidExp = if (!selectedRoom.isGroup && !selectedRoom.isDemoChat) {
+                                        selectedRoom.participantIds.firstOrNull { it != viewModel.currentUserId }.orEmpty()
+                                    } else {
+                                        ""
+                                    }
+                                    val isBlockedByMeExp = dmOtherUidExp.isNotBlank() &&
+                                        dmOtherUidExp in currentUser?.blockedUids.orEmpty()
+                                    val isBlockedByOtherExp = dmOtherUidExp.isNotBlank() && (
+                                        viewModel.currentUserId in activeDmOtherProfile?.blockedUids.orEmpty() ||
+                                            dmOtherUidExp in currentUser?.blockedBy.orEmpty()
+                                        )
                                     ConversationPane(
                                         chat = selectedRoom,
                                         currentUserId = viewModel.currentUserId,
@@ -741,8 +803,27 @@ fun MorganWorkspaceScreen(
                                         onDeleteMessageForMe = viewModel::deleteMessageForMe,
                                         onForwardMessage = viewModel::forwardMessage,
                                         onSendMediaBatch = { drafts, caption -> viewModel.sendMediaBatch(context, drafts, caption) },
+                                        onDeleteChat = { pendingDeleteChat = selectedRoom },
                                         openSearchTrigger = chatSearchTrigger,
                                         startVoiceTrigger = chatVoiceTrigger,
+                                        isOtherUserBlockedByMe = isBlockedByMeExp,
+                                        isCurrentUserBlockedByOther = isBlockedByOtherExp,
+                                        onUnblockOtherUser = {
+                                            if (dmOtherUidExp.isNotBlank()) {
+                                                viewModel.unblockUser(
+                                                    targetUid = dmOtherUidExp,
+                                                    targetUsername = activeDmOtherProfile?.username.orEmpty()
+                                                )
+                                            }
+                                        },
+                                        onOpenContactProfile = {
+                                            if (dmOtherUidExp.isNotBlank()) {
+                                                contactProfileUid = dmOtherUidExp
+                                            }
+                                        },
+                                        isChatMuted = selectedRoom.isMutedBy(viewModel.currentUserId),
+                                        onToggleMuteChat = { viewModel.toggleMuteChat(selectedRoom) },
+                                        precomputedMessageItems = uiMessageItems,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -767,7 +848,7 @@ fun MorganWorkspaceScreen(
                 val tabStateHolder = rememberSaveableStateHolder()
                 val chatPushProgress by animateFloatAsState(
                     targetValue = if (selectedRoom != null) 1f else 0f,
-                    animationSpec = spring(dampingRatio = 0.90f, stiffness = 480f),
+                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 520f),
                     label = "chat_parallax_progress"
                 )
 
@@ -782,12 +863,12 @@ fun MorganWorkspaceScreen(
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     // Underlying Home Tabs Shell — kept mounted so scroll positions stay intact
-                    // and shifts -22% with a subtle 24% dark scrim as ConversationPane slides over.
+                    // and shifts -18% with a subtle 20% dark scrim as ConversationPane slides over.
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                translationX = -size.width * 0.22f * chatPushProgress
+                                translationX = -size.width * 0.18f * chatPushProgress
                             }
                     ) {
                         AnimatedContent(
@@ -797,13 +878,13 @@ fun MorganWorkspaceScreen(
                                 val toIdx = targetState.ordinal
                                 val dir = if (toIdx >= fromIdx) 1 else -1
                                 (slideInHorizontally(
-                                    animationSpec = tween(180, easing = FastOutSlowInEasing)
-                                ) { width -> (dir * width) / 14 } + fadeIn(
-                                    animationSpec = tween(180, easing = FastOutSlowInEasing)
+                                    animationSpec = tween(160, easing = FastOutSlowInEasing)
+                                ) { width -> (dir * width * 0.06f).toInt() } + fadeIn(
+                                    animationSpec = tween(160, easing = FastOutSlowInEasing)
                                 )).togetherWith(
                                     slideOutHorizontally(
                                         animationSpec = tween(140, easing = FastOutSlowInEasing)
-                                    ) { width -> (-dir * width) / 14 } + fadeOut(
+                                    ) { width -> (-dir * width * 0.06f).toInt() } + fadeOut(
                                         animationSpec = tween(140, easing = FastOutSlowInEasing)
                                     )
                                 )
@@ -862,6 +943,8 @@ fun MorganWorkspaceScreen(
                                             passwordUpdateError = passwordUpdateError,
                                             onClearPasswordUpdateError = viewModel::clearPasswordUpdateError,
                                             onUpdatePassword = viewModel::updateAccountPassword,
+                                            blockedUsers = blockedUsers,
+                                            onUnblockUser = { target -> viewModel.unblockUser(target.uid, target.username) },
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
@@ -883,6 +966,7 @@ fun MorganWorkspaceScreen(
                                                 }
                                             },
                                             onSelectChat = { id -> handleSelectChatDebounced(id) },
+                                            onLongPressChat = { chat -> contextMenuChat = chat },
                                             onOpenNewChat = viewModel::openNewChatModal,
                                             onOpenCreateGroup = {
                                                 viewModel.ensureDirectoryUsersLoaded()
@@ -898,6 +982,7 @@ fun MorganWorkspaceScreen(
                                             onlineUserIds = onlineUserIds,
                                             typingByChatId = homeTypingByChatId,
                                             activeVoiceByChannel = activeVoiceByChannel,
+                                            uiChatRows = uiChatRows,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
@@ -913,12 +998,12 @@ fun MorganWorkspaceScreen(
                         )
                     }
 
-                    // Subtle 24% dark parallax scrim over Home list while Chat slides in
+                    // Subtle 20% dark parallax scrim over Home list while Chat slides in
                     if (chatPushProgress > 0.005f) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer { alpha = 0.24f * chatPushProgress }
+                                .graphicsLayer { alpha = 0.20f * chatPushProgress }
                                 .background(Color.Black)
                         )
                     }
@@ -927,11 +1012,11 @@ fun MorganWorkspaceScreen(
                     AnimatedVisibility(
                         visible = selectedRoom != null,
                         enter = slideInHorizontally(
-                            animationSpec = spring(dampingRatio = 0.90f, stiffness = 480f),
+                            animationSpec = MorganMotion.SnappyPanelSpring,
                             initialOffsetX = { fullWidth -> fullWidth }
                         ),
                         exit = slideOutHorizontally(
-                            animationSpec = tween(210, easing = FastOutSlowInEasing),
+                            animationSpec = MorganMotion.SnappyPanelSpring,
                             targetOffsetX = { fullWidth -> fullWidth }
                         ),
                         modifier = Modifier.fillMaxSize()
@@ -942,6 +1027,17 @@ fun MorganWorkspaceScreen(
                                 chatTheme = themeSettings.chatTheme,
                                 updateSystemBars = selectedRoom != null
                             ) {
+                                val dmOtherUidCompact = if (!roomToShow.isGroup && !roomToShow.isDemoChat) {
+                                    roomToShow.participantIds.firstOrNull { it != viewModel.currentUserId }.orEmpty()
+                                } else {
+                                    ""
+                                }
+                                val isBlockedByMeCompact = dmOtherUidCompact.isNotBlank() &&
+                                    dmOtherUidCompact in currentUser?.blockedUids.orEmpty()
+                                val isBlockedByOtherCompact = dmOtherUidCompact.isNotBlank() && (
+                                    viewModel.currentUserId in activeDmOtherProfile?.blockedUids.orEmpty() ||
+                                        dmOtherUidCompact in currentUser?.blockedBy.orEmpty()
+                                    )
                                 ConversationPane(
                                     chat = roomToShow,
                                     currentUserId = viewModel.currentUserId,
@@ -998,8 +1094,27 @@ fun MorganWorkspaceScreen(
                                     onDeleteMessageForMe = viewModel::deleteMessageForMe,
                                     onForwardMessage = viewModel::forwardMessage,
                                     onSendMediaBatch = { drafts, caption -> viewModel.sendMediaBatch(context, drafts, caption) },
+                                    onDeleteChat = { pendingDeleteChat = roomToShow },
                                     openSearchTrigger = chatSearchTrigger,
                                     startVoiceTrigger = chatVoiceTrigger,
+                                    isOtherUserBlockedByMe = isBlockedByMeCompact,
+                                    isCurrentUserBlockedByOther = isBlockedByOtherCompact,
+                                    onUnblockOtherUser = {
+                                        if (dmOtherUidCompact.isNotBlank()) {
+                                            viewModel.unblockUser(
+                                                targetUid = dmOtherUidCompact,
+                                                targetUsername = activeDmOtherProfile?.username.orEmpty()
+                                            )
+                                        }
+                                    },
+                                    onOpenContactProfile = {
+                                        if (dmOtherUidCompact.isNotBlank()) {
+                                            contactProfileUid = dmOtherUidCompact
+                                        }
+                                    },
+                                    isChatMuted = roomToShow.isMutedBy(viewModel.currentUserId),
+                                    onToggleMuteChat = { viewModel.toggleMuteChat(roomToShow) },
+                                    precomputedMessageItems = uiMessageItems,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -1570,11 +1685,23 @@ fun MorganWorkspaceScreen(
             )
         }
 
-        // Group Info & Admin Controls Full-Screen Overlay
+        // Group Info & Admin Controls Full-Screen Push Overlay
         val activeGroupForInfo = activeChat
-        if (isGroupInfoOpen && activeGroupForInfo != null && activeGroupForInfo.isGroup) {
+        AnimatedVisibility(
+            visible = isGroupInfoOpen && activeGroupForInfo != null && activeGroupForInfo.isGroup,
+            enter = slideInHorizontally(
+                animationSpec = MorganMotion.SnappyPanelSpring,
+                initialOffsetX = { fullWidth -> fullWidth }
+            ) + fadeIn(tween(130)),
+            exit = slideOutHorizontally(
+                animationSpec = MorganMotion.SnappyPanelSpring,
+                targetOffsetX = { fullWidth -> fullWidth }
+            ) + fadeOut(tween(120)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val groupChat = activeGroupForInfo?.takeIf { it.isGroup } ?: return@AnimatedVisibility
             GroupInfoScreen(
-                chat = activeGroupForInfo,
+                chat = groupChat,
                 currentUserId = viewModel.currentUserId,
                 isSuperAdmin = isCurrentUserAdmin,
                 allUsers = directoryUsers,
@@ -1621,10 +1748,118 @@ fun MorganWorkspaceScreen(
                     }
                 },
                 onDeleteGroup = {
-                    viewModel.deleteActiveGroup {
+                    viewModel.deleteChatCompletely(context, groupChat) {
                         isGroupInfoOpen = false
                     }
                 },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Contact Profile Full-Screen Push Overlay (1-on-1 DM header tap or "View Profile")
+        val targetProfileUid = contactProfileUid
+        AnimatedVisibility(
+            visible = targetProfileUid != null,
+            enter = slideInHorizontally(
+                animationSpec = MorganMotion.SnappyPanelSpring,
+                initialOffsetX = { fullWidth -> fullWidth }
+            ) + fadeIn(tween(130)),
+            exit = slideOutHorizontally(
+                animationSpec = MorganMotion.SnappyPanelSpring,
+                targetOffsetX = { fullWidth -> fullWidth }
+            ) + fadeOut(tween(120)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val uidToShow = targetProfileUid ?: return@AnimatedVisibility
+            val chatForContact = activeChat?.takeIf { !it.isGroup && uidToShow in it.participantIds }
+            val fallbackSummary = chatForContact?.participantInfo?.get(uidToShow)
+            val contactProfileFlow = remember(uidToShow) { viewModel.observeContactProfile(uidToShow) }
+            val contactPresenceFlow = remember(uidToShow) { viewModel.observeContactPresence(uidToShow) }
+            val observedProfile by contactProfileFlow.collectAsStateWithLifecycle(initialValue = null)
+            val observedPresence by contactPresenceFlow.collectAsStateWithLifecycle(
+                initialValue = com.example.data.UserPresenceInfo()
+            )
+
+            val resolvedContact = observedProfile ?: UserProfile(
+                id = uidToShow,
+                uid = uidToShow,
+                username = fallbackSummary?.username.orEmpty(),
+                displayName = fallbackSummary?.displayName?.ifBlank { fallbackSummary.username.ifBlank { "Morgan User" } }
+                    ?: "Morgan User",
+                photoURL = fallbackSummary?.photoURL.orEmpty()
+            )
+            val isBlockedByMe = uidToShow in currentUser?.blockedUids.orEmpty()
+            val isBlockedByThem = viewModel.currentUserId in resolvedContact.blockedUids ||
+                uidToShow in currentUser?.blockedBy.orEmpty()
+
+            ContactProfileScreen(
+                contact = resolvedContact,
+                currentUserId = viewModel.currentUserId,
+                presence = observedPresence,
+                chat = chatForContact,
+                chatTheme = themeSettings.chatTheme,
+                isChatMuted = chatForContact?.isMutedBy(viewModel.currentUserId) == true,
+                isBlockedByMe = isBlockedByMe,
+                isBlockedByThem = isBlockedByThem,
+                onBack = { contactProfileUid = null },
+                onStartVoiceCall = {
+                    contactProfileUid = null
+                    chatVoiceTrigger += 1
+                },
+                onChallengeGame = { hubIdx ->
+                    contactProfileUid = null
+                    selectedGameHub = hubIdx
+                    if (hubIdx == 0) {
+                        handleInviteWorldUserToLudo(resolvedContact)
+                    } else {
+                        isLudoOverlayOpen = true
+                    }
+                },
+                onSearchInChat = {
+                    contactProfileUid = null
+                    chatSearchTrigger += 1
+                },
+                onToggleMute = {
+                    chatForContact?.let { viewModel.toggleMuteChat(it) }
+                },
+                onSelectChatTheme = handleSelectChatTheme,
+                onJumpToPinned = {
+                    contactProfileUid = null
+                    val snippet = chatForContact?.pinnedMessageText.orEmpty()
+                    if (snippet.isNotBlank()) {
+                        viewModel.emitSnackbar("Pinned: $snippet")
+                    }
+                },
+                onDeleteChat = {
+                    contactProfileUid = null
+                    chatForContact?.let { pendingDeleteChat = it }
+                },
+                onBlockUser = {
+                    viewModel.blockUser(
+                        targetUid = uidToShow,
+                        targetUsername = resolvedContact.username
+                    )
+                },
+                onUnblockUser = {
+                    viewModel.unblockUser(
+                        targetUid = uidToShow,
+                        targetUsername = resolvedContact.username
+                    )
+                },
+                onReportUser = { reason, note ->
+                    viewModel.reportUser(
+                        targetUid = uidToShow,
+                        targetUsername = resolvedContact.username,
+                        reason = reason,
+                        note = note,
+                        chatId = chatForContact?.id.orEmpty()
+                    )
+                },
+                onLoadSharedMedia = {
+                    val cid = chatForContact?.id.orEmpty()
+                    if (cid.isNotBlank()) viewModel.loadChatMediaMessages(cid) else emptyList()
+                },
+                onShowSnackbar = viewModel::emitSnackbar,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -1901,6 +2136,227 @@ fun MorganWorkspaceScreen(
                 )
             },
             onDismiss = { showSoloLudoSetupSheet = false }
+        )
+    }
+
+    // Long-press Chat Context Bottom Sheet (Mute / Unmute + Delete Chat)
+    contextMenuChat?.let { targetChat ->
+        val sheetColors = MorganTheme.colors
+        val isMuted = targetChat.isMutedBy(viewModel.currentUserId)
+        val canHardDelete = !targetChat.isGroup ||
+            targetChat.isGroupAdmin(viewModel.currentUserId) ||
+            isCurrentUserAdmin
+        val deleteLabel = when {
+            !targetChat.isGroup -> "Delete Chat"
+            canHardDelete -> "Delete Group & All Media"
+            else -> "Exit & Delete Chat"
+        }
+        ModalBottomSheet(
+            onDismissRequest = { contextMenuChat = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = sheetColors.surfaceElevated,
+            contentColor = sheetColors.textPrimary,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 22.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp)
+                ) {
+                    MorganSquircleAvatar(
+                        name = targetChat.displayTitle(viewModel.currentUserId),
+                        photoUrl = targetChat.displayPhotoUrl(viewModel.currentUserId),
+                        seed = targetChat.id,
+                        size = 46.dp,
+                        isGroup = targetChat.isGroup
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = targetChat.displayTitle(viewModel.currentUserId),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = sheetColors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (targetChat.isGroup) {
+                                "${targetChat.participantIds.size} members"
+                            } else {
+                                "Direct conversation"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = sheetColors.textSecondary
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = sheetColors.hairline.copy(alpha = 0.6f))
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            FeedbackManager.playUiTap()
+                            contextMenuChat = null
+                            viewModel.toggleMuteChat(targetChat)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 14.dp)
+                        .testTag("chat_context_mute_button")
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff,
+                        contentDescription = null,
+                        tint = sheetColors.textPrimary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Text(
+                        text = if (isMuted) "Unmute Notifications" else "Mute Notifications",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = sheetColors.textPrimary
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            FeedbackManager.playUiTap()
+                            contextMenuChat = null
+                            pendingDeleteChat = targetChat
+                        }
+                        .padding(horizontal = 12.dp, vertical = 14.dp)
+                        .testTag("chat_context_delete_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = null,
+                        tint = Color(0xFFFF646E),
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = deleteLabel,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFFFF646E)
+                        )
+                        Text(
+                            text = if (canHardDelete) {
+                                "Removes chat, all messages, and shared media"
+                            } else {
+                                "Leaves this group and clears local messages"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = sheetColors.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Editorial Confirmation Dialog for Permanent Full Cascade Chat Deletion
+    pendingDeleteChat?.let { targetChat ->
+        val dialogColors = MorganTheme.colors
+        val canHardDelete = !targetChat.isGroup ||
+            targetChat.isGroupAdmin(viewModel.currentUserId) ||
+            isCurrentUserAdmin
+        AlertDialog(
+            onDismissRequest = {
+                if (!isDeletingChat) pendingDeleteChat = null
+            },
+            containerColor = dialogColors.surfaceElevated,
+            titleContentColor = dialogColors.textPrimary,
+            textContentColor = dialogColors.textSecondary,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    text = if (canHardDelete) "Delete chat permanently?" else "Exit & delete chat?",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = DisplayFontFamily,
+                        fontWeight = FontWeight.Bold
+                    )
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = if (canHardDelete) {
+                            "This will permanently delete this conversation, all messages, and all shared images and videos from the database. This action cannot be undone."
+                        } else {
+                            "You will leave \"${targetChat.displayTitle(viewModel.currentUserId)}\" and remove its saved messages from your device."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = dialogColors.textSecondary
+                    )
+                    if (isDeletingChat) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(top = 4.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.2.dp,
+                                color = Color(0xFFFF646E)
+                            )
+                            Text(
+                                text = "Deleting messages & media...",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = dialogColors.textPrimary
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteChatCompletely(context, targetChat) {
+                            pendingDeleteChat = null
+                        }
+                    },
+                    enabled = !isDeletingChat,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFFF646E),
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("confirm_delete_chat_button")
+                ) {
+                    Text(
+                        text = if (canHardDelete) "Delete Everything" else "Exit & Delete",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteChat = null },
+                    enabled = !isDeletingChat,
+                    modifier = Modifier.testTag("cancel_delete_chat_button")
+                ) {
+                    Text("Cancel", color = dialogColors.textPrimary)
+                }
+            }
         )
     }
 }

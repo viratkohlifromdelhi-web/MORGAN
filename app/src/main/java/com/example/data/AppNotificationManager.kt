@@ -74,7 +74,8 @@ data class InAppNotificationBanner(
  *     instant crisp feedback and one-tap jump-to-chat / join-Ludo navigation.
  */
 object AppNotificationManager {
-    const val CHANNEL_CHAT_MESSAGES = "morgan_chat_messages"
+    const val CHANNEL_CHAT_MESSAGES = "morgan_chat_alerts_v2"
+    private const val LEGACY_CHANNEL_CHAT_MESSAGES = "morgan_chat_messages"
     const val CHANNEL_LUDO_REQUESTS = "morgan_ludo_requests"
     const val CHANNEL_LIVE_SYNC = "morgan_live_sync"
     const val LIVE_SYNC_NOTIFICATION_ID = 9_101
@@ -85,11 +86,12 @@ object AppNotificationManager {
     const val EXTRA_OPEN_CHESS_ROOM = "open_chess_room"
     const val EXTRA_OPEN_DOTS_ROOM = "open_dots_room"
 
-    private const val GROUP_KEY_MORGAN_CHAT = "com.example.group.MORGAN_CHAT"
+    private const val GROUP_KEY_MORGAN_CHAT = "morgan_chat_group"
+    private const val UNREAD_NOTIF_PREFS = "morgan_unread_notifs"
     private const val SUMMARY_CHAT_NOTIFICATION_ID = 9_999
     private const val MORGAN_TERRACOTTA_COLOR = 0xFFE86A33.toInt()
     private const val MORGAN_LUDO_GOLD_COLOR = 0xFFF5B041.toInt()
-    private const val MAX_STACKED_MESSAGES = 5
+    private const val MAX_STACKED_MESSAGES = 6
 
     private data class CachedThreadMessage(
         val senderKey: String,
@@ -144,37 +146,58 @@ object AppNotificationManager {
     fun init(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        ensureChannels(ctx)
+        cancelLiveSyncNotification(ctx)
+    }
+
+    private fun ensureChannels(ctx: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 ?: return
+            val defaultSound = runCatching {
+                android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+            }.getOrNull()
+            val soundAttrs = android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
             val chatChannel = NotificationChannel(
                 CHANNEL_CHAT_MESSAGES,
                 "Chat Messages",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Real-time direct message and group chat alerts"
+                description = "High-priority direct message and group chat heads-up alerts"
                 enableVibration(true)
                 enableLights(true)
                 lightColor = MORGAN_TERRACOTTA_COLOR
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 setShowBadge(true)
+                if (defaultSound != null) {
+                    setSound(defaultSound, soundAttrs)
+                }
             }
             val ludoChannel = NotificationChannel(
                 CHANNEL_LUDO_REQUESTS,
-                "Ludo Room Invites & Players",
+                "Game Invites & Rooms",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Ludo room invites and match player-joined alerts"
+                description = "Ludo, Snakes, Chess, and Dots & Boxes room invites"
                 enableVibration(true)
                 enableLights(true)
                 lightColor = MORGAN_LUDO_GOLD_COLOR
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 setShowBadge(true)
+                if (defaultSound != null) {
+                    setSound(defaultSound, soundAttrs)
+                }
             }
             manager.createNotificationChannel(chatChannel)
             manager.createNotificationChannel(ludoChannel)
             // Clean up legacy always-on foreground sync channel so upgrading users never see a sticky notification
             runCatching { manager.deleteNotificationChannel(CHANNEL_LIVE_SYNC) }
+            runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_CHAT_MESSAGES) }
         }
-        cancelLiveSyncNotification(ctx)
     }
 
     fun cancelLiveSyncNotification(context: Context) {
@@ -186,10 +209,14 @@ object AppNotificationManager {
 
     fun setAppInForeground(inForeground: Boolean) {
         isAppInForeground = inForeground
+        if (!inForeground) {
+            currentlyOpenChatId = null
+        }
     }
 
     fun setCurrentlyOpenChat(chatId: String?) {
         currentlyOpenChatId = chatId?.takeIf { it.isNotBlank() }
+        AppLifecycleTracker.setActiveChat(currentlyOpenChatId)
         if (!currentlyOpenChatId.isNullOrBlank()) {
             cancelChatNotification(currentlyOpenChatId!!)
             if (_inAppBanner.value?.chatId == currentlyOpenChatId) {
@@ -240,6 +267,7 @@ object AppNotificationManager {
 
     fun clearActiveScreenState() {
         currentlyOpenChatId = null
+        AppLifecycleTracker.setActiveChat(null)
         currentlyOpenLudoRoomCode = null
         currentlyOpenSnakesRoomCode = null
         currentlyOpenChessRoomCode = null
@@ -265,7 +293,70 @@ object AppNotificationManager {
         return NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
-    fun showMessageNotification(
+    private fun isEffectivelyInForeground(): Boolean =
+        AppLifecycleTracker.isAppInForeground && isAppInForeground
+
+    private fun loadPersistedUnreadMessages(ctx: Context, chatId: String): MutableList<CachedThreadMessage> {
+        val out = mutableListOf<CachedThreadMessage>()
+        runCatching {
+            val raw = ctx.getSharedPreferences(UNREAD_NOTIF_PREFS, Context.MODE_PRIVATE)
+                .getString("msgs_$chatId", null)
+                ?.takeIf { it.isNotBlank() }
+                ?: return out
+            val arr = org.json.JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(
+                    CachedThreadMessage(
+                        senderKey = o.optString("k"),
+                        senderName = o.optString("n"),
+                        text = o.optString("t"),
+                        timestampMs = o.optLong("ts", System.currentTimeMillis()),
+                        isSelf = o.optBoolean("s", false)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    private fun persistUnreadMessages(ctx: Context, chatId: String, list: List<CachedThreadMessage>) {
+        runCatching {
+            val arr = org.json.JSONArray()
+            list.takeLast(MAX_STACKED_MESSAGES).forEach { msg ->
+                arr.put(
+                    org.json.JSONObject().apply {
+                        put("k", msg.senderKey)
+                        put("n", msg.senderName)
+                        put("t", msg.text)
+                        put("ts", msg.timestampMs)
+                        put("s", msg.isSelf)
+                    }
+                )
+            }
+            ctx.getSharedPreferences(UNREAD_NOTIF_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString("msgs_$chatId", arr.toString())
+                .apply()
+        }
+    }
+
+    private fun clearPersistedUnreadMessages(ctx: Context, chatId: String) {
+        runCatching {
+            ctx.getSharedPreferences(UNREAD_NOTIF_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove("msgs_$chatId")
+                .apply()
+        }
+    }
+
+    /**
+     * Synchronous / cold-process-safe notification display called directly from
+     * `MorganFirebaseMessagingService.onMessageReceived()`. Guarantees `NotificationManagerCompat.notify()`
+     * completes BEFORE `onMessageReceived()` returns so Android cannot freeze the process mid-flight.
+     */
+    fun showMessageNotificationBlocking(
+        context: Context,
         chatId: String,
         senderName: String,
         previewText: String,
@@ -273,11 +364,14 @@ object AppNotificationManager {
         senderPhotoUrl: String = "",
         isGroup: Boolean = false,
         groupName: String = "",
-        timestampMs: Long = System.currentTimeMillis()
+        timestampMs: Long = System.currentTimeMillis(),
+        forceSystemAlert: Boolean = false
     ) {
-        val ctx = appContext ?: return
+        val ctx = context.applicationContext
+        appContext = ctx
+        ensureChannels(ctx)
         if (chatId.isBlank()) return
-        if (isAppInForeground && currentlyOpenChatId == chatId) return
+        if (!forceSystemAlert && AppLifecycleTracker.isViewingChatInForeground(chatId)) return
 
         val safeSender = senderName.trim().ifBlank { "New Message" }
         val safeGroup = groupName.trim()
@@ -289,9 +383,7 @@ object AppNotificationManager {
         val safeBody = previewText.trim().ifBlank { "Sent a message" }
         val safeTs = if (timestampMs > 0L) timestampMs else System.currentTimeMillis()
 
-        // While the user is actively using Morgan on another screen/tab, surface the cool
-        // Obsidian-Glass floating heads-up banner with instant crisp audio/haptic instead of a clunky system bar.
-        if (isAppInForeground) {
+        if (!forceSystemAlert && isEffectivelyInForeground()) {
             FeedbackManager.playMessageReceived()
             _inAppBanner.value = InAppNotificationBanner(
                 id = "msg_${chatId}_$safeTs",
@@ -308,42 +400,134 @@ object AppNotificationManager {
 
         if (!canPostNotifications(ctx)) return
 
-        val threadList = chatHistory.computeIfAbsent(chatId) { mutableListOf() }
-        synchronized(threadList) {
-            threadList.add(
-                CachedThreadMessage(
-                    senderKey = senderUid.ifBlank { safeSender },
-                    senderName = safeSender,
-                    text = safeBody,
-                    timestampMs = safeTs,
-                    isSelf = false
-                )
+        appendMessageToBuffer(
+            ctx = ctx,
+            chatId = chatId,
+            displayTitle = displayTitle,
+            isGroup = isGroup,
+            safeGroup = safeGroup,
+            senderPhotoUrl = senderPhotoUrl.trim(),
+            msg = CachedThreadMessage(
+                senderKey = senderUid.ifBlank { safeSender },
+                senderName = safeSender,
+                text = safeBody,
+                timestampMs = safeTs,
+                isSelf = false
             )
-            while (threadList.size > MAX_STACKED_MESSAGES) {
-                threadList.removeAt(0)
+        )
+
+        kotlinx.coroutines.runBlocking {
+            postRichChatNotification(ctx = ctx, chatId = chatId, onlyAlertOnce = false, fastAvatarTimeoutMs = 450L)
+        }
+    }
+
+    fun showMessageNotification(
+        chatId: String,
+        senderName: String,
+        previewText: String,
+        senderUid: String = "",
+        senderPhotoUrl: String = "",
+        isGroup: Boolean = false,
+        groupName: String = "",
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        val ctx = appContext ?: return
+        ensureChannels(ctx)
+        if (chatId.isBlank()) return
+        if (AppLifecycleTracker.isViewingChatInForeground(chatId)) return
+
+        val safeSender = senderName.trim().ifBlank { "New Message" }
+        val safeGroup = groupName.trim()
+        val displayTitle = if (isGroup && safeGroup.isNotBlank() && !safeSender.contains(safeGroup)) {
+            "$safeSender · $safeGroup"
+        } else {
+            safeSender
+        }
+        val safeBody = previewText.trim().ifBlank { "Sent a message" }
+        val safeTs = if (timestampMs > 0L) timestampMs else System.currentTimeMillis()
+
+        // While the user is actively using Morgan on another screen/tab, surface the
+        // Obsidian-Glass floating heads-up banner with instant crisp audio/haptic.
+        if (isEffectivelyInForeground()) {
+            FeedbackManager.playMessageReceived()
+            _inAppBanner.value = InAppNotificationBanner(
+                id = "msg_${chatId}_$safeTs",
+                kind = InAppBannerKind.CHAT_MESSAGE,
+                title = displayTitle,
+                body = safeBody,
+                badgeLabel = if (isGroup) "GROUP" else "NEW",
+                avatarUrl = senderPhotoUrl.trim(),
+                chatId = chatId,
+                timestampMs = safeTs
+            )
+            return
+        }
+
+        if (!canPostNotifications(ctx)) return
+
+        appendMessageToBuffer(
+            ctx = ctx,
+            chatId = chatId,
+            displayTitle = displayTitle,
+            isGroup = isGroup,
+            safeGroup = safeGroup,
+            senderPhotoUrl = senderPhotoUrl.trim(),
+            msg = CachedThreadMessage(
+                senderKey = senderUid.ifBlank { safeSender },
+                senderName = safeSender,
+                text = safeBody,
+                timestampMs = safeTs,
+                isSelf = false
+            )
+        )
+
+        notifScope.launch {
+            postRichChatNotification(ctx = ctx, chatId = chatId, onlyAlertOnce = false, fastAvatarTimeoutMs = 850L)
+        }
+    }
+
+    private fun appendMessageToBuffer(
+        ctx: Context,
+        chatId: String,
+        displayTitle: String,
+        isGroup: Boolean,
+        safeGroup: String,
+        senderPhotoUrl: String,
+        msg: CachedThreadMessage
+    ) {
+        val threadList = chatHistory.computeIfAbsent(chatId) { loadPersistedUnreadMessages(ctx, chatId) }
+        synchronized(threadList) {
+            val isDuplicate = threadList.lastOrNull()?.let { last ->
+                last.text == msg.text &&
+                    last.senderKey == msg.senderKey &&
+                    kotlin.math.abs(last.timestampMs - msg.timestampMs) < 3_000L
+            } == true
+            if (!isDuplicate) {
+                threadList.add(msg)
+                while (threadList.size > MAX_STACKED_MESSAGES) {
+                    threadList.removeAt(0)
+                }
             }
+            persistUnreadMessages(ctx, chatId, threadList)
         }
         chatMeta[chatId] = CachedThreadMeta(
             title = displayTitle,
             isGroup = isGroup,
             groupName = safeGroup,
-            senderPhotoUrl = senderPhotoUrl.trim()
+            senderPhotoUrl = senderPhotoUrl
         )
         activeChatNotifIds.add(chatId)
-
-        notifScope.launch {
-            postRichChatNotification(ctx = ctx, chatId = chatId, onlyAlertOnce = false)
-        }
     }
 
     /**
      * Called by NotificationActionReceiver after an inline Quick Reply succeeds so the notification
      * shade shows "You: <reply>" cleanly without firing a second alert sound.
      */
-    fun appendOwnReplyToNotification(chatId: String, replyText: String) {
+    suspend fun appendOwnReplyToNotificationSuspend(chatId: String, replyText: String) {
         val ctx = appContext ?: return
         if (chatId.isBlank() || replyText.isBlank()) return
-        val threadList = chatHistory.computeIfAbsent(chatId) { mutableListOf() }
+        ensureChannels(ctx)
+        val threadList = chatHistory.computeIfAbsent(chatId) { loadPersistedUnreadMessages(ctx, chatId) }
         synchronized(threadList) {
             threadList.add(
                 CachedThreadMessage(
@@ -357,18 +541,33 @@ object AppNotificationManager {
             while (threadList.size > MAX_STACKED_MESSAGES) {
                 threadList.removeAt(0)
             }
+            persistUnreadMessages(ctx, chatId, threadList)
         }
+        if (chatMeta[chatId] == null) {
+            chatMeta[chatId] = CachedThreadMeta(
+                title = "Morgan",
+                isGroup = false,
+                groupName = "",
+                senderPhotoUrl = ""
+            )
+        }
+        postRichChatNotification(ctx = ctx, chatId = chatId, onlyAlertOnce = true, fastAvatarTimeoutMs = 450L)
+    }
+
+    fun appendOwnReplyToNotification(chatId: String, replyText: String) {
         notifScope.launch {
-            postRichChatNotification(ctx = ctx, chatId = chatId, onlyAlertOnce = true)
+            appendOwnReplyToNotificationSuspend(chatId, replyText)
         }
     }
 
     private suspend fun postRichChatNotification(
         ctx: Context,
         chatId: String,
-        onlyAlertOnce: Boolean
+        onlyAlertOnce: Boolean,
+        fastAvatarTimeoutMs: Long = 850L
     ) {
         if (!canPostNotifications(ctx)) return
+        ensureChannels(ctx)
         val meta = chatMeta[chatId] ?: return
         val messagesSnapshot = chatHistory[chatId]?.let { list ->
             synchronized(list) { list.toList() }
@@ -379,7 +578,8 @@ object AppNotificationManager {
         val avatarBitmap = loadCircularAvatarOrMonogram(
             ctx = ctx,
             photoUrl = meta.senderPhotoUrl,
-            displayName = latest.senderName.takeUnless { latest.isSelf } ?: meta.title
+            displayName = latest.senderName.takeUnless { latest.isSelf } ?: meta.title,
+            timeoutMs = fastAvatarTimeoutMs
         )
 
         val openIntent = Intent(ctx, MainActivity::class.java).apply {
@@ -485,8 +685,9 @@ object AppNotificationManager {
             .setWhen(latest.timestampMs)
             .setShowWhen(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPublicVersion(publicNotification)
             .setGroup(GROUP_KEY_MORGAN_CHAT)
             .setOnlyAlertOnce(onlyAlertOnce)
@@ -638,6 +839,7 @@ object AppNotificationManager {
         chatHistory.remove(chatId)
         chatMeta.remove(chatId)
         activeChatNotifIds.remove(chatId)
+        clearPersistedUnreadMessages(ctx, chatId)
         val notificationId = 10_000 + (chatId.hashCode() and 0x7FFF)
         runCatching {
             val nm = NotificationManagerCompat.from(ctx)
@@ -867,6 +1069,9 @@ object AppNotificationManager {
         chatHistory.clear()
         chatMeta.clear()
         activeChatNotifIds.clear()
+        runCatching {
+            ctx.getSharedPreferences(UNREAD_NOTIF_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        }
         _inAppBanner.value = null
         runCatching { NotificationManagerCompat.from(ctx).cancelAll() }
     }
@@ -878,13 +1083,14 @@ object AppNotificationManager {
     private suspend fun loadCircularAvatarOrMonogram(
         ctx: Context,
         photoUrl: String,
-        displayName: String
+        displayName: String,
+        timeoutMs: Long = 850L
     ): Bitmap {
         val cleanUrl = photoUrl.trim()
         if (cleanUrl.startsWith("http://", ignoreCase = true) ||
             cleanUrl.startsWith("https://", ignoreCase = true)
         ) {
-            val fetched = withTimeoutOrNull(850L) {
+            val fetched = withTimeoutOrNull(timeoutMs) {
                 runCatching {
                     val request = ImageRequest.Builder(ctx)
                         .data(cleanUrl)

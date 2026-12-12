@@ -40,7 +40,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Badge
@@ -62,17 +65,22 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -131,11 +139,12 @@ import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.OatCanvas
 import com.example.ui.theme.OatPrimary
+import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.withTabularDigits
 import java.util.Calendar
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MagazineProfileScreen(
     userProfile: UserProfile?,
@@ -176,6 +185,8 @@ fun MagazineProfileScreen(
         confirmNewPassword: String,
         onSuccess: () -> Unit
     ) -> Unit = { _, _, _, _ -> },
+    blockedUsers: List<UserProfile> = emptyList(),
+    onUnblockUser: (UserProfile) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -183,6 +194,7 @@ fun MagazineProfileScreen(
     var showDiagnostics by remember { mutableStateOf(false) }
     var showAccountSetupDialog by remember { mutableStateOf(false) }
     var showUpdatePasswordDialog by remember { mutableStateOf(false) }
+    var showBlockedUsersSheet by remember { mutableStateOf(false) }
 
     val resolvedContactEmail = userProfile?.contactEmail?.takeIf { it.isNotBlank() }
         ?: privateDetails?.gmail?.takeIf { it.isNotBlank() }
@@ -260,7 +272,7 @@ fun MagazineProfileScreen(
                 .testTag("magazine_profile_screen"),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // 1. Editorial Page Title Row
+            // 1. Editorial Page Title Row (with relocated 1-tap Admin pill & Theme toggle)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -276,15 +288,86 @@ fun MagazineProfileScreen(
                     ),
                     color = colors.textPrimary
                 )
-                MorganHeaderIconButton(
-                    icon = Icons.Outlined.Edit,
-                    contentDescription = stringResource(R.string.profile_edit_cta),
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        onEditProfile()
-                    },
-                    modifier = Modifier.testTag("magazine_edit_profile_button")
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (SuperAdminIdentity.isSuperAdminUser(userProfile)) {
+                        val adminPillBg = if (isAdminModeActive) {
+                            colors.primary
+                        } else if (colors.isDark) {
+                            Color(0xFF2B211B)
+                        } else {
+                            Color(0xFFF6E7D4)
+                        }
+                        val adminPillFg = if (isAdminModeActive) {
+                            Color(0xFFFFF8F2)
+                        } else if (colors.isDark) {
+                            Color(0xFFF3D18E)
+                        } else {
+                            Color(0xFF9A5B14)
+                        }
+                        val adminPillBorder = if (isAdminModeActive) {
+                            Color(0x33FFFFFF)
+                        } else {
+                            colors.accentGold.copy(alpha = 0.42f)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = adminPillBg,
+                            border = BorderStroke(1.dp, adminPillBorder),
+                            shadowElevation = 0.dp,
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .morganBounceClick(
+                                    pressedScale = 0.92f,
+                                    playSound = true,
+                                    onClick = onOpenAdminPanel
+                                )
+                                .testTag("profile_header_admin_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    contentDescription = stringResource(R.string.admin_panel_title),
+                                    tint = adminPillFg,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Admin",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = adminPillFg,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    MorganHeaderIconButton(
+                        icon = if (colors.isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                        contentDescription = stringResource(R.string.chats_theme_toggle_desc),
+                        tint = if (colors.isDark) Color(0xFFF3D18E) else colors.primary,
+                        onClick = {
+                            onSelectThemeMode(if (colors.isDark) ThemeMode.OAT_LIGHT else ThemeMode.ESPRESSO_DARK)
+                        },
+                        modifier = Modifier.testTag("profile_header_theme_toggle")
+                    )
+
+                    MorganHeaderIconButton(
+                        icon = Icons.Outlined.Edit,
+                        contentDescription = stringResource(R.string.profile_edit_cta),
+                        onClick = onEditProfile,
+                        modifier = Modifier.testTag("magazine_edit_profile_button")
+                    )
+                }
             }
 
             // 2. Identity Hero Card (76.dp squircle avatar, bold name, @handle pill, Ludo rank chip)
@@ -714,6 +797,25 @@ fun MagazineProfileScreen(
                         modifier = Modifier.testTag("profile_update_password_card")
                     )
 
+                    InsetHairlineDivider()
+
+                    val blockedCount = blockedUsers.size
+                    SettingsActionRow(
+                        icon = Icons.Outlined.Block,
+                        iconTint = if (blockedCount > 0) Color(0xFFFF646E) else colors.textSecondary,
+                        title = "Blocked Users ($blockedCount)",
+                        subtitle = if (blockedCount == 0) {
+                            "Manage people you've blocked"
+                        } else {
+                            "$blockedCount ${if (blockedCount == 1) "account" else "accounts"} blocked — tap to manage"
+                        },
+                        badgeText = if (blockedCount > 0) blockedCount.toString() else null,
+                        badgeContainerColor = Color(0xFFFF646E).copy(alpha = 0.16f),
+                        badgeContentColor = Color(0xFFFF646E),
+                        onClick = { showBlockedUsersSheet = true },
+                        modifier = Modifier.testTag("profile_blocked_users_row")
+                    )
+
                     if (SuperAdminIdentity.isSuperAdminUser(userProfile)) {
                         InsetHairlineDivider()
                         SettingsActionRow(
@@ -856,19 +958,29 @@ fun MagazineProfileScreen(
                 }
             }
 
-            // 8. Inset Grouped Settings Block: System & Sign Out
-            val lifecycleOwner = LocalLifecycleOwner.current
-            var isIgnoringBatteryOpt by remember(context) {
-                mutableStateOf(isBatteryUnrestricted(context))
-            }
-            DisposableEffect(lifecycleOwner, context) {
-                val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_RESUME) {
-                        isIgnoringBatteryOpt = isBatteryUnrestricted(context)
+            // 8. Inset Grouped Settings Block: Notifications, Push Health & System
+            var showStartupPermissionsSheet by remember { mutableStateOf(false) }
+            val resolvedUid = userProfile?.uid?.ifBlank { userProfile.id }.orEmpty()
+                .ifBlank { com.example.data.PushDiagnosticsStore.resolveCurrentUid(context).orEmpty() }
+            val resolvedName = userProfile?.displayName?.ifBlank { userProfile.username }.orEmpty()
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionLabel("Notifications & Push Health")
+                com.example.ui.components.PushDiagnosticsCard(
+                    uid = resolvedUid,
+                    displayName = resolvedName,
+                    onOpenStartupPermissions = { showStartupPermissionsSheet = true },
+                    onFeedback = { msg ->
+                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
                     }
-                }
-                lifecycleOwner.lifecycle.addObserver(observer)
-                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                )
+            }
+
+            if (showStartupPermissionsSheet) {
+                com.example.ui.components.StartupPermissionsSheet(
+                    onDismiss = { showStartupPermissionsSheet = false },
+                    onMaybeLater = { showStartupPermissionsSheet = false }
+                )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -878,56 +990,6 @@ fun MagazineProfileScreen(
                     cornerRadius = 20.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    SettingsActionRow(
-                        icon = Icons.Rounded.NotificationsActive,
-                        iconTint = if (isIgnoringBatteryOpt) colors.secondary else colors.primary,
-                        title = "Background Notifications",
-                        subtitle = if (isIgnoringBatteryOpt) {
-                            "Unrestricted • Instant alerts & ✓✓ ticks even when closed"
-                        } else {
-                            "Battery throttling active • Tap to allow instant alerts"
-                        },
-                        badgeText = if (isIgnoringBatteryOpt) "Active" else "Fix Now",
-                        badgeAccent = !isIgnoringBatteryOpt,
-                        badgeContainerColor = if (isIgnoringBatteryOpt) {
-                            colors.secondary.copy(alpha = 0.16f)
-                        } else {
-                            colors.primaryContainer
-                        },
-                        badgeContentColor = if (isIgnoringBatteryOpt) {
-                            colors.secondary
-                        } else {
-                            colors.primary
-                        },
-                        onClick = {
-                            val directRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isIgnoringBatteryOpt) {
-                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                            } else {
-                                null
-                            }
-                            val batteryListIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            val appDetailsIntent = Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.fromParts("package", context.packageName, null)
-                            ).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            val launchedDirect = directRequest?.let { intent ->
-                                runCatching { context.startActivity(intent) }.isSuccess
-                            } ?: false
-                            if (!launchedDirect) {
-                                runCatching { context.startActivity(batteryListIntent) }
-                                    .onFailure { runCatching { context.startActivity(appDetailsIntent) } }
-                            }
-                        },
-                        modifier = Modifier.testTag("profile_background_sync_button")
-                    )
-                    InsetHairlineDivider()
                     val cacheScope = rememberCoroutineScope()
                     var offlineCacheBytes by remember { mutableLongStateOf(-1L) }
                     var isClearingCache by remember { mutableStateOf(false) }
@@ -1063,6 +1125,146 @@ fun MagazineProfileScreen(
                     }
                 }
             )
+        }
+        if (showBlockedUsersSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showBlockedUsersSheet = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = colors.surface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 28.dp)
+                        .testTag("blocked_users_sheet"),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Blocked Users (${blockedUsers.size})",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary
+                        )
+                        IconButton(onClick = { showBlockedUsersSheet = false }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = colors.textSecondary
+                            )
+                        }
+                    }
+
+                    if (blockedUsers.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = colors.surfaceElevated,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Block,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Text(
+                                    text = "No blocked users",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "Anyone you block from a contact profile will appear here so you can unblock them anytime.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            blockedUsers.forEach { blocked ->
+                                val bName = blocked.displayName.ifBlank { blocked.username.ifBlank { "Morgan User" } }
+                                val bHandle = blocked.username.trim().removePrefix("@").takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = colors.surfaceElevated,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        MorganSquircleAvatar(
+                                            name = bName,
+                                            photoUrl = blocked.photoURL,
+                                            size = 42.dp,
+                                            seed = blocked.uid.ifBlank { bName }
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                                        ) {
+                                            Text(
+                                                text = bName,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (bHandle.isNotBlank()) {
+                                                Text(
+                                                    text = bHandle,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.textSecondary,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                FeedbackManager.playUiTap()
+                                                onUnblockUser(blocked)
+                                            },
+                                            shape = CircleShape,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = colors.primary,
+                                                contentColor = colors.onPrimary
+                                            ),
+                                            modifier = Modifier.testTag("unblock_user_${blocked.uid}")
+                                        ) {
+                                            Text(
+                                                text = "Unblock",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1879,11 +2081,5 @@ private fun AccountSetupDialog(
             }
         }
     }
-}
-
-private fun isBatteryUnrestricted(context: Context): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
-    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
-    return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
 }
 

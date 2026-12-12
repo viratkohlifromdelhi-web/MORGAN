@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -17,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,22 +59,28 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ChatWallpaper
 import com.example.data.FeedbackManager
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.theme.morganBounceClick
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 enum class WorkspaceNavTab {
@@ -266,6 +274,9 @@ fun FloatingPillNavDock(
         onSelectTab(tab)
     }
 
+    val activeIndex = activeTab.ordinal
+    val density = LocalDensity.current
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -280,47 +291,82 @@ fun FloatingPillNavDock(
             tonalElevation = 0.dp,
             border = if (colors.isDark) BorderStroke(0.5.dp, colors.hairline) else null,
             modifier = Modifier
+                .fillMaxWidth(0.92f)
                 .height(60.dp)
                 .testTag("floating_pill_nav_dock")
         ) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
-                    .fillMaxHeight()
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .fillMaxSize()
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
-                DockTabChip(
-                    selected = activeTab == WorkspaceNavTab.CHATS,
-                    label = stringResource(R.string.nav_tab_chats),
-                    icon = if (activeTab == WorkspaceNavTab.CHATS) Icons.Rounded.ChatBubble else Icons.Outlined.ChatBubbleOutline,
-                    onClick = { selectWithHaptic(WorkspaceNavTab.CHATS) },
-                    modifier = Modifier.testTag("dock_tab_chats")
+                val tabCount = 4
+                val slotWidth = maxWidth / tabCount
+                val pillOffsetDp by animateDpAsState(
+                    targetValue = slotWidth * activeIndex,
+                    animationSpec = MorganMotion.TabIndicatorSpring,
+                    label = "dock_sliding_pill"
                 )
 
-                DockTabChip(
-                    selected = activeTab == WorkspaceNavTab.WORLD,
-                    label = stringResource(R.string.nav_tab_world),
-                    icon = if (activeTab == WorkspaceNavTab.WORLD) Icons.Rounded.Public else Icons.Outlined.Public,
-                    onClick = { selectWithHaptic(WorkspaceNavTab.WORLD) },
-                    modifier = Modifier.testTag("dock_tab_world")
+                // Gliding active indicator pill — offset deferred to layout/draw lambda
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                x = with(density) { pillOffsetDp.toPx().roundToInt() },
+                                y = 0
+                            )
+                        }
+                        .width(slotWidth)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(colors.primaryContainer)
                 )
 
-                DockTabChip(
-                    selected = activeTab == WorkspaceNavTab.GROUPS,
-                    label = stringResource(R.string.nav_tab_groups),
-                    icon = if (activeTab == WorkspaceNavTab.GROUPS) Icons.Rounded.Groups else Icons.Outlined.Groups,
-                    onClick = { selectWithHaptic(WorkspaceNavTab.GROUPS) },
-                    modifier = Modifier.testTag("dock_tab_groups")
-                )
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DockTabChip(
+                        selected = activeTab == WorkspaceNavTab.CHATS,
+                        label = stringResource(R.string.nav_tab_chats),
+                        icon = if (activeTab == WorkspaceNavTab.CHATS) Icons.Rounded.ChatBubble else Icons.Outlined.ChatBubbleOutline,
+                        onClick = { selectWithHaptic(WorkspaceNavTab.CHATS) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dock_tab_chats")
+                    )
 
-                DockTabChip(
-                    selected = activeTab == WorkspaceNavTab.PROFILE,
-                    label = stringResource(R.string.nav_tab_profile),
-                    icon = if (activeTab == WorkspaceNavTab.PROFILE) Icons.Rounded.Person else Icons.Outlined.PersonOutline,
-                    onClick = { selectWithHaptic(WorkspaceNavTab.PROFILE) },
-                    modifier = Modifier.testTag("dock_tab_profile")
-                )
+                    DockTabChip(
+                        selected = activeTab == WorkspaceNavTab.WORLD,
+                        label = stringResource(R.string.nav_tab_world),
+                        icon = if (activeTab == WorkspaceNavTab.WORLD) Icons.Rounded.Public else Icons.Outlined.Public,
+                        onClick = { selectWithHaptic(WorkspaceNavTab.WORLD) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dock_tab_world")
+                    )
+
+                    DockTabChip(
+                        selected = activeTab == WorkspaceNavTab.GROUPS,
+                        label = stringResource(R.string.nav_tab_groups),
+                        icon = if (activeTab == WorkspaceNavTab.GROUPS) Icons.Rounded.Groups else Icons.Outlined.Groups,
+                        onClick = { selectWithHaptic(WorkspaceNavTab.GROUPS) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dock_tab_groups")
+                    )
+
+                    DockTabChip(
+                        selected = activeTab == WorkspaceNavTab.PROFILE,
+                        label = stringResource(R.string.nav_tab_profile),
+                        icon = if (activeTab == WorkspaceNavTab.PROFILE) Icons.Rounded.Person else Icons.Outlined.PersonOutline,
+                        onClick = { selectWithHaptic(WorkspaceNavTab.PROFILE) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dock_tab_profile")
+                    )
+                }
             }
         }
     }
@@ -367,12 +413,9 @@ fun MorganNavigationRail(
             Box(
                 modifier = Modifier
                     .size(52.dp)
+                    .morganBounceClick(pressedScale = 0.90f, playSound = true, onClick = onNewChat)
                     .clip(MorganSquircleShape)
                     .background(colors.primary)
-                    .clickable {
-                        FeedbackManager.playUiTap()
-                        onNewChat()
-                    }
                     .testTag("rail_new_chat_fab"),
                 contentAlignment = Alignment.Center
             ) {
@@ -421,23 +464,19 @@ fun MorganNavigationRail(
             Spacer(modifier = Modifier.weight(1f))
 
             // Borderless Ludo Arena Rail Entry
-            Surface(
-                onClick = {
-                    FeedbackManager.playUiTap()
-                    onOpenLudo()
-                },
-                shape = MorganSquircleShape,
-                color = if (hasOngoingLudoRoom) colors.primaryContainer else colors.surfaceElevated,
+            Box(
                 modifier = Modifier
                     .size(52.dp)
-                    .testTag("rail_ludo_button")
+                    .morganBounceClick(pressedScale = 0.90f, playSound = true, onClick = onOpenLudo)
+                    .clip(MorganSquircleShape)
+                    .background(if (hasOngoingLudoRoom) colors.primaryContainer else colors.surfaceElevated)
+                    .testTag("rail_ludo_button"),
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    com.example.ludo.LudoTopBarEmblem(
-                        hasActiveRoom = hasOngoingLudoRoom,
-                        size = 24.dp
-                    )
-                }
+                com.example.ludo.LudoTopBarEmblem(
+                    hasActiveRoom = hasOngoingLudoRoom,
+                    size = 24.dp
+                )
             }
         }
     }
@@ -462,14 +501,19 @@ private fun RailNavItem(
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "rail_fg"
     )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.10f else 1.0f,
+        animationSpec = MorganMotion.TactilePressSpring,
+        label = "rail_icon_scale"
+    )
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = modifier
             .fillMaxWidth()
+            .morganBounceClick(pressedScale = 0.92f, haptic = true, onClick = onClick)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
             .padding(vertical = 4.dp)
     ) {
         Box(
@@ -484,7 +528,12 @@ private fun RailNavItem(
                 imageVector = icon,
                 contentDescription = label,
                 tint = iconFg,
-                modifier = Modifier.size(21.dp)
+                modifier = Modifier
+                    .size(21.dp)
+                    .graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
             )
         }
         Text(
@@ -509,39 +558,43 @@ private fun DockTabChip(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
-    val bg by animateColorAsState(
-        targetValue = if (selected) colors.primaryContainer else Color.Transparent,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "dock_bg"
-    )
     val fg by animateColorAsState(
         targetValue = if (selected) colors.primary else colors.textSecondary,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = tween(durationMillis = 150),
         label = "dock_fg"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.12f else 1.0f,
+        animationSpec = MorganMotion.TactilePressSpring,
+        label = "dock_icon_scale"
     )
 
     Row(
         modifier = modifier
-            .height(44.dp)
+            .fillMaxHeight()
+            .morganBounceClick(pressedScale = 0.92f, haptic = true, onClick = onClick)
             .clip(CircleShape)
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = if (selected) 15.dp else 14.dp),
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = fg,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier
+                .size(20.dp)
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                }
         )
         if (selected) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontFamily = DisplayFontFamily,
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.sp
                 ),
@@ -596,10 +649,7 @@ fun StoryRingAvatar(
     Box(
         modifier = modifier
             .size(size + 8.dp)
-            .clickable {
-                FeedbackManager.playUiTap()
-                onClick()
-            },
+            .morganBounceClick(pressedScale = 0.92f, playSound = true, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Box(

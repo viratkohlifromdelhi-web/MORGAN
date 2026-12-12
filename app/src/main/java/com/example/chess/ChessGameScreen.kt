@@ -104,7 +104,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.launch
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -471,11 +473,20 @@ fun ChessGameScreen(
         } else game.blackTimeMs
     }
 
-    // Move glide animation + Wooden Chess Foley SFX synced via moveSeq
+    // Move glide animation + capture fade-out + wooden settling bounce + legal-dot spring pop
     val glideProgress = remember { Animatable(1f) }
+    val settleScale = remember { Animatable(1f) }
+    val captureOutAnim = remember { Animatable(0f) }
+    val legalDotsPop = remember { Animatable(1f) }
+    val selectedLiftAnim = remember { Animatable(0f) }
+
     var glideFromSq by remember(roomCode) { mutableStateOf<String?>(null) }
     var glideToSq by remember(roomCode) { mutableStateOf<String?>(null) }
     var glidePiece by remember(roomCode) { mutableStateOf<ChessPieceInfo?>(null) }
+    var settleSq by remember(roomCode) { mutableStateOf<String?>(null) }
+    var capturedGhostSq by remember(roomCode) { mutableStateOf<String?>(null) }
+    var capturedGhostPiece by remember(roomCode) { mutableStateOf<ChessPieceInfo?>(null) }
+    var previousBoardPieces by remember(roomCode) { mutableStateOf(boardPieces) }
     var glideRookFromSq by remember(roomCode) { mutableStateOf<String?>(null) }
     var glideRookToSq by remember(roomCode) { mutableStateOf<String?>(null) }
     var glideRookSide by remember(roomCode) { mutableStateOf<ChessSide?>(null) }
@@ -487,15 +498,27 @@ fun ChessGameScreen(
     }
 
     LaunchedEffect(game.moveSeq) {
+        val prevSnapshot = previousBoardPieces
+        previousBoardPieces = boardPieces
         if (game.moveSeq > lastAnimatedSeq && game.lastMoveUci.length >= 4) {
             lastAnimatedSeq = game.moveSeq
             val from = game.lastMoveUci.substring(0, 2)
             val to = game.lastMoveUci.substring(2, 4)
             val moveEvent = game.lastMoveEvent
             val movedPiece = boardPieces[to]
+            val victimPiece = prevSnapshot[to]?.takeIf { it.side != movedPiece?.side }
             glideFromSq = from
             glideToSq = to
             glidePiece = movedPiece
+            settleSq = null
+
+            if (victimPiece != null) {
+                capturedGhostSq = to
+                capturedGhostPiece = victimPiece
+            } else {
+                capturedGhostSq = null
+                capturedGhostPiece = null
+            }
 
             // Detect castling rook glide
             if (moveEvent == "CASTLE" && movedPiece?.type == ChessPieceType.KING) {
@@ -529,10 +552,21 @@ fun ChessGameScreen(
             var soundFired = false
             try {
                 glideProgress.snapTo(0f)
-                glideProgress.animateTo(1f, tween(175, easing = FastOutSlowInEasing)) {
-                    if (!soundFired && value >= 0.92f) {
-                        soundFired = true
-                        playArrivalSound()
+                kotlinx.coroutines.coroutineScope {
+                    if (victimPiece != null) {
+                        launch {
+                            captureOutAnim.snapTo(1f)
+                            delay(90L)
+                            captureOutAnim.animateTo(0f, tween(140, easing = FastOutSlowInEasing))
+                            capturedGhostSq = null
+                            capturedGhostPiece = null
+                        }
+                    }
+                    glideProgress.animateTo(1f, tween(220, easing = FastOutSlowInEasing)) {
+                        if (!soundFired && value >= 0.92f) {
+                            soundFired = true
+                            playArrivalSound()
+                        }
                     }
                 }
             } finally {
@@ -542,11 +576,20 @@ fun ChessGameScreen(
                 glideRookFromSq = null
                 glideRookToSq = null
                 glideRookSide = null
+                capturedGhostSq = null
+                capturedGhostPiece = null
             }
 
             if (!soundFired) {
                 playArrivalSound()
             }
+
+            // Crisp wooden piece settling bounce (1.08 -> 0.97 -> 1.0)
+            settleSq = to
+            settleScale.snapTo(1.08f)
+            settleScale.animateTo(0.97f, tween(65, easing = FastOutSlowInEasing))
+            settleScale.animateTo(1.0f, com.example.ui.theme.MorganMotion.GamePhysicsSpring)
+            settleSq = null
         }
     }
 
@@ -569,6 +612,23 @@ fun ChessGameScreen(
     var dragPointerOffset by remember(game.fen) { mutableStateOf(Offset.Zero) }
     var pendingPromotion by remember(game.fen) { mutableStateOf<PendingPromotion?>(null) }
     var boardSizePx by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(selectedSquare) {
+        if (selectedSquare != null) {
+            kotlinx.coroutines.coroutineScope {
+                launch {
+                    legalDotsPop.snapTo(0.25f)
+                    legalDotsPop.animateTo(1f, com.example.ui.theme.MorganMotion.ReactionPopSpring)
+                }
+                launch {
+                    selectedLiftAnim.snapTo(0f)
+                    selectedLiftAnim.animateTo(1f, com.example.ui.theme.MorganMotion.TactilePressSpring)
+                }
+            }
+        } else {
+            selectedLiftAnim.snapTo(0f)
+        }
+    }
 
     fun attemptMove(from: String, toRaw: String) {
         val to = ChessEngineHelper.normalizeCastleDestination(game.fen, from, toRaw)
@@ -883,19 +943,20 @@ fun ChessGameScreen(
                 contentAlignment = Alignment.Center
             ) {
                 val boardDp = minOf(maxWidth, maxHeight)
+                val isClassicFlat = selectedTheme == ChessBoardTheme.TOURNAMENT_GREEN
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = selectedTheme.frameOuter,
-                    border = BorderStroke(2.dp, selectedTheme.frameHairline.copy(alpha = 0.72f)),
-                    shadowElevation = 10.dp,
+                    shape = RoundedCornerShape(if (isClassicFlat) 8.dp else 14.dp),
+                    color = if (isClassicFlat) Color.Transparent else selectedTheme.frameOuter,
+                    border = if (isClassicFlat) null else BorderStroke(2.dp, selectedTheme.frameHairline.copy(alpha = 0.72f)),
+                    shadowElevation = if (isClassicFlat) 6.dp else 10.dp,
                     modifier = Modifier
                         .size(boardDp)
-                        .padding(3.dp)
+                        .padding(if (isClassicFlat) 0.dp else 3.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(11.dp))
+                            .clip(RoundedCornerShape(if (isClassicFlat) 8.dp else 11.dp))
                             .onSizeChanged { boardSizePx = it.width }
                             .pointerInput(game.fen, isMyTurn, isFlipped, pendingPromotion, boardSizePx) {
                                 detectTapGestures { offset ->
@@ -984,9 +1045,12 @@ fun ChessGameScreen(
                             } else null
                         }
 
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val cell = size.width / 8f
-                            // Layer 1: Cached 8x8 Board
+                        // Layer 1: Static 8x8 Board isolated in its own GPU RenderNode
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {}
+                        ) {
                             if (cachedBoard != null) {
                                 drawImage(
                                     image = cachedBoard,
@@ -994,37 +1058,42 @@ fun ChessGameScreen(
                                     filterQuality = FilterQuality.High
                                 )
                             }
+                        }
 
-                            // Layer 2: Last Move Amber-Gold Tint
+                        // Dynamic Pieces, Highlights, Glides & Drag Overlay Canvas
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val cell = size.width / 8f
+
+                            // Layer 2: Last Move (From & To) Warm Yellow-Lime Highlight (#F5F682)
                             listOfNotNull(game.lastMoveFrom, game.lastMoveTo).forEach { sq ->
                                 val (r, c) = ChessBoardGeometry.squareToVisualCell(sq, isFlipped) ?: return@forEach
                                 drawRect(
-                                    color = Color(0x52E2B866),
+                                    color = Color(0x99F5F682),
                                     topLeft = Offset(c * cell, r * cell),
                                     size = Size(cell, cell)
                                 )
                             }
 
-                            // Layer 3: Selected Square Luminous Terracotta/Gold Highlight
+                            // Layer 3: Selected Square Translucent Warm Yellow-Lime (#BFF5F682)
                             selectedSquare?.let { sq ->
                                 val (r, c) = ChessBoardGeometry.squareToVisualCell(sq, isFlipped) ?: return@let
                                 drawRect(
-                                    color = Color(0x66E06D44),
+                                    color = Color(0xBFF5F682),
                                     topLeft = Offset(c * cell, r * cell),
                                     size = Size(cell, cell)
                                 )
                             }
 
-                            // Layer 4: Pulsing Radial Crimson Check Alarm Halo
+                            // Layer 4: Soft Radial Crimson Check Glow (#D9E83838 -> #00E83838)
                             if (game.checkedKingSquare.isNotBlank()) {
                                 val (r, c) = ChessBoardGeometry.squareToVisualCell(game.checkedKingSquare, isFlipped) ?: return@Canvas
                                 val center = Offset((c + 0.5f) * cell, (r + 0.5f) * cell)
                                 drawCircle(
                                     brush = Brush.radialGradient(
                                         colors = listOf(
-                                            Color(0xCCFF3B4E).copy(alpha = 0.85f * checkPulse),
-                                            Color(0x66FF2238).copy(alpha = 0.45f * checkPulse),
-                                            Color.Transparent
+                                            Color(0xD9E83838).copy(alpha = (0.85f * checkPulse).coerceIn(0f, 1f)),
+                                            Color(0x66E83838).copy(alpha = (0.45f * checkPulse).coerceIn(0f, 1f)),
+                                            Color(0x00E83838)
                                         ),
                                         center = center,
                                         radius = cell * 0.68f
@@ -1034,47 +1103,99 @@ fun ChessGameScreen(
                                 )
                             }
 
-                            // Layer 5: Legal Move Dots (26%) & Capture Rings (84%)
-                            for (target in legalTargets) {
-                                val (r, c) = ChessBoardGeometry.squareToVisualCell(target.toSquare, isFlipped) ?: continue
+                            // Layer 5: Chess.com-Style Legal Move Indicators (16% dark alpha dots & hollow capture rings)
+                            val dotPop = legalDotsPop.value.coerceAtLeast(0.05f)
+                            val cueColor = Color.Black.copy(alpha = 0.16f)
+                            legalTargets.forEachIndexed { idx, target ->
+                                val (r, c) = ChessBoardGeometry.squareToVisualCell(target.toSquare, isFlipped) ?: return@forEachIndexed
                                 val center = Offset((c + 0.5f) * cell, (r + 0.5f) * cell)
+                                val stagger = ((dotPop - idx * 0.03f).coerceIn(0f, 1.25f))
                                 if (target.isCapture) {
                                     drawCircle(
-                                        color = Color(0x99201814),
-                                        radius = cell * 0.42f,
+                                        color = cueColor,
+                                        radius = cell * 0.43f * stagger.coerceAtMost(1.10f),
                                         center = center,
                                         style = Stroke(width = cell * 0.085f)
                                     )
                                 } else {
                                     drawCircle(
-                                        color = Color(0x70201814),
-                                        radius = cell * 0.13f,
+                                        color = cueColor,
+                                        radius = cell * 0.165f * stagger,
                                         center = center
                                     )
                                 }
                             }
 
-                            // Layer 6: Static Supersampled Staunton Vector Pieces
-                            val piecePad = cell * 0.05f
-                            val pieceDrawSize = (cell - piecePad * 2f).roundToInt().coerceAtLeast(1)
+                            // Layer 6: Static High-DPI Neo Vector Pieces (84% visual height, baseline at y = 0.90*cell)
+                            val piecePad = cell * 0.02f
+                            val basePiecePx = (cell - piecePad * 2f).coerceAtLeast(1f)
+                            val pieceDrawSize = basePiecePx.roundToInt().coerceAtLeast(1)
+                            val liftFrac = selectedLiftAnim.value.coerceIn(0f, 1.2f)
                             for ((sq, piece) in boardPieces) {
                                 if (sq == draggingSquare) continue
                                 if (sq == glideToSq && glideFromSq != null) continue
                                 if (sq == glideRookToSq && glideRookFromSq != null) continue
                                 val (r, c) = ChessBoardGeometry.squareToVisualCell(sq, isFlipped) ?: continue
-                                val sprite = ChessPieceSpriteCache.getSprite(piece)
+                                val sprite = ChessPieceSpriteCache.getSprite(piece, pieceDrawSize)
+
+                                val isMagneticSelected = sq == selectedSquare && draggingSquare == null
+                                val isSettling = sq == settleSq
+                                val scaleMul = when {
+                                    isMagneticSelected -> 1f + 0.10f * liftFrac
+                                    isSettling -> settleScale.value
+                                    else -> 1f
+                                }
+                                val liftY = if (isMagneticSelected) 4.dp.toPx() * liftFrac else 0f
+                                val drawPx = (basePiecePx * scaleMul).roundToInt().coerceAtLeast(1)
+                                val cx = (c + 0.5f) * cell
+                                val cy = (r + 0.5f) * cell - liftY
+
+                                if (isMagneticSelected && liftFrac > 0.05f) {
+                                    drawCircle(
+                                        color = Color(0x38000000).copy(alpha = 0.28f * liftFrac.coerceIn(0f, 1f)),
+                                        radius = cell * (0.34f + 0.06f * liftFrac),
+                                        center = Offset(cx, (r + 0.56f) * cell)
+                                    )
+                                }
+
                                 drawImage(
                                     image = sprite,
                                     dstOffset = IntOffset(
-                                        (c * cell + piecePad).roundToInt(),
-                                        (r * cell + piecePad).roundToInt()
+                                        (cx - drawPx / 2f).roundToInt(),
+                                        (cy - drawPx / 2f).roundToInt()
                                     ),
-                                    dstSize = IntSize(pieceDrawSize, pieceDrawSize),
+                                    dstSize = IntSize(drawPx, drawPx),
                                     filterQuality = FilterQuality.High
                                 )
                             }
 
-                            // Layer 7: Gliding Piece (200ms smooth interpolation) + Castling Rook
+                            // Layer 6B: Captured Piece 140ms Shrink + Fade Out
+                            val capSq = capturedGhostSq
+                            val capPiece = capturedGhostPiece
+                            val capAlpha = captureOutAnim.value.coerceIn(0f, 1f)
+                            if (capSq != null && capPiece != null && capAlpha > 0.02f) {
+                                val cellCoord = ChessBoardGeometry.squareToVisualCell(capSq, isFlipped)
+                                if (cellCoord != null) {
+                                    val (cr, cc) = cellCoord
+                                    val capScale = 0.55f + 0.45f * capAlpha
+                                    val capPx = (basePiecePx * capScale).roundToInt().coerceAtLeast(1)
+                                    val cx = (cc + 0.5f) * cell
+                                    val cy = (cr + 0.5f) * cell
+                                    val sprite = ChessPieceSpriteCache.getSprite(capPiece)
+                                    drawImage(
+                                        image = sprite,
+                                        dstOffset = IntOffset(
+                                            (cx - capPx / 2f).roundToInt(),
+                                            (cy - capPx / 2f).roundToInt()
+                                        ),
+                                        dstSize = IntSize(capPx, capPx),
+                                        alpha = capAlpha,
+                                        filterQuality = FilterQuality.High
+                                    )
+                                }
+                            }
+
+                            // Layer 7: Gliding Piece (220ms smooth interpolation + parabolic leap arc for Knights) + Castling Rook
                             val gFrom = glideFromSq
                             val gTo = glideToSq
                             val gPiece = glidePiece
@@ -1085,14 +1206,34 @@ fun ChessGameScreen(
                                     val t = glideProgress.value
                                     val curCol = startCell.second + (endCell.second - startCell.second) * t
                                     val curRow = startCell.first + (endCell.first - startCell.first) * t
+                                    val arcHeight = if (gPiece.type == ChessPieceType.KNIGHT) {
+                                        kotlin.math.sin(t * kotlin.math.PI).toFloat() * cell * 0.36f
+                                    } else {
+                                        kotlin.math.sin(t * kotlin.math.PI).toFloat() * cell * 0.08f
+                                    }
+                                    val arcScale = if (gPiece.type == ChessPieceType.KNIGHT) {
+                                        1f + kotlin.math.sin(t * kotlin.math.PI).toFloat() * 0.14f
+                                    } else {
+                                        1.04f
+                                    }
+                                    val drawPx = (basePiecePx * arcScale).roundToInt().coerceAtLeast(1)
+                                    val cx = (curCol + 0.5f) * cell
+                                    val cy = (curRow + 0.5f) * cell - arcHeight
+                                    if (arcHeight > 2f) {
+                                        drawCircle(
+                                            color = Color(0x30000000),
+                                            radius = cell * 0.32f,
+                                            center = Offset(cx, (curRow + 0.56f) * cell)
+                                        )
+                                    }
                                     val sprite = ChessPieceSpriteCache.getSprite(gPiece)
                                     drawImage(
                                         image = sprite,
                                         dstOffset = IntOffset(
-                                            (curCol * cell + piecePad).roundToInt(),
-                                            (curRow * cell + piecePad).roundToInt()
+                                            (cx - drawPx / 2f).roundToInt(),
+                                            (cy - drawPx / 2f).roundToInt()
                                         ),
-                                        dstSize = IntSize(pieceDrawSize, pieceDrawSize),
+                                        dstSize = IntSize(drawPx, drawPx),
                                         filterQuality = FilterQuality.High
                                     )
                                 }
@@ -1188,14 +1329,19 @@ fun ChessGameScreen(
                                         val sprite = remember(pieceType, mySide) {
                                             ChessPieceSpriteCache.getSprite(pieceType, mySide)
                                         }
+                                        val tileBg = if (mySide == ChessSide.WHITE) {
+                                            selectedTheme.darkSquare
+                                        } else {
+                                            selectedTheme.lightSquare
+                                        }
                                         Surface(
                                             onClick = {
                                                 pendingPromotion = null
                                                 onMakeMove(promo.fromSquare, promo.toSquare, uciCode)
                                             },
                                             shape = RoundedCornerShape(14.dp),
-                                            color = colors.surfaceElevated,
-                                            border = BorderStroke(1.2.dp, colors.accentGold.copy(alpha = 0.6f)),
+                                            color = tileBg,
+                                            border = BorderStroke(1.2.dp, colors.hairline.copy(alpha = 0.65f)),
                                             modifier = Modifier
                                                 .size(58.dp)
                                                 .testTag("chess_promote_$uciCode")

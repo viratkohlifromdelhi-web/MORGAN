@@ -2,412 +2,414 @@ package com.example.chess
 
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
-import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RadialGradient
-import android.graphics.Shader
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RectF
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Supersampled `192 x 192` Staunton vector piece sprite renderer & in-memory cache.
+ * High-DPI supersampled **Neo** flat geometric Chess piece sprite renderer & in-memory cache.
  *
- * Strictly bans Unicode chess text glyphs (`♔♕♖♗♘♙`) — every piece is drawn with tournament-
- * proportioned cubic Bézier silhouettes:
- * - **White (Warm Sculpted Ivory):** Ivory linear gradient (`#FFFDF9 -> #EDE3D2 -> #D4C6B0`),
- *   crisp espresso contour (`#2B231E`, `4.5f` px), delicate inner collar/crown lines, and pedestal shadow.
- * - **Black (Sculpted Ebony & Champagne Trim):** Obsidian-walnut radial sheen (`#453E39 -> #211D1B -> #110E0D`),
- *   dark outer contour (`#0A0807`), and warm champagne-ivory inner detail lines (`#E8DEC8`, `3.2f` px)
- *   so every Black piece stays razor-sharp even on dark board squares.
+ * Matches the classic Chess.com Tournament Green + Neo visual specification:
+ * - **White (`wP..wK`):** Pure `#FFFFFF` fill, subtle flat 2-tone right-edge shading (`#DFDFDF`),
+ *   and crisp uniform charcoal outline (`#2B2B2B`, `2.5f` in a `100x100` normalized viewport).
+ * - **Black (`bP..bK`):** Matte deep charcoal `#3B3B3B` fill, subtle darker right-side shade (`#282828`),
+ *   crisp `#222222` edge, and **true transparent negative-space cutouts** (`PorterDuff.Mode.CLEAR`
+ *   plus disjoint body/pedestal paths) so the green/cream board square shows cleanly through the
+ *   horizontal base gap, Bishop diagonal slash, Knight eye, and King inner crown cleft.
+ * - **Pedestal Base:** Signature detached flat-bottomed, softly domed base (`y = 77..89.5`) separated
+ *   by a crisp horizontal gap (`y = 71.5..77`) on Rook, Knight, Bishop, Queen, and King; unified smooth
+ *   bell silhouette on Pawn.
  */
 object ChessPieceSpriteCache {
-    private const val SPRITE_SIZE = 192
-    private val cache = ConcurrentHashMap<ChessPieceInfo, ImageBitmap>()
+    private const val DEFAULT_SPRITE_SIZE = 256
 
-    fun getSprite(piece: ChessPieceInfo): ImageBitmap {
-        return cache.getOrPut(piece) { renderPieceSprite(piece) }
+    private data class SizedSpriteKey(val piece: ChessPieceInfo, val sizeBucketPx: Int)
+
+    private val cache = ConcurrentHashMap<SizedSpriteKey, ImageBitmap>()
+
+    private fun quantizeSize(requestedPx: Int): Int = when {
+        requestedPx <= 96 -> 128
+        requestedPx <= 192 -> 256
+        else -> 320
     }
 
-    fun getSprite(type: ChessPieceType, side: ChessSide): ImageBitmap =
-        getSprite(ChessPieceInfo(type = type, side = side))
+    fun getSprite(piece: ChessPieceInfo, targetSizePx: Int = DEFAULT_SPRITE_SIZE): ImageBitmap {
+        val bucket = quantizeSize(targetSizePx)
+        return cache.getOrPut(SizedSpriteKey(piece, bucket)) {
+            renderNeoPieceSprite(piece, bucket)
+        }
+    }
 
-    private fun renderPieceSprite(piece: ChessPieceInfo): ImageBitmap {
-        val bmp = Bitmap.createBitmap(SPRITE_SIZE, SPRITE_SIZE, Bitmap.Config.ARGB_8888)
+    fun getSprite(
+        type: ChessPieceType,
+        side: ChessSide,
+        targetSizePx: Int = DEFAULT_SPRITE_SIZE
+    ): ImageBitmap = getSprite(ChessPieceInfo(type = type, side = side), targetSizePx)
+
+    private fun renderNeoPieceSprite(piece: ChessPieceInfo, sizePx: Int): ImageBitmap {
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = AndroidCanvas(bmp)
+        val scale = sizePx / 100f
         val isWhite = piece.side == ChessSide.WHITE
 
-        // Soft ground shadow under pedestal
-        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x42000000
-            style = Paint.Style.FILL
-        }
-        canvas.drawOval(38f, 164f, 154f, 181f, shadowPaint)
+        // Scale normalized 100x100 coordinate space cleanly to the target bitmap pixels
+        canvas.save()
+        canvas.scale(scale, scale)
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            shader = if (isWhite) {
-                LinearGradient(
-                    42f, 24f, 152f, 174f,
-                    intArrayOf(0xFFFFFDF9.toInt(), 0xFFEDE3D2.toInt(), 0xFFD4C6B0.toInt()),
-                    floatArrayOf(0f, 0.58f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            } else {
-                RadialGradient(
-                    72f, 56f, 128f,
-                    intArrayOf(0xFF4A423D.toInt(), 0xFF211D1B.toInt(), 0xFF110E0D.toInt()),
-                    floatArrayOf(0f, 0.52f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
+            color = if (isWhite) 0xFFFFFFFF.toInt() else 0xFF3B3B3B.toInt()
         }
-
-        val outerStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val shadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = if (isWhite) 0xFFDFDFDF.toInt() else 0xFF282828.toInt()
+        }
+        val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = if (isWhite) 4.6f else 4.2f
+            strokeWidth = if (isWhite) 2.55f else 1.55f
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
-            color = if (isWhite) 0xFF2B231E.toInt() else 0xFF0A0807.toInt()
+            color = if (isWhite) 0xFF2B2B2B.toInt() else 0xFF222222.toInt()
         }
-
-        // Subtle luminous rim on Black silhouette so edges pop on dark squares too
-        val rimStrokePaint = if (!isWhite) {
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 1.6f
-                strokeJoin = Paint.Join.ROUND
-                strokeCap = Paint.Cap.ROUND
-                color = 0x55E8DEC8
-            }
-        } else null
-
-        val detailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = if (isWhite) 3.1f else 3.2f
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
-            color = if (isWhite) 0xFF473A32.toInt() else 0xFFE8DEC8.toInt()
-        }
-
         val detailFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = if (isWhite) 0xFF2B231E.toInt() else 0xFFE8DEC8.toInt()
+            color = 0xFF2B2B2B.toInt()
+        }
+        val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+        }
+        val clearStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
         }
 
+        val bodyPath = when (piece.type) {
+            ChessPieceType.PAWN -> buildPawnBodyPath()
+            ChessPieceType.ROOK -> buildRookBodyPath()
+            ChessPieceType.KNIGHT -> buildKnightBodyPath()
+            ChessPieceType.BISHOP -> buildBishopBodyPath()
+            ChessPieceType.QUEEN -> buildQueenBodyPath()
+            ChessPieceType.KING -> buildKingBodyPath()
+        }
+        val basePath = if (piece.type == ChessPieceType.PAWN) null else buildDetachedPedestalPath()
+
+        // 1. Render main body with flat 2-tone right-edge shading & clean outline
+        drawShadedShape(
+            canvas = canvas,
+            shape = bodyPath,
+            fillPaint = fillPaint,
+            shadePaint = shadePaint,
+            outlinePaint = outlinePaint,
+            shadeShiftX = 5.4f,
+            shadeShiftY = 1.4f
+        )
+
+        // 2. Render detached Neo pedestal base (leaves true transparent negative-space gap at y = 71.5..77.0)
+        if (basePath != null) {
+            drawShadedShape(
+                canvas = canvas,
+                shape = basePath,
+                fillPaint = fillPaint,
+                shadePaint = shadePaint,
+                outlinePaint = outlinePaint,
+                shadeShiftX = 6.2f,
+                shadeShiftY = 1.8f
+            )
+        }
+
+        // 3. Apply signature Neo piece cutouts & crisp details
         when (piece.type) {
-            ChessPieceType.KING -> drawKing(canvas, fillPaint, outerStrokePaint, rimStrokePaint, detailPaint)
-            ChessPieceType.QUEEN -> drawQueen(canvas, fillPaint, outerStrokePaint, rimStrokePaint, detailPaint)
-            ChessPieceType.ROOK -> drawRook(canvas, fillPaint, outerStrokePaint, rimStrokePaint, detailPaint)
-            ChessPieceType.BISHOP -> drawBishop(canvas, fillPaint, outerStrokePaint, rimStrokePaint, detailPaint)
-            ChessPieceType.KNIGHT -> drawKnight(canvas, fillPaint, outerStrokePaint, rimStrokePaint, detailPaint, detailFillPaint)
-            ChessPieceType.PAWN -> drawPawn(canvas, fillPaint, outerStrokePaint, rimStrokePaint, detailPaint)
+            ChessPieceType.KNIGHT -> {
+                if (isWhite) {
+                    canvas.drawCircle(38.5f, 33.0f, 3.1f, detailFillPaint)
+                } else {
+                    // True transparent eye cutout so the green/cream square peeks through
+                    canvas.drawCircle(38.5f, 33.0f, 3.2f, clearPaint)
+                }
+            }
+
+            ChessPieceType.BISHOP -> {
+                val slashPath = Path().apply {
+                    moveTo(67.5f, 34.0f)
+                    lineTo(49.5f, 50.8f)
+                }
+                if (isWhite) {
+                    // Cut out the diagonal notch cleanly, then draw crisp #2B2B2B mitre slash
+                    val whiteSlashOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = 5.6f
+                        strokeCap = Paint.Cap.ROUND
+                        color = 0xFF2B2B2B.toInt()
+                    }
+                    canvas.drawPath(slashPath, whiteSlashOutline)
+                } else {
+                    // True transparent diagonal mitre slash cutout slicing cleanly from right edge inward
+                    clearStrokePaint.strokeWidth = 6.0f
+                    canvas.drawPath(slashPath, clearStrokePaint)
+                }
+            }
+
+            ChessPieceType.KING -> {
+                val cleftPath = buildKingCenterCleftPath()
+                if (isWhite) {
+                    // Subtle clean vertical center cleft contour inside the upper crown lobe
+                    val cleftStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = 2.4f
+                        strokeJoin = Paint.Join.ROUND
+                        strokeCap = Paint.Cap.ROUND
+                        color = 0xFF2B2B2B.toInt()
+                    }
+                    canvas.drawPath(cleftPath, cleftStroke)
+                } else {
+                    // True transparent inner center cleft cutout matching the reference Black King
+                    canvas.drawPath(cleftPath, clearPaint)
+                }
+            }
+
+            else -> Unit
         }
 
+        canvas.restore()
         return bmp.asImageBitmap()
     }
 
-    private fun drawPedestalBase(
+    /**
+     * Paints a unified flat silhouette with subtle 2-tone right-side shading computed via geometric
+     * path difference (`shape - shifted(shape)`), followed by a crisp uniform outer stroke.
+     */
+    private fun drawShadedShape(
         canvas: AndroidCanvas,
+        shape: Path,
         fillPaint: Paint,
-        outerStroke: Paint,
-        rimStroke: Paint?,
-        detailPaint: Paint,
-        leftX: Float = 44f,
-        rightX: Float = 148f
+        shadePaint: Paint,
+        outlinePaint: Paint,
+        shadeShiftX: Float,
+        shadeShiftY: Float
     ) {
-        val basePath = Path().apply {
-            moveTo(leftX + 10f, 134f)
-            cubicTo(leftX + 4f, 140f, leftX + 2f, 147f, leftX + 6f, 152f)
-            lineTo(leftX, 165f)
-            cubicTo(leftX, 171f, leftX + 8f, 173f, 96f, 173f)
-            cubicTo(rightX - 8f, 173f, rightX, 171f, rightX, 165f)
-            lineTo(rightX - 6f, 152f)
-            cubicTo(rightX - 2f, 147f, rightX - 4f, 140f, rightX - 10f, 134f)
-            close()
-        }
-        canvas.drawPath(basePath, fillPaint)
-        canvas.drawPath(basePath, outerStroke)
-        rimStroke?.let { canvas.drawPath(basePath, it) }
+        canvas.drawPath(shape, fillPaint)
 
-        // Tiered collar lines
-        canvas.drawLine(leftX + 10f, 147f, rightX - 10f, 147f, detailPaint)
-        canvas.drawLine(leftX + 7f, 161f, rightX - 7f, 161f, detailPaint)
+        // Flat right-edge crescent shadow (identical studio-grade 2-tone style across every curve)
+        val shifted = Path(shape)
+        val matrix = Matrix().apply { setTranslate(-shadeShiftX, -shadeShiftY) }
+        shifted.transform(matrix)
+        val rightEdgeShade = Path(shape)
+        rightEdgeShade.op(shifted, Path.Op.DIFFERENCE)
+
+        canvas.save()
+        canvas.clipPath(shape)
+        canvas.drawPath(rightEdgeShade, shadePaint)
+        canvas.restore()
+
+        canvas.drawPath(shape, outlinePaint)
     }
 
-    private fun drawKing(
-        canvas: AndroidCanvas,
-        fillPaint: Paint,
-        outerStroke: Paint,
-        rimStroke: Paint?,
-        detailPaint: Paint
-    ) {
-        // Maltese cross finial
-        val cross = Path().apply {
-            moveTo(91f, 15f)
-            lineTo(101f, 15f)
-            lineTo(100f, 27f)
-            lineTo(112f, 26f)
-            lineTo(112f, 36f)
-            lineTo(100f, 35f)
-            lineTo(101f, 48f)
-            lineTo(91f, 48f)
-            lineTo(92f, 35f)
-            lineTo(80f, 36f)
-            lineTo(80f, 26f)
-            lineTo(92f, 27f)
-            close()
-        }
-        canvas.drawPath(cross, fillPaint)
-        canvas.drawPath(cross, outerStroke)
-        rimStroke?.let { canvas.drawPath(cross, it) }
-
-        // Sculpted flared crown + torso
-        val body = Path().apply {
-            moveTo(96f, 49f)
-            cubicTo(114f, 48f, 138f, 52f, 142f, 70f)
-            cubicTo(145f, 84f, 133f, 99f, 126f, 114f)
-            cubicTo(123f, 121f, 128f, 129f, 134f, 135f)
-            lineTo(58f, 135f)
-            cubicTo(64f, 129f, 69f, 121f, 66f, 114f)
-            cubicTo(59f, 99f, 47f, 84f, 50f, 70f)
-            cubicTo(54f, 52f, 78f, 48f, 96f, 49f)
-            close()
-        }
-        canvas.drawPath(body, fillPaint)
-        canvas.drawPath(body, outerStroke)
-        rimStroke?.let { canvas.drawPath(body, it) }
-
-        // Crown inner curves & collar
-        val innerCrown = Path().apply {
-            moveTo(96f, 54f)
-            lineTo(96f, 110f)
-            moveTo(64f, 76f)
-            cubicTo(78f, 68f, 114f, 68f, 128f, 76f)
-            moveTo(66f, 114f)
-            cubicTo(82f, 108f, 110f, 108f, 126f, 114f)
-            moveTo(62f, 126f)
-            cubicTo(80f, 121f, 112f, 121f, 130f, 126f)
-        }
-        canvas.drawPath(innerCrown, detailPaint)
-        drawPedestalBase(canvas, fillPaint, outerStroke, rimStroke, detailPaint, 43f, 149f)
+    /**
+     * Signature Neo detached horizontal pedestal base (`y = 77.0..89.5`, width `64`).
+     * Flat bottom with crisp rounded top shoulders, separated from body by `5.5` transparent units.
+     */
+    private fun buildDetachedPedestalPath(): Path = Path().apply {
+        moveTo(18.0f, 87.2f)
+        cubicTo(18.0f, 80.0f, 22.8f, 77.0f, 30.0f, 77.0f)
+        lineTo(70.0f, 77.0f)
+        cubicTo(77.2f, 77.0f, 82.0f, 80.0f, 82.0f, 87.2f)
+        cubicTo(82.0f, 88.8f, 80.8f, 89.5f, 79.2f, 89.5f)
+        lineTo(20.8f, 89.5f)
+        cubicTo(19.2f, 89.5f, 18.0f, 88.8f, 18.0f, 87.2f)
+        close()
     }
 
-    private fun drawQueen(
-        canvas: AndroidCanvas,
-        fillPaint: Paint,
-        outerStroke: Paint,
-        rimStroke: Paint?,
-        detailPaint: Paint
-    ) {
-        // 5-point coronet + tapered gown
-        val body = Path().apply {
-            moveTo(41f, 62f)
-            lineTo(64f, 98f)
-            lineTo(66f, 46f)
-            lineTo(84f, 93f)
-            lineTo(96f, 38f)
-            lineTo(108f, 93f)
-            lineTo(126f, 46f)
-            lineTo(128f, 98f)
-            lineTo(151f, 62f)
-            lineTo(136f, 120f)
-            cubicTo(134f, 127f, 135f, 131f, 138f, 136f)
-            lineTo(54f, 136f)
-            cubicTo(57f, 131f, 58f, 127f, 56f, 120f)
+    /**
+     * 1. Neo Pawn: Unified smooth bell silhouette (NO detached base gap).
+     * Spherical head `(50, 30, r=14.2)`, soft neck collar, smoothly flared bell skirt to flat `y = 89.5`.
+     */
+    private fun buildPawnBodyPath(): Path {
+        val head = Path().apply {
+            addCircle(50.0f, 30.5f, 14.2f, Path.Direction.CW)
+        }
+        val collar = Path().apply {
+            addRoundRect(RectF(35.0f, 42.5f, 65.0f, 50.5f), 4.0f, 4.0f, Path.Direction.CW)
+        }
+        val skirt = Path().apply {
+            moveTo(39.0f, 48.0f)
+            lineTo(61.0f, 48.0f)
+            cubicTo(61.8f, 62.0f, 70.5f, 71.0f, 78.2f, 81.5f)
+            cubicTo(79.6f, 83.4f, 80.0f, 85.4f, 80.0f, 87.2f)
+            cubicTo(80.0f, 88.8f, 78.8f, 89.5f, 77.2f, 89.5f)
+            lineTo(22.8f, 89.5f)
+            cubicTo(21.2f, 89.5f, 20.0f, 88.8f, 20.0f, 87.2f)
+            cubicTo(20.0f, 85.4f, 20.4f, 83.4f, 21.8f, 81.5f)
+            cubicTo(29.5f, 71.0f, 38.2f, 62.0f, 39.0f, 48.0f)
             close()
         }
-        canvas.drawPath(body, fillPaint)
-        canvas.drawPath(body, outerStroke)
-        rimStroke?.let { canvas.drawPath(body, it) }
+        val unified = Path(head)
+        unified.op(collar, Path.Op.UNION)
+        unified.op(skirt, Path.Op.UNION)
+        return unified
+    }
 
-        // 5 crown pearls
-        val pearls = listOf(
-            39f to 57f,
-            66f to 41f,
-            96f to 32f,
-            126f to 41f,
-            153f to 57f
+    /**
+     * 2. Neo Rook: 3 bold rectangular crenellations stepping smoothly into a sturdy flared tower (`y = 14..71.5`).
+     */
+    private fun buildRookBodyPath(): Path = Path().apply {
+        // Left merlon
+        moveTo(25.0f, 16.0f)
+        cubicTo(25.0f, 14.6f, 26.0f, 14.0f, 27.2f, 14.0f)
+        lineTo(35.8f, 14.0f)
+        lineTo(35.8f, 23.5f)
+        // Left notch
+        lineTo(43.5f, 23.5f)
+        lineTo(43.5f, 14.0f)
+        // Center merlon
+        lineTo(56.5f, 14.0f)
+        lineTo(56.5f, 23.5f)
+        // Right notch
+        lineTo(64.2f, 23.5f)
+        lineTo(64.2f, 14.0f)
+        // Right merlon
+        lineTo(72.8f, 14.0f)
+        cubicTo(74.0f, 14.0f, 75.0f, 14.6f, 75.0f, 16.0f)
+        lineTo(75.0f, 32.5f)
+        cubicTo(75.0f, 35.0f, 72.5f, 37.0f, 68.5f, 39.5f)
+        // Right tower wall flaring cleanly to waist
+        lineTo(73.0f, 69.5f)
+        cubicTo(73.2f, 70.8f, 72.2f, 71.5f, 70.8f, 71.5f)
+        lineTo(29.2f, 71.5f)
+        cubicTo(27.8f, 71.5f, 26.8f, 70.8f, 27.0f, 69.5f)
+        // Left tower wall
+        lineTo(31.5f, 39.5f)
+        cubicTo(27.5f, 37.0f, 25.0f, 35.0f, 25.0f, 32.5f)
+        close()
+    }
+
+    /**
+     * 3. Neo Knight: Bold left-facing stylized chess horse silhouette (`y = 12.5..71.5`).
+     */
+    private fun buildKnightBodyPath(): Path = Path().apply {
+        moveTo(27.5f, 71.5f)
+        // Chest curving up into crisp under-jaw cut
+        cubicTo(28.0f, 61.5f, 36.5f, 54.5f, 47.0f, 48.5f)
+        // Underside of jaw sweeping out to rounded snout
+        cubicTo(39.0f, 50.0f, 31.0f, 52.8f, 25.2f, 51.8f)
+        cubicTo(20.0f, 50.8f, 18.8f, 46.2f, 21.2f, 41.2f)
+        // Forehead / nose bridge rising smoothly to crown
+        cubicTo(25.8f, 32.2f, 33.8f, 25.2f, 41.5f, 20.5f)
+        // Pointed triangular ear
+        lineTo(43.2f, 12.5f)
+        lineTo(52.5f, 19.8f)
+        // Thick sweeping arched mane down right back to waist
+        cubicTo(66.5f, 22.8f, 78.2f, 36.5f, 78.5f, 55.5f)
+        cubicTo(78.6f, 62.5f, 76.8f, 67.8f, 74.8f, 70.2f)
+        cubicTo(74.0f, 71.2f, 73.0f, 71.5f, 71.5f, 71.5f)
+        close()
+    }
+
+    /**
+     * 4. Neo Bishop: Circular top finial ball + plump almond/mitre teardrop body (`y = 10..71.5`).
+     */
+    private fun buildBishopBodyPath(): Path {
+        val finial = Path().apply {
+            addCircle(50.0f, 15.8f, 5.6f, Path.Direction.CW)
+        }
+        val mitre = Path().apply {
+            moveTo(50.0f, 20.5f)
+            cubicTo(64.5f, 29.0f, 74.2f, 43.0f, 72.5f, 57.5f)
+            cubicTo(71.6f, 64.2f, 69.8f, 68.5f, 68.2f, 70.5f)
+            cubicTo(67.4f, 71.2f, 66.5f, 71.5f, 65.2f, 71.5f)
+            lineTo(34.8f, 71.5f)
+            cubicTo(33.5f, 71.5f, 32.6f, 71.2f, 31.8f, 70.5f)
+            cubicTo(30.2f, 68.5f, 28.4f, 64.2f, 27.5f, 57.5f)
+            cubicTo(25.8f, 43.0f, 35.5f, 29.0f, 50.0f, 20.5f)
+            close()
+        }
+        val unified = Path(mitre)
+        unified.op(finial, Path.Op.UNION)
+        return unified
+    }
+
+    /**
+     * 5. Neo Queen: Bold 5-point splayed crown with circular tip pearls and deep smooth valleys (`y = 13..71.5`).
+     */
+    private fun buildQueenBodyPath(): Path {
+        val crown = Path().apply {
+            moveTo(17.5f, 32.0f)
+            lineTo(31.5f, 51.0f)
+            lineTo(33.5f, 22.5f)
+            lineTo(43.5f, 48.0f)
+            lineTo(50.0f, 18.5f)
+            lineTo(56.5f, 48.0f)
+            lineTo(66.5f, 22.5f)
+            lineTo(68.5f, 51.0f)
+            lineTo(82.5f, 32.0f)
+            lineTo(73.2f, 69.8f)
+            cubicTo(72.9f, 71.0f, 72.0f, 71.5f, 70.6f, 71.5f)
+            lineTo(29.4f, 71.5f)
+            cubicTo(28.0f, 71.5f, 27.1f, 71.0f, 26.8f, 69.8f)
+            close()
+        }
+        val unified = Path(crown)
+        val pearls = arrayOf(
+            16.5f to 29.5f,
+            33.2f to 20.5f,
+            50.0f to 16.5f,
+            66.8f to 20.5f,
+            83.5f to 29.5f
         )
         for ((px, py) in pearls) {
-            canvas.drawCircle(px, py, 7.2f, fillPaint)
-            canvas.drawCircle(px, py, 7.2f, outerStroke)
-            rimStroke?.let { canvas.drawCircle(px, py, 7.2f, it) }
+            val pearlPath = Path().apply {
+                addCircle(px, py, 4.9f, Path.Direction.CW)
+            }
+            unified.op(pearlPath, Path.Op.UNION)
         }
-
-        // Waist & coronet trim arcs
-        val trim = Path().apply {
-            moveTo(60f, 114f)
-            cubicTo(80f, 107f, 112f, 107f, 132f, 114f)
-            moveTo(58f, 126f)
-            cubicTo(80f, 120f, 112f, 120f, 134f, 126f)
-        }
-        canvas.drawPath(trim, detailPaint)
-        drawPedestalBase(canvas, fillPaint, outerStroke, rimStroke, detailPaint, 43f, 149f)
+        return unified
     }
 
-    private fun drawRook(
-        canvas: AndroidCanvas,
-        fillPaint: Paint,
-        outerStroke: Paint,
-        rimStroke: Paint?,
-        detailPaint: Paint
-    ) {
-        // 3-crenellation battlement turret + tapered stone tower
-        val turret = Path().apply {
-            moveTo(50f, 40f)
-            lineTo(68f, 40f)
-            lineTo(68f, 56f)
-            lineTo(84f, 56f)
-            lineTo(84f, 40f)
-            lineTo(108f, 40f)
-            lineTo(108f, 56f)
-            lineTo(124f, 56f)
-            lineTo(124f, 40f)
-            lineTo(142f, 40f)
-            lineTo(142f, 74f)
-            lineTo(128f, 84f)
-            lineTo(132f, 136f)
-            lineTo(60f, 136f)
-            lineTo(64f, 84f)
-            lineTo(50f, 74f)
+    /**
+     * 6. Neo King: Chunky top cross (`+`) + wide plump double-lobed heart/apple crown (`y = 10..71.5`).
+     */
+    private fun buildKingBodyPath(): Path {
+        val crossVert = Path().apply {
+            addRoundRect(RectF(45.8f, 10.5f, 54.2f, 32.5f), 2.0f, 2.0f, Path.Direction.CW)
+        }
+        val crossHoriz = Path().apply {
+            addRoundRect(RectF(39.2f, 15.2f, 60.8f, 22.8f), 2.0f, 2.0f, Path.Direction.CW)
+        }
+        val lobes = Path().apply {
+            moveTo(50.0f, 33.0f)
+            // Right plump crown shoulder curving out & tapering smoothly to waist
+            cubicTo(57.0f, 26.0f, 76.5f, 26.0f, 82.0f, 39.5f)
+            cubicTo(85.5f, 48.2f, 79.0f, 60.5f, 72.8f, 70.0f)
+            cubicTo(72.1f, 71.1f, 71.2f, 71.5f, 69.8f, 71.5f)
+            lineTo(30.2f, 71.5f)
+            cubicTo(28.8f, 71.5f, 27.9f, 71.1f, 27.2f, 70.0f)
+            // Left plump crown shoulder mirroring symmetrically
+            cubicTo(21.0f, 60.5f, 14.5f, 48.2f, 18.0f, 39.5f)
+            cubicTo(23.5f, 26.0f, 43.0f, 26.0f, 50.0f, 33.0f)
             close()
         }
-        canvas.drawPath(turret, fillPaint)
-        canvas.drawPath(turret, outerStroke)
-        rimStroke?.let { canvas.drawPath(turret, it) }
-
-        // Masonry & collar accent lines
-        canvas.drawLine(55f, 72f, 137f, 72f, detailPaint)
-        canvas.drawLine(66f, 85f, 126f, 85f, detailPaint)
-        canvas.drawLine(63f, 124f, 129f, 124f, detailPaint)
-        drawPedestalBase(canvas, fillPaint, outerStroke, rimStroke, detailPaint, 46f, 146f)
+        val unified = Path(lobes)
+        unified.op(crossVert, Path.Op.UNION)
+        unified.op(crossHoriz, Path.Op.UNION)
+        return unified
     }
 
-    private fun drawBishop(
-        canvas: AndroidCanvas,
-        fillPaint: Paint,
-        outerStroke: Paint,
-        rimStroke: Paint?,
-        detailPaint: Paint
-    ) {
-        // Pointed Staunton miter + waist
-        val miter = Path().apply {
-            moveTo(96f, 40f)
-            cubicTo(118f, 54f, 131f, 78f, 124f, 102f)
-            cubicTo(120f, 113f, 121f, 122f, 128f, 136f)
-            lineTo(64f, 136f)
-            cubicTo(71f, 122f, 72f, 113f, 68f, 102f)
-            cubicTo(61f, 78f, 74f, 54f, 96f, 40f)
-            close()
-        }
-        canvas.drawPath(miter, fillPaint)
-        canvas.drawPath(miter, outerStroke)
-        rimStroke?.let { canvas.drawPath(miter, it) }
-
-        // Top finial orb
-        canvas.drawCircle(96f, 30f, 9f, fillPaint)
-        canvas.drawCircle(96f, 30f, 9f, outerStroke)
-        rimStroke?.let { canvas.drawCircle(96f, 30f, 9f, it) }
-
-        // Classic diagonal bishop cleft + collar ring
-        val detail = Path().apply {
-            moveTo(86f, 82f)
-            lineTo(113f, 57f)
-            moveTo(96f, 74f)
-            lineTo(96f, 96f)
-            moveTo(85f, 85f)
-            lineTo(107f, 85f)
-            moveTo(71f, 114f)
-            cubicTo(85f, 109f, 107f, 109f, 121f, 114f)
-            moveTo(68f, 126f)
-            cubicTo(84f, 122f, 108f, 122f, 124f, 126f)
-        }
-        canvas.drawPath(detail, detailPaint)
-        drawPedestalBase(canvas, fillPaint, outerStroke, rimStroke, detailPaint, 46f, 146f)
-    }
-
-    private fun drawKnight(
-        canvas: AndroidCanvas,
-        fillPaint: Paint,
-        outerStroke: Paint,
-        rimStroke: Paint?,
-        detailPaint: Paint,
-        detailFill: Paint
-    ) {
-        // Classic sculpted Staunton horse head profile facing left
-        val horse = Path().apply {
-            moveTo(58f, 136f)
-            cubicTo(61f, 116f, 72f, 103f, 84f, 92f)
-            // Under jaw & snout
-            cubicTo(72f, 94f, 61f, 98f, 50f, 96f)
-            cubicTo(42f, 94f, 40f, 85f, 44f, 78f)
-            cubicTo(50f, 68f, 62f, 56f, 72f, 46f)
-            // Pointed ear
-            lineTo(75f, 27f)
-            lineTo(89f, 40f)
-            // Arched crest & mane sweeping down to neck
-            cubicTo(112f, 40f, 136f, 56f, 142f, 84f)
-            cubicTo(146f, 104f, 140f, 122f, 134f, 136f)
-            close()
-        }
-        canvas.drawPath(horse, fillPaint)
-        canvas.drawPath(horse, outerStroke)
-        rimStroke?.let { canvas.drawPath(horse, it) }
-
-        // Mane sweep, bridle, nostril, and eye
-        val mane = Path().apply {
-            moveTo(96f, 48f)
-            cubicTo(118f, 54f, 130f, 78f, 125f, 126f)
-            moveTo(74f, 90f)
-            cubicTo(86f, 86f, 95f, 78f, 96f, 68f)
-        }
-        canvas.drawPath(mane, detailPaint)
-        canvas.drawCircle(74f, 63f, 3.8f, detailFill)
-        canvas.drawCircle(52f, 84f, 2.5f, detailFill)
-
-        drawPedestalBase(canvas, fillPaint, outerStroke, rimStroke, detailPaint, 45f, 147f)
-    }
-
-    private fun drawPawn(
-        canvas: AndroidCanvas,
-        fillPaint: Paint,
-        outerStroke: Paint,
-        rimStroke: Paint?,
-        detailPaint: Paint
-    ) {
-        // Flared torso
-        val torso = Path().apply {
-            moveTo(81f, 82f)
-            lineTo(111f, 82f)
-            cubicTo(113f, 104f, 122f, 120f, 130f, 136f)
-            lineTo(62f, 136f)
-            cubicTo(70f, 120f, 79f, 104f, 81f, 82f)
-            close()
-        }
-        canvas.drawPath(torso, fillPaint)
-        canvas.drawPath(torso, outerStroke)
-        rimStroke?.let { canvas.drawPath(torso, it) }
-
-        // Slim collar ring
-        val collar = Path().apply {
-            moveTo(71f, 81f)
-            cubicTo(71f, 73f, 121f, 73f, 121f, 81f)
-            cubicTo(121f, 89f, 71f, 89f, 71f, 81f)
-            close()
-        }
-        canvas.drawPath(collar, fillPaint)
-        canvas.drawPath(collar, outerStroke)
-        rimStroke?.let { canvas.drawPath(collar, it) }
-
-        // Spherical pawn head
-        canvas.drawCircle(96f, 54f, 22f, fillPaint)
-        canvas.drawCircle(96f, 54f, 22f, outerStroke)
-        rimStroke?.let { canvas.drawCircle(96f, 54f, 22f, it) }
-
-        // Inner collar detail line
-        canvas.drawLine(76f, 81f, 116f, 81f, detailPaint)
-        drawPedestalBase(canvas, fillPaint, outerStroke, rimStroke, detailPaint, 48f, 144f)
+    /**
+     * Subtle vertical inner crown cleft between the King's two shoulders (`y = 37..57`).
+     * Rendered as a true transparent negative-space cutout on Black, and crisp `#2B2B2B` arch on White.
+     */
+    private fun buildKingCenterCleftPath(): Path = Path().apply {
+        moveTo(50.0f, 37.5f)
+        cubicTo(53.2f, 41.5f, 53.6f, 49.5f, 50.0f, 56.5f)
+        cubicTo(46.4f, 49.5f, 46.8f, 41.5f, 50.0f, 37.5f)
+        close()
     }
 }

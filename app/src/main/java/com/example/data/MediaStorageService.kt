@@ -183,6 +183,108 @@ class MediaStorageService {
         }
     }
 
+    /**
+     * Extracts the bucket-relative object path from any Supabase Storage URL belonging to
+     * `bucket = "chat"` (`/storage/v1/object/public/chat/...` or `/storage/v1/object/sign/chat/...`).
+     */
+    fun extractStoragePathFromUrl(url: String?): String? {
+        val raw = url?.trim().orEmpty()
+        if (raw.isBlank()) return null
+        val markers = listOf(
+            "/storage/v1/object/public/$SUPABASE_BUCKET/",
+            "/storage/v1/object/sign/$SUPABASE_BUCKET/",
+            "/storage/v1/object/authenticated/$SUPABASE_BUCKET/"
+        )
+        for (marker in markers) {
+            val idx = raw.indexOf(marker, ignoreCase = true)
+            if (idx >= 0) {
+                val afterMarker = raw.substring(idx + marker.length)
+                val withoutQuery = afterMarker.substringBefore("?").substringBefore("#").trim('/')
+                if (withoutQuery.isNotBlank()) {
+                    return runCatching {
+                        java.net.URLDecoder.decode(withoutQuery, "UTF-8")
+                    }.getOrDefault(withoutQuery)
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Bulk-deletes media objects from Supabase Storage (`bucket = "chat"`) in chunks of 50.
+     * Falls back per-file on non-2xx responses and ignores 404s so already-removed files never
+     * block a full chat deletion.
+     */
+    suspend fun deleteMediaFiles(paths: List<String>): Int = withContext(Dispatchers.IO) {
+        val uniquePaths = paths
+            .map { it.trim().trimStart('/') }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (uniquePaths.isEmpty()) return@withContext 0
+
+        var deletedCount = 0
+        val bulkEndpoint = "$supabaseUrl/storage/v1/object/$SUPABASE_BUCKET"
+
+        for (batch in uniquePaths.chunked(50)) {
+            var batchSucceeded = false
+            try {
+                val prefixesArr = org.json.JSONArray()
+                batch.forEach { prefixesArr.put(it) }
+                val payload = JSONObject().put("prefixes", prefixesArr).toString()
+                val req = Request.Builder()
+                    .url(bulkEndpoint)
+                    .delete(payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                    .addHeader("apikey", supabasePublishableKey)
+                    .addHeader("Authorization", "Bearer $supabasePublishableKey")
+                    .addHeader("Content-Type", "application/json")
+                    .build()
+
+                client.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        deletedCount += batch.size
+                        batchSucceeded = true
+                    } else {
+                        val err = res.body?.string()?.take(200).orEmpty()
+                        Log.w(TAG, "Supabase bulk delete HTTP ${res.code}: $err")
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Supabase bulk delete error: ${e.message}")
+            }
+
+            if (!batchSucceeded) {
+                for (path in batch) {
+                    try {
+                        val encoded = path.split("/").joinToString("/") { seg ->
+                            URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+                        }
+                        val singleUrl = "$supabaseUrl/storage/v1/object/$SUPABASE_BUCKET/$encoded"
+                        val req = Request.Builder()
+                            .url(singleUrl)
+                            .delete()
+                            .addHeader("apikey", supabasePublishableKey)
+                            .addHeader("Authorization", "Bearer $supabasePublishableKey")
+                            .build()
+                        client.newCall(req).execute().use { res ->
+                            if (res.isSuccessful || res.code == 404) {
+                                deletedCount++
+                            } else {
+                                Log.w(TAG, "Supabase single delete HTTP ${res.code} for $path")
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Supabase single delete failed for $path: ${e.message}")
+                    }
+                }
+            }
+        }
+        deletedCount
+    }
+
     data class SupabaseCheckResult(
         val isReachable: Boolean,
         val detail: String

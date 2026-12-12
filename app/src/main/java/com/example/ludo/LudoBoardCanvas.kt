@@ -842,8 +842,12 @@ fun LudoBoardCanvas(
                 }
             }
 
-            // Single-blit static board layer — 0 redraws of 225 grid tiles during hops, pulses, or cut sparks
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            // Single-blit static board layer — isolated RenderNode, 0 redraws of 225 grid tiles during hops or pulses
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {}
+            ) {
                 val bmp = cachedBoardBitmap
                 if (bmp != null) {
                     drawImage(
@@ -1548,7 +1552,7 @@ fun LudoBoardCanvas(
                         modifier = Modifier
                             .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) }
                             .zIndex(32f)
-                            .alpha(badgeAlpha)
+                            .graphicsLayer { alpha = badgeAlpha }
                             .clip(RoundedCornerShape(999.dp))
                             .background(Color(0xFFFF3B4E))
                             .border(1.5.dp, Color(0xFFFFD166), RoundedCornerShape(999.dp))

@@ -1,0 +1,538 @@
+package com.example.ui
+
+import androidx.compose.runtime.Immutable
+import com.example.data.ChatMessage
+import com.example.data.ChatRoom
+import com.example.data.ChatSchemaConstants
+import com.example.data.MediaItem
+import com.example.data.MessageDeliveryStatus
+import com.example.data.MessageType
+import com.example.data.TypingMemberInfo
+import com.example.ludo.LudoInviteCodec
+import java.text.BreakIterator
+
+@Immutable
+enum class MessageClusterPosition {
+    SINGLE,
+    TOP,
+    MIDDLE,
+    BOTTOM
+}
+
+@Immutable
+enum class ChatPreviewBadgeKind {
+    LUDO,
+    SNAKES,
+    CHESS,
+    DOTS
+}
+
+@Immutable
+data class ResolvedChatPreview(
+    val text: String,
+    val badgeKind: ChatPreviewBadgeKind? = null,
+    val senderPrefix: String? = null,
+    val isEmptyPlaceholder: Boolean = false
+)
+
+/**
+ * Pre-computed, immutable UI model for a single Chat List row.
+ * All string formatting, timestamp calculations, typing previews, game-invite badge detection,
+ * and tick state are resolved off the main thread on Dispatchers.Default so LazyColumn scrolling
+ * stays locked at 60-120fps without main-thread allocations.
+ */
+@Immutable
+data class UiChatRow(
+    val chatId: String,
+    val chat: ChatRoom,
+    val title: String,
+    val photoUrl: String,
+    val formattedTimestamp: String,
+    val previewText: String,
+    val previewBadgeKind: ChatPreviewBadgeKind? = null,
+    val previewSenderPrefix: String? = null,
+    val isPreviewEmpty: Boolean = false,
+    val typingPreview: String?,
+    val isGroup: Boolean,
+    val isDemoChat: Boolean,
+    val isMuted: Boolean,
+    val isOnline: Boolean,
+    val unreadCount: Int,
+    val isLastMessageOutgoing: Boolean,
+    val lastReceiptStatus: MessageDeliveryStatus,
+    val contentType: String
+)
+
+/**
+ * Pre-computed, immutable UI model for a single row in ConversationPane's LazyColumn.
+ * Consolidates single messages and clustered captionless media albums, plus pre-formatted
+ * timestamps, day headers, cluster geometry, emoji-only detection, and Ludo invite codes.
+ */
+@Immutable
+data class UiMessageItem(
+    val key: String,
+    val message: ChatMessage,
+    val firstMessage: ChatMessage,
+    val containedMessageIds: Set<String>,
+    val dayKey: String,
+    val showDayDivider: Boolean,
+    val dayHeaderLabel: String,
+    val formattedTime: String,
+    val isOwnMessage: Boolean,
+    val isGroupChat: Boolean,
+    val isSystemMessage: Boolean,
+    val senderPhotoUrl: String,
+    val senderDisplayName: String,
+    val showSenderName: Boolean,
+    val clusterPosition: MessageClusterPosition,
+    val isFirstInGroup: Boolean,
+    val isLastInGroup: Boolean,
+    val receiptStatus: MessageDeliveryStatus,
+    val groupedMediaItems: List<MediaItem>?,
+    val resolvedMediaItems: List<MediaItem>,
+    val isEmojiOnly: Boolean,
+    val emojiOnlyCount: Int,
+    val emojiFontSizeSp: Int,
+    val ludoInviteCode: String?,
+    val contentType: String
+) {
+    fun containsMessageId(id: String): Boolean = id in containedMessageIds
+}
+
+object UiDisplayModelMapper {
+
+    fun buildUiChatRows(
+        chats: List<ChatRoom>,
+        currentUserId: String,
+        onlineUserIds: Set<String>,
+        typingByChatId: Map<String, List<TypingMemberInfo>>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<UiChatRow> {
+        if (chats.isEmpty()) return emptyList()
+        return chats.map { chat ->
+            val title = chat.displayTitle(currentUserId)
+            val photoUrl = chat.displayPhotoUrl(currentUserId)
+            val formattedTimestamp = ChatSchemaConstants.formatRelativeTimestamp(
+                timestamp = chat.lastMessageAt ?: chat.createdAt,
+                nowMillis = nowMillis
+            )
+            val typingMembers = typingByChatId[chat.id].orEmpty()
+            val typingPreview = formatTypingPreview(typingMembers, chat)
+            val resolvedPreview = resolveChatPreview(chat, currentUserId)
+            val otherUid = if (!chat.isGroup) {
+                chat.participantIds.firstOrNull { it != currentUserId }
+            } else {
+                null
+            }
+            val isOnline = otherUid != null && otherUid in onlineUserIds
+            val isLastMessageOutgoing = chat.lastMessageSenderId == currentUserId &&
+                chat.lastMessageText.isNotBlank()
+            val lastReceiptStatus = if (isLastMessageOutgoing) {
+                chat.receiptStatusFor(
+                    currentUserId = currentUserId,
+                    messageTimestampMs = chat.lastMessageTimestampMs,
+                    useRoomLastStatusFallback = true
+                )
+            } else {
+                MessageDeliveryStatus.SENT
+            }
+            UiChatRow(
+                chatId = chat.id,
+                chat = chat,
+                title = title,
+                photoUrl = photoUrl,
+                formattedTimestamp = formattedTimestamp,
+                previewText = resolvedPreview.text,
+                previewBadgeKind = resolvedPreview.badgeKind,
+                previewSenderPrefix = resolvedPreview.senderPrefix,
+                isPreviewEmpty = resolvedPreview.isEmptyPlaceholder,
+                typingPreview = typingPreview,
+                isGroup = chat.isGroup,
+                isDemoChat = chat.isDemoChat,
+                isMuted = chat.isMutedBy(currentUserId),
+                isOnline = isOnline,
+                unreadCount = chat.unreadCountFor(currentUserId),
+                isLastMessageOutgoing = isLastMessageOutgoing,
+                lastReceiptStatus = lastReceiptStatus,
+                contentType = if (chat.isGroup) "group_thread" else "dm_thread"
+            )
+        }
+    }
+
+    /**
+     * Builds reversed (newest-at-index-0 for reverseLayout = true) pre-computed UiMessageItems.
+     */
+    fun buildReversedUiMessageItems(
+        messages: List<ChatMessage>,
+        chat: ChatRoom,
+        currentUserId: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<UiMessageItem> {
+        if (messages.isEmpty()) return emptyList()
+
+        // Step 1: Group consecutive captionless media messages into WhatsApp-style albums
+        data class RawEntry(
+            val key: String,
+            val kindTag: String,
+            val dayKey: String,
+            val firstMessage: ChatMessage,
+            val representative: ChatMessage,
+            val containedIds: Set<String>,
+            val albumMediaItems: List<MediaItem>?
+        )
+
+        val dayKeys = Array(messages.size) { idx ->
+            ChatSchemaConstants.dayBucketKey(messages[idx].createdAt)
+        }
+
+        val rawEntries = ArrayList<RawEntry>(messages.size)
+        var i = 0
+        while (i < messages.size) {
+            val current = messages[i]
+            val currentDay = dayKeys[i]
+            if (!current.isClusterableCaptionlessMedia()) {
+                rawEntries.add(
+                    RawEntry(
+                        key = current.id,
+                        kindTag = "single",
+                        dayKey = currentDay,
+                        firstMessage = current,
+                        representative = current,
+                        containedIds = setOf(current.id),
+                        albumMediaItems = null
+                    )
+                )
+                i++
+                continue
+            }
+            val run = mutableListOf(current)
+            var j = i + 1
+            while (j < messages.size) {
+                val candidate = messages[j]
+                val candidateDay = dayKeys[j]
+                val prevInRun = run.last()
+                val canMerge = candidateDay == currentDay &&
+                    candidate.isClusterableCaptionlessMedia() &&
+                    candidate.senderId == current.senderId &&
+                    ChatSchemaConstants.isWithinGroupingWindow(
+                        prevInRun.createdAt,
+                        candidate.createdAt,
+                        maxGapMillis = 120_000L
+                    )
+                if (canMerge) {
+                    run.add(candidate)
+                    j++
+                } else {
+                    break
+                }
+            }
+            if (run.size >= 2) {
+                val allItems = run.flatMap { it.resolvedMediaItems() }
+                rawEntries.add(
+                    RawEntry(
+                        key = "album_${run.first().id}_${run.last().id}",
+                        kindTag = "album",
+                        dayKey = currentDay,
+                        firstMessage = run.first(),
+                        representative = run.last(),
+                        containedIds = run.mapTo(HashSet(run.size)) { it.id },
+                        albumMediaItems = allItems
+                    )
+                )
+            } else {
+                rawEntries.add(
+                    RawEntry(
+                        key = current.id,
+                        kindTag = "single",
+                        dayKey = currentDay,
+                        firstMessage = current,
+                        representative = current,
+                        containedIds = setOf(current.id),
+                        albumMediaItems = null
+                    )
+                )
+            }
+            i = j
+        }
+
+        // Step 2: Compute cluster geometry, pre-formatted timestamps, emoji-only flags, and content types
+        val total = rawEntries.size
+        val result = ArrayList<UiMessageItem>(total)
+        for (revIdx in 0 until total) {
+            val chronoIndex = total - 1 - revIdx
+            val entry = rawEntries[chronoIndex]
+            val msg = entry.representative
+            val firstMsg = entry.firstMessage
+            val prevEntry = rawEntries.getOrNull(chronoIndex - 1)
+            val nextEntry = rawEntries.getOrNull(chronoIndex + 1)
+            val prev = prevEntry?.representative
+            val next = nextEntry?.firstMessage
+
+            val currentDay = entry.dayKey
+            val prevDay = prevEntry?.dayKey
+            val nextDay = nextEntry?.dayKey
+            val showDayDivider = chronoIndex == 0 || currentDay != prevDay
+
+            val groupedWithPrev = !showDayDivider &&
+                !firstMsg.isSystemMessage &&
+                prev != null &&
+                !prev.isSystemMessage &&
+                prev.senderId == firstMsg.senderId &&
+                ChatSchemaConstants.isWithinGroupingWindow(
+                    prev.createdAt,
+                    firstMsg.createdAt,
+                    maxGapMillis = 180_000L
+                )
+            val groupedWithNext = !msg.isSystemMessage &&
+                next != null &&
+                !next.isSystemMessage &&
+                nextDay == currentDay &&
+                next.senderId == msg.senderId &&
+                ChatSchemaConstants.isWithinGroupingWindow(
+                    msg.createdAt,
+                    next.createdAt,
+                    maxGapMillis = 180_000L
+                )
+
+            val clusterPosition = when {
+                !groupedWithPrev && !groupedWithNext -> MessageClusterPosition.SINGLE
+                !groupedWithPrev && groupedWithNext -> MessageClusterPosition.TOP
+                groupedWithPrev && groupedWithNext -> MessageClusterPosition.MIDDLE
+                else -> MessageClusterPosition.BOTTOM
+            }
+
+            val isOwn = msg.senderId == currentUserId
+            val isDeleted = msg.isDeletedEffective
+            val ludoCode = if (!isDeleted && msg.messageType == MessageType.TEXT) {
+                LudoInviteCodec.extractRoomCode(msg.text)
+            } else {
+                null
+            }
+
+            val emojiCount = if (
+                !isDeleted &&
+                !msg.forwarded &&
+                !msg.isSystemMessage &&
+                msg.messageType == MessageType.TEXT &&
+                msg.replyTo == null &&
+                ludoCode == null
+            ) {
+                countEmojiOnlyGraphemesFast(msg.text)
+            } else {
+                0
+            }
+            val isEmojiOnly = emojiCount in 1..5
+            val emojiFontSizeSp = if (emojiCount <= 3) 34 else 28
+
+            val resolvedMedia = entry.albumMediaItems ?: if (
+                msg.messageType == MessageType.IMAGE || msg.messageType == MessageType.VIDEO
+            ) {
+                msg.resolvedMediaItems()
+            } else {
+                emptyList()
+            }
+
+            val receiptStatus = if (isOwn && !msg.isSystemMessage) {
+                chat.resolveOutgoingTickState(msg = msg, myUid = currentUserId)
+            } else {
+                MessageDeliveryStatus.SENT
+            }
+
+            val contentType = when {
+                msg.isSystemMessage -> "system_pill"
+                entry.albumMediaItems != null -> if (isOwn) "media_album_out" else "media_album_in"
+                isEmojiOnly -> if (isOwn) "emoji_only_out" else "emoji_only_in"
+                ludoCode != null -> if (isOwn) "ludo_invite_out" else "ludo_invite_in"
+                else -> "${msg.type}_${if (isOwn) "out" else "in"}"
+            }
+
+            result.add(
+                UiMessageItem(
+                    key = entry.key,
+                    message = msg,
+                    firstMessage = firstMsg,
+                    containedMessageIds = entry.containedIds,
+                    dayKey = currentDay,
+                    showDayDivider = showDayDivider,
+                    dayHeaderLabel = if (showDayDivider) {
+                        ChatSchemaConstants.formatDayHeader(firstMsg.createdAt, nowMillis)
+                    } else {
+                        ""
+                    },
+                    formattedTime = ChatSchemaConstants.formatMessageTime(msg.createdAt),
+                    isOwnMessage = isOwn,
+                    isGroupChat = chat.isGroup,
+                    isSystemMessage = msg.isSystemMessage,
+                    senderPhotoUrl = chat.participantInfo[msg.senderId]?.photoURL.orEmpty(),
+                    senderDisplayName = msg.senderName.ifBlank {
+                        chat.participantInfo[msg.senderId]?.displayName.orEmpty().ifBlank { "Member" }
+                    },
+                    showSenderName = chat.isGroup && !isOwn && !groupedWithPrev,
+                    clusterPosition = clusterPosition,
+                    isFirstInGroup = !groupedWithPrev,
+                    isLastInGroup = !groupedWithNext,
+                    receiptStatus = receiptStatus,
+                    groupedMediaItems = entry.albumMediaItems,
+                    resolvedMediaItems = resolvedMedia,
+                    isEmojiOnly = isEmojiOnly,
+                    emojiOnlyCount = emojiCount,
+                    emojiFontSizeSp = emojiFontSizeSp,
+                    ludoInviteCode = ludoCode,
+                    contentType = contentType
+                )
+            )
+        }
+        return result
+    }
+
+    private fun ChatMessage.isClusterableCaptionlessMedia(): Boolean {
+        if (isDeletedEffective || isSystemMessage || replyTo != null || forwarded) return false
+        if (messageType != MessageType.IMAGE && messageType != MessageType.VIDEO) return false
+        if (text.isNotBlank()) return false
+        return resolvedMediaItems().isNotEmpty()
+    }
+
+    private fun formatTypingPreview(
+        members: List<TypingMemberInfo>,
+        chat: ChatRoom
+    ): String? {
+        if (members.isEmpty()) return null
+        if (!chat.isGroup) return "typing..."
+        val names = members.map { m ->
+            m.name.ifBlank {
+                chat.participantInfo[m.uid]?.displayName.orEmpty()
+            }.substringBefore(" ").ifBlank { "Someone" }
+        }
+        return when (names.size) {
+            1 -> "${names[0]} is typing..."
+            2 -> "${names[0]} and ${names[1]} are typing..."
+            else -> "${names[0]} and ${names.size - 1} others are typing..."
+        }
+    }
+
+    fun resolveChatPreview(chat: ChatRoom, currentUserId: String): ResolvedChatPreview {
+        val raw = chat.lastMessageText.trim()
+        if (raw.isEmpty()) {
+            return ResolvedChatPreview(
+                text = "No messages yet",
+                isEmptyPlaceholder = true
+            )
+        }
+
+        // Concise sender label for Group Chats ONLY — 1-on-1 DMs drop redundant "You: " since inline ticks show ownership
+        val groupSenderPrefix: String? = if (chat.isGroup) {
+            if (chat.lastMessageSenderId == currentUserId) {
+                "You:"
+            } else {
+                chat.participantInfo[chat.lastMessageSenderId]?.displayName
+                    ?.substringBefore(" ")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "$it:" }
+            }
+        } else {
+            null
+        }
+
+        // Detect game invite previews and map to compact styled micro-badges
+        val lower = raw.lowercase()
+        val badgeKind: ChatPreviewBadgeKind? = when {
+            LudoInviteCodec.extractRoomCode(raw) != null ||
+                lower.contains("join my ludo") -> ChatPreviewBadgeKind.LUDO
+            lower.contains("join my snakes") ||
+                lower.contains("snakes & ladders room") -> ChatPreviewBadgeKind.SNAKES
+            lower.contains("join my chess") ||
+                lower.contains("chess match:") -> ChatPreviewBadgeKind.CHESS
+            lower.contains("join my dots") ||
+                lower.contains("dots & boxes room") -> ChatPreviewBadgeKind.DOTS
+            else -> null
+        }
+
+        if (badgeKind != null) {
+            return ResolvedChatPreview(
+                text = "",
+                badgeKind = badgeKind,
+                senderPrefix = groupSenderPrefix
+            )
+        }
+
+        val cleanedBody = normalizeSpecialPreviewText(raw, lower)
+        val finalPreview = if (groupSenderPrefix != null) {
+            "$groupSenderPrefix $cleanedBody"
+        } else {
+            cleanedBody
+        }
+        return ResolvedChatPreview(
+            text = finalPreview,
+            badgeKind = null,
+            senderPrefix = null
+        )
+    }
+
+    private fun normalizeSpecialPreviewText(raw: String, lower: String): String = when {
+        lower == "this message was deleted" ||
+            lower == "message deleted" ||
+            lower == "you deleted this message" ||
+            lower.startsWith("🚫") -> "🚫 Message deleted"
+        lower == "photo" || lower == "[photo]" || lower == "image" || lower == "[image]" -> "📷 Photo"
+        lower.startsWith("photo:") -> "📷 ${raw.substringAfter(":").trim().ifBlank { "Photo" }}"
+        lower == "video" || lower == "[video]" -> "🎥 Video"
+        lower.startsWith("video:") -> "🎥 ${raw.substringAfter(":").trim().ifBlank { "Video" }}"
+        lower == "poll" || lower == "[poll]" -> "📊 Poll"
+        lower.startsWith("poll:") -> "📊 ${raw.substringAfter(":").trim().ifBlank { "Poll" }}"
+        else -> raw
+    }
+
+    fun countEmojiOnlyGraphemesFast(raw: String): Int {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > 48) return 0
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(trimmed)
+        var start = iterator.first()
+        var end = iterator.next()
+        var emojiCount = 0
+        while (end != BreakIterator.DONE) {
+            val cluster = trimmed.substring(start, end)
+            if (!cluster.all { it.isWhitespace() }) {
+                if (!isEmojiClusterFast(cluster)) return 0
+                emojiCount++
+                if (emojiCount > 5) return 0
+            }
+            start = end
+            end = iterator.next()
+        }
+        return emojiCount
+    }
+
+    private fun isEmojiClusterFast(cluster: String): Boolean {
+        var hasEmojiCore = false
+        var i = 0
+        while (i < cluster.length) {
+            val cp = cluster.codePointAt(i)
+            i += Character.charCount(cp)
+            val isModifierOrJoiner = cp == 0x200D ||
+                cp == 0xFE0F ||
+                cp == 0xFE0E ||
+                cp == 0x20E3 ||
+                cp in 0x1F3FB..0x1F3FF
+            if (isModifierOrJoiner) continue
+            val isEmojiCp = cp in 0x1F300..0x1FAFF ||
+                cp in 0x2600..0x27BF ||
+                cp in 0x2300..0x23FF ||
+                cp in 0x1F1E6..0x1F1FF ||
+                cp == 0x2B50 ||
+                cp == 0x2B55 ||
+                cp == 0x3030 ||
+                cp == 0x303D ||
+                cp == 0x3297 ||
+                cp == 0x3299 ||
+                cp == 0x203C ||
+                cp == 0x2049 ||
+                cp in 0x2194..0x21AA ||
+                cp in 0x2934..0x2935 ||
+                cp in 0x2B05..0x2B07
+            if (!isEmojiCp) return false
+            hasEmojiCore = true
+        }
+        return hasEmojiCore
+    }
+}
