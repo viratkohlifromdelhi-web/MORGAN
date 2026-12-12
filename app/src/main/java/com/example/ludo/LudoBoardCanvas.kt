@@ -2706,12 +2706,14 @@ private fun buildArrowPath(centerX: Float, centerY: Float, radius: Float, angleD
 }
 
 /**
- * Crisp custom-drawn mini 4-color Ludo board/dice emblem for the Chats Hub Top App Bar.
+ * Crisp custom-drawn classic 4-color Ludo board emblem for Messages & Chat headers:
+ * - 2x2 rounded squares (Red #F43F5E, Green #22C55E, Blue #3B82F6, Yellow #FACC15)
+ * - Centered solid White circle with tiny dark espresso/navy center dot
  */
 @Composable
 fun LudoTopBarEmblem(
     hasActiveRoom: Boolean,
-    size: Dp = 24.dp,
+    size: Dp = 22.dp,
     modifier: Modifier = Modifier
 ) {
     val transition = rememberInfiniteTransition(label = "ludo_emblem_glow")
@@ -2728,68 +2730,68 @@ fun LudoTopBarEmblem(
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val gap = w * 0.08f
-        val quad = (w - gap * 3f) / 2f
-        val corner = CornerRadius(w * 0.14f, w * 0.14f)
+        val gap = w * (1.5f / 22f)
+        val quad = (w - gap) / 2f
+        val corner = CornerRadius(w * (2.5f / 22f), w * (2.5f / 22f))
 
         if (hasActiveRoom) {
             drawCircle(
-                color = LudoSeat.GREEN.color.copy(alpha = glowAlpha * 0.42f),
-                radius = w * 0.64f,
+                color = Color(0xFF22C55E).copy(alpha = glowAlpha * 0.42f),
+                radius = w * 0.62f,
                 center = Offset(w / 2f, h / 2f)
             )
         }
 
-        // 4 quadrant board squares (Red, Green, Blue, Yellow)
+        // 2x2 tight vibrant rounded squares
         drawRoundRect(
-            color = LudoSeat.RED.color,
-            topLeft = Offset(gap, gap),
+            color = Color(0xFFF43F5E),
+            topLeft = Offset(0f, 0f),
             size = Size(quad, quad),
             cornerRadius = corner
         )
         drawRoundRect(
-            color = LudoSeat.GREEN.color,
-            topLeft = Offset(gap * 2f + quad, gap),
+            color = Color(0xFF22C55E),
+            topLeft = Offset(quad + gap, 0f),
             size = Size(quad, quad),
             cornerRadius = corner
         )
         drawRoundRect(
-            color = LudoSeat.BLUE.color,
-            topLeft = Offset(gap, gap * 2f + quad),
+            color = Color(0xFF3B82F6),
+            topLeft = Offset(0f, quad + gap),
             size = Size(quad, quad),
             cornerRadius = corner
         )
         drawRoundRect(
-            color = LudoSeat.YELLOW.color,
-            topLeft = Offset(gap * 2f + quad, gap * 2f + quad),
+            color = Color(0xFFFACC15),
+            topLeft = Offset(quad + gap, quad + gap),
             size = Size(quad, quad),
             cornerRadius = corner
         )
 
-        // Crisp center dice diamond
+        // Centered solid White circle (diameter = 8.dp @ 22.dp) + dark center dot (diameter = 2.5.dp @ 22.dp)
         val cx = w / 2f
         val cy = h / 2f
-        val dr = w * 0.18f
-        val diamond = Path().apply {
-            moveTo(cx, cy - dr)
-            lineTo(cx + dr, cy)
-            lineTo(cx, cy + dr)
-            lineTo(cx - dr, cy)
-            close()
-        }
-        drawPath(diamond, color = Color.White)
-        drawCircle(color = Color(0xFF121218), radius = w * 0.055f, center = Offset(cx, cy))
+        drawCircle(
+            color = Color.White,
+            radius = w * (4.0f / 22f),
+            center = Offset(cx, cy)
+        )
+        drawCircle(
+            color = Color(0xFF18151C),
+            radius = w * (1.25f / 22f),
+            center = Offset(cx, cy)
+        )
 
-        // Live active room indicator dot
+        // Subtle live active room indicator dot
         if (hasActiveRoom) {
             drawCircle(
-                color = Color(0xFF0B0B0E),
-                radius = w * 0.17f,
+                color = Color(0xFF14110F),
+                radius = w * 0.16f,
                 center = Offset(w * 0.88f, h * 0.14f)
             )
             drawCircle(
-                color = LudoSeat.GREEN.color,
-                radius = w * 0.12f,
+                color = Color(0xFF22C55E),
+                radius = w * 0.11f,
                 center = Offset(w * 0.88f, h * 0.14f)
             )
         }

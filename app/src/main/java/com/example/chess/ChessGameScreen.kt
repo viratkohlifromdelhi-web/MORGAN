@@ -210,7 +210,7 @@ fun ChessGameScreen(
     var showInviteSheet by remember { mutableStateOf(false) }
     var showChatDrawer by remember { mutableStateOf(false) }
     var unreadChatCount by remember(room?.meta?.roomCode) { mutableIntStateOf(0) }
-    var lastSeenChatCount by remember(room?.meta?.roomCode) { mutableIntStateOf(0) }
+    var seenChatIds by remember(room?.meta?.roomCode) { mutableStateOf<Set<String>?>(null) }
     var activeSpeechPill by remember(room?.meta?.roomCode) { mutableStateOf<ChessChatMessage?>(null) }
     var activeReactionBubble by remember(room?.meta?.roomCode) { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -389,21 +389,18 @@ fun ChessGameScreen(
     val boardPieces = remember(game.fen) { ChessEngineHelper.getBoardPieces(game.fen) }
     val materialSummary = remember(game.fen) { ChessEngineHelper.computeCapturedAndMaterial(game.fen) }
 
-    // Track incoming chat messages for 6s speech pills & unread indicator
-    LaunchedEffect(room.chat.size) {
-        if (lastSeenChatCount == 0) {
-            lastSeenChatCount = room.chat.size
-            return@LaunchedEffect
+    // Track incoming chat messages by ID for 6s speech pills & unread indicator (immune to 80-msg cap)
+    LaunchedEffect(room.chat) {
+        val currentIds = room.chat.map { it.id }.toSet()
+        val prevIds = seenChatIds
+        seenChatIds = currentIds
+        if (prevIds == null) return@LaunchedEffect
+        val incoming = room.chat.filter {
+            it.id !in prevIds && !it.isSystem && it.senderUid != currentUserId
         }
-        if (room.chat.size > lastSeenChatCount) {
-            val newest = room.chat.lastOrNull()
-            lastSeenChatCount = room.chat.size
-            if (newest != null && !newest.isSystem && newest.senderUid != currentUserId) {
-                if (!showChatDrawer) {
-                    unreadChatCount++
-                    activeSpeechPill = newest
-                }
-            }
+        if (incoming.isNotEmpty() && !showChatDrawer) {
+            unreadChatCount += incoming.size
+            activeSpeechPill = incoming.last()
         }
     }
     LaunchedEffect(activeSpeechPill?.id) {
@@ -500,6 +497,10 @@ fun ChessGameScreen(
     LaunchedEffect(game.moveSeq) {
         val prevSnapshot = previousBoardPieces
         previousBoardPieces = boardPieces
+        if (game.moveSeq < lastAnimatedSeq) {
+            lastAnimatedSeq = game.moveSeq
+            return@LaunchedEffect
+        }
         if (game.moveSeq > lastAnimatedSeq && game.lastMoveUci.length >= 4) {
             lastAnimatedSeq = game.moveSeq
             val from = game.lastMoveUci.substring(0, 2)
@@ -1064,11 +1065,12 @@ fun ChessGameScreen(
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val cell = size.width / 8f
 
-                            // Layer 2: Last Move (From & To) Warm Yellow-Lime Highlight (#F5F682)
+                            // Layer 2: Last Move (From & To) Warm Yellow-Lime Highlight (#BFF5F682)
                             listOfNotNull(game.lastMoveFrom, game.lastMoveTo).forEach { sq ->
+                                if (sq == selectedSquare) return@forEach
                                 val (r, c) = ChessBoardGeometry.squareToVisualCell(sq, isFlipped) ?: return@forEach
                                 drawRect(
-                                    color = Color(0x99F5F682),
+                                    color = Color(0xBFF5F682),
                                     topLeft = Offset(c * cell, r * cell),
                                     size = Size(cell, cell)
                                 )
@@ -1127,8 +1129,8 @@ fun ChessGameScreen(
                             }
 
                             // Layer 6: Static High-DPI Neo Vector Pieces (84% visual height, baseline at y = 0.90*cell)
-                            val piecePad = cell * 0.02f
-                            val basePiecePx = (cell - piecePad * 2f).coerceAtLeast(1f)
+                            val piecePad = 0f
+                            val basePiecePx = cell.coerceAtLeast(1f)
                             val pieceDrawSize = basePiecePx.roundToInt().coerceAtLeast(1)
                             val liftFrac = selectedLiftAnim.value.coerceIn(0f, 1.2f)
                             for ((sq, piece) in boardPieces) {
@@ -1181,7 +1183,7 @@ fun ChessGameScreen(
                                     val capPx = (basePiecePx * capScale).roundToInt().coerceAtLeast(1)
                                     val cx = (cc + 0.5f) * cell
                                     val cy = (cr + 0.5f) * cell
-                                    val sprite = ChessPieceSpriteCache.getSprite(capPiece)
+                                    val sprite = ChessPieceSpriteCache.getSprite(capPiece, pieceDrawSize)
                                     drawImage(
                                         image = sprite,
                                         dstOffset = IntOffset(
@@ -1226,7 +1228,7 @@ fun ChessGameScreen(
                                             center = Offset(cx, (curRow + 0.56f) * cell)
                                         )
                                     }
-                                    val sprite = ChessPieceSpriteCache.getSprite(gPiece)
+                                    val sprite = ChessPieceSpriteCache.getSprite(gPiece, pieceDrawSize)
                                     drawImage(
                                         image = sprite,
                                         dstOffset = IntOffset(
@@ -1249,7 +1251,7 @@ fun ChessGameScreen(
                                     val t = glideProgress.value
                                     val curCol = startCell.second + (endCell.second - startCell.second) * t
                                     val curRow = startCell.first + (endCell.first - startCell.first) * t
-                                    val sprite = ChessPieceSpriteCache.getSprite(ChessPieceType.ROOK, rSide)
+                                    val sprite = ChessPieceSpriteCache.getSprite(ChessPieceType.ROOK, rSide, pieceDrawSize)
                                     drawImage(
                                         image = sprite,
                                         dstOffset = IntOffset(
@@ -1275,7 +1277,7 @@ fun ChessGameScreen(
                                         radius = cell * 0.38f,
                                         center = Offset(centerX, centerY + cell * 0.32f)
                                     )
-                                    val sprite = ChessPieceSpriteCache.getSprite(dragPiece)
+                                    val sprite = ChessPieceSpriteCache.getSprite(dragPiece, pieceDrawSize)
                                     drawImage(
                                         image = sprite,
                                         dstOffset = IntOffset(
@@ -1327,7 +1329,7 @@ fun ChessGameScreen(
                                         ChessPieceType.KNIGHT to "n"
                                     ).forEach { (pieceType, uciCode) ->
                                         val sprite = remember(pieceType, mySide) {
-                                            ChessPieceSpriteCache.getSprite(pieceType, mySide)
+                                            ChessPieceSpriteCache.getSprite(pieceType, mySide, 256)
                                         }
                                         val tileBg = if (mySide == ChessSide.WHITE) {
                                             selectedTheme.darkSquare
@@ -1922,7 +1924,7 @@ private fun ChessPlayerHudBar(
                 ) {
                     capturedPieces.take(12).forEach { pieceType ->
                         val sprite = remember(pieceType, capturedPieceSide) {
-                            ChessPieceSpriteCache.getSprite(pieceType, capturedPieceSide)
+                            ChessPieceSpriteCache.getSprite(pieceType, capturedPieceSide, 96)
                         }
                         Image(
                             bitmap = sprite,
@@ -2031,11 +2033,17 @@ private fun ChessInGameChatOverlay(
         focusManager.clearFocus(force = true)
     }
 
+    fun dismissClean() {
+        keyboardController?.hide()
+        focusManager.clearFocus(force = true)
+        onDismiss()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
-            .clickable { onDismiss() }
+            .clickable { dismissClean() }
             .imePadding(),
         contentAlignment = Alignment.BottomCenter
     ) {
@@ -2063,7 +2071,7 @@ private fun ChessInGameChatOverlay(
                         ),
                         color = colors.textPrimary
                     )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = { dismissClean() }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close chat", tint = colors.textSecondary)
                     }
                 }

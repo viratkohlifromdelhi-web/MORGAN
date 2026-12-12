@@ -123,6 +123,12 @@ import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.launch
 
+private enum class WorkspacePaneKey {
+    MESSAGES,
+    WORLD,
+    PROFILE
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MorganWorkspaceScreen(
@@ -189,14 +195,10 @@ fun MorganWorkspaceScreen(
     val activeDmPresence by viewModel.activeDmPresence.collectAsStateWithLifecycle()
     val activeDmOtherProfile by viewModel.activeDmOtherProfile.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsers.collectAsStateWithLifecycle()
-    val allVoicePresenceFlow = remember(viewModel.currentUserId) {
-        VoiceCallManager.observeAllVoicePresence()
-    }
-    val activeVoiceByChannel by allVoicePresenceFlow.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val activeVoiceByChannel by viewModel.activeVoiceByChannel.collectAsStateWithLifecycle()
     val currentUserDisplayName = currentUser?.displayName?.ifBlank { currentUser?.username.orEmpty() }.orEmpty()
 
     var activeTab by remember { mutableStateOf(WorkspaceNavTab.CHATS) }
-    var chatHubFilter by remember { mutableStateOf(ChatHubFilter.ALL) }
     var lightboxPhotoUrl by remember { mutableStateOf<String?>(null) }
     var activeVideoUrl by remember { mutableStateOf<String?>(null) }
     var isLudoOverlayOpen by remember { mutableStateOf(false) }
@@ -354,7 +356,7 @@ fun MorganWorkspaceScreen(
                 isCreateGroupOpen = false
                 isGroupInfoOpen = false
                 activeTab = WorkspaceNavTab.CHATS
-                chatHubFilter = ChatHubFilter.ALL
+                viewModel.selectChatFilter(ChatHubFilter.ALL)
                 viewModel.selectChat(target.chatId)
                 onDeepLinkConsumed()
             }
@@ -549,9 +551,9 @@ fun MorganWorkspaceScreen(
         if (tab != activeTab) {
             activeTab = tab
             when (tab) {
-                WorkspaceNavTab.CHATS -> chatHubFilter = ChatHubFilter.ALL
+                WorkspaceNavTab.CHATS -> viewModel.selectChatFilter(ChatHubFilter.ALL)
                 WorkspaceNavTab.WORLD -> Unit
-                WorkspaceNavTab.GROUPS -> chatHubFilter = ChatHubFilter.GROUPS
+                WorkspaceNavTab.GROUPS -> viewModel.selectChatFilter(ChatHubFilter.GROUPS)
                 WorkspaceNavTab.PROFILE -> Unit
             }
         }
@@ -634,7 +636,7 @@ fun MorganWorkspaceScreen(
                             onStartChatWithUser = { target ->
                                 viewModel.startDirectMessageWithUser(target) {
                                     activeTab = WorkspaceNavTab.CHATS
-                                    chatHubFilter = ChatHubFilter.ALL
+                                    viewModel.selectChatFilter(ChatHubFilter.ALL)
                                 }
                             },
                             onOpenUserProfile = viewModel::openWorldUserProfile,
@@ -687,15 +689,9 @@ fun MorganWorkspaceScreen(
                                     chatsState = chatsState,
                                     selectedChatId = selectedChatId,
                                     themeMode = themeSettings.themeMode,
-                                    activeFilter = chatHubFilter,
-                                    onSelectFilter = { filter ->
-                                        chatHubFilter = filter
-                                        activeTab = if (filter == ChatHubFilter.GROUPS) {
-                                            WorkspaceNavTab.GROUPS
-                                        } else {
-                                            WorkspaceNavTab.CHATS
-                                        }
-                                    },
+                                    selectedFilterFlow = viewModel.selectedChatFilter,
+                                    homeFilteredListsFlow = viewModel.homeFilteredLists,
+                                    onSelectFilter = viewModel::selectChatFilter,
                                     onSelectChat = viewModel::selectChat,
                                     onLongPressChat = { chat -> contextMenuChat = chat },
                                     onOpenNewChat = viewModel::openNewChatModal,
@@ -857,13 +853,18 @@ fun MorganWorkspaceScreen(
                         handleSelectChatDebounced(null)
                     } else {
                         activeTab = WorkspaceNavTab.CHATS
-                        chatHubFilter = ChatHubFilter.ALL
+                        viewModel.selectChatFilter(ChatHubFilter.ALL)
                     }
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     // Underlying Home Tabs Shell — kept mounted so scroll positions stay intact
                     // and shifts -18% with a subtle 20% dark scrim as ConversationPane slides over.
+                    val workspacePaneKey = when (activeTab) {
+                        WorkspaceNavTab.CHATS, WorkspaceNavTab.GROUPS -> WorkspacePaneKey.MESSAGES
+                        WorkspaceNavTab.WORLD -> WorkspacePaneKey.WORLD
+                        WorkspaceNavTab.PROFILE -> WorkspacePaneKey.PROFILE
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -872,7 +873,7 @@ fun MorganWorkspaceScreen(
                             }
                     ) {
                         AnimatedContent(
-                            targetState = activeTab,
+                            targetState = workspacePaneKey,
                             transitionSpec = {
                                 val fromIdx = initialState.ordinal
                                 val toIdx = targetState.ordinal
@@ -887,14 +888,14 @@ fun MorganWorkspaceScreen(
                                     ) { width -> (-dir * width * 0.06f).toInt() } + fadeOut(
                                         animationSpec = tween(140, easing = FastOutSlowInEasing)
                                     )
-                                )
+                                ).using(null)
                             },
                             label = "workspace_bottom_tabs",
                             modifier = Modifier.fillMaxSize()
-                        ) { tab ->
-                            tabStateHolder.SaveableStateProvider(key = tab.name) {
-                                when (tab) {
-                                    WorkspaceNavTab.WORLD -> {
+                        ) { pane ->
+                            tabStateHolder.SaveableStateProvider(key = pane.name) {
+                                when (pane) {
+                                    WorkspacePaneKey.WORLD -> {
                                         WorldScreen(
                                             currentUserId = viewModel.currentUserId,
                                             state = worldState,
@@ -907,7 +908,7 @@ fun MorganWorkspaceScreen(
                                             onStartChatWithUser = { target ->
                                                 viewModel.startDirectMessageWithUser(target) {
                                                     activeTab = WorkspaceNavTab.CHATS
-                                                    chatHubFilter = ChatHubFilter.ALL
+                                                    viewModel.selectChatFilter(ChatHubFilter.ALL)
                                                 }
                                             },
                                             onOpenUserProfile = viewModel::openWorldUserProfile,
@@ -917,7 +918,7 @@ fun MorganWorkspaceScreen(
                                         )
                                     }
 
-                                    WorkspaceNavTab.PROFILE -> {
+                                    WorkspacePaneKey.PROFILE -> {
                                         MagazineProfileScreen(
                                             userProfile = currentUser,
                                             privateDetails = privateDetails,
@@ -949,22 +950,16 @@ fun MorganWorkspaceScreen(
                                         )
                                     }
 
-                                    WorkspaceNavTab.CHATS, WorkspaceNavTab.GROUPS -> {
+                                    WorkspacePaneKey.MESSAGES -> {
                                         ChatListPane(
                                             currentUserId = viewModel.currentUserId,
                                             currentUser = currentUser,
                                             chatsState = chatsState,
                                             selectedChatId = selectedChatId,
                                             themeMode = themeSettings.themeMode,
-                                            activeFilter = if (tab == WorkspaceNavTab.GROUPS) ChatHubFilter.GROUPS else chatHubFilter,
-                                            onSelectFilter = { filter ->
-                                                chatHubFilter = filter
-                                                activeTab = if (filter == ChatHubFilter.GROUPS) {
-                                                    WorkspaceNavTab.GROUPS
-                                                } else {
-                                                    WorkspaceNavTab.CHATS
-                                                }
-                                            },
+                                            selectedFilterFlow = viewModel.selectedChatFilter,
+                                            homeFilteredListsFlow = viewModel.homeFilteredLists,
+                                            onSelectFilter = viewModel::selectChatFilter,
                                             onSelectChat = { id -> handleSelectChatDebounced(id) },
                                             onLongPressChat = { chat -> contextMenuChat = chat },
                                             onOpenNewChat = viewModel::openNewChatModal,
@@ -1644,7 +1639,7 @@ fun MorganWorkspaceScreen(
                     isAdminPanelOpen = false
                     viewModel.startDirectMessageWithUser(targetUser) {
                         activeTab = WorkspaceNavTab.CHATS
-                        chatHubFilter = ChatHubFilter.ALL
+                        viewModel.selectChatFilter(ChatHubFilter.ALL)
                     }
                 },
                 onUserWorldVisibilityChanged = viewModel::applyUserWorldVisibility,
@@ -1676,7 +1671,7 @@ fun MorganWorkspaceScreen(
                         onCreated = {
                             isCreateGroupOpen = false
                             activeTab = WorkspaceNavTab.GROUPS
-                            chatHubFilter = ChatHubFilter.GROUPS
+                            viewModel.selectChatFilter(ChatHubFilter.GROUPS)
                         },
                         onError = onError
                     )
@@ -1729,7 +1724,7 @@ fun MorganWorkspaceScreen(
                     isGroupInfoOpen = false
                     viewModel.startDirectMessageWithUser(target) {
                         activeTab = WorkspaceNavTab.CHATS
-                        chatHubFilter = ChatHubFilter.ALL
+                        viewModel.selectChatFilter(ChatHubFilter.ALL)
                     }
                 },
                 onViewMemberProfile = { target -> groupMemberProfileTarget = target },
@@ -1889,7 +1884,7 @@ fun MorganWorkspaceScreen(
                             isCreateGroupOpen = false
                             isGroupInfoOpen = false
                             activeTab = WorkspaceNavTab.CHATS
-                            chatHubFilter = ChatHubFilter.ALL
+                            viewModel.selectChatFilter(ChatHubFilter.ALL)
                             viewModel.selectChat(targetChatId)
                         }
                     }
@@ -2026,7 +2021,7 @@ fun MorganWorkspaceScreen(
                 isGroupInfoOpen = false
                 viewModel.startDirectMessageWithUser(member) {
                     activeTab = WorkspaceNavTab.CHATS
-                    chatHubFilter = ChatHubFilter.ALL
+                    viewModel.selectChatFilter(ChatHubFilter.ALL)
                 }
             },
             onInviteLudo = {

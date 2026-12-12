@@ -220,7 +220,7 @@ fun ChessLobbySection(
             }
         }
 
-        // 2. Three Curated Board Themes
+        // 2. Curated Board Themes (Classic Green Neo default)
         MorganTonalCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),

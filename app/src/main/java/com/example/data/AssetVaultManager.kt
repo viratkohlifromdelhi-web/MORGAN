@@ -116,7 +116,8 @@ object AssetVaultManager {
             runCatching {
                 ChessSide.entries.forEach { side ->
                     ChessPieceType.entries.forEach { pieceType ->
-                        ChessPieceSpriteCache.getSprite(pieceType, side)
+                        ChessPieceSpriteCache.getSprite(pieceType, side, 256)
+                        ChessPieceSpriteCache.getSprite(pieceType, side, 96)
                     }
                 }
                 val dm = appCtx.resources.displayMetrics

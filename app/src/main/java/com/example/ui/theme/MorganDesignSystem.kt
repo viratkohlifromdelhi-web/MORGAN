@@ -1,8 +1,11 @@
 package com.example.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -233,37 +236,49 @@ fun MorganFilterChip(
     leadingDotColor: Color? = null
 ) {
     val colors = MorganTheme.colors
-    val bg = when {
+    val targetBg = when {
         selected -> colors.primary
         colors.isDark -> Color(0xFF1F1B18)
         else -> Color(0xFFEFE7DA)
     }
-    val fg = when {
+    val targetFg = when {
         selected -> Color(0xFFFFF8F2)
         colors.isDark -> Color(0xFFC9BEB2)
         else -> Color(0xFF52473E)
     }
-    val border = if (selected) {
-        null
-    } else {
-        BorderStroke(
-            width = 1.dp,
-            color = if (colors.isDark) Color(0x1AFFFFFF) else Color(0x14000000)
-        )
+    val targetBorder = when {
+        selected -> Color.Transparent
+        colors.isDark -> Color(0x1AFFFFFF)
+        else -> Color(0x14000000)
     }
+    val bg by animateColorAsState(
+        targetValue = targetBg,
+        animationSpec = tween(durationMillis = 150),
+        label = "filter_chip_bg"
+    )
+    val fg by animateColorAsState(
+        targetValue = targetFg,
+        animationSpec = tween(durationMillis = 150),
+        label = "filter_chip_fg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = targetBorder,
+        animationSpec = tween(durationMillis = 150),
+        label = "filter_chip_border"
+    )
     val pillShape = RoundedCornerShape(999.dp)
 
     Surface(
         shape = pillShape,
         color = bg,
-        border = border,
+        border = BorderStroke(width = 1.dp, color = borderColor),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = modifier
             .height(34.dp)
             .clip(pillShape)
             .morganBounceClick(
-                pressedScale = 0.94f,
+                pressedScale = 0.96f,
                 playSound = true,
                 onClick = onClick
             )
@@ -286,7 +301,7 @@ fun MorganFilterChip(
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontSize = 13.sp,
                     lineHeight = 16.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     letterSpacing = 0.sp
                 ),
                 color = fg,

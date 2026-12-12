@@ -38,6 +38,8 @@ import com.example.data.UserPresenceInfo
 import com.example.data.UserPrivateDetails
 import com.example.data.UserProfile
 import com.example.data.UserSessionLog
+import com.example.data.VoiceCallManager
+import com.example.data.VoiceParticipant
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
@@ -148,6 +150,15 @@ class ChatWorkspaceViewModel(
 
     private val _selectedChatId = MutableStateFlow<String?>(null)
     val selectedChatId: StateFlow<String?> = _selectedChatId.asStateFlow()
+
+    private val _selectedChatFilter = MutableStateFlow(ChatHubFilter.ALL)
+    val selectedChatFilter: StateFlow<ChatHubFilter> = _selectedChatFilter.asStateFlow()
+
+    fun selectChatFilter(filter: ChatHubFilter) {
+        if (_selectedChatFilter.value != filter) {
+            _selectedChatFilter.value = filter
+        }
+    }
 
     private val _composerText = MutableStateFlow("")
     val composerText: StateFlow<String> = _composerText.asStateFlow()
@@ -642,32 +653,56 @@ class ChatWorkspaceViewModel(
         initialValue = ActiveMessagesState()
     )
 
+    val activeVoiceByChannel: StateFlow<Map<String, List<VoiceParticipant>>> =
+        VoiceCallManager.observeAllVoicePresence()
+            .catch { emit(emptyMap()) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyMap()
+            )
+
     /**
-     * Off-main-thread pre-computed chat list rows (formatted timestamps, previews, online/unread/tick state).
+     * Off-main-thread pre-computed slices for all 4 Home filter pills (`All`, `Unread`, `Groups`,
+     * `Voice Live`) plus the Live Voice / Online Now rail so filter switching takes 0ms on UI thread.
      */
-    val uiChatRows: StateFlow<List<UiChatRow>> = combine(
+    val homeFilteredLists: StateFlow<HomeFilteredLists> = combine(
         chatsState,
         onlineUserIds,
-        homeTypingByChatId
-    ) { state, onlineIds, typingMap ->
-        val rooms = (state as? UiState.Success)?.data ?: return@combine emptyList()
-        UiDisplayModelMapper.buildUiChatRows(
+        homeTypingByChatId,
+        activeVoiceByChannel
+    ) { state, onlineIds, typingMap, voiceMap ->
+        val rooms = (state as? UiState.Success)?.data ?: return@combine HomeFilteredLists()
+        UiDisplayModelMapper.buildHomeFilteredLists(
             chats = rooms,
             currentUserId = currentUserId,
             onlineUserIds = onlineIds,
-            typingByChatId = typingMap
+            typingByChatId = typingMap,
+            activeVoiceByChannel = voiceMap
         )
     }
         .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = UiDisplayModelMapper.buildUiChatRows(
+            initialValue = UiDisplayModelMapper.buildHomeFilteredLists(
                 chats = com.example.data.AppPreloader.cachedChats.value,
                 currentUserId = currentUserId,
                 onlineUserIds = emptySet(),
-                typingByChatId = emptyMap()
+                typingByChatId = emptyMap(),
+                activeVoiceByChannel = emptyMap()
             )
+        )
+
+    /**
+     * Off-main-thread pre-computed chat list rows (formatted timestamps, previews, online/unread/tick state).
+     */
+    val uiChatRows: StateFlow<List<UiChatRow>> = homeFilteredLists
+        .map { it.all }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = homeFilteredLists.value.all
         )
 
     /**

@@ -15,7 +15,9 @@ class ChessViewModel(
     val currentUserId: String
 ) : ViewModel() {
 
-    private val _lobbyState = MutableStateFlow(ChessLobbyUiState())
+    private val _lobbyState = MutableStateFlow(
+        ChessLobbyUiState(selectedTheme = ChessBoardThemePrefs.selectedTheme.value)
+    )
     val lobbyState: StateFlow<ChessLobbyUiState> = _lobbyState.asStateFlow()
 
     private val _uiState = MutableStateFlow(ChessUiState())

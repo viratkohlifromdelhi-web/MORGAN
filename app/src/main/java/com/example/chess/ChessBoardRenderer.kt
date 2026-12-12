@@ -13,7 +13,7 @@ import androidx.compose.ui.graphics.toArgb
  * Coordinate helper & offscreen-cached `ImageBitmap` renderer for the 8×8 Chess board.
  *
  * Caching the static 64-square board + algebraic labels per `(sizePx, theme, isFlipped)` keeps
- * drag-and-drop and glide animations locked at 60fps.
+ * drag-and-drop and glide animations locked at 60–120fps.
  */
 object ChessBoardGeometry {
     /**
@@ -46,22 +46,25 @@ object ChessBoardGeometry {
 }
 
 object ChessBoardCache {
+    private const val MAX_CACHED_BOARDS = 4
+
     private data class CacheKey(val sizePx: Int, val theme: ChessBoardTheme, val isFlipped: Boolean)
 
-    private var lastKey: CacheKey? = null
-    private var lastBitmap: ImageBitmap? = null
+    private val cache = LinkedHashMap<CacheKey, ImageBitmap>(MAX_CACHED_BOARDS + 1, 0.75f, true)
 
     @Synchronized
     fun getOrCreate(sizePx: Int, theme: ChessBoardTheme, isFlipped: Boolean): ImageBitmap {
         val safeSize = sizePx.coerceIn(160, 2048)
         val key = CacheKey(safeSize, theme, isFlipped)
-        val cached = lastBitmap
-        if (lastKey == key && cached != null) return cached
+        cache[key]?.let { return it }
 
         val bmp = renderBoardBitmap(safeSize, theme, isFlipped)
         val imageBitmap = bmp.asImageBitmap()
-        lastKey = key
-        lastBitmap = imageBitmap
+        cache[key] = imageBitmap
+        if (cache.size > MAX_CACHED_BOARDS) {
+            val eldest = cache.entries.iterator().next().key
+            cache.remove(eldest)
+        }
         return imageBitmap
     }
 
@@ -83,7 +86,7 @@ object ChessBoardCache {
             style = Paint.Style.FILL
         }
 
-        val coordSize = (cell * 0.205f).coerceIn(13f, 28f)
+        val coordSize = (cell * 0.21f).coerceIn(13f, 29f)
         val coordOnLightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = theme.coordOnLight.toArgb()
             textSize = coordSize
@@ -96,6 +99,9 @@ object ChessBoardCache {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             fontFeatureSettings = "tnum"
         }
+
+        val rankBaselineOffset = cell * 0.065f - coordOnLightPaint.fontMetrics.ascent
+        val fileBaselineOffset = cell * 0.065f + coordOnLightPaint.fontMetrics.descent
 
         // Keep Tournament Green 100% flat & crisp with zero inner gridlines or faux sheen
         val drawWoodSheen = theme == ChessBoardTheme.ESPRESSO_WALNUT
@@ -132,8 +138,8 @@ object ChessBoardCache {
                     coordPaint.textAlign = Paint.Align.LEFT
                     canvas.drawText(
                         rankChar.toString(),
-                        left + cell * 0.075f,
-                        top + coordSize * 1.02f,
+                        left + cell * 0.07f,
+                        top + rankBaselineOffset,
                         coordPaint
                     )
                 }
@@ -143,8 +149,8 @@ object ChessBoardCache {
                     coordPaint.textAlign = Paint.Align.RIGHT
                     canvas.drawText(
                         fileChar.toString(),
-                        right - cell * 0.075f,
-                        bottom - cell * 0.075f,
+                        right - cell * 0.07f,
+                        bottom - fileBaselineOffset,
                         coordPaint
                     )
                 }

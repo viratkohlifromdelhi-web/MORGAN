@@ -159,6 +159,9 @@ enum class ChessBoardTheme(
         coordOnDark = Color(0xFFEEF3F8)
     );
 
+    val displayName: String
+        get() = label
+
     companion object {
         fun fromWire(raw: String?): ChessBoardTheme =
             entries.firstOrNull { it.wire.equals(raw, ignoreCase = true) } ?: TOURNAMENT_GREEN

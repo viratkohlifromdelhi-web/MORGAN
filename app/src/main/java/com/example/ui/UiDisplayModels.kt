@@ -8,6 +8,8 @@ import com.example.data.MediaItem
 import com.example.data.MessageDeliveryStatus
 import com.example.data.MessageType
 import com.example.data.TypingMemberInfo
+import com.example.data.VoiceCallManager
+import com.example.data.VoiceParticipant
 import com.example.ludo.LudoInviteCodec
 import java.text.BreakIterator
 
@@ -57,11 +59,37 @@ data class UiChatRow(
     val isDemoChat: Boolean,
     val isMuted: Boolean,
     val isOnline: Boolean,
+    val liveVoiceCount: Int = 0,
     val unreadCount: Int,
     val isLastMessageOutgoing: Boolean,
     val lastReceiptStatus: MessageDeliveryStatus,
     val contentType: String
 )
+
+/**
+ * Pre-computed immutable slices for all Home filter pills (`All`, `Unread`, `Groups`, `Voice Live`)
+ * plus the Live Voice / Online Now rail, calculated on `Dispatchers.Default` so switching filter
+ * pills performs zero filtering, sorting, or object allocation on the main thread.
+ */
+@Immutable
+data class HomeFilteredLists(
+    val all: List<UiChatRow> = emptyList(),
+    val unread: List<UiChatRow> = emptyList(),
+    val personal: List<UiChatRow> = emptyList(),
+    val groups: List<UiChatRow> = emptyList(),
+    val voiceLive: List<UiChatRow> = emptyList(),
+    val activeRailChats: List<ChatRoom> = emptyList(),
+    val unreadCount: Int = 0,
+    val voiceLiveCount: Int = 0
+) {
+    fun rowsFor(filter: ChatHubFilter): List<UiChatRow> = when (filter) {
+        ChatHubFilter.ALL -> all
+        ChatHubFilter.UNREAD -> unread
+        ChatHubFilter.PERSONAL -> personal
+        ChatHubFilter.GROUPS -> groups
+        ChatHubFilter.VOICE_LIVE -> voiceLive
+    }
+}
 
 /**
  * Pre-computed, immutable UI model for a single row in ConversationPane's LazyColumn.
@@ -106,6 +134,7 @@ object UiDisplayModelMapper {
         currentUserId: String,
         onlineUserIds: Set<String>,
         typingByChatId: Map<String, List<TypingMemberInfo>>,
+        activeVoiceByChannel: Map<String, List<VoiceParticipant>> = emptyMap(),
         nowMillis: Long = System.currentTimeMillis()
     ): List<UiChatRow> {
         if (chats.isEmpty()) return emptyList()
@@ -125,6 +154,11 @@ object UiDisplayModelMapper {
                 null
             }
             val isOnline = otherUid != null && otherUid in onlineUserIds
+            val liveVoiceCount = if (chat.isDemoChat) {
+                0
+            } else {
+                activeVoiceByChannel[VoiceCallManager.chatChannelId(chat.id)].orEmpty().size
+            }
             val isLastMessageOutgoing = chat.lastMessageSenderId == currentUserId &&
                 chat.lastMessageText.isNotBlank()
             val lastReceiptStatus = if (isLastMessageOutgoing) {
@@ -151,12 +185,70 @@ object UiDisplayModelMapper {
                 isDemoChat = chat.isDemoChat,
                 isMuted = chat.isMutedBy(currentUserId),
                 isOnline = isOnline,
+                liveVoiceCount = liveVoiceCount,
                 unreadCount = chat.unreadCountFor(currentUserId),
                 isLastMessageOutgoing = isLastMessageOutgoing,
                 lastReceiptStatus = lastReceiptStatus,
                 contentType = if (chat.isGroup) "group_thread" else "dm_thread"
             )
         }
+    }
+
+    fun buildHomeFilteredLists(
+        chats: List<ChatRoom>,
+        currentUserId: String,
+        onlineUserIds: Set<String>,
+        typingByChatId: Map<String, List<TypingMemberInfo>>,
+        activeVoiceByChannel: Map<String, List<VoiceParticipant>>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): HomeFilteredLists {
+        if (chats.isEmpty()) return HomeFilteredLists()
+        val allRows = buildUiChatRows(
+            chats = chats,
+            currentUserId = currentUserId,
+            onlineUserIds = onlineUserIds,
+            typingByChatId = typingByChatId,
+            activeVoiceByChannel = activeVoiceByChannel,
+            nowMillis = nowMillis
+        )
+        val unreadRows = ArrayList<UiChatRow>()
+        val personalRows = ArrayList<UiChatRow>()
+        val groupRows = ArrayList<UiChatRow>()
+        val voiceLiveRows = ArrayList<UiChatRow>()
+        val liveVoiceRail = ArrayList<ChatRoom>()
+        val onlineFriendRail = ArrayList<ChatRoom>()
+
+        for (row in allRows) {
+            if (row.unreadCount > 0) unreadRows.add(row)
+            if (row.isGroup) groupRows.add(row) else personalRows.add(row)
+            if (!row.isDemoChat && row.liveVoiceCount > 0) {
+                voiceLiveRows.add(row)
+                liveVoiceRail.add(row.chat)
+            } else if (!row.isGroup && row.isOnline) {
+                onlineFriendRail.add(row.chat)
+            }
+        }
+
+        val activeRail = ArrayList<ChatRoom>(minOf(14, liveVoiceRail.size + onlineFriendRail.size))
+        for (c in liveVoiceRail) {
+            if (activeRail.size >= 14) break
+            activeRail.add(c)
+        }
+        for (c in onlineFriendRail) {
+            if (activeRail.size >= 14) break
+            activeRail.add(c)
+        }
+
+        return HomeFilteredLists(
+            all = allRows,
+            unread = unreadRows,
+            personal = personalRows,
+            groups = groupRows,
+            voiceLive = voiceLiveRows,
+            activeRailChats = activeRail,
+            unreadCount = unreadRows.size,
+            voiceLiveCount = voiceLiveRows.size
+        )
     }
 
     /**

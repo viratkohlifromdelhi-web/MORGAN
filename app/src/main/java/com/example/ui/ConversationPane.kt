@@ -948,7 +948,7 @@ fun ConversationPane(
                     ) {
                         LudoTopBarEmblem(
                             hasActiveRoom = false,
-                            size = 21.dp
+                            size = 22.dp
                         )
                     }
 
