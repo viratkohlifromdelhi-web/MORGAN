@@ -74,6 +74,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -1051,6 +1052,24 @@ fun MorganWorkspaceScreen(
                                 }
                             }
                         }
+
+                        // Soft 96.dp vertical fade scrim behind the floating bottom dock (non-clickable)
+                        val dockScrimBg = MorganTheme.colors.canvas
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(96.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            dockScrimBg.copy(alpha = 0.92f),
+                                            dockScrimBg
+                                        )
+                                    )
+                                )
+                        )
 
                         FloatingPillNavDock(
                             activeTab = activeTab,

@@ -47,6 +47,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
@@ -57,7 +58,6 @@ import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -646,8 +646,8 @@ private fun FilterChatListPage(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 2.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp)
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 116.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (pageFilter == ChatHubFilter.GROUPS) {
             item(key = "groups_new_group_cta", contentType = "new_group_cta") {
@@ -656,11 +656,11 @@ private fun FilterChatListPage(
                         FeedbackManager.playUiTap()
                         onOpenCreateGroup()
                     },
-                    shape = RoundedCornerShape(18.dp),
+                    shape = ChatTileShape,
                     color = colors.primaryContainer,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .padding(vertical = 2.dp)
                         .testTag("groups_tab_new_group_button")
                 ) {
                     Row(
@@ -768,7 +768,6 @@ private fun FilterChatListPage(
                     isOnline = row.isOnline,
                     liveVoiceCount = row.liveVoiceCount,
                     typingMembers = typingByChatId[row.chatId].orEmpty(),
-                    showDivider = index < rows.lastIndex,
                     onClick = { onSelectChat(row.chatId) },
                     onLongClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -974,6 +973,8 @@ private fun GameInvitePreviewBadge(
     }
 }
 
+private val ChatTileShape = RoundedCornerShape(18.dp)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MorganChatThreadRow(
@@ -984,7 +985,6 @@ private fun MorganChatThreadRow(
     isOnline: Boolean,
     liveVoiceCount: Int = 0,
     typingMembers: List<TypingMemberInfo>,
-    showDivider: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -1017,14 +1017,34 @@ private fun MorganChatThreadRow(
         MessageDeliveryStatus.SENT
     }
     val unread = precomputed?.unreadCount ?: chat.unreadCountFor(currentUserId)
+    val hasUnread = unread > 0
+    val isVoiceLive = liveVoiceCount > 0
+    val hasPinned = !chat.pinnedMessageId.isNullOrBlank()
 
-    val rowBg = if (isSelected) colors.surfaceElevated.copy(alpha = 0.85f) else Color.Transparent
-    val dividerColor = if (colors.isDark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.06f)
+    // Theme-matched Floating Tonal Tile tokens (zero blurred shadow() or Card elevation inside LazyColumn)
+    val tileBg = when {
+        isSelected && colors.isDark -> Color(0xFF28221E)
+        isSelected && !colors.isDark -> Color(0xFFEBE2D4)
+        hasUnread && colors.isDark -> Color(0xFF241916)
+        hasUnread && !colors.isDark -> Color(0xFFFBF0E8)
+        colors.isDark -> Color(0xFF1C1816)
+        else -> Color(0xFFF4EDE2)
+    }
+    val tileBorder = when {
+        isVoiceLive -> Color(0xFF4ADE80).copy(alpha = 0.35f)
+        hasUnread && colors.isDark -> Color(0xFFE4582E).copy(alpha = 0.34f)
+        hasUnread && !colors.isDark -> Color(0xFFE4582E).copy(alpha = 0.30f)
+        isSelected -> colors.primary.copy(alpha = 0.28f)
+        colors.isDark -> Color.White.copy(alpha = 0.08f)
+        else -> Color.Black.copy(alpha = 0.07f)
+    }
 
-    Column(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(rowBg)
+            .clip(ChatTileShape)
+            .background(tileBg)
+            .border(1.dp, tileBorder, ChatTileShape)
             .morganBounceCombinedClick(
                 pressedScale = 0.985f,
                 onClick = {
@@ -1033,251 +1053,261 @@ private fun MorganChatThreadRow(
                 },
                 onLongClick = onLongClick
             )
-            .testTag("chat_item_${chat.id}")
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("chat_item_${chat.id}"),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
+        // Left: 50.dp MorganSquircleAvatar (hairline rim + warm default group gradient)
+        MorganSquircleAvatar(
+            name = title,
+            photoUrl = photoUrl,
+            seed = chat.id,
+            size = 50.dp,
+            isGroup = chat.isGroup,
+            isOnline = isOnline,
+            isVoiceActive = isVoiceLive
+        )
+
+        // Middle: Display Name + Pin/Muted/Demo metadata & Preview / Game Invite badge
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .weight(1f)
+                .padding(start = 12.dp, end = 8.dp),
+            verticalArrangement = Arrangement.Center
         ) {
-            MorganSquircleAvatar(
-                name = title,
-                photoUrl = photoUrl,
-                seed = chat.id,
-                size = 52.dp,
-                isGroup = chat.isGroup,
-                isOnline = isOnline,
-                isVoiceActive = liveVoiceCount > 0
-            )
-
-            Spacer(modifier = Modifier.width(14.dp))
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = DisplayFontFamily,
-                            fontSize = 15.5.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.1).sp
-                        ),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = DisplayFontFamily,
+                        fontSize = 15.5.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.1).sp
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (hasPinned) {
+                    Icon(
+                        imageVector = Icons.Outlined.PushPin,
+                        contentDescription = "Pinned",
+                        tint = colors.textSecondary.copy(alpha = 0.72f),
+                        modifier = Modifier.size(13.dp)
                     )
-                    if (liveVoiceCount > 0) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        val pulse = rememberInfiniteTransition(label = "chat_row_voice_pulse")
-                        val badgeAlpha by pulse.animateFloat(
-                            initialValue = 0.65f,
-                            targetValue = 1.0f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(durationMillis = 820, easing = EaseInOutSine),
-                                repeatMode = RepeatMode.Reverse
-                            ),
-                            label = "voice_badge_alpha"
-                        )
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.secondaryContainer,
-                            modifier = Modifier
-                                .graphicsLayer { alpha = badgeAlpha }
-                                .testTag("chat_live_voice_badge_${chat.id}")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = "Live voice active",
-                                    tint = colors.secondary,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Text(
-                                    text = if (liveVoiceCount > 1) "LIVE $liveVoiceCount" else "LIVE",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    ).withTabularDigits(),
-                                    color = colors.secondary
-                                )
-                            }
-                        }
-                    }
-                    if (chat.isDemoChat) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.primaryContainer
-                        ) {
-                            Text(
-                                text = stringResource(R.string.chats_demo_badge),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = colors.primary,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    if (chat.isMutedBy(currentUserId)) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Outlined.NotificationsOff,
-                            contentDescription = "Muted",
-                            tint = colors.textSecondary.copy(alpha = 0.7f),
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                    if (timestampText.isNotBlank()) {
-                        Spacer(modifier = Modifier.width(8.dp))
+                }
+                if (chat.isDemoChat) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.primaryContainer,
+                        shadowElevation = 0.dp,
+                        tonalElevation = 0.dp
+                    ) {
                         Text(
-                            text = timestampText,
+                            text = stringResource(R.string.chats_demo_badge),
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.5.sp,
-                                lineHeight = 14.sp,
-                                fontWeight = if (unread > 0) FontWeight.Medium else FontWeight.Normal
-                            ).withTabularDigits(),
-                            color = if (unread > 0) Color(0xFFE4582E) else colors.textSecondary,
-                            maxLines = 1
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.primary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
+                if (chat.isMutedBy(currentUserId)) {
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsOff,
+                        contentDescription = "Muted",
+                        tint = colors.textSecondary.copy(alpha = 0.7f),
+                        modifier = Modifier.size(13.5.dp)
+                    )
+                }
+            }
 
-                Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(3.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (typingPreview != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (typingPreview != null) {
+                    Text(
+                        text = typingPreview,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.5.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontStyle = FontStyle.Italic
+                        ),
+                        color = colors.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_typing_${chat.id}")
+                    )
+                } else {
+                    if (isLastMessageOutgoing) {
+                        val (tickIcon, tickTint, tickDesc) = when (lastReceiptStatus) {
+                            MessageDeliveryStatus.SEEN -> Triple(
+                                Icons.Rounded.DoneAll,
+                                colors.accentGold,
+                                "Seen"
+                            )
+                            MessageDeliveryStatus.DELIVERED -> Triple(
+                                Icons.Rounded.DoneAll,
+                                colors.textSecondary.copy(alpha = 0.68f),
+                                "Delivered"
+                            )
+                            else -> Triple(
+                                Icons.Rounded.Done,
+                                colors.textSecondary.copy(alpha = 0.68f),
+                                "Sent"
+                            )
+                        }
+                        Icon(
+                            imageVector = tickIcon,
+                            contentDescription = tickDesc,
+                            tint = tickTint,
+                            modifier = Modifier.size(14.5.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+
+                    if (previewBadgeKind != null) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (!previewSenderPrefix.isNullOrBlank()) {
+                                Text(
+                                    text = previewSenderPrefix,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp
+                                    ),
+                                    color = if (hasUnread) colors.textPrimary else colors.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                            GameInvitePreviewBadge(
+                                kind = previewBadgeKind,
+                                isDark = colors.isDark
+                            )
+                        }
+                    } else {
                         Text(
-                            text = typingPreview,
+                            text = preview,
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 13.5.sp,
                                 lineHeight = 18.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontStyle = FontStyle.Italic
+                                fontStyle = if (isPreviewEmpty) FontStyle.Italic else FontStyle.Normal
                             ),
-                            color = colors.secondary,
+                            color = if (hasUnread) colors.textPrimary else colors.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("home_typing_${chat.id}")
+                            modifier = Modifier.weight(1f)
                         )
-                    } else {
-                        if (isLastMessageOutgoing) {
-                            val (tickIcon, tickTint, tickDesc) = when (lastReceiptStatus) {
-                                MessageDeliveryStatus.SEEN -> Triple(
-                                    Icons.Rounded.DoneAll,
-                                    colors.accentGold,
-                                    "Seen"
-                                )
-                                MessageDeliveryStatus.DELIVERED -> Triple(
-                                    Icons.Rounded.DoneAll,
-                                    colors.textSecondary.copy(alpha = 0.68f),
-                                    "Delivered"
-                                )
-                                else -> Triple(
-                                    Icons.Rounded.Done,
-                                    colors.textSecondary.copy(alpha = 0.68f),
-                                    "Sent"
-                                )
-                            }
-                            Icon(
-                                imageVector = tickIcon,
-                                contentDescription = tickDesc,
-                                tint = tickTint,
-                                modifier = Modifier.size(14.5.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-
-                        if (previewBadgeKind != null) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                if (!previewSenderPrefix.isNullOrBlank()) {
-                                    Text(
-                                        text = previewSenderPrefix,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontSize = 13.sp,
-                                            lineHeight = 18.sp
-                                        ),
-                                        color = if (unread > 0) colors.textPrimary else colors.textSecondary,
-                                        maxLines = 1
-                                    )
-                                }
-                                GameInvitePreviewBadge(
-                                    kind = previewBadgeKind,
-                                    isDark = colors.isDark
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = preview,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 18.sp,
-                                    fontStyle = if (isPreviewEmpty) FontStyle.Italic else FontStyle.Normal
-                                ),
-                                color = if (unread > 0) colors.textPrimary else colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    if (unread > 0) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .defaultMinSize(minWidth = 20.dp)
-                                .height(20.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFE4582E))
-                                .padding(horizontal = 6.dp)
-                        ) {
-                            Text(
-                                text = if (unread > 99) "99+" else unread.toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.sp,
-                                    lineHeight = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                ).withTabularDigits(),
-                                color = Color(0xFFFFF8F2),
-                                maxLines = 1
-                            )
-                        }
                     }
                 }
             }
         }
 
-        if (showDivider) {
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = dividerColor,
-                modifier = Modifier.padding(start = 82.dp, end = 16.dp)
-            )
+        // Right: Compact LIVE micro-pill + Timestamp (top) & Terracotta unread pill (bottom)
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (isVoiceLive) {
+                    val pulse = rememberInfiniteTransition(label = "chat_row_voice_pulse")
+                    val badgeAlpha by pulse.animateFloat(
+                        initialValue = 0.68f,
+                        targetValue = 1.0f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 820, easing = EaseInOutSine),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "voice_badge_alpha"
+                    )
+                    Row(
+                        modifier = Modifier
+                            .graphicsLayer { alpha = badgeAlpha }
+                            .clip(CircleShape)
+                            .background(Color(0xFF4ADE80).copy(alpha = if (colors.isDark) 0.16f else 0.20f))
+                            .border(
+                                width = 0.8.dp,
+                                color = Color(0xFF4ADE80).copy(alpha = 0.42f),
+                                shape = CircleShape
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("chat_live_voice_badge_${chat.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = "Live voice active",
+                            tint = if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
+                            modifier = Modifier.size(10.dp)
+                        )
+                        Text(
+                            text = if (liveVoiceCount > 1) "LIVE $liveVoiceCount" else "LIVE",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                lineHeight = 11.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            ).withTabularDigits(),
+                            color = if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (timestampText.isNotBlank()) {
+                    Text(
+                        text = timestampText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            lineHeight = 14.sp,
+                            fontWeight = if (hasUnread) FontWeight.Medium else FontWeight.Normal
+                        ).withTabularDigits(),
+                        color = if (hasUnread) Color(0xFFE4582E) else colors.textSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (hasUnread) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 20.dp)
+                        .height(20.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE4582E))
+                        .padding(horizontal = 6.dp)
+                ) {
+                    Text(
+                        text = if (unread > 99) "99+" else unread.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        ).withTabularDigits(),
+                        color = Color(0xFFFFF8F2),
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }
