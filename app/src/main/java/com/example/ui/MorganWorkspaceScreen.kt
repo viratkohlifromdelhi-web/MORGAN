@@ -41,6 +41,7 @@ import com.example.admin.SuperAdminIdentity
 import com.example.data.AccentPalette
 import com.example.data.ActivityLogEvent
 import com.example.data.ActivityLogger
+import com.example.data.MorganChatTheme
 import com.example.data.ThemeMode
 import com.example.data.ThemeSettings
 import com.example.data.UiState
@@ -61,6 +62,7 @@ import com.example.ui.components.FloatingPillNavDock
 import com.example.ui.components.MorganInAppNotificationBanner
 import com.example.ui.components.MorganNavigationRail
 import com.example.ui.components.WorkspaceNavTab
+import com.example.ui.theme.MorganChatWindowTheme
 import kotlinx.coroutines.launch
 
 @Composable
@@ -69,9 +71,10 @@ fun MorganWorkspaceScreen(
     themeSettings: ThemeSettings,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onCycleTheme: () -> Unit,
+    onSelectChatTheme: (MorganChatTheme) -> Unit = {},
+    onCycleChatTheme: () -> Unit = {},
     onSelectAccentPalette: (AccentPalette) -> Unit,
     onToggleOledPureBlack: (Boolean) -> Unit,
-    onCycleChatWallpaper: () -> Unit,
     pendingDeepLink: com.example.DeepLinkTarget? = null,
     onDeepLinkConsumed: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -440,15 +443,17 @@ fun MorganWorkspaceScreen(
     val handleSelectThemeMode: (ThemeMode) -> Unit = { mode ->
         onSelectThemeMode(mode)
         val wireTheme = when (mode) {
-            ThemeMode.LIGHT -> "candy"
-            ThemeMode.MIDNIGHT_CARNIVAL -> "carnival"
-            else -> "noir"
+            ThemeMode.ESPRESSO_DARK -> "noir"
+            ThemeMode.OAT_LIGHT -> "light"
         }
         viewModel.syncThemePreference(wireTheme)
     }
     val handleCycleTheme: () -> Unit = {
         val next = themeSettings.themeMode.next()
         handleSelectThemeMode(next)
+    }
+    val handleSelectChatTheme: (MorganChatTheme) -> Unit = { chatTheme ->
+        onSelectChatTheme(chatTheme)
     }
 
     val handleSelectTab: (WorkspaceNavTab) -> Unit = { tab ->
@@ -568,6 +573,7 @@ fun MorganWorkspaceScreen(
                                     onCheckGmailStatus = viewModel::checkGmailVerificationStatus,
                                     onEditProfile = viewModel::openProfileModal,
                                     onSelectThemeMode = handleSelectThemeMode,
+                                    onSelectChatTheme = handleSelectChatTheme,
                                     onSignOut = handleSignOut,
                                     isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
                                     onOpenAdminPanel = handleOpenAdminPanel,
@@ -626,6 +632,102 @@ fun MorganWorkspaceScreen(
 
                         val selectedRoom = activeChat
                         if (selectedRoom != null) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            ) {
+                                MorganChatWindowTheme(
+                                    chatTheme = themeSettings.chatTheme,
+                                    updateSystemBars = false
+                                ) {
+                                    ConversationPane(
+                                        chat = selectedRoom,
+                                        currentUserId = viewModel.currentUserId,
+                                        messagesState = messagesState,
+                                        uploadState = uploadState,
+                                        composerText = composerText,
+                                        replyTarget = replyTarget,
+                                        editingTarget = editingTarget,
+                                        chatTheme = themeSettings.chatTheme,
+                                        onSelectChatTheme = handleSelectChatTheme,
+                                        recentlySentMessageIds = recentlySentMessageIds,
+                                        showBackButton = false,
+                                        onBack = { viewModel.selectChat(null) },
+                                        onComposerTextChanged = viewModel::updateComposerText,
+                                        onSendMessage = viewModel::sendMessage,
+                                        onLoadOlderMessages = viewModel::loadOlderMessages,
+                                        onStartReply = viewModel::startReply,
+                                        onCancelReply = viewModel::cancelReply,
+                                        onStartEditing = viewModel::startEditing,
+                                        onCancelEditing = viewModel::cancelEditing,
+                                        onDeleteMessage = viewModel::deleteMessage,
+                                        onToggleReaction = viewModel::toggleReaction,
+                                        onPinMessage = viewModel::pinMessage,
+                                        onUnpinMessage = viewModel::unpinMessage,
+                                        onCopyMessage = { viewModel.emitSnackbar(copiedFeedback) },
+                                        onCopyCode = { viewModel.emitSnackbar(codeCopiedFeedback) },
+                                        onTogglePollVote = viewModel::togglePollVote,
+                                        onPickPhotoUris = { uris -> viewModel.sendPhotoUris(context, uris) },
+                                        onPickVideoUri = { uri -> viewModel.sendVideoUri(context, uri) },
+                                        onPickDocumentUri = { uri -> viewModel.sendDocumentUri(context, uri) },
+                                        onCancelUpload = viewModel::cancelUpload,
+                                        onSendVoiceNote = viewModel::sendVoiceNoteFile,
+                                        onOpenPollModal = viewModel::openPollModal,
+                                        onOpenDoodleModal = viewModel::openDoodleModal,
+                                        onOpenGifPicker = viewModel::openGifPicker,
+                                        onOpenPhotoLightbox = { url -> lightboxPhotoUrl = url },
+                                        onOpenVideoPlayer = { url -> activeVideoUrl = url },
+                                        onShowSnackbar = viewModel::emitSnackbar,
+                                        onJoinLudoInvite = handleJoinLudoInvite,
+                                        dmPresence = activeDmPresence,
+                                        typingMembers = activeChatTypingMembers,
+                                        onLifecycleResumedChanged = viewModel::setChatScreenResumed,
+                                        onClearTypingOnLeave = { viewModel.clearTypingStatus(selectedRoom.id) },
+                                        onRetryFailedMessage = viewModel::retryFailedMessage,
+                                        onInviteToLudo = handleInviteActiveChatToLudo,
+                                        currentUserDisplayName = currentUserDisplayName,
+                                        isSuperAdmin = isCurrentUserAdmin,
+                                        allChats = allChats,
+                                        onOpenGroupInfo = {
+                                            viewModel.ensureDirectoryUsersLoaded()
+                                            isGroupInfoOpen = true
+                                        },
+                                        onDeleteMessageForMe = viewModel::deleteMessageForMe,
+                                        onForwardMessage = viewModel::forwardMessage,
+                                        onSendMediaBatch = { drafts, caption -> viewModel.sendMediaBatch(context, drafts, caption) },
+                                        openSearchTrigger = chatSearchTrigger,
+                                        startVoiceTrigger = chatVoiceTrigger,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        } else {
+                            EmptyConversationPane(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Single-pane mobile layout with system BackHandler
+                val selectedRoom = activeChat
+                BackHandler(enabled = selectedRoom != null || activeTab != WorkspaceNavTab.CHATS) {
+                    if (selectedRoom != null) {
+                        viewModel.selectChat(null)
+                    } else {
+                        activeTab = WorkspaceNavTab.CHATS
+                        chatHubFilter = ChatHubFilter.ALL
+                    }
+                }
+
+                if (selectedRoom != null) {
+                    MorganChatWindowTheme(
+                        chatTheme = themeSettings.chatTheme,
+                        updateSystemBars = true
+                    ) {
                         ConversationPane(
                             chat = selectedRoom,
                             currentUserId = viewModel.currentUserId,
@@ -634,13 +736,11 @@ fun MorganWorkspaceScreen(
                             composerText = composerText,
                             replyTarget = replyTarget,
                             editingTarget = editingTarget,
-                            chatWallpaper = themeSettings.chatWallpaper,
-                            themeMode = themeSettings.themeMode,
-                            onCycleThemeMode = handleCycleTheme,
+                            chatTheme = themeSettings.chatTheme,
+                            onSelectChatTheme = handleSelectChatTheme,
                             recentlySentMessageIds = recentlySentMessageIds,
-                            showBackButton = false,
+                            showBackButton = true,
                             onBack = { viewModel.selectChat(null) },
-                            onCycleWallpaper = onCycleChatWallpaper,
                             onComposerTextChanged = viewModel::updateComposerText,
                             onSendMessage = viewModel::sendMessage,
                             onLoadOlderMessages = viewModel::loadOlderMessages,
@@ -685,93 +785,9 @@ fun MorganWorkspaceScreen(
                             onSendMediaBatch = { drafts, caption -> viewModel.sendMediaBatch(context, drafts, caption) },
                             openSearchTrigger = chatSearchTrigger,
                             startVoiceTrigger = chatVoiceTrigger,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
+                            modifier = Modifier.fillMaxSize()
                         )
-                        } else {
-                            EmptyConversationPane(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            )
-                        }
                     }
-                }
-            } else {
-                // Single-pane mobile layout with system BackHandler
-                val selectedRoom = activeChat
-                BackHandler(enabled = selectedRoom != null || activeTab != WorkspaceNavTab.CHATS) {
-                    if (selectedRoom != null) {
-                        viewModel.selectChat(null)
-                    } else {
-                        activeTab = WorkspaceNavTab.CHATS
-                        chatHubFilter = ChatHubFilter.ALL
-                    }
-                }
-
-                if (selectedRoom != null) {
-                    ConversationPane(
-                        chat = selectedRoom,
-                        currentUserId = viewModel.currentUserId,
-                        messagesState = messagesState,
-                        uploadState = uploadState,
-                        composerText = composerText,
-                        replyTarget = replyTarget,
-                        editingTarget = editingTarget,
-                        chatWallpaper = themeSettings.chatWallpaper,
-                        themeMode = themeSettings.themeMode,
-                        onCycleThemeMode = handleCycleTheme,
-                        recentlySentMessageIds = recentlySentMessageIds,
-                        showBackButton = true,
-                        onBack = { viewModel.selectChat(null) },
-                        onCycleWallpaper = onCycleChatWallpaper,
-                        onComposerTextChanged = viewModel::updateComposerText,
-                        onSendMessage = viewModel::sendMessage,
-                        onLoadOlderMessages = viewModel::loadOlderMessages,
-                        onStartReply = viewModel::startReply,
-                        onCancelReply = viewModel::cancelReply,
-                        onStartEditing = viewModel::startEditing,
-                        onCancelEditing = viewModel::cancelEditing,
-                        onDeleteMessage = viewModel::deleteMessage,
-                        onToggleReaction = viewModel::toggleReaction,
-                        onPinMessage = viewModel::pinMessage,
-                        onUnpinMessage = viewModel::unpinMessage,
-                        onCopyMessage = { viewModel.emitSnackbar(copiedFeedback) },
-                        onCopyCode = { viewModel.emitSnackbar(codeCopiedFeedback) },
-                        onTogglePollVote = viewModel::togglePollVote,
-                        onPickPhotoUris = { uris -> viewModel.sendPhotoUris(context, uris) },
-                        onPickVideoUri = { uri -> viewModel.sendVideoUri(context, uri) },
-                        onPickDocumentUri = { uri -> viewModel.sendDocumentUri(context, uri) },
-                        onCancelUpload = viewModel::cancelUpload,
-                        onSendVoiceNote = viewModel::sendVoiceNoteFile,
-                        onOpenPollModal = viewModel::openPollModal,
-                        onOpenDoodleModal = viewModel::openDoodleModal,
-                        onOpenGifPicker = viewModel::openGifPicker,
-                        onOpenPhotoLightbox = { url -> lightboxPhotoUrl = url },
-                        onOpenVideoPlayer = { url -> activeVideoUrl = url },
-                        onShowSnackbar = viewModel::emitSnackbar,
-                        onJoinLudoInvite = handleJoinLudoInvite,
-                        dmPresence = activeDmPresence,
-                        typingMembers = activeChatTypingMembers,
-                        onLifecycleResumedChanged = viewModel::setChatScreenResumed,
-                        onClearTypingOnLeave = { viewModel.clearTypingStatus(selectedRoom.id) },
-                        onRetryFailedMessage = viewModel::retryFailedMessage,
-                        onInviteToLudo = handleInviteActiveChatToLudo,
-                        currentUserDisplayName = currentUserDisplayName,
-                        isSuperAdmin = isCurrentUserAdmin,
-                        allChats = allChats,
-                        onOpenGroupInfo = {
-                            viewModel.ensureDirectoryUsersLoaded()
-                            isGroupInfoOpen = true
-                        },
-                        onDeleteMessageForMe = viewModel::deleteMessageForMe,
-                        onForwardMessage = viewModel::forwardMessage,
-                        onSendMediaBatch = { drafts, caption -> viewModel.sendMediaBatch(context, drafts, caption) },
-                        openSearchTrigger = chatSearchTrigger,
-                        startVoiceTrigger = chatVoiceTrigger,
-                        modifier = Modifier.fillMaxSize()
-                    )
                 } else {
                     Box(modifier = Modifier.fillMaxSize()) {
                         when (activeTab) {
@@ -812,6 +828,7 @@ fun MorganWorkspaceScreen(
                                     onCheckGmailStatus = viewModel::checkGmailVerificationStatus,
                                     onEditProfile = viewModel::openProfileModal,
                                     onSelectThemeMode = handleSelectThemeMode,
+                                    onSelectChatTheme = handleSelectChatTheme,
                                     onSignOut = handleSignOut,
                                     isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
                                     onOpenAdminPanel = handleOpenAdminPanel,
@@ -1625,6 +1642,7 @@ fun MorganWorkspaceScreen(
             onToggleInterest = viewModel::toggleProfileInterest,
             onSaveProfile = viewModel::saveProfileChanges,
             onSelectThemeMode = handleSelectThemeMode,
+            onSelectChatTheme = handleSelectChatTheme,
             onSelectAccentPalette = onSelectAccentPalette,
             onToggleOledPureBlack = onToggleOledPureBlack,
             onSignOut = handleSignOut

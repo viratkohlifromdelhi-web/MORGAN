@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AccentPalette
 import com.example.data.ChatSchemaConstants
+import com.example.data.MorganChatTheme
 import com.example.data.ThemeMode
 import com.example.data.ThemeSettings
 import com.example.data.UserProfile
@@ -502,17 +503,13 @@ fun ProfileModalSheet(
     onToggleInterest: (String) -> Unit,
     onSaveProfile: () -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
+    onSelectChatTheme: (MorganChatTheme) -> Unit = {},
     onSelectAccentPalette: (AccentPalette) -> Unit,
     onToggleOledPureBlack: (Boolean) -> Unit,
     onSignOut: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val isDarkPreview = when (themeSettings.themeMode) {
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
-        ThemeMode.MIDNIGHT_CARNIVAL -> true
-    }
+    val isDarkPreview = themeSettings.themeMode != ThemeMode.OAT_LIGHT
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -784,7 +781,7 @@ fun ProfileModalSheet(
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
-                text = stringResource(R.string.profile_appearance),
+                text = "App Theme",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -796,9 +793,8 @@ fun ProfileModalSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val options = listOf(
-                    Triple(ThemeMode.DARK, "Espresso", Icons.Outlined.DarkMode),
-                    Triple(ThemeMode.LIGHT, "Oat", Icons.Outlined.LightMode),
-                    Triple(ThemeMode.MIDNIGHT_CARNIVAL, "Carnival", Icons.Outlined.SettingsBrightness)
+                    Triple(ThemeMode.ESPRESSO_DARK, "Espresso Dark", Icons.Outlined.DarkMode),
+                    Triple(ThemeMode.OAT_LIGHT, "Oat Light", Icons.Outlined.LightMode)
                 )
                 options.forEach { (mode, label, icon) ->
                     FilterChip(
@@ -820,6 +816,41 @@ fun ProfileModalSheet(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("theme_mode_${mode.name.lowercase()}")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "Chat Window Theme",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val chatOptions = listOf(
+                    MorganChatTheme.MIDNIGHT_CARNIVAL to "Carnival",
+                    MorganChatTheme.ESPRESSO_DARK to "Espresso",
+                    MorganChatTheme.OAT_LIGHT to "Oat Light"
+                )
+                chatOptions.forEach { (chatMode, label) ->
+                    FilterChip(
+                        selected = themeSettings.chatTheme == chatMode,
+                        onClick = { onSelectChatTheme(chatMode) },
+                        label = { Text(label, maxLines = 1) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("chat_theme_mode_${chatMode.name.lowercase()}")
                     )
                 }
             }

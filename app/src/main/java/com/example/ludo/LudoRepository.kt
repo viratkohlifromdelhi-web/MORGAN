@@ -2122,6 +2122,8 @@ class LudoRepository(
             "campedStarTurns" to game.rngState.campedStarTurns,
             "lastMajorCutRoll" to game.rngState.lastMajorCutRoll,
             "consecutiveInvalidTurns" to game.rngState.consecutiveInvalidTurns,
+            "reshuffleAt" to game.rngState.reshuffleAt,
+            "homeStretchStallTurns" to game.rngState.homeStretchStallTurns,
             "heat" to game.rngState.heat.toDouble()
         )
         val matchStatsWire = mapOf(
@@ -2270,6 +2272,8 @@ class LudoRepository(
                 campedStarTurns = parsePityMapFromAny(rngSnap.child("campedStarTurns").value),
                 lastMajorCutRoll = parsePityMapFromAny(rngSnap.child("lastMajorCutRoll").value),
                 consecutiveInvalidTurns = parsePityMapFromAny(rngSnap.child("consecutiveInvalidTurns").value),
+                reshuffleAt = parsePityMapFromAny(rngSnap.child("reshuffleAt").value),
+                homeStretchStallTurns = parsePityMapFromAny(rngSnap.child("homeStretchStallTurns").value),
                 heat = (rngSnap.child("heat").value as? Number)?.toFloat()?.coerceIn(0.05f, 1.0f) ?: 0.15f
             )
         } else {

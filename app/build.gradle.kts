@@ -45,8 +45,8 @@ android {
     applicationId = "com.aistudio.morganchat.kmpzqx"
     minSdk = 26
     targetSdk = 36
-    versionCode = 54
-    versionName = "1.53"
+    versionCode = 57
+    versionName = "1.56"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {

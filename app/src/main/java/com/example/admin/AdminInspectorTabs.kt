@@ -2157,7 +2157,7 @@ private fun AdminLudoDiceEngineCard(
     val descriptionText = if (config.enabled) {
         config.engineMode.description
     } else {
-        "Clean 18-face SecureRandom shuffle bag (~16.7% natural 6 odds, zero early 6 boost). Toggle ON to switch live."
+        "Asymmetric 24-face jittered deck, organic multi-piece pacing, fair 51..55 finish cap & extreme-outlier-only six net."
     }
 
     MorganCard(
@@ -2222,7 +2222,7 @@ private fun AdminLudoDiceEngineCard(
                         }
                     }
                     Text(
-                        text = if (config.enabled) config.engineMode.label else "Default Director Engine (Untouched)",
+                        text = if (config.enabled) config.engineMode.label else "Standard Engine (Asymmetric + Multi-Piece)",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary,
                         maxLines = 1,

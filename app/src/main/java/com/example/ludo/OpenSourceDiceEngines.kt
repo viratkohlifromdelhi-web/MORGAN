@@ -25,17 +25,17 @@ enum class LudoDiceEngineMode(
     PLOT_TWIST_REALISTIC(
         wire = "PLOT_TWIST_REALISTIC",
         label = "Plot-Twist Realistic",
-        description = "Xoshiro256++ + 24-face fair deck + warm Boltzmann pacing. Natural cuts & safe-star saves remain organic."
+        description = "Asymmetric 24-face jittered deck + multi-piece pacing + warm Boltzmann twists (comeback off in 51..55 endgame)."
     ),
     FAIR_DICE_DECK(
         wire = "FAIR_DICE_DECK",
         label = "Fair Dice Deck",
-        description = "Catan-style 24-face shuffled deck (4× each face, reshuffled early at ≤7 cards). Zero board-context adjustments."
+        description = "Pure per-player 24-face jittered deck (reshuffled at random 6–11 cards) + anti-softlock caps only."
     ),
     PURE_XOSHIRO(
         wire = "PURE_XOSHIRO",
         label = "Pure Xoshiro256++",
-        description = "Unbiased Blackman & Vigna Xoshiro256++ 1..6 rolls seeded via SplitMix64. Authentic triple-six burn."
+        description = "Unbiased Xoshiro256++ raw RNG control mode with zero artificial nudges (authentic 3-sixes burn only)."
     );
 
     companion object {
@@ -136,14 +136,19 @@ class Xoshiro256PlusPlus(seed: Long = defaultSeed()) {
 }
 
 /**
- * Catan-style Partial-Refill 24-Face Fair Dice Deck:
- * 4 copies of each face (1..6), shuffled with [Xoshiro256PlusPlus], and reshuffled early
- * whenever `<= 7` cards remain so players can never card-count the last draws while still
- * preventing extreme mathematical droughts. Zero board-context adjustments.
+ * De-synchronized 24-Face Fair Dice Deck:
+ * 4 copies of each face (`1..6`), shuffled via [Xoshiro256PlusPlus], with a per-player
+ * randomized early reshuffle threshold (`reshuffleAt` in `6..11`) stored in `rngState` so
+ * players naturally diverge in tempo instead of mirroring identical deck boundaries.
  */
 object FairDiceDeckEngine {
     const val DECK_COPIES_PER_FACE = 4
+    const val RESHUFFLE_MIN = 6
+    const val RESHUFFLE_MAX = 11
     const val RESHUFFLE_THRESHOLD = 7
+
+    fun nextReshuffleThreshold(rng: Xoshiro256PlusPlus): Int =
+        RESHUFFLE_MIN + rng.nextInt(RESHUFFLE_MAX - RESHUFFLE_MIN + 1)
 
     fun createShuffledDeck(rng: Xoshiro256PlusPlus): MutableList<Int> {
         val deck = ArrayList<Int>(DECK_COPIES_PER_FACE * 6)
@@ -154,14 +159,35 @@ object FairDiceDeckEngine {
         return deck
     }
 
-    fun ensureDeck(existing: List<Int>?, rng: Xoshiro256PlusPlus): MutableList<Int> {
+    fun ensureDeckWithThreshold(
+        existing: List<Int>?,
+        existingThreshold: Int?,
+        rng: Xoshiro256PlusPlus
+    ): Pair<MutableList<Int>, Int> {
         val valid = existing?.filter { it in 1..6 }.orEmpty()
-        return if (valid.size <= RESHUFFLE_THRESHOLD) {
-            createShuffledDeck(rng)
+        val threshold = existingThreshold?.takeIf { it in RESHUFFLE_MIN..RESHUFFLE_MAX }
+            ?: nextReshuffleThreshold(rng)
+        return if (valid.size <= threshold) {
+            createShuffledDeck(rng) to nextReshuffleThreshold(rng)
         } else {
-            valid.toMutableList()
+            valid.toMutableList() to threshold
         }
     }
+
+    fun finalizeDeckAfterDraw(
+        deck: MutableList<Int>,
+        threshold: Int,
+        rng: Xoshiro256PlusPlus
+    ): Pair<List<Int>, Int> {
+        return if (deck.size <= threshold) {
+            createShuffledDeck(rng).toList() to nextReshuffleThreshold(rng)
+        } else {
+            deck.toList() to threshold
+        }
+    }
+
+    fun ensureDeck(existing: List<Int>?, rng: Xoshiro256PlusPlus): MutableList<Int> =
+        ensureDeckWithThreshold(existing, RESHUFFLE_THRESHOLD, rng).first
 
     /**
      * Smooth face prior in index 1..6 derived from the remaining 24-face deck
@@ -184,14 +210,14 @@ object FairDiceDeckEngine {
         rng: Xoshiro256PlusPlus = Xoshiro256PlusPlus()
     ): DirectorLudoDiceEngine.DirectorRollResult {
         val rngState = game.rngState
-        val deck = ensureDeck(rngState.bags[uid], rng)
+        val (deck, activeThreshold) = ensureDeckWithThreshold(
+            existing = rngState.bags[uid],
+            existingThreshold = rngState.reshuffleAt[uid],
+            rng = rng
+        )
         val drawIndex = rng.nextInt(deck.size)
         val face = deck.removeAt(drawIndex)
-        val storedDeck = if (deck.size <= RESHUFFLE_THRESHOLD) {
-            createShuffledDeck(rng)
-        } else {
-            deck
-        }
+        val (storedDeck, nextThreshold) = finalizeDeckAfterDraw(deck, activeThreshold, rng)
 
         val prevRollsSinceSix = rngState.rollsSinceSix[uid] ?: (game.pity[uid] ?: 0)
         val nextRollsSinceSix = if (face == 6) 0 else (prevRollsSinceSix + 1)
@@ -205,6 +231,7 @@ object FairDiceDeckEngine {
 
         val nextRng = rngState.copy(
             bags = rngState.bags + (uid to storedDeck),
+            reshuffleAt = rngState.reshuffleAt + (uid to nextThreshold),
             recentRolls = rngState.recentRolls + (uid to nextRecent),
             rollsSinceSix = rngState.rollsSinceSix + (uid to nextRollsSinceSix),
             totalMatchRolls = rngState.totalMatchRolls + 1,
@@ -423,7 +450,32 @@ object LudoDiceEngineRouter {
         shieldedSeats: Set<Int> = emptySet()
     ): DirectorLudoDiceEngine.DirectorRollResult {
         ensureLiveConfigSync()
-        val cfg = _config.value
+        return rollDiceWithConfig(
+            cfg = _config.value,
+            game = game,
+            seat = seat,
+            uid = uid,
+            activeSeats = activeSeats,
+            activeUids = activeUids,
+            tokensToWin = tokensToWin,
+            shieldedSeats = shieldedSeats
+        )
+    }
+
+    /**
+     * Pure deterministic/testable entry point used by both live gameplay and JVM unit simulations.
+     */
+    fun rollDiceWithConfig(
+        cfg: LudoDiceEngineConfig,
+        game: LudoGameState,
+        seat: Int,
+        uid: String,
+        activeSeats: List<Int>,
+        activeUids: List<String> = emptyList(),
+        tokensToWin: Int = 4,
+        shieldedSeats: Set<Int> = emptySet(),
+        rng: Xoshiro256PlusPlus = Xoshiro256PlusPlus()
+    ): DirectorLudoDiceEngine.DirectorRollResult {
         val baseResult = if (!cfg.enabled) {
             DirectorLudoDiceEngine.rollDice(
                 game = game,
@@ -431,7 +483,8 @@ object LudoDiceEngineRouter {
                 uid = uid,
                 activeSeats = activeSeats,
                 tokensToWin = tokensToWin,
-                shieldedSeats = shieldedSeats
+                shieldedSeats = shieldedSeats,
+                xoshiro = rng
             )
         } else {
             when (cfg.engineMode) {
@@ -442,16 +495,28 @@ object LudoDiceEngineRouter {
                     activeSeats = activeSeats,
                     activeUids = activeUids,
                     tokensToWin = tokensToWin,
-                    shieldedSeats = shieldedSeats
+                    shieldedSeats = shieldedSeats,
+                    rng = rng
                 )
                 LudoDiceEngineMode.FAIR_DICE_DECK -> FairDiceDeckEngine.roll(
                     game = game,
-                    uid = uid
+                    uid = uid,
+                    rng = rng
                 )
                 LudoDiceEngineMode.PURE_XOSHIRO -> PureXoshiroDiceEngine.roll(
                     game = game,
-                    uid = uid
+                    uid = uid,
+                    rng = rng
                 )
+            }
+        }
+        val guardrailProfile = if (!cfg.enabled) {
+            LudoUniversalFairnessGuard.GuardrailProfile.FULL_ORGANIC
+        } else {
+            when (cfg.engineMode) {
+                LudoDiceEngineMode.PLOT_TWIST_REALISTIC -> LudoUniversalFairnessGuard.GuardrailProfile.FULL_ORGANIC
+                LudoDiceEngineMode.FAIR_DICE_DECK -> LudoUniversalFairnessGuard.GuardrailProfile.ANTI_SOFTLOCK_ONLY
+                LudoDiceEngineMode.PURE_XOSHIRO -> LudoUniversalFairnessGuard.GuardrailProfile.NONE
             }
         }
         return LudoUniversalFairnessGuard.applyGuardrails(
@@ -460,7 +525,9 @@ object LudoDiceEngineRouter {
             seat = seat,
             uid = uid,
             activeSeats = activeSeats,
-            activeUids = activeUids
+            activeUids = activeUids,
+            profile = guardrailProfile,
+            rng = rng
         )
     }
 

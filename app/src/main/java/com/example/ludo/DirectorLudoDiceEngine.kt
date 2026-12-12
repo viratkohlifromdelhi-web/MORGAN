@@ -18,8 +18,8 @@ import java.security.SecureRandom
  */
 object DirectorLudoDiceEngine {
 
-    const val BAG_COPIES_PER_FACE = 3 // 18 faces total (3 x 1..6)
-    const val BAG_REFILL_THRESHOLD = 5 // Reshuffle early while 5 faces remain
+    const val BAG_COPIES_PER_FACE = FairDiceDeckEngine.DECK_COPIES_PER_FACE // 24 faces (4 x 1..6)
+    const val BAG_REFILL_THRESHOLD = FairDiceDeckEngine.RESHUFFLE_THRESHOLD
     const val MAX_FACE_PROBABILITY = 0.42 // Strict 42% cap per face
     const val COOLDOWN_MIN_TURNS = 3
     const val COOLDOWN_MAX_TURNS = 5
@@ -33,12 +33,13 @@ object DirectorLudoDiceEngine {
     )
 
     /**
-     * Clean, honest Standard Ludo Dice Engine (active by default when Super Admin Enhanced Engine is OFF):
-     * - Unbiased 18-face Fisher–Yates shuffle bag (3 copies each of 1..6, reshuffled when <= 5 remain)
-     *   sampled with [SecureRandom].
-     * - ZERO artificial 6 boost on rolls 1..5 and ZERO non-6 anti-repeat damping (~16.7% natural 6 odds).
-     * - Only if a player has 0 active pieces out for >= 6 consecutive dry rolls, applies a single mild
-     *   nudge bringing face 6 to ~28% (never guaranteed, never triggered once >= 1 piece is out).
+     * Standard Ludo Dice Engine (active by default when Super Admin Enhanced Engine is OFF):
+     * - Per-player 24-face Fisher–Yates deck (4 copies each of 1..6) powered by [Xoshiro256PlusPlus]
+     *   with a randomized per-player reshuffle threshold (`reshuffleAt` in `6..11`) so players
+     *   naturally diverge in tempo instead of mirroring identical deck boundaries.
+     * - Organic Multi-Piece Deployment, Graduated Home-Stretch Resolution, Non-Endgame Invalid Cap,
+     *   and Extreme-Outlier-Only Six Net (`diff >= 4`) are applied cleanly in
+     *   [LudoUniversalFairnessGuard].
      * - Authentic 3-consecutive-6 turn burn is enforced natively by [LudoEngine.applyRoll].
      */
     @Suppress("UNUSED_PARAMETER")
@@ -49,70 +50,34 @@ object DirectorLudoDiceEngine {
         activeSeats: List<Int>,
         tokensToWin: Int = LudoEngine.TOKENS_PER_SEAT,
         shieldedSeats: Set<Int> = emptySet(),
-        rng: SecureRandom = secureRandom
+        rng: SecureRandom = secureRandom,
+        xoshiro: Xoshiro256PlusPlus = Xoshiro256PlusPlus()
     ): DirectorRollResult {
         val state = game.rngState
         val key = uid.ifBlank { "seat_$seat" }
 
-        // 1. Clean 18-face partial-refill Fisher–Yates shuffle bag (3 copies of 1..6, refill at <= 5)
-        val currentBag = state.bags[key].orEmpty().filter { it in 1..6 }
-        val workingBag = if (currentBag.size <= BAG_REFILL_THRESHOLD) {
-            createShuffledBag(rng)
-        } else {
-            currentBag.toMutableList()
-        }
-
+        // 1. De-synchronized 24-face deck with per-player jittered reshuffleAt (6..11)
+        val (workingBag, activeThreshold) = FairDiceDeckEngine.ensureDeckWithThreshold(
+            existing = state.bags[key],
+            existingThreshold = state.reshuffleAt[key],
+            rng = xoshiro
+        )
         val recent = state.recentRolls[key] ?: game.recentRolls[key].orEmpty()
         val myTokens = game.tokensForSeat(seat)
-        val hasBaseToken = myTokens.any { it == LudoEngine.BASE_STEP }
-        val tokensOutOnTrack = myTokens.count { it in LudoEngine.START_STEP..LudoEngine.HOME_LANE_END_STEP }
         val rollsSinceSix = state.rollsSinceSix[key] ?: (game.pity[key] ?: 0)
 
-        // 2. Honest draw from the shuffle bag; ONLY nudge face 6 mildly to ~28% when 0 active pieces
-        //    have waited >= 6 consecutive dry rolls without a 6 (never guaranteed, never when >= 1 out).
-        val applyMildStrandedNudge = hasBaseToken &&
-            tokensOutOnTrack == 0 &&
-            rollsSinceSix >= 6 &&
-            game.consecutiveSixes < 2
-
-        val rolled = if (!applyMildStrandedNudge) {
-            val drawIdx = rng.nextInt(workingBag.size)
-            workingBag.removeAt(drawIdx)
-        } else {
-            val targetSixProb = 0.24
-            val otherWeights = DoubleArray(7) { 0.0 }
-            var otherSum = 0.0
-            for (d in 1..5) {
-                val w = workingBag.count { it == d }.toDouble().coerceAtLeast(0.25)
-                otherWeights[d] = w
-                otherSum += w
-            }
-            val probs = DoubleArray(7) { 0.0 }
-            val remainingMass = 1.0 - targetSixProb
-            for (d in 1..5) {
-                probs[d] = if (otherSum > 0.0) remainingMass * (otherWeights[d] / otherSum) else (remainingMass / 5.0)
-            }
-            probs[6] = targetSixProb
-            val picked = sampleFromDistribution(probs, rng)
-            val removeIdx = workingBag.indexOf(picked)
-            if (removeIdx >= 0) {
-                workingBag.removeAt(removeIdx)
-            } else if (workingBag.isNotEmpty()) {
-                workingBag.removeAt(rng.nextInt(workingBag.size))
-            }
-            picked
-        }
-
-        val storedBag = if (workingBag.size <= BAG_REFILL_THRESHOLD) {
-            createShuffledBag(rng)
-        } else {
-            workingBag
-        }
+        val drawIdx = xoshiro.nextInt(workingBag.size)
+        val rolled = workingBag.removeAt(drawIdx)
+        val (storedBag, nextThreshold) = FairDiceDeckEngine.finalizeDeckAfterDraw(
+            deck = workingBag,
+            threshold = activeThreshold,
+            rng = xoshiro
+        )
 
         val updatedRecent = (recent + rolled).takeLast(4)
         val updatedRollsSinceSix = if (rolled == 6) 0 else (rollsSinceSix + 1)
 
-        // Track home-stretch exact-roll drought telemetry cleanly
+        // Track home-stretch exact-roll telemetry cleanly
         val homeStretchTokens = myTokens.filter {
             it in LudoEngine.HOME_LANE_START_STEP..LudoEngine.HOME_LANE_END_STEP
         }
@@ -133,7 +98,8 @@ object DirectorLudoDiceEngine {
             state.sixCount
         }
         val nextState = state.copy(
-            bags = state.bags + (key to storedBag.toList()),
+            bags = state.bags + (key to storedBag),
+            reshuffleAt = state.reshuffleAt + (key to nextThreshold),
             recentRolls = state.recentRolls + (key to updatedRecent),
             rollsSinceSix = state.rollsSinceSix + (key to updatedRollsSinceSix),
             stuckNeedExactTurns = if (updatedStuck > 0) {

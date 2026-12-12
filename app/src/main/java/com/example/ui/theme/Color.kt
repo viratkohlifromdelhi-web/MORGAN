@@ -45,33 +45,33 @@ val OatTextPrimary = Color(0xFF191C1A)           // Soft Ink
 val OatTextSecondary = Color(0xFF6B665E)         // Warm Slate
 val OatHairline = Color(0x14191C1A)              // 8% soft ink hairline
 
-// --- Midnight Carnival (Deep Slate-Teal, Luminous Mint & Charcoal-Indigo) ---
-val CarnivalCanvas = Color(0xFF0F2736)           // Deep Ocean-Slate app background
-val CarnivalSurface = Color(0xFF163649)          // Deep Midnight Slate-Teal top/bottom bar & surface
-val CarnivalSurfaceElevated = Color(0xFF1D4258)  // Elevated Twilight Teal (cards, menus, pinned bar)
-val CarnivalSurfaceSubtle = Color(0xFF122D3F)
-val CarnivalSurfaceHighest = Color(0xFF244F68)
-val CarnivalPrimary = Color(0xFF82F896)          // Luminous Mint Green
-val CarnivalPrimaryContainer = Color(0xFF194B38)
-val CarnivalOnPrimary = Color(0xFF0C1F13)        // Deep Forest Ink on mint
-val CarnivalSecondary = Color(0xFF66E6A0)        // Mint-Emerald presence/active accent
-val CarnivalSecondaryContainer = Color(0xFF163C38)
+// --- Midnight Carnival (Exact Sampled Deep Ocean Blue, Luminous Neon Mint & Charcoal-Indigo) ---
+val CarnivalCanvas = Color(0xFF102A43)           // Deep Midnight Ocean-Navy app background
+val CarnivalSurface = Color(0xFF1A3E60)          // Exact sampled top/bottom bar & chrome (#1A3E60)
+val CarnivalSurfaceElevated = Color(0xFF214A70)  // Elevated Ocean Blue (cards, menus, pinned bar)
+val CarnivalSurfaceSubtle = Color(0xFF143350)
+val CarnivalSurfaceHighest = Color(0xFF2B5B85)
+val CarnivalPrimary = Color(0xFF89FF9A)          // Exact sampled Luminous Neon-Mint (#89FF9A)
+val CarnivalPrimaryContainer = Color(0xFF174B3A)
+val CarnivalOnPrimary = Color(0xFF081B0F)        // Crisp near-black ink on neon mint
+val CarnivalSecondary = Color(0xFF6EF594)        // Vivid Mint-Emerald presence/active accent
+val CarnivalSecondaryContainer = Color(0xFF143C38)
 val CarnivalAccentGold = Color(0xFFF6D97A)       // Warm Carnival Star Gold
 val CarnivalDanger = Color(0xFFFF6B7A)
 val CarnivalDangerContainer = Color(0xFF421C2A)
-val CarnivalTextPrimary = Color(0xFFF3F7FA)
-val CarnivalTextSecondary = Color(0xFF9AB6C7)
-val CarnivalHairline = Color(0x26FFFFFF)         // Subtle #26FFFFFF rim hairline
-val CarnivalFeedBackdrop = Color(0xFF102B3D)     // Muted teal-indigo wallpaper base
-val CarnivalOutgoingBubble = Color(0xFF82F896)   // Luminous Mint Green bubble
-val CarnivalOnOutgoingBubble = Color(0xFF0D1F14) // Crisp Dark Ink text
-val CarnivalOutgoingTimestamp = Color(0xFF1E4D2B)// Muted Dark-Green timestamp/ticks
-val CarnivalOutgoingReadTick = Color(0xFF072E14) // Deep Forest Read check
-val CarnivalIncomingBubble = Color(0xFF1E2030)   // Deep Midnight Charcoal-Indigo
-val CarnivalOnIncomingBubble = Color(0xFFF3F5FA) // Crisp Off-White text
-val CarnivalIncomingTimestamp = Color(0xFF9CA6BD)// Subtle Slate timestamp
-val CarnivalQuotedBubbleBg = Color(0xB8192838)   // Semi-transparent deep slate quote pill
-val CarnivalComposerFill = Color(0xFF102533)     // Recessed deep ocean composer pill
+val CarnivalTextPrimary = Color(0xFFF3F8FC)
+val CarnivalTextSecondary = Color(0xFF93ADC4)
+val CarnivalHairline = Color(0x26FFFFFF)         // Crisp subtle hairline
+val CarnivalFeedBackdrop = Color(0xFF0A395B)     // Deep ocean base behind carnival wallpaper
+val CarnivalOutgoingBubble = Color(0xFF89FF9A)   // Exact sampled Neon-Mint outgoing bubble (#89FF9A)
+val CarnivalOnOutgoingBubble = Color(0xFF081B0F) // Crisp near-black serif text
+val CarnivalOutgoingTimestamp = Color(0xFF1B4A28)// Muted dark-green timestamp
+val CarnivalOutgoingReadTick = Color(0xFF072B12) // Deep forest read check
+val CarnivalIncomingBubble = Color(0xFF1E2030)   // Exact Midnight Charcoal-Indigo incoming bubble
+val CarnivalOnIncomingBubble = Color(0xFFF4F6FB) // Crisp off-white serif text
+val CarnivalIncomingTimestamp = Color(0xFF9DA7BE)// Subtle slate timestamp
+val CarnivalQuotedBubbleBg = Color(0xC217283D)   // Translucent deep navy quoted preview pill
+val CarnivalComposerFill = Color(0xFF0F2B45)     // Exact sampled recessed composer pill (#0F2B45)
 
 // --- Warm Editorial Earth Avatar Swatches (No neon blue/purple) ---
 val EarthAvatarTerracotta = Color(0xFFC86443)

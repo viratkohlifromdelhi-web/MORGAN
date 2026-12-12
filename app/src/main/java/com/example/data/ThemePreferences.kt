@@ -12,24 +12,64 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
+/**
+ * Global App Theme (Home, World, Groups, Profile, Games Hub, Waiting Rooms, All 4 Games,
+ * Modals, and Super Admin Console). Strictly limited to Espresso Dark (default) and Oat Paper Light.
+ * Midnight Carnival is intentionally excluded from global App Theme.
+ */
 enum class ThemeMode(val displayLabel: String) {
-    DARK("Espresso Dark"),                 // Warm Editorial Dark (Default)
-    LIGHT("Oat Paper Light"),              // Editorial Daylight
-    MIDNIGHT_CARNIVAL("Midnight Carnival"),// Deep Slate-Teal, Mint & Doodle Wallpaper
-    SYSTEM("System");
+    ESPRESSO_DARK("Espresso Dark"),
+    OAT_LIGHT("Oat Paper Light");
 
     fun next(): ThemeMode = when (this) {
-        DARK -> LIGHT
-        LIGHT -> MIDNIGHT_CARNIVAL
-        MIDNIGHT_CARNIVAL -> DARK
-        SYSTEM -> DARK
+        ESPRESSO_DARK -> OAT_LIGHT
+        OAT_LIGHT -> ESPRESSO_DARK
     }
 
-    fun isCandyLight(systemDark: Boolean): Boolean = when (this) {
-        DARK -> false
-        LIGHT -> true
-        MIDNIGHT_CARNIVAL -> false
-        SYSTEM -> !systemDark
+    fun isCandyLight(systemDark: Boolean): Boolean = this == OAT_LIGHT
+
+    companion object {
+        fun fromStored(raw: String?): ThemeMode = when (raw?.trim()?.uppercase()) {
+            "OAT_LIGHT", "LIGHT" -> OAT_LIGHT
+            // Automatically snaps stale "MIDNIGHT_CARNIVAL" or legacy "DARK" back to ESPRESSO_DARK
+            else -> ESPRESSO_DARK
+        }
+    }
+}
+
+/**
+ * Scoped Chat Conversation Window Theme ONLY (top chat bar, message feed, wallpaper, bubbles,
+ * reply bar, and bottom composer). Defaults strictly to Midnight Carnival.
+ */
+enum class MorganChatTheme(
+    val displayLabel: String,
+    val subtitle: String
+) {
+    MIDNIGHT_CARNIVAL(
+        displayLabel = "Midnight Carnival",
+        subtitle = "Ocean blue, neon mint & carnival art"
+    ),
+    ESPRESSO_DARK(
+        displayLabel = "Espresso Dark",
+        subtitle = "Warm charcoal & terracotta"
+    ),
+    OAT_LIGHT(
+        displayLabel = "Oat Paper Light",
+        subtitle = "Warm oat paper & deep matcha"
+    );
+
+    fun next(): MorganChatTheme = when (this) {
+        MIDNIGHT_CARNIVAL -> ESPRESSO_DARK
+        ESPRESSO_DARK -> OAT_LIGHT
+        OAT_LIGHT -> MIDNIGHT_CARNIVAL
+    }
+
+    companion object {
+        fun fromStored(raw: String?): MorganChatTheme = when (raw?.trim()?.uppercase()) {
+            "ESPRESSO_DARK", "DARK" -> ESPRESSO_DARK
+            "OAT_LIGHT", "LIGHT" -> OAT_LIGHT
+            else -> MIDNIGHT_CARNIVAL
+        }
     }
 }
 
@@ -55,16 +95,18 @@ enum class ChatWallpaper(val label: String) {
 }
 
 data class ThemeSettings(
-    val themeMode: ThemeMode = ThemeMode.DARK,
+    val themeMode: ThemeMode = ThemeMode.ESPRESSO_DARK,
+    val chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL,
     val accentPalette: AccentPalette = AccentPalette.NOIR_GRADIENT,
     val oledPureBlack: Boolean = false,
-    val chatWallpaper: ChatWallpaper = ChatWallpaper.CRIMSON_NOIR
+    val chatWallpaper: ChatWallpaper = ChatWallpaper.CLEAN_MINIMAL
 )
 
 private val Context.themeDataStore: DataStore<Preferences> by preferencesDataStore(name = "morgan_theme_prefs")
 
 class ThemePreferences(private val context: Context) {
-    private val themeModeKey = stringPreferencesKey("theme_mode")
+    private val themeModeKey = stringPreferencesKey("theme_mode_v2")
+    private val chatThemeKey = stringPreferencesKey("morgan_chat_theme")
     private val accentPaletteKey = stringPreferencesKey("accent_palette")
     private val oledPureBlackKey = booleanPreferencesKey("oled_pure_black")
     private val chatWallpaperKey = stringPreferencesKey("chat_wallpaper")
@@ -72,23 +114,55 @@ class ThemePreferences(private val context: Context) {
     val settingsFlow: Flow<ThemeSettings> = context.applicationContext.themeDataStore.data
         .catch { emit(emptyPreferences()) }
         .map { prefs ->
-        val mode = ThemeMode.entries.firstOrNull { it.name == prefs[themeModeKey] } ?: ThemeMode.DARK
-        val accent = AccentPalette.entries.firstOrNull { it.name == prefs[accentPaletteKey] } ?: AccentPalette.NOIR_GRADIENT
-        val oled = prefs[oledPureBlackKey] ?: false
-        val wallpaper = ChatWallpaper.entries.firstOrNull { it.name == prefs[chatWallpaperKey] } ?: ChatWallpaper.CRIMSON_NOIR
-        ThemeSettings(
-            themeMode = mode,
-            accentPalette = accent,
-            oledPureBlack = oled,
-            chatWallpaper = wallpaper
-        )
-    }
+            val rawGlobal = prefs[themeModeKey]
+            val appMode = ThemeMode.fromStored(rawGlobal)
+            val chatMode = MorganChatTheme.fromStored(prefs[chatThemeKey])
+            val accent = AccentPalette.entries.firstOrNull { it.name == prefs[accentPaletteKey] }
+                ?: AccentPalette.NOIR_GRADIENT
+            val oled = prefs[oledPureBlackKey] ?: false
+            val wallpaper = ChatWallpaper.CLEAN_MINIMAL
+            ThemeSettings(
+                themeMode = appMode,
+                chatTheme = chatMode,
+                accentPalette = accent,
+                oledPureBlack = oled,
+                chatWallpaper = wallpaper
+            )
+        }
 
     val themeModeFlow: Flow<ThemeMode> = settingsFlow.map { it.themeMode }
+    val chatThemeFlow: Flow<MorganChatTheme> = settingsFlow.map { it.chatTheme }
+
+    /**
+     * One-time automatic migration: phones that previously saved "MIDNIGHT_CARNIVAL" or legacy
+     * "DARK" in the global theme key are immediately reset & persisted to ESPRESSO_DARK while
+     * preserving MIDNIGHT_CARNIVAL as the default scoped Chat Window theme.
+     */
+    suspend fun migrateStaleGlobalThemeIfNeeded() {
+        context.applicationContext.themeDataStore.edit { prefs ->
+            val rawGlobal = prefs[themeModeKey]
+            if (rawGlobal == null ||
+                rawGlobal.equals("MIDNIGHT_CARNIVAL", ignoreCase = true) ||
+                rawGlobal.equals("DARK", ignoreCase = true) ||
+                ThemeMode.entries.none { it.name == rawGlobal }
+            ) {
+                prefs[themeModeKey] = ThemeMode.fromStored(rawGlobal).name
+            }
+            if (prefs[chatThemeKey] == null) {
+                prefs[chatThemeKey] = MorganChatTheme.MIDNIGHT_CARNIVAL.name
+            }
+        }
+    }
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.applicationContext.themeDataStore.edit { prefs ->
             prefs[themeModeKey] = mode.name
+        }
+    }
+
+    suspend fun setChatTheme(chatTheme: MorganChatTheme) {
+        context.applicationContext.themeDataStore.edit { prefs ->
+            prefs[chatThemeKey] = chatTheme.name
         }
     }
 

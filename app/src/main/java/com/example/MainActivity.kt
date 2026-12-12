@@ -70,6 +70,7 @@ import com.example.data.ChatRepository
 import com.google.firebase.firestore.SetOptions
 import com.example.data.FirebaseProvider
 import com.example.data.FirebaseStartupState
+import com.example.data.MorganChatTheme
 import com.example.data.ThemeMode
 import com.example.data.ThemePreferences
 import com.example.data.ThemeSettings
@@ -377,6 +378,9 @@ fun MorganAppRoot(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val themePreferences = remember(context) { ThemePreferences(context.applicationContext) }
+    LaunchedEffect(themePreferences) {
+        themePreferences.migrateStaleGlobalThemeIfNeeded()
+    }
     val themeSettings by themePreferences.settingsFlow.collectAsStateWithLifecycle(
         initialValue = ThemeSettings()
     )
@@ -391,14 +395,17 @@ fun MorganAppRoot(
     val cycleThemeMode: () -> Unit = {
         setThemeMode(themeSettings.themeMode.next())
     }
+    val setChatTheme: (MorganChatTheme) -> Unit = { chatTheme ->
+        scope.launch { themePreferences.setChatTheme(chatTheme) }
+    }
+    val cycleChatTheme: () -> Unit = {
+        setChatTheme(themeSettings.chatTheme.next())
+    }
     val setAccentPalette: (AccentPalette) -> Unit = { palette ->
         scope.launch { themePreferences.setAccentPalette(palette) }
     }
     val setOledPureBlack: (Boolean) -> Unit = { enabled ->
         scope.launch { themePreferences.setOledPureBlack(enabled) }
-    }
-    val cycleChatWallpaper: () -> Unit = {
-        scope.launch { themePreferences.setChatWallpaper(themeSettings.chatWallpaper.next()) }
     }
 
     // One-time Obsidian Startup Permissions prompt (Notifications + Mic/Bluetooth; Photo Picker needs zero permissions)
@@ -578,9 +585,10 @@ fun MorganAppRoot(
                                             themeSettings = themeSettings,
                                             onSelectThemeMode = setThemeMode,
                                             onCycleTheme = cycleThemeMode,
+                                            onSelectChatTheme = setChatTheme,
+                                            onCycleChatTheme = cycleChatTheme,
                                             onSelectAccentPalette = setAccentPalette,
                                             onToggleOledPureBlack = setOledPureBlack,
-                                            onCycleChatWallpaper = cycleChatWallpaper,
                                             pendingDeepLink = pendingDeepLink,
                                             onDeepLinkConsumed = onDeepLinkConsumed
                                         )

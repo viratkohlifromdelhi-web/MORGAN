@@ -5,24 +5,35 @@ import java.security.SecureRandom
 import kotlin.math.max
 
 /**
- * Shared post-engine fairness guardrail layer active across ALL Ludo dice engine modes
- * (Standard / DirectorLudoDiceEngine, Plot-Twist Realistic, Fair Dice Deck, Pure Xoshiro256++)
+ * Shared post-engine fairness guardrail layer with per-mode [GuardrailProfile] support
  * while leaving Super Admin one-shot manual test overrides untouched.
  *
- * Enforces two universal rules:
- * - Rule A (Six-Parity Balancing): After 12 match rolls AND once every active unfinished player
- *   has at least 5 rolls, smoothly prevents runaway 6-leads (0.35x at +2, 0.10x at +3+) and lifts
- *   unlucky trailers (1.55x <= 0.34 at -2, 2.15x <= 0.44 at -3+ when consecutiveSixes < 2).
- * - Rule B (Consecutive Invalid-Move Cap): Caps consecutive no-valid-move turns at 4–5 max
- *   (soft 1.40x valid-face boost at streak == 3, strict valid-face sampling at streak >= 4),
- *   WITH an explicit exception when a player's final remaining piece sits on home-column tiles
- *   51..55 so exact finish numbers stay genuinely earned.
+ * Enforces three redesigned organic Ludo rules under [GuardrailProfile.FULL_ORGANIC]:
+ * - Rule 1 (Loose Outlier-Only Six Net): Only activates after 20+ match rolls and ONLY when a
+ *   player leads or trails by >= 4 sixes (0.72x soften when +4 ahead, 1.30x <= 0.28 warm when -4
+ *   behind), allowing natural 1–3 six swings and asymmetric momentum.
+ * - Rule 2 (Multi-Piece Tactical Deployment Curve): Pure natural dice on player rolls 1–2, then
+ *   organic warmth during dry spells when 0, 1, or 2 pieces are active so matches develop rich
+ *   multi-piece tactics instead of boring 1-piece stretches.
+ * - Rule 3 (Graduated Home-Stretch Resolution): Replaces harsh 51..55 lockouts with 2 natural
+ *   suspense turns followed by a graduated ramp (capped at 5 attempts when decisively ahead and
+ *   6 attempts universally), plus non-endgame 4–5 turn invalid-move capping.
  */
 object LudoUniversalFairnessGuard {
-    private const val WARMUP_TOTAL_ROLLS = 12
-    private const val WARMUP_MIN_PLAYER_ROLLS = 5
+    enum class GuardrailProfile {
+        /** Standard & Plot-Twist: Outlier-only six net + Multi-piece deployment + Graduated endgame + Invalid cap */
+        FULL_ORGANIC,
+        /** Fair Dice Deck: Anti-softlock caps only (5-turn invalid cap + 6-turn home-stretch stall cap) */
+        ANTI_SOFTLOCK_ONLY,
+        /** Pure Xoshiro256++: Zero artificial nudges; sync stats/counters only */
+        NONE
+    }
+
+    private const val OUTLIER_MIN_TOTAL_ROLLS = 20
+    private const val OUTLIER_SIX_GAP = 4
     private const val HOME_STRETCH_MIN = 51
     private const val HOME_STRETCH_MAX = 55
+    private const val DECISIVE_LEAD_STEPS = 18
     private const val TRAILING_BIG_MIN_ROLLS = 15
     private const val TRAILING_BIG_GAP_RATIO = 0.28f
 
@@ -34,7 +45,9 @@ object LudoUniversalFairnessGuard {
         seat: Int,
         uid: String,
         activeSeats: List<Int>,
-        activeUids: List<String>
+        activeUids: List<String>,
+        profile: GuardrailProfile = GuardrailProfile.FULL_ORGANIC,
+        rng: Xoshiro256PlusPlus? = null
     ): DirectorLudoDiceEngine.DirectorRollResult {
         val preRng = preRollGame.rngState
         val resolvedActiveUids = buildList {
@@ -52,70 +65,164 @@ object LudoUniversalFairnessGuard {
             }
         }.distinct().ifEmpty { listOf(uid) }
 
-        val weights = DoubleArray(6) { 1.0 / 6.0 }
-        var modified = false
-
-        // Rule A — Six-Parity Balancing after warm-up (totalMatchRolls >= 12 & all unfinished >= 5 rolls)
-        val warmUpComplete = preRng.totalMatchRolls >= WARMUP_TOTAL_ROLLS &&
-            resolvedActiveUids.size >= 2 &&
-            resolvedActiveUids.all { (preRng.playerRollCount[it] ?: 0) >= WARMUP_MIN_PLAYER_ROLLS }
-
-        if (warmUpComplete) {
-            val mySixes = preRng.sixCount[uid] ?: 0
-            val minSixes = resolvedActiveUids.minOf { preRng.sixCount[it] ?: 0 }
-            val maxSixes = resolvedActiveUids.maxOf { preRng.sixCount[it] ?: 0 }
-
-            when {
-                mySixes - minSixes >= 3 -> {
-                    scaleFaceSix(weights, factor = 0.10, maxCap = 1.0)
-                    modified = true
-                }
-                mySixes - minSixes == 2 -> {
-                    scaleFaceSix(weights, factor = 0.35, maxCap = 1.0)
-                    modified = true
-                }
-                preRollGame.consecutiveSixes < 2 && maxSixes - mySixes >= 3 -> {
-                    scaleFaceSix(weights, factor = 2.15, maxCap = 0.44)
-                    modified = true
-                }
-                preRollGame.consecutiveSixes < 2 && maxSixes - mySixes == 2 -> {
-                    scaleFaceSix(weights, factor = 1.55, maxCap = 0.34)
-                    modified = true
-                }
-            }
-        }
-
-        // Rule B — Consecutive Invalid-Move Cap (4–5 max) with Home-Column Exception (51..55)
         val myTokens = preRollGame.tokensForSeat(seat)
         val validFaces = (1..6).filter { face ->
             LudoEngine.computeMovableTokens(myTokens, face).isNotEmpty()
         }
         val unfinishedTokens = myTokens.filter { it < LudoEngine.HOME_STEP }
-        val isLastPieceInWinningLine = unfinishedTokens.size == 1 &&
-            unfinishedTokens.first() in HOME_STRETCH_MIN..HOME_STRETCH_MAX
+        val isHomeStretchEndgame = unfinishedTokens.isNotEmpty() &&
+            unfinishedTokens.all { it in HOME_STRETCH_MIN..HOME_STRETCH_MAX }
 
-        if (!isLastPieceInWinningLine && validFaces.isNotEmpty() && validFaces.size < 6) {
-            val invalidStreak = preRng.consecutiveInvalidTurns[uid] ?: 0
-            when {
-                invalidStreak >= 4 -> {
-                    for (face in 1..6) {
-                        if (face !in validFaces) weights[face - 1] = 0.0
+        val weights = DoubleArray(6) { 1.0 / 6.0 }
+        var modified = false
+
+        if (profile == GuardrailProfile.FULL_ORGANIC) {
+            // 1. Loose Extreme-Outlier-Only Six Net (totalMatchRolls >= 20, gap >= 4 sixes ONLY)
+            if (preRng.totalMatchRolls >= OUTLIER_MIN_TOTAL_ROLLS && resolvedActiveUids.size >= 2) {
+                val mySixes = preRng.sixCount[uid] ?: 0
+                val minSixes = resolvedActiveUids.minOf { preRng.sixCount[it] ?: 0 }
+                val maxSixes = resolvedActiveUids.maxOf { preRng.sixCount[it] ?: 0 }
+
+                when {
+                    mySixes - minSixes >= OUTLIER_SIX_GAP -> {
+                        scaleFaceSix(weights, factor = 0.72, maxCap = 1.0)
+                        modified = true
                     }
-                    normalizeWeights(weights)
-                    modified = true
+                    preRollGame.consecutiveSixes < 2 && maxSixes - mySixes >= OUTLIER_SIX_GAP -> {
+                        scaleFaceSix(weights, factor = 1.30, maxCap = 0.28)
+                        modified = true
+                    }
                 }
-                invalidStreak == 3 -> {
-                    for (face in validFaces) {
-                        weights[face - 1] *= 1.40
+            }
+
+            // 2. Multi-Piece Tactical Deployment Curve
+            //    Pure natural dice on player rolls 1–2 (playerRolls < 2), skipped on double-6 or
+            //    when no tokens remain in Base or when player is in the 51..55 home stretch.
+            val playerRolls = preRng.playerRollCount[uid] ?: 0
+            val rollsSinceSix = preRng.rollsSinceSix[uid] ?: (preRollGame.pity[uid] ?: 0)
+            val activeTrackCount = myTokens.count { it in LudoEngine.START_STEP..HOME_STRETCH_MAX }
+            val inBaseCount = myTokens.count { it == LudoEngine.BASE_STEP }
+
+            if (
+                playerRolls >= 2 &&
+                preRollGame.consecutiveSixes < 2 &&
+                inBaseCount > 0 &&
+                !isHomeStretchEndgame
+            ) {
+                val targetSixProb: Double? = when {
+                    // Tier 1: Stranded with 0 active pieces out
+                    activeTrackCount == 0 -> when {
+                        rollsSinceSix >= 5 -> 1.0
+                        rollsSinceSix == 4 -> 0.36
+                        rollsSinceSix == 3 -> 0.25
+                        else -> null
                     }
-                    normalizeWeights(weights)
+                    // Tier 2: Only 1 active piece out (>= 2 in base) — organic 2nd piece pacing
+                    activeTrackCount == 1 && inBaseCount >= 2 -> when {
+                        rollsSinceSix >= 7 -> 0.42
+                        rollsSinceSix == 6 -> 0.33
+                        rollsSinceSix == 5 -> 0.27
+                        rollsSinceSix == 4 -> 0.22
+                        else -> null
+                    }
+                    // Tier 3: 2 active pieces out (>= 1 in base) — gentle 3rd piece mid-game warmth
+                    activeTrackCount == 2 && inBaseCount >= 1 -> when {
+                        rollsSinceSix >= 8 -> 0.31
+                        rollsSinceSix == 7 -> 0.27
+                        rollsSinceSix == 6 -> 0.22
+                        else -> null
+                    }
+                    // Tier 4: 3+ active pieces out — 0.0 deployment boost
+                    else -> null
+                }
+
+                if (targetSixProb != null) {
+                    if (targetSixProb >= 0.999) {
+                        for (i in 0..4) weights[i] = 0.0
+                        weights[5] = 1.0
+                    } else if (weights[5] < targetSixProb) {
+                        setFaceSixTarget(weights, targetSixProb)
+                    }
                     modified = true
                 }
             }
         }
 
+        // 3. Graduated Home-Stretch Resolution (51..55) & Non-Endgame Invalid-Move Cap
+        if (profile != GuardrailProfile.NONE && validFaces.isNotEmpty() && validFaces.size < 6) {
+            if (isHomeStretchEndgame) {
+                val stallTurns = preRng.homeStretchStallTurns[uid] ?: 0
+                if (profile == GuardrailProfile.ANTI_SOFTLOCK_ONLY) {
+                    // Fair Dice Deck: universal 6-turn home-stretch stall ceiling only
+                    if (stallTurns >= 5) {
+                        restrictToFaces(weights, validFaces)
+                        modified = true
+                    }
+                } else {
+                    val myRemaining = unfinishedTokens.sumOf { (LudoEngine.HOME_STEP - it).coerceAtLeast(0) }
+                    val closestOpponentRemaining = activeSeats
+                        .filter { it != seat && it !in preRollGame.finishOrder }
+                        .minOfOrNull { oppSeat ->
+                            preRollGame.tokensForSeat(oppSeat).sumOf { step ->
+                                when {
+                                    step >= LudoEngine.HOME_STEP -> 0
+                                    step < 0 -> LudoEngine.HOME_STEP + 1
+                                    else -> (LudoEngine.HOME_STEP - step).coerceAtLeast(0)
+                                }
+                            }
+                        } ?: Int.MAX_VALUE
+                    val hasDecisiveLead = (closestOpponentRemaining - myRemaining) >= DECISIVE_LEAD_STEPS
+
+                    when {
+                        // Stall turns 0 & 1 (attempts 1–2): 100% natural photo-finish suspense
+                        stallTurns <= 1 -> Unit
+                        // Stall turn 2 (3rd attempt)
+                        stallTurns == 2 -> {
+                            liftFaceSubsetToTarget(weights, validFaces, if (hasDecisiveLead) 0.38 else 0.32)
+                            modified = true
+                        }
+                        // Stall turn 3 (4th attempt)
+                        stallTurns == 3 -> {
+                            liftFaceSubsetToTarget(weights, validFaces, if (hasDecisiveLead) 0.65 else 0.52)
+                            modified = true
+                        }
+                        // Stall turn 4 (5th attempt): guaranteed finish/advance when decisively ahead
+                        stallTurns == 4 -> {
+                            if (hasDecisiveLead) {
+                                restrictToFaces(weights, validFaces)
+                            } else {
+                                liftFaceSubsetToTarget(weights, validFaces, 0.72)
+                            }
+                            modified = true
+                        }
+                        // Stall turn 5+ (6th attempt, universal ceiling)
+                        else -> {
+                            restrictToFaces(weights, validFaces)
+                            modified = true
+                        }
+                    }
+                }
+            } else {
+                // Non-endgame Invalid-Move Cap (4–5 turns max)
+                val invalidStreak = preRng.consecutiveInvalidTurns[uid] ?: 0
+                when {
+                    invalidStreak >= 4 -> {
+                        restrictToFaces(weights, validFaces)
+                        modified = true
+                    }
+                    invalidStreak == 3 && profile == GuardrailProfile.FULL_ORGANIC -> {
+                        for (face in validFaces) {
+                            weights[face - 1] *= 1.40
+                        }
+                        normalizeWeights(weights)
+                        modified = true
+                    }
+                }
+            }
+        }
+
         val finalDice = if (modified) {
-            sampleFromWeights(weights).coerceIn(1, 6)
+            sampleFromWeights(weights, rng).coerceIn(1, 6)
         } else {
             baseResult.dice.coerceIn(1, 6)
         }
@@ -134,7 +241,8 @@ object LudoUniversalFairnessGuard {
             sixCount = baseResult.nextRngState.sixCount + (uid to nextSixCount),
             rollsSinceSix = baseResult.nextRngState.rollsSinceSix + (uid to nextRollsSinceSix),
             recentRolls = baseResult.nextRngState.recentRolls + (uid to nextRecent),
-            consecutiveInvalidTurns = preRng.consecutiveInvalidTurns
+            consecutiveInvalidTurns = preRng.consecutiveInvalidTurns,
+            homeStretchStallTurns = preRng.homeStretchStallTurns
         )
 
         val finalFlavor = when {
@@ -151,8 +259,8 @@ object LudoUniversalFairnessGuard {
     }
 
     /**
-     * Updates both `rngState.consecutiveInvalidTurns` and `LudoMatchStats` after a roll
-     * (including triple-6 burn and big-deficit comeback flags).
+     * Updates `rngState.consecutiveInvalidTurns`, `rngState.homeStretchStallTurns`, and
+     * `LudoMatchStats` after a roll (including triple-6 burn and big-deficit comeback flags).
      */
     fun updateAfterRoll(
         preRollGame: LudoGameState,
@@ -169,6 +277,16 @@ object LudoUniversalFairnessGuard {
         val prevInvalid = rngState.consecutiveInvalidTurns[uid] ?: 0
         val nextInvalid = if (isInvalidTurn) prevInvalid + 1 else 0
 
+        val preUnfinished = preRollGame.tokensForSeat(seat).filter { it < LudoEngine.HOME_STEP }
+        val wasHomeStretchEndgame = preUnfinished.isNotEmpty() &&
+            preUnfinished.all { it in HOME_STRETCH_MIN..HOME_STRETCH_MAX }
+        val prevHomeStall = rngState.homeStretchStallTurns[uid] ?: 0
+        val nextHomeStall = when {
+            !wasHomeStretchEndgame -> 0
+            isInvalidTurn -> prevHomeStall + 1
+            else -> 0
+        }
+
         val updatedRng = rngState.copy(
             totalMatchRolls = max(preRollGame.rngState.totalMatchRolls + 1, rngState.totalMatchRolls),
             playerRollCount = rngState.playerRollCount + (
@@ -181,7 +299,8 @@ object LudoUniversalFairnessGuard {
             } else {
                 rngState.sixCount
             },
-            consecutiveInvalidTurns = rngState.consecutiveInvalidTurns + (uid to nextInvalid)
+            consecutiveInvalidTurns = rngState.consecutiveInvalidTurns + (uid to nextInvalid),
+            homeStretchStallTurns = rngState.homeStretchStallTurns + (uid to nextHomeStall)
         )
 
         val stats = preRollGame.matchStats
@@ -289,12 +408,55 @@ object LudoUniversalFairnessGuard {
     private fun scaleFaceSix(weights: DoubleArray, factor: Double, maxCap: Double) {
         val currentSix = weights[5]
         val targetSix = (currentSix * factor).coerceIn(0.005, maxCap)
-        val remaining = (1.0 - targetSix).coerceAtLeast(0.01)
+        setFaceSixTarget(weights, targetSix)
+    }
+
+    private fun setFaceSixTarget(weights: DoubleArray, targetSix: Double) {
+        val clampedSix = targetSix.coerceIn(0.005, 0.995)
+        val remaining = (1.0 - clampedSix).coerceAtLeast(0.005)
         val nonSixSum = (0..4).sumOf { weights[it] }.coerceAtLeast(1e-9)
         for (i in 0..4) {
             weights[i] = (weights[i] / nonSixSum) * remaining
         }
-        weights[5] = targetSix
+        weights[5] = clampedSix
+    }
+
+    private fun liftFaceSubsetToTarget(
+        weights: DoubleArray,
+        subsetFaces: List<Int>,
+        targetCombinedProb: Double
+    ) {
+        val validSet = subsetFaces.filter { it in 1..6 }.toSet()
+        if (validSet.isEmpty() || validSet.size >= 6) return
+        val currentValidSum = validSet.sumOf { weights[it - 1] }
+        if (currentValidSum >= targetCombinedProb) return
+        val target = targetCombinedProb.coerceIn(0.05, 0.98)
+        val remaining = (1.0 - target).coerceAtLeast(0.02)
+        val invalidFaces = (1..6).filter { it !in validSet }
+        val invalidSum = invalidFaces.sumOf { weights[it - 1] }.coerceAtLeast(1e-9)
+        if (currentValidSum <= 1e-9) {
+            val each = target / validSet.size.toDouble()
+            validSet.forEach { f -> weights[f - 1] = each }
+        } else {
+            val scale = target / currentValidSum
+            validSet.forEach { f -> weights[f - 1] *= scale }
+        }
+        invalidFaces.forEach { f -> weights[f - 1] = (weights[f - 1] / invalidSum) * remaining }
+        normalizeWeights(weights)
+    }
+
+    private fun restrictToFaces(weights: DoubleArray, validFaces: List<Int>) {
+        val validSet = validFaces.toSet()
+        for (face in 1..6) {
+            if (face !in validSet) weights[face - 1] = 0.0
+        }
+        val validSum = validSet.sumOf { weights[it - 1] }
+        if (validSum <= 1e-9 && validSet.isNotEmpty()) {
+            val each = 1.0 / validSet.size.toDouble()
+            validSet.forEach { f -> weights[f - 1] = each }
+        } else {
+            normalizeWeights(weights)
+        }
     }
 
     private fun normalizeWeights(weights: DoubleArray) {
@@ -308,14 +470,13 @@ object LudoUniversalFairnessGuard {
         }
     }
 
-    private fun sampleFromWeights(weights: DoubleArray): Int {
-        val r = secureRandom.nextDouble()
+    private fun sampleFromWeights(weights: DoubleArray, rng: Xoshiro256PlusPlus? = null): Int {
+        val r = rng?.nextDouble() ?: secureRandom.nextDouble()
         var acc = 0.0
         for (i in weights.indices) {
             acc += weights[i]
             if (r <= acc) return i + 1
         }
-        // Fallback to highest non-zero weight
         var bestIdx = 0
         var bestW = -1.0
         for (i in weights.indices) {

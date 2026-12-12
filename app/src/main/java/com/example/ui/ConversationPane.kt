@@ -89,6 +89,7 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -97,8 +98,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -152,13 +155,12 @@ import com.example.data.AudioPlaybackUiState
 import com.example.data.ChatMessage
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
-import com.example.data.ChatWallpaper
 import com.example.data.FeedbackManager
 import com.example.data.MediaItem
 import com.example.data.MessageDeliveryStatus
 import com.example.data.MessageType
+import com.example.data.MorganChatTheme
 import com.example.data.ReplyPreview
-import com.example.data.ThemeMode
 import com.example.data.TypingMemberInfo
 import com.example.data.UserPresenceInfo
 import com.example.data.VoiceCallManager
@@ -183,7 +185,6 @@ import com.example.ui.components.MediaComposerOverlay
 import com.example.ui.components.MessageContextOverlay
 import com.example.ui.components.MessageFeedSkeleton
 import com.example.ui.components.MidnightCarnivalWallpaper
-import com.example.ui.components.NoirMoodyWallpaperBackdrop
 import com.example.ui.components.PollMessageBlock
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganSquircleShape
@@ -212,10 +213,8 @@ fun ConversationPane(
     composerText: String,
     replyTarget: ChatMessage?,
     editingTarget: ChatMessage?,
-    chatWallpaper: ChatWallpaper,
     showBackButton: Boolean,
     onBack: () -> Unit,
-    onCycleWallpaper: () -> Unit,
     onComposerTextChanged: (String) -> Unit,
     onSendMessage: () -> Unit,
     onLoadOlderMessages: () -> Unit,
@@ -256,8 +255,8 @@ fun ConversationPane(
     onDeleteMessageForMe: (ChatMessage) -> Unit = {},
     onForwardMessage: (ChatMessage, ChatRoom) -> Unit = { _, _ -> },
     onSendMediaBatch: (List<PendingMediaDraft>, String) -> Unit = { _, _ -> },
-    themeMode: ThemeMode = ThemeMode.DARK,
-    onCycleThemeMode: () -> Unit = {},
+    chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL,
+    onSelectChatTheme: (MorganChatTheme) -> Unit = {},
     recentlySentMessageIds: Set<String> = emptySet(),
     openSearchTrigger: Int = 0,
     startVoiceTrigger: Int = 0,
@@ -307,6 +306,7 @@ fun ConversationPane(
     var searchQuery by remember(chat.id) { mutableStateOf("") }
     var isChatLocked by remember(chat.id) { mutableStateOf(false) }
     var isOverflowMenuOpen by remember(chat.id) { mutableStateOf(false) }
+    var isChatThemeDialogOpen by remember(chat.id) { mutableStateOf(false) }
     var highlightedMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(highlightedMessageId) {
@@ -991,7 +991,7 @@ fun ConversationPane(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Theme: ${themeMode.displayLabel}",
+                                        text = "Chat Theme: ${chatTheme.displayLabel}",
                                         style = MaterialTheme.typography.bodyMedium
                                     )
                                 },
@@ -1004,35 +1004,76 @@ fun ConversationPane(
                                 },
                                 onClick = {
                                     isOverflowMenuOpen = false
-                                    val nextTheme = themeMode.next()
-                                    onCycleThemeMode()
-                                    onShowSnackbar("Theme: ${nextTheme.displayLabel}")
+                                    isChatThemeDialogOpen = true
                                 },
                                 modifier = Modifier.testTag("chat_theme_switch_button")
                             )
-                            if (!chatColors.isMidnightCarnival) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "Backdrop: ${chatWallpaper.label}",
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Palette,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    },
-                                    onClick = {
-                                        isOverflowMenuOpen = false
-                                        onCycleWallpaper()
-                                        onShowSnackbar("Backdrop: ${chatWallpaper.next().label}")
-                                    },
-                                    modifier = Modifier.testTag("chat_wallpaper_button")
-                                )
-                            }
+                        }
+
+                        if (isChatThemeDialogOpen) {
+                            AlertDialog(
+                                onDismissRequest = { isChatThemeDialogOpen = false },
+                                title = {
+                                    Text(
+                                        text = "Chat Theme",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        MorganChatTheme.entries.forEach { option ->
+                                            val isSelected = chatTheme == option
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        FeedbackManager.playUiTap()
+                                                        isChatThemeDialogOpen = false
+                                                        onSelectChatTheme(option)
+                                                        onShowSnackbar("Chat theme: ${option.displayLabel}")
+                                                    }
+                                                    .padding(horizontal = 4.dp, vertical = 8.dp)
+                                                    .testTag("chat_theme_option_${option.name.lowercase()}")
+                                            ) {
+                                                RadioButton(
+                                                    selected = isSelected,
+                                                    onClick = {
+                                                        FeedbackManager.playUiTap()
+                                                        isChatThemeDialogOpen = false
+                                                        onSelectChatTheme(option)
+                                                        onShowSnackbar("Chat theme: ${option.displayLabel}")
+                                                    }
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = if (option == MorganChatTheme.MIDNIGHT_CARNIVAL) {
+                                                            "${option.displayLabel} (Default)"
+                                                        } else {
+                                                            option.displayLabel
+                                                        },
+                                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                                        )
+                                                    )
+                                                    Text(
+                                                        text = option.subtitle,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = { isChatThemeDialogOpen = false }) {
+                                        Text("Done")
+                                    }
+                                }
+                            )
                         }
                     }
                 }
@@ -1199,11 +1240,6 @@ fun ConversationPane(
             ) {
                 if (chatColors.isMidnightCarnival) {
                     MidnightCarnivalWallpaper(
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    NoirMoodyWallpaperBackdrop(
-                        wallpaper = chatWallpaper,
                         modifier = Modifier.fillMaxSize()
                     )
                 }

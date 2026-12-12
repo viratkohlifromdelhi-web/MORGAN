@@ -104,6 +104,7 @@ import com.example.admin.SuperAdminIdentity
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.FeedbackManager
+import com.example.data.MorganChatTheme
 import com.example.data.MorganLiveSyncService
 import com.example.data.ThemeMode
 import com.example.data.ThemeSettings
@@ -144,6 +145,7 @@ fun MagazineProfileScreen(
     onCheckGmailStatus: () -> Unit,
     onEditProfile: () -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
+    onSelectChatTheme: (MorganChatTheme) -> Unit = {},
     onSignOut: () -> Unit,
     isAdminModeActive: Boolean = false,
     onOpenAdminPanel: () -> Unit = {},
@@ -597,22 +599,22 @@ fun MagazineProfileScreen(
                 }
             }
 
-            // 5. Appearance Switcher (Espresso Dark / Oat Paper Light / Midnight Carnival)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionLabel("Appearance")
+            // 5. Appearance Settings — strictly separated into Global App Theme & Chat Window Theme
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SectionLabel("App Theme")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     AppearancePillCard(
                         title = "Espresso Dark",
-                        subtitle = "Warm charcoal & terracotta",
+                        subtitle = "Default · Warm espresso & terracotta",
                         swatchBg = EspressoCanvas,
                         swatchAccent = EspressoPrimary,
-                        selected = colors.isDark && !colors.isMidnightCarnival,
+                        selected = themeSettings.themeMode == ThemeMode.ESPRESSO_DARK,
                         onClick = {
                             FeedbackManager.playUiTap()
-                            onSelectThemeMode(ThemeMode.DARK)
+                            onSelectThemeMode(ThemeMode.ESPRESSO_DARK)
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -620,33 +622,71 @@ fun MagazineProfileScreen(
                     )
                     AppearancePillCard(
                         title = "Oat Paper Light",
-                        subtitle = "Warm linen & matcha",
+                        subtitle = "Warm oat paper & deep matcha",
                         swatchBg = OatCanvas,
                         swatchAccent = OatPrimary,
-                        selected = !colors.isDark,
+                        selected = themeSettings.themeMode == ThemeMode.OAT_LIGHT,
                         onClick = {
                             FeedbackManager.playUiTap()
-                            onSelectThemeMode(ThemeMode.LIGHT)
+                            onSelectThemeMode(ThemeMode.OAT_LIGHT)
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("profile_theme_candy_card")
+                            .testTag("profile_theme_oat_card")
                     )
                 }
-                AppearancePillCard(
-                    title = "Midnight Carnival",
-                    subtitle = "Slate-teal, luminous mint, serif bubbles & doodle art",
-                    swatchBg = CarnivalSurface,
-                    swatchAccent = CarnivalPrimary,
-                    selected = colors.isMidnightCarnival,
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        onSelectThemeMode(ThemeMode.MIDNIGHT_CARNIVAL)
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("profile_theme_carnival_card")
-                )
+
+                Spacer(modifier = Modifier.height(2.dp))
+                SectionLabel("Chat Window Theme")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AppearancePillCard(
+                        title = "Midnight Carnival",
+                        subtitle = "Default for chats · Ocean blue, neon mint & carnival art",
+                        swatchBg = CarnivalSurface,
+                        swatchAccent = CarnivalPrimary,
+                        selected = themeSettings.chatTheme == MorganChatTheme.MIDNIGHT_CARNIVAL,
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            onSelectChatTheme(MorganChatTheme.MIDNIGHT_CARNIVAL)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_chat_theme_carnival_card")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AppearancePillCard(
+                            title = "Espresso Dark",
+                            subtitle = "Warm charcoal & terracotta",
+                            swatchBg = EspressoCanvas,
+                            swatchAccent = EspressoPrimary,
+                            selected = themeSettings.chatTheme == MorganChatTheme.ESPRESSO_DARK,
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                onSelectChatTheme(MorganChatTheme.ESPRESSO_DARK)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_chat_theme_espresso_card")
+                        )
+                        AppearancePillCard(
+                            title = "Oat Paper Light",
+                            subtitle = "Oat paper & deep matcha",
+                            swatchBg = OatCanvas,
+                            swatchAccent = OatPrimary,
+                            selected = themeSettings.chatTheme == MorganChatTheme.OAT_LIGHT,
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                onSelectChatTheme(MorganChatTheme.OAT_LIGHT)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_chat_theme_oat_card")
+                        )
+                    }
+                }
             }
 
             // 6. Inset Grouped Settings Block: Account & Security

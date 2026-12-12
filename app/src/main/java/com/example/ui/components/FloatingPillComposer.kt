@@ -526,20 +526,40 @@ fun FloatingPillComposer(
                                 .padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                             verticalAlignment = Alignment.Bottom
                         ) {
-                            IconButton(
-                                onClick = onOpenAttachments,
-                                enabled = !isUploading,
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .padding(bottom = 2.dp)
-                                    .testTag("attach_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = stringResource(R.string.chats_attach_desc),
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(23.dp)
-                                )
+                            if (colors.isMidnightCarnival) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(start = 3.dp, end = 4.dp, bottom = 4.dp)
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.primary)
+                                        .clickable(enabled = !isUploading, onClick = onOpenAttachments)
+                                        .testTag("attach_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = stringResource(R.string.chats_attach_desc),
+                                        tint = colors.onPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = onOpenAttachments,
+                                    enabled = !isUploading,
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .padding(bottom = 2.dp)
+                                        .testTag("attach_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = stringResource(R.string.chats_attach_desc),
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(23.dp)
+                                    )
+                                }
                             }
 
                             Box(
@@ -548,7 +568,7 @@ fun FloatingPillComposer(
                                     .animateContentSize()
                                     .heightIn(min = 46.dp)
                                     .padding(
-                                        start = 2.dp,
+                                        start = 4.dp,
                                         end = if (composerText.isEmpty()) 4.dp else 12.dp,
                                         top = 10.dp,
                                         bottom = 10.dp
@@ -567,7 +587,7 @@ fun FloatingPillComposer(
                                             fontSize = 15.5.sp,
                                             lineHeight = 21.sp
                                         ),
-                                        color = colors.textSecondary.copy(alpha = 0.78f),
+                                        color = colors.textSecondary.copy(alpha = 0.82f),
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis
@@ -606,6 +626,11 @@ fun FloatingPillComposer(
                                 )
                             }
 
+                            val trailingIconTint = if (colors.isMidnightCarnival) {
+                                Color(0xFFEAF3FA)
+                            } else {
+                                colors.textSecondary
+                            }
                             AnimatedVisibility(
                                 visible = composerText.isEmpty(),
                                 enter = fadeIn(tween(150)) + expandHorizontally(expandFrom = Alignment.End),
@@ -627,7 +652,7 @@ fun FloatingPillComposer(
                                         Icon(
                                             imageVector = Icons.Outlined.PhotoCamera,
                                             contentDescription = "Take photo",
-                                            tint = colors.textSecondary,
+                                            tint = trailingIconTint,
                                             modifier = Modifier.size(21.dp)
                                         )
                                     }
@@ -643,7 +668,7 @@ fun FloatingPillComposer(
                                         Icon(
                                             imageVector = Icons.Outlined.PhotoLibrary,
                                             contentDescription = stringResource(R.string.chats_media_strip_desc),
-                                            tint = if (showQuickMediaStrip) colors.primary else colors.textSecondary,
+                                            tint = if (showQuickMediaStrip) colors.primary else trailingIconTint,
                                             modifier = Modifier.size(21.dp)
                                         )
                                     }
@@ -659,7 +684,7 @@ fun FloatingPillComposer(
                                         Icon(
                                             imageVector = Icons.Rounded.GifBox,
                                             contentDescription = stringResource(R.string.chats_gif_desc),
-                                            tint = colors.textSecondary,
+                                            tint = trailingIconTint,
                                             modifier = Modifier.size(21.dp)
                                         )
                                     }

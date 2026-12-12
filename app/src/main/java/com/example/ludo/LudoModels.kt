@@ -196,6 +196,8 @@ data class LudoRngState(
     val campedStarTurns: Map<String, Int> = emptyMap(),
     val lastMajorCutRoll: Map<String, Int> = emptyMap(),
     val consecutiveInvalidTurns: Map<String, Int> = emptyMap(),
+    val reshuffleAt: Map<String, Int> = emptyMap(),
+    val homeStretchStallTurns: Map<String, Int> = emptyMap(),
     val heat: Float = 0.15f
 )
 

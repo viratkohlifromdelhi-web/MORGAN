@@ -16,7 +16,7 @@
     <string name="chats_loading_older">Loading older messages…</string>
     <string name="chats_no_messages_yet">Say hello to begin the conversation.</string>
     <string name="chats_deleted_message">This message was deleted</string>
-    <string name="chats_message_placeholder">Message…</string>
+    <string name="chats_message_placeholder">Message...</string>
     <string name="chats_send_desc">Send message</string>
     <string name="chats_back_desc">Back to chats</string>
     <string name="chats_profile_desc">Open profile and appearance settings</string>
@@ -119,7 +119,6 @@
     <string name="profile_status_online">Online</string>
     <string name="profile_edit_cta">Edit Profile</string>
     <string name="profile_interests_label">Interests &amp; Vibes</string>
-    <string name="chats_wallpaper_desc">Switch chat backdrop</string>
     <string name="chats_media_strip_desc">Toggle quick media strip</string>
     <string name="chats_voice_listening">Listening…</string>
     <string name="auth_instant_badge">INSTANT SIGNUP • NO OTP</string>
