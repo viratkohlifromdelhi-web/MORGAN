@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,12 +30,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
@@ -46,10 +53,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.invisibleToUser
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -57,8 +69,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.data.FeedbackManager
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -79,6 +94,12 @@ object MorganMotion {
     val GentleDeckSpring: SpringSpec<Float> = spring(
         dampingRatio = 0.80f,
         stiffness = 380f
+    )
+
+    /** GPU-only directional alpha & translationX spring for Keep-Alive pre-mounted root tab layers. */
+    val GentleTabLayerSpring: SpringSpec<Float> = spring(
+        dampingRatio = 0.84f,
+        stiffness = 420f
     )
 
     /** Subtle directional glide spring for bottom-tab content transitions (zero layout resize). */
@@ -165,7 +186,131 @@ fun Modifier.measureSlidingPillTab(
 }
 
 /**
- * GPU-only `drawBehind` sliding pill base driven by [MorganMotion.GentleDeckSpring].
+ * Keep-Alive Pre-Mounted Root Tab Host (WhatsApp / Telegram / Instagram style).
+ *
+ * - Mounts Tab 0 immediately on Frame 0 for instant cold start.
+ * - Quietly pre-mounts all remaining tabs after Frame 1 + [prewarmDelayMs] (default 180 ms),
+ *   or immediately if the user taps a tab early.
+ * - NEVER disposes mounted tabs when switching — transitions run strictly inside GPU
+ *   `Modifier.graphicsLayer { alpha; translationX }` using [MorganMotion.GentleTabLayerSpring].
+ * - Blocks all pointer events (`PointerEventPass.Initial`) and marks `invisibleToUser()` on
+ *   inactive layers so hidden tabs never steal touches, scrolls, or accessibility focus.
+ */
+@Composable
+fun KeepAliveTabHost(
+    selectedIndex: Int,
+    tabCount: Int,
+    modifier: Modifier = Modifier,
+    prewarmDelayMs: Long = 180L,
+    slideDistance: Dp = 28.dp,
+    content: @Composable (tabIndex: Int) -> Unit
+) {
+    val safeSelected = selectedIndex.coerceIn(0, (tabCount - 1).coerceAtLeast(0))
+    val mountedTabs = remember(tabCount) {
+        mutableStateListOf<Boolean>().apply {
+            repeat(tabCount) { idx -> add(idx == safeSelected || idx == 0) }
+        }
+    }
+    var previousSelected by remember { mutableIntStateOf(safeSelected) }
+    var transitionDirection by remember { mutableIntStateOf(1) }
+
+    if (safeSelected in mountedTabs.indices && !mountedTabs[safeSelected]) {
+        mountedTabs[safeSelected] = true
+    }
+    if (safeSelected != previousSelected) {
+        transitionDirection = if (safeSelected > previousSelected) 1 else -1
+        previousSelected = safeSelected
+    }
+
+    // Staggered post-Frame-1 background pre-mount so remaining tabs are already warm in RAM
+    LaunchedEffect(tabCount) {
+        withFrameNanos { }
+        delay(prewarmDelayMs)
+        for (idx in 0 until tabCount) {
+            if (idx in mountedTabs.indices && !mountedTabs[idx]) {
+                mountedTabs[idx] = true
+                // Yield a frame between heavy tab mounts so Chats stays locked at 60-120fps
+                withFrameNanos { }
+            }
+        }
+    }
+
+    val slideDistancePx = with(LocalDensity.current) { slideDistance.toPx() }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        for (idx in 0 until tabCount) {
+            if (idx in mountedTabs.indices && mountedTabs[idx]) {
+                key(idx) {
+                    val isSelected = idx == safeSelected
+                    val targetOffsetPx = when {
+                        isSelected -> 0f
+                        idx < safeSelected -> -slideDistancePx * 0.65f
+                        else -> slideDistancePx * 0.65f
+                    }
+                    val alphaState: State<Float> = animateFloatAsState(
+                        targetValue = if (isSelected) 1f else 0f,
+                        animationSpec = MorganMotion.GentleTabLayerSpring,
+                        label = "keep_alive_tab_alpha_$idx"
+                    )
+                    val offsetPxState: State<Float> = animateFloatAsState(
+                        targetValue = targetOffsetPx,
+                        animationSpec = MorganMotion.GentleTabLayerSpring,
+                        label = "keep_alive_tab_offset_$idx"
+                    )
+
+                    KeepAliveTabLayer(
+                        isSelected = isSelected,
+                        alphaState = alphaState,
+                        offsetPxState = offsetPxState,
+                        content = { content(idx) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun KeepAliveTabLayer(
+    isSelected: Boolean,
+    alphaState: State<Float>,
+    offsetPxState: State<Float>,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(if (isSelected) 1f else 0f)
+            .graphicsLayer {
+                alpha = alphaState.value
+                translationX = offsetPxState.value
+                clip = false
+            }
+            .then(
+                if (!isSelected) {
+                    Modifier
+                        .semantics { invisibleToUser() }
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        content()
+    }
+}
+
+/**
+ * GPU-only `drawBehind` sliding pill base driven by [MorganMotion.GentleDeckSpring] or
+ * 1:1 finger-tracked [pagerProgressProvider] (`currentPage + currentPageOffsetFraction`).
  *
  * Optionally draws subtle static unselected pill tracks + hairline borders underneath every
  * measured slot in layer 0, then glides the solid active indicator capsule smoothly on top
@@ -179,14 +324,17 @@ fun Modifier.drawSlidingPillBase(
     verticalInset: Dp = 0.dp,
     indicatorBorderColor: Color = Color.Transparent,
     unselectedSlotFill: Color = Color.Transparent,
-    unselectedSlotBorder: Color = Color.Transparent
+    unselectedSlotBorder: Color = Color.Transparent,
+    pagerProgressProvider: (() -> Float)? = null,
+    tabCount: Int = 0
 ): Modifier = composed {
     val xAnim = remember { Animatable(0f) }
     val widthAnim = remember { Animatable(0f) }
     var hasSnappedInitial by remember { mutableStateOf(false) }
 
     val targetBounds = state.boundsFor(selectedIndex)
-    LaunchedEffect(selectedIndex, targetBounds) {
+    LaunchedEffect(selectedIndex, targetBounds, pagerProgressProvider == null) {
+        if (pagerProgressProvider != null) return@LaunchedEffect
         val (targetLeft, targetWidth) = targetBounds ?: return@LaunchedEffect
         if (!hasSnappedInitial || widthAnim.value <= 0.5f) {
             xAnim.snapTo(targetLeft)
@@ -243,10 +391,25 @@ fun Modifier.drawSlidingPillBase(
             }
         }
 
-        // Layer 1: Spring-gliding solid active pill base
-        val currentW = widthAnim.value
+        // Layer 1: Spring-gliding or 1:1 pager-tracked solid active pill base
+        var currentX = xAnim.value
+        var currentW = widthAnim.value
+        if (pagerProgressProvider != null) {
+            val maxIdx = (if (tabCount > 0) tabCount - 1 else (state.boundsMap.keys.maxOrNull() ?: 0))
+                .coerceAtLeast(0)
+            val rawPos = pagerProgressProvider().coerceIn(0f, maxIdx.toFloat())
+            val leftIdx = floor(rawPos).toInt().coerceIn(0, maxIdx)
+            val rightIdx = ceil(rawPos).toInt().coerceIn(0, maxIdx)
+            val fraction = (rawPos - leftIdx).coerceIn(0f, 1f)
+            val leftBounds = state.boundsFor(leftIdx) ?: state.boundsFor(selectedIndex)
+            val rightBounds = state.boundsFor(rightIdx) ?: leftBounds
+            if (leftBounds != null && rightBounds != null) {
+                currentX = leftBounds.first + (rightBounds.first - leftBounds.first) * fraction
+                currentW = leftBounds.second + (rightBounds.second - leftBounds.second) * fraction
+            }
+        }
+
         if (currentW > 1f) {
-            val currentX = xAnim.value
             drawRoundRect(
                 color = indicatorColor,
                 topLeft = Offset(currentX, insetY),
@@ -279,7 +442,8 @@ data class SlidingFilterPillItem(
 
 /**
  * Horizontally scrollable filter pill bar with a GPU-only `drawBehind` [MorganMotion.GentleDeckSpring]
- * terracotta capsule sliding cleanly behind constant-weight labels over subtle hairline pill tracks.
+ * (or 1:1 finger-tracked [pagerProgressProvider]) terracotta capsule sliding cleanly behind
+ * constant-weight labels over subtle hairline pill tracks.
  */
 @Composable
 fun SlidingFilterPillBar(
@@ -289,7 +453,8 @@ fun SlidingFilterPillBar(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
     itemSpacing: Dp = 8.dp,
-    pillHeight: Dp = 34.dp
+    pillHeight: Dp = 34.dp,
+    pagerProgressProvider: (() -> Float)? = null
 ) {
     val colors = MorganTheme.colors
     val deckState = rememberSlidingPillDeckState()
@@ -310,7 +475,9 @@ fun SlidingFilterPillBar(
                 indicatorColor = activeFill,
                 cornerRadius = 999.dp,
                 unselectedSlotFill = unselectedFill,
-                unselectedSlotBorder = unselectedBorder
+                unselectedSlotBorder = unselectedBorder,
+                pagerProgressProvider = pagerProgressProvider,
+                tabCount = items.size
             ),
         horizontalArrangement = Arrangement.spacedBy(itemSpacing),
         verticalAlignment = Alignment.CenterVertically

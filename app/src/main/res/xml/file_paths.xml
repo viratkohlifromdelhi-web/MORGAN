@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="camera_cache" path="camera/" />
+    <cache-path name="flex_cards" path="flex_cards/" />
     <cache-path name="shared_cache" path="." />
     <files-path name="internal_files" path="." />
     <external-cache-path name="external_cache" path="." />

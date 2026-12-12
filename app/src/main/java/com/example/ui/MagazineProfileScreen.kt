@@ -187,6 +187,9 @@ fun MagazineProfileScreen(
     ) -> Unit = { _, _, _, _ -> },
     blockedUsers: List<UserProfile> = emptyList(),
     onUnblockUser: (UserProfile) -> Unit = {},
+    hoistedOfflineCacheBytes: Long? = null,
+    isClearingOfflineCache: Boolean = false,
+    onClearOfflineTempCaches: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -349,6 +352,29 @@ fun MagazineProfileScreen(
                                 )
                             }
                         }
+                    }
+
+                    var showCareerFlexCard by remember { mutableStateOf(false) }
+
+                    com.example.ui.flex.FlexCardActionButton(
+                        text = "Flex Card",
+                        compact = true,
+                        onClick = { showCareerFlexCard = true },
+                        modifier = Modifier.testTag("profile_header_flex_card_pill")
+                    )
+
+                    if (showCareerFlexCard) {
+                        val careerData = remember(userProfile, friendsCount, rankLabel) {
+                            com.example.ui.flex.FlexCardData.CareerProfileFlex.fromUserProfile(
+                                userProfile = userProfile,
+                                friendsCount = friendsCount,
+                                rankTitle = rankLabel
+                            )
+                        }
+                        com.example.ui.flex.FlexCardPreviewSheet(
+                            data = careerData,
+                            onDismiss = { showCareerFlexCard = false }
+                        )
                     }
 
                     MorganHeaderIconButton(
@@ -991,16 +1017,24 @@ fun MagazineProfileScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     val cacheScope = rememberCoroutineScope()
-                    var offlineCacheBytes by remember { mutableLongStateOf(-1L) }
-                    var isClearingCache by remember { mutableStateOf(false) }
-                    LaunchedEffect(Unit) {
-                        offlineCacheBytes = com.example.data.AssetVaultManager.computeOfflineStorageBytes(context)
+                    var localOfflineCacheBytes by remember { mutableLongStateOf(-1L) }
+                    var localIsClearingCache by remember { mutableStateOf(false) }
+                    if (hoistedOfflineCacheBytes == null) {
+                        LaunchedEffect(Unit) {
+                            localOfflineCacheBytes = com.example.data.AssetVaultManager.computeOfflineStorageBytes(context)
+                        }
                     }
-                    val formattedCacheLabel = remember(offlineCacheBytes, isClearingCache) {
+                    val effectiveCacheBytes = hoistedOfflineCacheBytes ?: localOfflineCacheBytes
+                    val effectiveClearing = if (onClearOfflineTempCaches != null) {
+                        isClearingOfflineCache
+                    } else {
+                        localIsClearingCache
+                    }
+                    val formattedCacheLabel = remember(effectiveCacheBytes, effectiveClearing) {
                         when {
-                            isClearingCache -> "Clearing temporary media & video cache…"
-                            offlineCacheBytes < 0L -> "Calculating offline media & assets…"
-                            else -> "Offline media & assets: ${com.example.data.ChatSchemaConstants.formatFileSize(offlineCacheBytes)}"
+                            effectiveClearing -> "Clearing temporary media & video cache…"
+                            effectiveCacheBytes < 0L -> "Calculating offline media & assets…"
+                            else -> "Offline media & assets: ${com.example.data.ChatSchemaConstants.formatFileSize(effectiveCacheBytes)}"
                         }
                     }
                     Row(
@@ -1034,23 +1068,27 @@ fun MagazineProfileScreen(
                         }
                         Surface(
                             onClick = {
-                                if (!isClearingCache) {
+                                if (!effectiveClearing) {
                                     FeedbackManager.playUiTap()
-                                    isClearingCache = true
-                                    cacheScope.launch {
-                                        offlineCacheBytes = com.example.data.AssetVaultManager.clearTempCaches(context)
-                                        isClearingCache = false
+                                    if (onClearOfflineTempCaches != null) {
+                                        onClearOfflineTempCaches()
+                                    } else {
+                                        localIsClearingCache = true
+                                        cacheScope.launch {
+                                            localOfflineCacheBytes = com.example.data.AssetVaultManager.clearTempCaches(context)
+                                            localIsClearingCache = false
+                                        }
                                     }
                                 }
                             },
-                            enabled = !isClearingCache,
+                            enabled = !effectiveClearing,
                             shape = CircleShape,
                             color = colors.surfaceElevated,
                             border = BorderStroke(1.dp, colors.hairline),
                             modifier = Modifier.testTag("profile_clear_temp_cache_button")
                         ) {
                             Text(
-                                text = if (isClearingCache) "Clearing…" else "Clear Temp Cache",
+                                text = if (effectiveClearing) "Clearing…" else "Clear Temp Cache",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)

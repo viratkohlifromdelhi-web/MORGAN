@@ -136,8 +136,12 @@ object AppPreloader {
             }
             _isInitialCacheReady.value = true
 
-            // Immediately warm top-20 chat avatars into Coil memory cache at exact downsampled avatar bucket sizes
-            warmTopChatAvatars(appCtx, _cachedChats.value.take(20))
+            // Immediately warm current profile + top-20 chat/group + top-15 World avatars into Coil memory cache
+            warmTopChatAvatars(
+                appCtx = appCtx,
+                topChats = _cachedChats.value.take(20),
+                worldUsers = _usersById.value.values.take(15)
+            )
         }
     }
 
@@ -248,6 +252,11 @@ object AppPreloader {
         usersPersistJob = scope.launch {
             delay(350L)
             OfflineSnapshotStore.saveUsersDirectory(ctx, _usersById.value)
+            warmTopChatAvatars(
+                appCtx = ctx,
+                topChats = _cachedChats.value.take(20),
+                worldUsers = users.take(15)
+            )
         }
     }
 
@@ -395,8 +404,12 @@ object AppPreloader {
             }
 
             val imageLoader = MorganGifImageLoader.get(appCtx)
-            // Warm avatars at exact downsampled bucket sizes (120px header & 192px chat row)
-            warmTopChatAvatars(appCtx, _cachedChats.value.take(20))
+            // Warm avatars at exact downsampled bucket sizes (120px header & 192px chat/world row)
+            warmTopChatAvatars(
+                appCtx = appCtx,
+                topChats = _cachedChats.value.take(20),
+                worldUsers = _usersById.value.values.take(15)
+            )
             val maxPrefetch = if (isLowData) 16 else MAX_MEDIA_PREFETCHES
             imageUrls.take(maxPrefetch).forEach { url ->
                 runCatching {
@@ -415,20 +428,30 @@ object AppPreloader {
         }
     }
 
-    private fun warmTopChatAvatars(appCtx: Context, topChats: List<ChatRoom>) {
-        if (topChats.isEmpty()) return
+    private fun warmTopChatAvatars(
+        appCtx: Context,
+        topChats: List<ChatRoom>,
+        worldUsers: List<UserProfile> = _usersById.value.values.take(15)
+    ) {
         val imageLoader = MorganGifImageLoader.get(appCtx)
         val urls = LinkedHashSet<String>()
+        // 1. Current user Profile avatar
         _cachedCurrentUserProfile.value?.photoURL?.takeIf { it.startsWith("http") }?.let { urls.add(it) }
-        topChats.forEach { room ->
+        // 2. Top 20 Chat & Group avatars
+        topChats.take(20).forEach { room ->
             if (room.groupIconUrl.startsWith("http")) urls.add(room.groupIconUrl)
             room.participantInfo.values.forEach { info ->
                 if (info.photoURL.startsWith("http")) urls.add(info.photoURL)
             }
         }
-        urls.take(24).forEach { url ->
+        // 3. Top 15 World directory avatars
+        worldUsers.take(15).forEach { user ->
+            if (user.photoURL.startsWith("http")) urls.add(user.photoURL)
+        }
+        if (urls.isEmpty()) return
+        urls.take(40).forEach { url ->
             runCatching {
-                // Match ChatList row (52.dp -> 192px) and Conversation header (38.dp -> 120px) buckets
+                // Match ChatList/World row (52.dp -> 192px) and Conversation header (38.dp -> 120px) buckets
                 imageLoader.enqueue(
                     MorganImageRequests.buildAvatarRequest(
                         context = appCtx,

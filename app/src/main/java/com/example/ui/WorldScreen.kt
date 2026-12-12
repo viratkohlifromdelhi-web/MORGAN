@@ -118,17 +118,16 @@ fun WorldScreen(
     onOpenUserProfile: (UserProfile) -> Unit,
     onDismissUserProfile: () -> Unit,
     onInviteUserToLudo: (UserProfile) -> Unit,
+    precomputedDisplayedUsers: List<UserProfile>? = null,
+    precomputedOnlineCount: Int? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
     val gridState = rememberLazyGridState()
 
-    LaunchedEffect(Unit) {
-        onScreenVisible()
-    }
-
     val cleanedQuery = state.searchQuery.trim().lowercase()
-    val displayedUsers = remember(
+    val fallbackDisplayedUsers = remember(
+        precomputedDisplayedUsers,
         state.users,
         state.remoteSearchUsers,
         cleanedQuery,
@@ -136,10 +135,11 @@ fun WorldScreen(
         onlineUserIds,
         currentUserId
     ) {
+        if (precomputedDisplayedUsers != null) return@remember emptyList()
         val merged = LinkedHashMap<String, UserProfile>()
-        state.users.forEach { merged[it.uid] = it }
+        state.users.forEach { merged[it.uid.ifBlank { it.id }] = it }
         if (cleanedQuery.isNotEmpty()) {
-            state.remoteSearchUsers.forEach { merged[it.uid] = it }
+            state.remoteSearchUsers.forEach { merged[it.uid.ifBlank { it.id }] = it }
         }
         val filtered = merged.values.filter { user ->
             if (user.hiddenFromWorld) return@filter false
@@ -171,6 +171,7 @@ fun WorldScreen(
             )
         }
     }
+    val displayedUsers = precomputedDisplayedUsers ?: fallbackDisplayedUsers
 
     val shouldTriggerInfiniteScroll by remember(state.hasMore, state.isLoadingMore, state.isLoadingInitial, cleanedQuery) {
         derivedStateOf {
@@ -191,7 +192,7 @@ fun WorldScreen(
         }
     }
 
-    val onlineCount = remember(state.users, onlineUserIds) {
+    val onlineCount = precomputedOnlineCount ?: remember(state.users, onlineUserIds) {
         state.users.count { !it.hiddenFromWorld && it.uid in onlineUserIds }
     }
 

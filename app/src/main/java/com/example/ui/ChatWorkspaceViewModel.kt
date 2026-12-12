@@ -281,7 +281,7 @@ class ChatWorkspaceViewModel(
         .catch { emit(emptySet()) }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = emptySet()
         )
 
@@ -289,9 +289,108 @@ class ChatWorkspaceViewModel(
         .catch { emit(emptySet()) }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = emptySet()
         )
+
+    /**
+     * Off-main-thread pre-filtered, pre-sorted, deduplicated World directory users so World tab
+     * performs zero main-thread sorting/filtering on tap or scroll.
+     */
+    val worldDisplayedUsers: StateFlow<List<UserProfile>> = combine(
+        _worldState,
+        onlineUserIds
+    ) { state, onlineIds ->
+        val cleanedQuery = state.searchQuery.trim().lowercase()
+        val merged = LinkedHashMap<String, UserProfile>()
+        state.users.forEach { u ->
+            val key = u.uid.ifBlank { u.id }
+            if (key.isNotBlank()) merged[key] = u
+        }
+        if (cleanedQuery.isNotEmpty()) {
+            state.remoteSearchUsers.forEach { u ->
+                val key = u.uid.ifBlank { u.id }
+                if (key.isNotBlank()) merged[key] = u
+            }
+        }
+        val filtered = merged.values.filter { user ->
+            if (user.hiddenFromWorld) return@filter false
+            val matchesQuery = if (cleanedQuery.isEmpty()) {
+                true
+            } else {
+                val bareQuery = cleanedQuery.removePrefix("@")
+                user.username.lowercase().contains(bareQuery) ||
+                    user.displayName.lowercase().contains(bareQuery) ||
+                    user.city.lowercase().contains(bareQuery) ||
+                    user.bio.lowercase().contains(bareQuery) ||
+                    user.interests.any { it.lowercase().contains(bareQuery) }
+            }
+            val matchesFilter = when (state.activeFilter) {
+                WorldFilter.ALL -> true
+                WorldFilter.ONLINE -> user.uid in onlineIds
+                WorldFilter.NEWEST -> true
+            }
+            matchesQuery && matchesFilter
+        }
+        when (state.activeFilter) {
+            WorldFilter.NEWEST, WorldFilter.ALL -> filtered.sortedWith(
+                compareByDescending<UserProfile> { it.uid == currentUserId }
+                    .thenByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            )
+            WorldFilter.ONLINE -> filtered.sortedWith(
+                compareByDescending<UserProfile> { it.uid == currentUserId }
+                    .thenByDescending { it.lastActiveAt?.toDate()?.time ?: it.lastSeen?.toDate()?.time ?: 0L }
+            )
+        }
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    val worldOnlineCount: StateFlow<Int> = combine(
+        _worldState,
+        onlineUserIds
+    ) { state, onlineIds ->
+        state.users.count { !it.hiddenFromWorld && it.uid in onlineIds }
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = 0
+        )
+
+    private val _offlineCacheBytes = MutableStateFlow(-1L)
+    val offlineCacheBytes: StateFlow<Long> = _offlineCacheBytes.asStateFlow()
+
+    private val _isClearingOfflineCache = MutableStateFlow(false)
+    val isClearingOfflineCache: StateFlow<Boolean> = _isClearingOfflineCache.asStateFlow()
+
+    fun refreshOfflineCacheSize(context: Context) {
+        val appCtx = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            val bytes = runCatching {
+                com.example.data.AssetVaultManager.computeOfflineStorageBytes(appCtx)
+            }.getOrDefault(0L)
+            _offlineCacheBytes.value = bytes
+        }
+    }
+
+    fun clearOfflineTempCaches(context: Context) {
+        if (_isClearingOfflineCache.value) return
+        val appCtx = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            _isClearingOfflineCache.value = true
+            val remaining = runCatching {
+                com.example.data.AssetVaultManager.clearTempCaches(appCtx)
+            }.getOrDefault(0L)
+            _offlineCacheBytes.value = remaining
+            _isClearingOfflineCache.value = false
+        }
+    }
 
     val currentUserProfile: StateFlow<UserProfile?> = combine(
         _profileRefreshTrigger.flatMapLatest {
@@ -335,7 +434,7 @@ class ChatWorkspaceViewModel(
         }
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        started = SharingStarted.Eagerly,
         initialValue = com.example.data.AppPreloader.cachedCurrentUserProfile.value
             ?.takeIf { it.uid == currentUserId || it.id == currentUserId }
             ?: fallbackCurrentUserProfile()
@@ -350,7 +449,7 @@ class ChatWorkspaceViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = null
         )
 
@@ -415,7 +514,7 @@ class ChatWorkspaceViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = com.example.data.AppPreloader.cachedChats.value
                 .takeIf { it.isNotEmpty() || !com.example.data.NetworkMonitor.isOnline.value }
                 ?.let { UiState.Success(it) }
@@ -453,7 +552,7 @@ class ChatWorkspaceViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = emptyMap()
         )
 
@@ -658,7 +757,7 @@ class ChatWorkspaceViewModel(
             .catch { emit(emptyMap()) }
             .stateIn(
                 scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                started = SharingStarted.Eagerly,
                 initialValue = emptyMap()
             )
 
@@ -684,7 +783,7 @@ class ChatWorkspaceViewModel(
         .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = UiDisplayModelMapper.buildHomeFilteredLists(
                 chats = com.example.data.AppPreloader.cachedChats.value,
                 currentUserId = currentUserId,
@@ -701,7 +800,7 @@ class ChatWorkspaceViewModel(
         .map { it.all }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = homeFilteredLists.value.all
         )
 
@@ -743,7 +842,8 @@ class ChatWorkspaceViewModel(
                 }
             }
         }
-        // Mirror async offline directory snapshot into WorldScreen immediately so World opens with zero spinner
+        // Mirror async offline directory snapshot into WorldScreen immediately so World opens with zero spinner,
+        // then quietly refresh live World directory in background right after Frame 1 settles.
         viewModelScope.launch {
             com.example.data.AppPreloader.usersById.collect { cachedMap ->
                 if (cachedMap.isNotEmpty() && _worldState.value.users.isEmpty()) {
@@ -751,6 +851,12 @@ class ChatWorkspaceViewModel(
                         if (state.users.isEmpty()) state.copy(users = cachedMap.values.toList()) else state
                     }
                 }
+            }
+        }
+        viewModelScope.launch {
+            delay(240L)
+            if (!worldLoadedOnce) {
+                refreshWorldUsers()
             }
         }
         // Step 2 (Delivered): Whenever this device receives an incoming chat update while online,

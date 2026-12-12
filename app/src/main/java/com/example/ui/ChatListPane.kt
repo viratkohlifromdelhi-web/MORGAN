@@ -1,14 +1,13 @@
 package com.example.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutSine
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,9 +37,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -67,7 +69,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -118,6 +122,7 @@ import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.morganBounceCombinedClick
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -194,36 +199,39 @@ fun ChatListPane(
         }
     }
     val homeLists = precomputedHomeLists ?: fallbackHomeLists ?: HomeFilteredLists()
-    val listState = rememberLazyListState()
-    val density = LocalDensity.current
-    val listAlpha = remember { Animatable(1f) }
-    val listTranslationX = remember { Animatable(0f) }
-    var lastRenderedFilter by remember { mutableStateOf(resolvedFilter) }
-    LaunchedEffect(resolvedFilter) {
-        if (lastRenderedFilter != resolvedFilter) {
-            val prevOrd = lastRenderedFilter.ordinal
-            val nextOrd = resolvedFilter.ordinal
-            val direction = if (nextOrd >= prevOrd) 1f else -1f
-            lastRenderedFilter = resolvedFilter
-            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                listState.scrollToItem(0)
-            }
-            val startOffsetPx = with(density) { 14.dp.toPx() } * direction
-            listTranslationX.snapTo(startOffsetPx)
-            listAlpha.snapTo(0.45f)
-            launch {
-                listTranslationX.animateTo(
-                    targetValue = 0f,
-                    animationSpec = MorganMotion.GentleFilterGlideSpring
-                )
-            }
-            launch {
-                listAlpha.animateTo(
-                    targetValue = 1f,
-                    animationSpec = MorganMotion.GentleFilterGlideSpring
-                )
-            }
+    val pagerScope = rememberCoroutineScope()
+    val selectedFilterIndex = when (resolvedFilter) {
+        ChatHubFilter.ALL -> 0
+        ChatHubFilter.UNREAD -> 1
+        ChatHubFilter.GROUPS -> 2
+        ChatHubFilter.VOICE_LIVE -> 3
+        ChatHubFilter.PERSONAL -> 0
+    }
+    val filterPagerState = rememberPagerState(
+        initialPage = selectedFilterIndex,
+        pageCount = { 4 }
+    )
+
+    // Sync external filter updates (e.g., tapping bottom Groups/Chats tab) into HorizontalPager
+    LaunchedEffect(selectedFilterIndex) {
+        if (filterPagerState.currentPage != selectedFilterIndex && !filterPagerState.isScrollInProgress) {
+            filterPagerState.animateScrollToPage(
+                page = selectedFilterIndex,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)
+            )
         }
+    }
+
+    // Sync horizontal user swipes back into ViewModel filter state cleanly
+    LaunchedEffect(filterPagerState) {
+        snapshotFlow { filterPagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { settled ->
+                val targetFilter = chatHubFilterForPage(settled)
+                if (targetFilter != resolvedFilter && !(resolvedFilter == ChatHubFilter.PERSONAL && settled == 0)) {
+                    onSelectFilter(targetFilter)
+                }
+            }
     }
 
     Box(
@@ -481,25 +489,21 @@ fun ChatListPane(
                         )
                     )
                 }
-                val selectedFilterIndex = when (resolvedFilter) {
-                    ChatHubFilter.ALL -> 0
-                    ChatHubFilter.UNREAD -> 1
-                    ChatHubFilter.GROUPS -> 2
-                    ChatHubFilter.VOICE_LIVE -> 3
-                    ChatHubFilter.PERSONAL -> 0
-                }
-
                 SlidingFilterPillBar(
                     items = filterItems,
-                    selectedIndex = selectedFilterIndex,
+                    selectedIndex = filterPagerState.currentPage,
+                    pagerProgressProvider = {
+                        filterPagerState.currentPage + filterPagerState.currentPageOffsetFraction
+                    },
                     onSelect = { idx ->
-                        val next = when (idx) {
-                            1 -> ChatHubFilter.UNREAD
-                            2 -> ChatHubFilter.GROUPS
-                            3 -> ChatHubFilter.VOICE_LIVE
-                            else -> ChatHubFilter.ALL
-                        }
+                        val next = chatHubFilterForPage(idx)
                         onSelectFilter(next)
+                        pagerScope.launch {
+                            filterPagerState.animateScrollToPage(
+                                page = idx,
+                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)
+                            )
+                        }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -558,155 +562,206 @@ fun ChatListPane(
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
-                            // Single persistent LazyColumn inside fixed-bounds Box(weight(1f)):
-                            // zero Crossfade/AnimatedContent dual-mounting, zero shared LazyListState
-                            // conflicts, zero animateItem() / animateContentSize() layout thrashing.
-                            val rowsForFilter = remember(homeLists, resolvedFilter) {
-                                homeLists.rowsFor(resolvedFilter).distinctBy { it.chatId }
-                            }
-
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        alpha = listAlpha.value
-                                        translationX = listTranslationX.value
-                                    },
-                                contentPadding = PaddingValues(top = 2.dp, bottom = 104.dp),
-                                verticalArrangement = Arrangement.spacedBy(0.dp)
-                            ) {
-                                // Prominent "New Group" button at top when Groups filter is active
-                                if (resolvedFilter == ChatHubFilter.GROUPS) {
-                                    item(key = "groups_new_group_cta", contentType = "new_group_cta") {
-                                        Surface(
-                                            onClick = {
-                                                FeedbackManager.playUiTap()
-                                                onOpenCreateGroup()
-                                            },
-                                            shape = RoundedCornerShape(18.dp),
-                                            color = colors.primaryContainer,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                                                .testTag("groups_tab_new_group_button")
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                            ) {
-                                                Surface(
-                                                    shape = MorganSquircleShape,
-                                                    color = colors.primary,
-                                                    modifier = Modifier.size(38.dp)
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.GroupAdd,
-                                                            contentDescription = null,
-                                                            tint = colors.onPrimary,
-                                                            modifier = Modifier.size(20.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "New Group",
-                                                        style = MaterialTheme.typography.titleSmall.copy(
-                                                            fontFamily = DisplayFontFamily,
-                                                            fontWeight = FontWeight.Bold
-                                                        ),
-                                                        color = colors.textPrimary
-                                                    )
-                                                    Text(
-                                                        text = "Pick members, icon, and permissions",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = colors.textSecondary
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
+                            // Keep-Alive 4-Page HorizontalPager (All | Unread | Groups | Voice Live):
+                            // beyondViewportPageCount = 3 keeps all 4 filter lists warm in memory
+                            // with independent LazyListStates and 1:1 drawBehind pill tracking.
+                            HorizontalPager(
+                                state = filterPagerState,
+                                beyondViewportPageCount = 3,
+                                key = { it },
+                                modifier = Modifier.fillMaxSize()
+                            ) { pageIndex ->
+                                val pageFilter = chatHubFilterForPage(pageIndex)
+                                val pageListState = rememberLazyListState()
+                                val rowsForPage = remember(homeLists, pageFilter) {
+                                    homeLists.rowsFor(pageFilter).distinctBy { it.chatId }
                                 }
-
-                                if (rowsForFilter.isEmpty()) {
-                                    item(key = "empty_filter_state_${resolvedFilter.name}", contentType = "empty_filter") {
-                                        val (icon, title, subtitle, actionLabel, action) = when (resolvedFilter) {
-                                            ChatHubFilter.GROUPS -> FilterEmptySpec(
-                                                Icons.Rounded.Groups,
-                                                "No group chats yet",
-                                                "Create a group with friends or browse World to invite members.",
-                                                "Create Group",
-                                                onOpenCreateGroup
-                                            )
-                                            ChatHubFilter.UNREAD -> FilterEmptySpec(
-                                                Icons.Rounded.MarkChatUnread,
-                                                "All caught up",
-                                                "You have zero unread messages right now.",
-                                                "Show All Chats"
-                                            ) { onSelectFilter(ChatHubFilter.ALL) }
-                                            ChatHubFilter.VOICE_LIVE -> FilterEmptySpec(
-                                                Icons.Rounded.GraphicEq,
-                                                "No live voice rooms",
-                                                "Open any conversation and tap the headset icon to start live voice.",
-                                                "Show All Chats"
-                                            ) { onSelectFilter(ChatHubFilter.ALL) }
-                                            else -> FilterEmptySpec(
-                                                Icons.Rounded.Public,
-                                                "No conversations yet",
-                                                "Explore everyone on Morgan in the World tab and start chatting in one tap.",
-                                                stringResource(R.string.world_explore_cta),
-                                                onOpenWorld
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .fillParentMaxHeight(if (resolvedFilter == ChatHubFilter.GROUPS) 0.62f else 0.78f),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            MorganEmptyState(
-                                                icon = icon,
-                                                title = title,
-                                                subtitle = subtitle,
-                                                primaryActionLabel = actionLabel,
-                                                onPrimaryAction = action,
-                                                modifier = Modifier.fillMaxWidth()
+                                FilterChatListPage(
+                                    pageFilter = pageFilter,
+                                    rows = rowsForPage,
+                                    listState = pageListState,
+                                    currentUserId = currentUserId,
+                                    selectedChatId = selectedChatId,
+                                    typingByChatId = typingByChatId,
+                                    onSelectChat = onSelectChat,
+                                    onLongPressChat = onLongPressChat,
+                                    onOpenCreateGroup = onOpenCreateGroup,
+                                    onOpenWorld = onOpenWorld,
+                                    onShowAllChats = {
+                                        onSelectFilter(ChatHubFilter.ALL)
+                                        pagerScope.launch {
+                                            filterPagerState.animateScrollToPage(
+                                                page = 0,
+                                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)
                                             )
                                         }
                                     }
-                                } else {
-                                    items(
-                                        count = rowsForFilter.size,
-                                        key = { index -> "thread_${rowsForFilter[index].chatId}" },
-                                        contentType = { index -> rowsForFilter[index].contentType }
-                                    ) { index ->
-                                        val row = rowsForFilter[index]
-                                        val chat = row.chat
-                                        MorganChatThreadRow(
-                                            chat = chat,
-                                            precomputed = row,
-                                            currentUserId = currentUserId,
-                                            isSelected = row.chatId == selectedChatId,
-                                            isOnline = row.isOnline,
-                                            liveVoiceCount = row.liveVoiceCount,
-                                            typingMembers = typingByChatId[row.chatId].orEmpty(),
-                                            showDivider = index < rowsForFilter.lastIndex,
-                                            onClick = { onSelectChat(row.chatId) },
-                                            onLongClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onLongPressChat(chat)
-                                            }
-                                        )
-                                    }
-                                }
+                                )
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun chatHubFilterForPage(pageIndex: Int): ChatHubFilter = when (pageIndex) {
+    1 -> ChatHubFilter.UNREAD
+    2 -> ChatHubFilter.GROUPS
+    3 -> ChatHubFilter.VOICE_LIVE
+    else -> ChatHubFilter.ALL
+}
+
+@Composable
+private fun FilterChatListPage(
+    pageFilter: ChatHubFilter,
+    rows: List<UiChatRow>,
+    listState: LazyListState,
+    currentUserId: String,
+    selectedChatId: String?,
+    typingByChatId: Map<String, List<TypingMemberInfo>>,
+    onSelectChat: (String) -> Unit,
+    onLongPressChat: (ChatRoom) -> Unit,
+    onOpenCreateGroup: () -> Unit,
+    onOpenWorld: () -> Unit,
+    onShowAllChats: () -> Unit
+) {
+    val colors = MorganTheme.colors
+    val haptics = LocalHapticFeedback.current
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 2.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp)
+    ) {
+        if (pageFilter == ChatHubFilter.GROUPS) {
+            item(key = "groups_new_group_cta", contentType = "new_group_cta") {
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        onOpenCreateGroup()
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.primaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("groups_tab_new_group_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = MorganSquircleShape,
+                            color = colors.primary,
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GroupAdd,
+                                    contentDescription = null,
+                                    tint = colors.onPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "New Group",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontFamily = DisplayFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Pick members, icon, and permissions",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (rows.isEmpty()) {
+            item(key = "empty_filter_state_${pageFilter.name}", contentType = "empty_filter") {
+                val (icon, title, subtitle, actionLabel, action) = when (pageFilter) {
+                    ChatHubFilter.GROUPS -> FilterEmptySpec(
+                        Icons.Rounded.Groups,
+                        "No group chats yet",
+                        "Create a group with friends or browse World to invite members.",
+                        "Create Group",
+                        onOpenCreateGroup
+                    )
+                    ChatHubFilter.UNREAD -> FilterEmptySpec(
+                        Icons.Rounded.MarkChatUnread,
+                        "All caught up",
+                        "You have zero unread messages right now.",
+                        "Show All Chats",
+                        onShowAllChats
+                    )
+                    ChatHubFilter.VOICE_LIVE -> FilterEmptySpec(
+                        Icons.Rounded.GraphicEq,
+                        "No live voice rooms",
+                        "Open any conversation and tap the headset icon to start live voice.",
+                        "Show All Chats",
+                        onShowAllChats
+                    )
+                    else -> FilterEmptySpec(
+                        Icons.Rounded.Public,
+                        "No conversations yet",
+                        "Explore everyone on Morgan in the World tab and start chatting in one tap.",
+                        stringResource(R.string.world_explore_cta),
+                        onOpenWorld
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillParentMaxHeight(if (pageFilter == ChatHubFilter.GROUPS) 0.62f else 0.78f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MorganEmptyState(
+                        icon = icon,
+                        title = title,
+                        subtitle = subtitle,
+                        primaryActionLabel = actionLabel,
+                        onPrimaryAction = action,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        } else {
+            items(
+                count = rows.size,
+                key = { index -> "thread_${pageFilter.name}_${rows[index].chatId}" },
+                contentType = { index -> rows[index].contentType }
+            ) { index ->
+                val row = rows[index]
+                val chat = row.chat
+                MorganChatThreadRow(
+                    chat = chat,
+                    precomputed = row,
+                    currentUserId = currentUserId,
+                    isSelected = row.chatId == selectedChatId,
+                    isOnline = row.isOnline,
+                    liveVoiceCount = row.liveVoiceCount,
+                    typingMembers = typingByChatId[row.chatId].orEmpty(),
+                    showDivider = index < rows.lastIndex,
+                    onClick = { onSelectChat(row.chatId) },
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongPressChat(chat)
+                    }
+                )
             }
         }
     }

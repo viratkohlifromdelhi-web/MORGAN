@@ -1747,6 +1747,16 @@ fun ChessGameScreen(
 
                         val myReady = game.rematchReady[currentUserId] == true
                         val readyCount = room.players.keys.count { game.rematchReady[it] == true }
+                        var showChessFlexCard by remember(room.meta.roomCode, game.moveSeq) { mutableStateOf(false) }
+
+                        com.example.ui.flex.FlexCardActionButton(
+                            text = "Flex Card",
+                            onClick = { showChessFlexCard = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chess_flex_card_button")
+                        )
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1769,6 +1779,19 @@ fun ChessGameScreen(
                                 modifier = Modifier
                                     .weight(1.4f)
                                     .testTag("chess_rematch_button")
+                            )
+                        }
+
+                        if (showChessFlexCard) {
+                            val flexData = remember(room.meta.roomCode, game.moveSeq, currentUserId) {
+                                com.example.ui.flex.FlexCardData.ChessMatchFlex.fromChessRoom(
+                                    room = room,
+                                    currentUserId = currentUserId
+                                )
+                            }
+                            com.example.ui.flex.FlexCardPreviewSheet(
+                                data = flexData,
+                                onDismiss = { showChessFlexCard = false }
                             )
                         }
                     }

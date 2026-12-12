@@ -1053,6 +1053,16 @@ fun DotsGameScreen(
 
                         val myReady = game.rematchReady[currentUserId] == true
                         val readyCount = orderedPlayers.count { game.rematchReady[it.uid] == true }
+                        var showDotsFlexCard by remember(room.meta.roomCode, game.roundNumber) { mutableStateOf(false) }
+
+                        com.example.ui.flex.FlexCardActionButton(
+                            text = "Share Flex Card",
+                            onClick = { showDotsFlexCard = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dots_flex_card_button")
+                        )
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1075,6 +1085,19 @@ fun DotsGameScreen(
                                 modifier = Modifier
                                     .weight(1.4f)
                                     .testTag("dots_rematch_button")
+                            )
+                        }
+
+                        if (showDotsFlexCard) {
+                            val flexData = remember(room.meta.roomCode, game.roundNumber, currentUserId) {
+                                com.example.ui.flex.FlexCardData.TabletopMatchFlex.fromDotsRoom(
+                                    room = room,
+                                    currentUserId = currentUserId
+                                )
+                            }
+                            com.example.ui.flex.FlexCardPreviewSheet(
+                                data = flexData,
+                                onDismiss = { showDotsFlexCard = false }
                             )
                         }
                     }

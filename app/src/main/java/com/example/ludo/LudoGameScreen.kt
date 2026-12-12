@@ -3438,12 +3438,35 @@ private fun LudoVictoryOverlay(
 
                 Spacer(modifier = Modifier.height(2.dp))
 
+                var showLudoFlexCard by remember(boardState.meta?.roomCode) { mutableStateOf(false) }
+
+                com.example.ui.flex.FlexCardActionButton(
+                    text = "Share Flex Card",
+                    onClick = { showLudoFlexCard = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ludo_flex_card_button")
+                )
+
                 GradientActionButton(
                     text = "Play Again (Rematch)",
                     icon = Icons.Rounded.Replay,
                     onClick = onRematch,
                     modifier = Modifier.testTag("ludo_rematch_button")
                 )
+
+                if (showLudoFlexCard) {
+                    val flexData = remember(boardState.meta?.roomCode, rivalryBadgeText) {
+                        com.example.ui.flex.FlexCardData.LudoMatchFlex.fromLudoBoard(
+                            boardState = boardState,
+                            rivalryBadgeText = rivalryBadgeText
+                        )
+                    }
+                    com.example.ui.flex.FlexCardPreviewSheet(
+                        data = flexData,
+                        onDismiss = { showLudoFlexCard = false }
+                    )
+                }
 
                 OutlinedButton(
                     onClick = onExit,

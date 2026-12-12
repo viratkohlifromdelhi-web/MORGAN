@@ -118,9 +118,11 @@ import com.example.data.ChatRoom
 import com.example.data.FeedbackManager
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.KeepAliveTabHost
 import com.example.ui.theme.MorganChatWindowTheme
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class WorkspacePaneKey {
@@ -178,6 +180,10 @@ fun MorganWorkspaceScreen(
     val isUpdatingPassword by viewModel.isUpdatingPassword.collectAsStateWithLifecycle()
     val passwordUpdateError by viewModel.passwordUpdateError.collectAsStateWithLifecycle()
     val worldState by viewModel.worldState.collectAsStateWithLifecycle()
+    val worldDisplayedUsers by viewModel.worldDisplayedUsers.collectAsStateWithLifecycle()
+    val worldOnlineCount by viewModel.worldOnlineCount.collectAsStateWithLifecycle()
+    val offlineCacheBytes by viewModel.offlineCacheBytes.collectAsStateWithLifecycle()
+    val isClearingOfflineCache by viewModel.isClearingOfflineCache.collectAsStateWithLifecycle()
     val onlineUserIds by viewModel.onlineUserIds.collectAsStateWithLifecycle()
     val deletedUserIds by viewModel.deletedUserIds.collectAsStateWithLifecycle()
     val isGroupActionBusy by viewModel.isGroupActionBusy.collectAsStateWithLifecycle()
@@ -275,6 +281,14 @@ fun MorganWorkspaceScreen(
         com.example.snakes.SnakesBoardThemePrefs.init(context.applicationContext)
         com.example.chess.ChessBoardThemePrefs.init(context.applicationContext)
         com.example.dots.DotsBoardThemePrefs.init(context.applicationContext)
+        delay(320L)
+        viewModel.refreshOfflineCacheSize(context)
+    }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == WorkspaceNavTab.WORLD) {
+            viewModel.onWorldTabOpened()
+        }
     }
 
     val chessViewModel: com.example.chess.ChessViewModel = viewModel(
@@ -642,6 +656,8 @@ fun MorganWorkspaceScreen(
                             onOpenUserProfile = viewModel::openWorldUserProfile,
                             onDismissUserProfile = viewModel::dismissWorldUserProfile,
                             onInviteUserToLudo = handleInviteWorldUserToLudo,
+                            precomputedDisplayedUsers = worldDisplayedUsers,
+                            precomputedOnlineCount = worldOnlineCount,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -680,6 +696,9 @@ fun MorganWorkspaceScreen(
                                     onUpdatePassword = viewModel::updateAccountPassword,
                                     blockedUsers = blockedUsers,
                                     onUnblockUser = { target -> viewModel.unblockUser(target.uid, target.username) },
+                                    hoistedOfflineCacheBytes = offlineCacheBytes,
+                                    isClearingOfflineCache = isClearingOfflineCache,
+                                    onClearOfflineTempCaches = { viewModel.clearOfflineTempCaches(context) },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -872,109 +891,107 @@ fun MorganWorkspaceScreen(
                                 translationX = -size.width * 0.18f * chatPushProgress
                             }
                     ) {
-                        AnimatedContent(
-                            targetState = workspacePaneKey,
-                            transitionSpec = {
-                                val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                                (fadeIn(animationSpec = tween(170, easing = FastOutSlowInEasing)) +
-                                    slideInHorizontally(
-                                        animationSpec = MorganMotion.GentleContentSlideSpring,
-                                        initialOffsetX = { fullWidth -> dir * (fullWidth / 16) }
-                                    )).togetherWith(
-                                    fadeOut(animationSpec = tween(110, easing = FastOutSlowInEasing))
-                                ).using(null)
-                            },
-                            label = "workspace_bottom_tabs",
+                        // Keep-Alive Pre-Mounted Root Tab Engine:
+                        // Frame 0 mounts Messages (with 4-page HorizontalPager for All/Unread/Groups/Voice Live),
+                        // then quietly pre-mounts World & Profile after 180ms in RAM.
+                        // Switching tabs runs strictly in GPU graphicsLayer with touch gating on inactive tabs.
+                        KeepAliveTabHost(
+                            selectedIndex = workspacePaneKey.ordinal,
+                            tabCount = WorkspacePaneKey.entries.size,
+                            prewarmDelayMs = 180L,
                             modifier = Modifier.fillMaxSize()
-                        ) { pane ->
-                            tabStateHolder.SaveableStateProvider(key = pane.name) {
-                                when (pane) {
-                                    WorkspacePaneKey.WORLD -> {
-                                        WorldScreen(
-                                            currentUserId = viewModel.currentUserId,
-                                            state = worldState,
-                                            onlineUserIds = onlineUserIds,
-                                            onScreenVisible = viewModel::onWorldTabOpened,
-                                            onRefresh = viewModel::refreshWorldUsers,
-                                            onLoadMore = viewModel::loadMoreWorldUsers,
-                                            onSearchQueryChange = viewModel::updateWorldSearchQuery,
-                                            onSelectFilter = viewModel::selectWorldFilter,
-                                            onStartChatWithUser = { target ->
-                                                viewModel.startDirectMessageWithUser(target) {
-                                                    activeTab = WorkspaceNavTab.CHATS
-                                                    viewModel.selectChatFilter(ChatHubFilter.ALL)
-                                                }
-                                            },
-                                            onOpenUserProfile = viewModel::openWorldUserProfile,
-                                            onDismissUserProfile = viewModel::dismissWorldUserProfile,
-                                            onInviteUserToLudo = handleInviteWorldUserToLudo,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
+                        ) { paneIndex ->
+                            when (WorkspacePaneKey.entries[paneIndex]) {
+                                WorkspacePaneKey.MESSAGES -> {
+                                    ChatListPane(
+                                        currentUserId = viewModel.currentUserId,
+                                        currentUser = currentUser,
+                                        chatsState = chatsState,
+                                        selectedChatId = selectedChatId,
+                                        themeMode = themeSettings.themeMode,
+                                        selectedFilterFlow = viewModel.selectedChatFilter,
+                                        homeFilteredListsFlow = viewModel.homeFilteredLists,
+                                        onSelectFilter = viewModel::selectChatFilter,
+                                        onSelectChat = { id -> handleSelectChatDebounced(id) },
+                                        onLongPressChat = { chat -> contextMenuChat = chat },
+                                        onOpenNewChat = viewModel::openNewChatModal,
+                                        onOpenCreateGroup = {
+                                            viewModel.ensureDirectoryUsersLoaded()
+                                            isCreateGroupOpen = true
+                                        },
+                                        onStartDemoChat = viewModel::openDemoAriaChat,
+                                        onOpenProfile = { activeTab = WorkspaceNavTab.PROFILE },
+                                        onCycleTheme = handleCycleTheme,
+                                        hasOngoingLudoRoom = hasOngoingLudoRoom,
+                                        onOpenLudo = { isLudoOverlayOpen = true },
+                                        onOpenAdminPanel = handleOpenAdminPanel,
+                                        onOpenWorld = { handleSelectTab(WorkspaceNavTab.WORLD) },
+                                        onlineUserIds = onlineUserIds,
+                                        typingByChatId = homeTypingByChatId,
+                                        activeVoiceByChannel = activeVoiceByChannel,
+                                        uiChatRows = uiChatRows,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
 
-                                    WorkspacePaneKey.PROFILE -> {
-                                        MagazineProfileScreen(
-                                            userProfile = currentUser,
-                                            privateDetails = privateDetails,
-                                            recentSessions = recentSessions,
-                                            chats = allChats,
-                                            themeSettings = themeSettings,
-                                            isUploadingAvatar = isUploadingAvatar,
-                                            isVerifyingGmail = isVerifyingGmail,
-                                            onUploadAvatar = { uri -> viewModel.uploadAvatarUri(context, uri) },
-                                            onVerifyGmail = { viewModel.requestGmailVerification() },
-                                            onCheckGmailStatus = viewModel::checkGmailVerificationStatus,
-                                            onEditProfile = viewModel::openProfileModal,
-                                            onSelectThemeMode = handleSelectThemeMode,
-                                            onSelectChatTheme = handleSelectChatTheme,
-                                            onSignOut = handleSignOut,
-                                            isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
-                                            onOpenAdminPanel = handleOpenAdminPanel,
-                                            isSavingAccountSetup = isSavingAccountSetup,
-                                            accountSetupError = accountSetupError,
-                                            onClearAccountSetupError = viewModel::clearAccountSetupError,
-                                            onSaveAccountSetupDetails = viewModel::saveAccountSetupDetails,
-                                            isUpdatingPassword = isUpdatingPassword,
-                                            passwordUpdateError = passwordUpdateError,
-                                            onClearPasswordUpdateError = viewModel::clearPasswordUpdateError,
-                                            onUpdatePassword = viewModel::updateAccountPassword,
-                                            blockedUsers = blockedUsers,
-                                            onUnblockUser = { target -> viewModel.unblockUser(target.uid, target.username) },
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
+                                WorkspacePaneKey.WORLD -> {
+                                    WorldScreen(
+                                        currentUserId = viewModel.currentUserId,
+                                        state = worldState,
+                                        onlineUserIds = onlineUserIds,
+                                        onScreenVisible = viewModel::onWorldTabOpened,
+                                        onRefresh = viewModel::refreshWorldUsers,
+                                        onLoadMore = viewModel::loadMoreWorldUsers,
+                                        onSearchQueryChange = viewModel::updateWorldSearchQuery,
+                                        onSelectFilter = viewModel::selectWorldFilter,
+                                        onStartChatWithUser = { target ->
+                                            viewModel.startDirectMessageWithUser(target) {
+                                                activeTab = WorkspaceNavTab.CHATS
+                                                viewModel.selectChatFilter(ChatHubFilter.ALL)
+                                            }
+                                        },
+                                        onOpenUserProfile = viewModel::openWorldUserProfile,
+                                        onDismissUserProfile = viewModel::dismissWorldUserProfile,
+                                        onInviteUserToLudo = handleInviteWorldUserToLudo,
+                                        precomputedDisplayedUsers = worldDisplayedUsers,
+                                        precomputedOnlineCount = worldOnlineCount,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
 
-                                    WorkspacePaneKey.MESSAGES -> {
-                                        ChatListPane(
-                                            currentUserId = viewModel.currentUserId,
-                                            currentUser = currentUser,
-                                            chatsState = chatsState,
-                                            selectedChatId = selectedChatId,
-                                            themeMode = themeSettings.themeMode,
-                                            selectedFilterFlow = viewModel.selectedChatFilter,
-                                            homeFilteredListsFlow = viewModel.homeFilteredLists,
-                                            onSelectFilter = viewModel::selectChatFilter,
-                                            onSelectChat = { id -> handleSelectChatDebounced(id) },
-                                            onLongPressChat = { chat -> contextMenuChat = chat },
-                                            onOpenNewChat = viewModel::openNewChatModal,
-                                            onOpenCreateGroup = {
-                                                viewModel.ensureDirectoryUsersLoaded()
-                                                isCreateGroupOpen = true
-                                            },
-                                            onStartDemoChat = viewModel::openDemoAriaChat,
-                                            onOpenProfile = { activeTab = WorkspaceNavTab.PROFILE },
-                                            onCycleTheme = handleCycleTheme,
-                                            hasOngoingLudoRoom = hasOngoingLudoRoom,
-                                            onOpenLudo = { isLudoOverlayOpen = true },
-                                            onOpenAdminPanel = handleOpenAdminPanel,
-                                            onOpenWorld = { handleSelectTab(WorkspaceNavTab.WORLD) },
-                                            onlineUserIds = onlineUserIds,
-                                            typingByChatId = homeTypingByChatId,
-                                            activeVoiceByChannel = activeVoiceByChannel,
-                                            uiChatRows = uiChatRows,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
+                                WorkspacePaneKey.PROFILE -> {
+                                    MagazineProfileScreen(
+                                        userProfile = currentUser,
+                                        privateDetails = privateDetails,
+                                        recentSessions = recentSessions,
+                                        chats = allChats,
+                                        themeSettings = themeSettings,
+                                        isUploadingAvatar = isUploadingAvatar,
+                                        isVerifyingGmail = isVerifyingGmail,
+                                        onUploadAvatar = { uri -> viewModel.uploadAvatarUri(context, uri) },
+                                        onVerifyGmail = { viewModel.requestGmailVerification() },
+                                        onCheckGmailStatus = viewModel::checkGmailVerificationStatus,
+                                        onEditProfile = viewModel::openProfileModal,
+                                        onSelectThemeMode = handleSelectThemeMode,
+                                        onSelectChatTheme = handleSelectChatTheme,
+                                        onSignOut = handleSignOut,
+                                        isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
+                                        onOpenAdminPanel = handleOpenAdminPanel,
+                                        isSavingAccountSetup = isSavingAccountSetup,
+                                        accountSetupError = accountSetupError,
+                                        onClearAccountSetupError = viewModel::clearAccountSetupError,
+                                        onSaveAccountSetupDetails = viewModel::saveAccountSetupDetails,
+                                        isUpdatingPassword = isUpdatingPassword,
+                                        passwordUpdateError = passwordUpdateError,
+                                        onClearPasswordUpdateError = viewModel::clearPasswordUpdateError,
+                                        onUpdatePassword = viewModel::updateAccountPassword,
+                                        blockedUsers = blockedUsers,
+                                        onUnblockUser = { target -> viewModel.unblockUser(target.uid, target.username) },
+                                        hoistedOfflineCacheBytes = offlineCacheBytes,
+                                        isClearingOfflineCache = isClearingOfflineCache,
+                                        onClearOfflineTempCaches = { viewModel.clearOfflineTempCaches(context) },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
                                 }
                             }
                         }

@@ -2712,6 +2712,16 @@ private fun SnakesVictoryPodiumOverlay(
                     }
                 }
 
+                var showSnakesFlexCard by remember(room.meta.roomCode, room.game.turnNumber) { mutableStateOf(false) }
+
+                com.example.ui.flex.FlexCardActionButton(
+                    text = "Share Flex Card",
+                    onClick = { showSnakesFlexCard = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("snakes_flex_card_button")
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2730,6 +2740,19 @@ private fun SnakesVictoryPodiumOverlay(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("snakes_rematch_button")
+                    )
+                }
+
+                if (showSnakesFlexCard) {
+                    val flexData = remember(room.meta.roomCode, room.game.turnNumber, currentUserId) {
+                        com.example.ui.flex.FlexCardData.TabletopMatchFlex.fromSnakesRoom(
+                            room = room,
+                            currentUserId = currentUserId
+                        )
+                    }
+                    com.example.ui.flex.FlexCardPreviewSheet(
+                        data = flexData,
+                        onDismiss = { showSnakesFlexCard = false }
                     )
                 }
             }
