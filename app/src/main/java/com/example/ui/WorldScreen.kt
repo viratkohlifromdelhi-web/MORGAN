@@ -29,13 +29,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.MarkEmailUnread
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,7 +68,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.ChatRequestRecord
 import com.example.data.ChatSchemaConstants
+import com.example.data.ConnectionRepository
+import com.example.data.ConnectionStatus
 import com.example.data.FeedbackManager
 import com.example.data.UserProfile
 import com.example.ui.components.MorganPillButton
@@ -118,6 +126,17 @@ fun WorldScreen(
     onOpenUserProfile: (UserProfile) -> Unit,
     onDismissUserProfile: () -> Unit,
     onInviteUserToLudo: (UserProfile) -> Unit,
+    existingDmPeerUids: Set<String> = emptySet(),
+    chatRequestsByPeerUid: Map<String, ChatRequestRecord> = emptyMap(),
+    incomingRequests: List<ChatRequestRecord> = emptyList(),
+    myFollowingUids: Set<String> = emptySet(),
+    myFollowerUids: Set<String> = emptySet(),
+    busyRequestPeerUids: Set<String> = emptySet(),
+    onSendChatRequest: (UserProfile) -> Unit = {},
+    onCancelChatRequest: (String) -> Unit = {},
+    onAcceptChatRequest: (String) -> Unit = {},
+    onDeclineChatRequest: (String) -> Unit = {},
+    onOpenRequestsSheet: () -> Unit = {},
     precomputedDisplayedUsers: List<UserProfile>? = null,
     precomputedOnlineCount: Int? = null,
     modifier: Modifier = Modifier
@@ -347,6 +366,89 @@ fun WorldScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        // 3.5 Incoming Chat Requests Banner (only when pending requests exist)
+        if (incomingRequests.isNotEmpty()) {
+            Surface(
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    onOpenRequestsSheet()
+                },
+                shape = RoundedCornerShape(18.dp),
+                color = if (colors.isDark) Color(0xFF241D1A) else Color(0xFFF6EBE2),
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 10.dp)
+                    .testTag("world_incoming_requests_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(colors.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MarkEmailUnread,
+                            contentDescription = null,
+                            tint = colors.onPrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(
+                            text = if (incomingRequests.size == 1) {
+                                "1 incoming chat request"
+                            } else {
+                                "${incomingRequests.size} incoming chat requests"
+                            },
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ).withTabularDigits(),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Tap to accept or decline before messaging",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Review",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.primary
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         // 4. Error Banner if any
         if (!state.errorMessage.isNullOrBlank()) {
             Surface(
@@ -449,12 +551,26 @@ fun WorldScreen(
                             key = { user -> "world_${user.uid}" },
                             contentType = { "world_user_card" }
                         ) { user ->
+                            val connectionStatus = ConnectionRepository.resolveStatus(
+                                myUid = currentUserId,
+                                targetUid = user.uid,
+                                existingDmPeerUids = existingDmPeerUids,
+                                requestsByPeerUid = chatRequestsByPeerUid,
+                                myFollowingUids = myFollowingUids,
+                                myFollowerUids = myFollowerUids
+                            )
                             WorldUserCard(
                                 user = user,
                                 isSelf = user.uid == currentUserId,
                                 isOnline = user.uid in onlineUserIds,
-                                isStartingChat = state.startingDmUid == user.uid,
+                                connectionStatus = connectionStatus,
+                                isActionBusy = state.startingDmUid == user.uid || user.uid in busyRequestPeerUids,
                                 onStartChat = { onStartChatWithUser(user) },
+                                onSendRequest = { onSendChatRequest(user) },
+                                onCancelRequest = { onCancelChatRequest(user.uid) },
+                                onAcceptRequest = { onAcceptChatRequest(user.uid) },
+                                onDeclineRequest = { onDeclineChatRequest(user.uid) },
+                                onInviteGame = { onInviteUserToLudo(user) },
                                 onOpenProfile = { onOpenUserProfile(user) }
                             )
                         }
@@ -519,8 +635,14 @@ private fun WorldUserCard(
     user: UserProfile,
     isSelf: Boolean,
     isOnline: Boolean,
-    isStartingChat: Boolean,
+    connectionStatus: ConnectionStatus,
+    isActionBusy: Boolean,
     onStartChat: () -> Unit,
+    onSendRequest: () -> Unit,
+    onCancelRequest: () -> Unit,
+    onAcceptRequest: () -> Unit,
+    onDeclineRequest: () -> Unit,
+    onInviteGame: () -> Unit,
     onOpenProfile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -727,32 +849,104 @@ private fun WorldUserCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (!isSelf) {
-                    MorganPillButton(
-                        text = stringResource(R.string.world_message_cta),
-                        icon = Icons.AutoMirrored.Rounded.Chat,
-                        onClick = onStartChat,
-                        isLoading = isStartingChat,
-                        enabled = !isStartingChat,
-                        height = 40.dp,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("world_message_btn_${user.uid}")
-                    )
+                    when (connectionStatus) {
+                        ConnectionStatus.UNLOCKED -> {
+                            MorganPillButton(
+                                text = stringResource(R.string.world_message_cta),
+                                icon = Icons.AutoMirrored.Rounded.Chat,
+                                onClick = onStartChat,
+                                isLoading = isActionBusy,
+                                enabled = !isActionBusy,
+                                height = 40.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("world_message_btn_${user.uid}")
+                            )
+                        }
+
+                        ConnectionStatus.NONE -> {
+                            MorganPillButton(
+                                text = "Send Request",
+                                icon = Icons.Rounded.PersonAdd,
+                                onClick = onSendRequest,
+                                isLoading = isActionBusy,
+                                enabled = !isActionBusy,
+                                height = 40.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("world_send_request_btn_${user.uid}")
+                            )
+                        }
+
+                        ConnectionStatus.OUTGOING_PENDING -> {
+                            MorganPillButton(
+                                text = "Requested",
+                                icon = Icons.Rounded.Schedule,
+                                onClick = onCancelRequest,
+                                isLoading = isActionBusy,
+                                enabled = !isActionBusy,
+                                secondary = true,
+                                height = 40.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("world_requested_btn_${user.uid}")
+                            )
+                        }
+
+                        ConnectionStatus.INCOMING_PENDING -> {
+                            MorganPillButton(
+                                text = "Accept",
+                                icon = Icons.Rounded.Check,
+                                onClick = onAcceptRequest,
+                                isLoading = isActionBusy,
+                                enabled = !isActionBusy,
+                                height = 40.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("world_accept_request_btn_${user.uid}")
+                            )
+                            Surface(
+                                onClick = {
+                                    if (!isActionBusy) {
+                                        FeedbackManager.playUiTap()
+                                        onDeclineRequest()
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(1.dp, colors.hairline),
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("world_decline_request_btn_${user.uid}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Decline request",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Game invites stay open regardless of chat request approval
                     Surface(
                         onClick = {
                             FeedbackManager.playUiTap()
-                            onOpenProfile()
+                            onInviteGame()
                         },
                         shape = CircleShape,
                         color = colors.surfaceElevated,
                         modifier = Modifier
                             .size(40.dp)
-                            .testTag("world_profile_btn_${user.uid}")
+                            .testTag("world_invite_game_btn_${user.uid}")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Outlined.PersonOutline,
-                                contentDescription = stringResource(R.string.world_profile_cta),
+                                imageVector = Icons.Rounded.Casino,
+                                contentDescription = "Challenge to a game",
                                 tint = colors.textPrimary,
                                 modifier = Modifier.size(18.dp)
                             )

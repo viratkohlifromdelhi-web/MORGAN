@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,6 +76,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -191,6 +193,10 @@ fun MagazineProfileScreen(
     isClearingOfflineCache: Boolean = false,
     onClearOfflineTempCaches: (() -> Unit)? = null,
     onOpenChessHub: () -> Unit = {},
+    followersCount: Int = userProfile?.followersCount ?: 0,
+    followingCount: Int = userProfile?.followingCount ?: 0,
+    onOpenFollowersSheet: (initialTab: Int) -> Unit = {},
+    onUpdateQuickBio: (String, () -> Unit) -> Unit = { _, done -> done() },
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -199,6 +205,10 @@ fun MagazineProfileScreen(
     var showAccountSetupDialog by remember { mutableStateOf(false) }
     var showUpdatePasswordDialog by remember { mutableStateOf(false) }
     var showBlockedUsersSheet by remember { mutableStateOf(false) }
+    var showCareerFlexCard by remember { mutableStateOf(false) }
+    var showQuickBioDialog by remember { mutableStateOf(false) }
+    var quickBioDraft by remember(userProfile?.bio) { mutableStateOf(userProfile?.bio.orEmpty()) }
+    var isSavingQuickBio by remember { mutableStateOf(false) }
     var selectedReviewMatch by remember { mutableStateOf<com.example.data.ChessMatchSummary?>(null) }
 
     val resolvedContactEmail = userProfile?.contactEmail?.takeIf { it.isNotBlank() }
@@ -356,8 +366,6 @@ fun MagazineProfileScreen(
                         }
                     }
 
-                    var showCareerFlexCard by remember { mutableStateOf(false) }
-
                     com.example.ui.flex.FlexCardActionButton(
                         text = "Flex Card",
                         compact = true,
@@ -408,24 +416,26 @@ fun MagazineProfileScreen(
                     .padding(top = 8.dp, bottom = 132.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-            // 2. Identity Hero Card (76.dp squircle avatar, bold name, @handle pill, Ludo rank chip)
+            // 2. Instagram-Style Social Identity Hero Card
+            val totalMatchesCount = userProfile?.totalMatchesPlayed ?: ludoMatches
             MorganTonalCard(
                 containerColor = colors.surface,
                 cornerRadius = 22.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    // Top Row: 78.dp Squircle Avatar + 3-column Tabular Stats (Followers | Following | Matches)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(78.dp)
+                                .size(80.dp)
                                 .clickable(enabled = !isUploadingAvatar) {
                                     FeedbackManager.playUiTap()
                                     avatarPickerLauncher.launch(
@@ -437,7 +447,7 @@ fun MagazineProfileScreen(
                             MorganSquircleAvatar(
                                 name = displayName,
                                 photoUrl = userProfile?.photoURL.orEmpty(),
-                                size = 76.dp,
+                                size = 78.dp,
                                 seed = userProfile?.uid?.ifBlank { displayName } ?: displayName,
                                 isOnline = true
                             )
@@ -447,12 +457,12 @@ fun MagazineProfileScreen(
                                 border = BorderStroke(2.dp, colors.surface),
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
-                                    .size(28.dp)
+                                    .size(26.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     if (isUploadingAvatar) {
                                         CircularProgressIndicator(
-                                            modifier = Modifier.size(13.dp),
+                                            modifier = Modifier.size(12.dp),
                                             strokeWidth = 2.dp,
                                             color = colors.onPrimary
                                         )
@@ -461,86 +471,204 @@ fun MagazineProfileScreen(
                                             imageVector = Icons.Rounded.AddAPhoto,
                                             contentDescription = stringResource(R.string.profile_upload_avatar_desc),
                                             tint = colors.onPrimary,
-                                            modifier = Modifier.size(14.dp)
+                                            modifier = Modifier.size(13.dp)
                                         )
                                     }
                                 }
                             }
                         }
 
-                        Column(
+                        Row(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = displayName,
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontFamily = DisplayFontFamily,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            InstagramProfileStatColumn(
+                                count = followersCount,
+                                label = "Followers",
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onOpenFollowersSheet(0)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("profile_followers_stat")
                             )
-
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = colors.surfaceElevated
-                                ) {
-                                    Text(
-                                        text = handle,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.textSecondary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
-
-                                Surface(
-                                    shape = CircleShape,
-                                    color = colors.primaryContainer
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.EmojiEvents,
-                                            contentDescription = null,
-                                            tint = colors.accentGold,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                        Text(
-                                            text = rankLabel,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = colors.primary
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (statusMsg.isNotBlank()) {
-                                Text(
-                                    text = statusMsg,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            InstagramProfileStatColumn(
+                                count = followingCount,
+                                label = "Following",
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onOpenFollowersSheet(1)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("profile_following_stat")
+                            )
+                            InstagramProfileStatColumn(
+                                count = totalMatchesCount,
+                                label = "Matches",
+                                onClick = null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("profile_matches_stat")
+                            )
                         }
                     }
 
-                    if (resolvedBio.isNotBlank()) {
+                    // Name, @handle, rank badge, and inline-editable Bio
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
                         Text(
-                            text = resolvedBio,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textPrimary.copy(alpha = 0.88f)
+                            text = displayName,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.surfaceElevated
+                            ) {
+                                Text(
+                                    text = handle,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.primaryContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.EmojiEvents,
+                                        contentDescription = null,
+                                        tint = colors.accentGold,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = rankLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.primary
+                                    )
+                                }
+                            }
+                        }
+
+                        if (statusMsg.isNotBlank()) {
+                            Text(
+                                text = statusMsg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    FeedbackManager.playUiTap()
+                                    quickBioDraft = resolvedBio
+                                    showQuickBioDialog = true
+                                }
+                                .padding(vertical = 3.dp)
+                                .testTag("profile_quick_bio_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = resolvedBio.ifBlank { "Add a short bio so people in World know you…" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (resolvedBio.isNotBlank()) {
+                                    colors.textPrimary.copy(alpha = 0.88f)
+                                } else {
+                                    colors.textSecondary.copy(alpha = 0.72f)
+                                },
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = "Edit bio",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+
+                    // Split Social Action Buttons: [ Edit Profile ] | [ Flex Card ]
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                onEditProfile()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, colors.hairline),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("profile_split_edit_button")
+                        ) {
+                            Text(
+                                text = "Edit Profile",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                showCareerFlexCard = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.primary,
+                                contentColor = colors.onPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("profile_split_flex_card_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Flex Card",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
                     }
 
                     if (interests.isNotEmpty()) {
@@ -568,6 +696,69 @@ fun MagazineProfileScreen(
                         }
                     }
                 }
+            }
+
+            if (showQuickBioDialog) {
+                AlertDialog(
+                    onDismissRequest = { if (!isSavingQuickBio) showQuickBioDialog = false },
+                    containerColor = colors.surface,
+                    title = {
+                        Text(
+                            text = "Edit Bio",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MorganTonalTextField(
+                                value = quickBioDraft,
+                                onValueChange = { if (it.length <= 160) quickBioDraft = it },
+                                placeholder = "Tell people a bit about yourself...",
+                                singleLine = false,
+                                maxLines = 4,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_quick_bio_input")
+                            )
+                            Text(
+                                text = "${quickBioDraft.length}/160",
+                                style = MaterialTheme.typography.labelSmall.withTabularDigits(),
+                                color = colors.textSecondary
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                isSavingQuickBio = true
+                                onUpdateQuickBio(quickBioDraft.trim()) {
+                                    isSavingQuickBio = false
+                                    showQuickBioDialog = false
+                                }
+                            },
+                            enabled = !isSavingQuickBio,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.primary,
+                                contentColor = colors.onPrimary
+                            ),
+                            modifier = Modifier.testTag("profile_quick_bio_save")
+                        ) {
+                            Text(if (isSavingQuickBio) "Saving…" else "Save")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { showQuickBioDialog = false },
+                            enabled = !isSavingQuickBio
+                        ) {
+                            Text("Cancel", color = colors.textSecondary)
+                        }
+                    }
+                )
             }
 
             // 3. 3-Tile Stat Trio (Ludo Wins, Matches, Friends) with tabular digits

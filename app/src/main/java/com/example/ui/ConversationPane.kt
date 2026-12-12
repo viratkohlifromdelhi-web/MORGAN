@@ -104,6 +104,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -282,6 +283,13 @@ fun ConversationPane(
     onOpenContactProfile: () -> Unit = {},
     isChatMuted: Boolean = false,
     onToggleMuteChat: () -> Unit = {},
+    connectionStatus: com.example.data.ConnectionStatus = com.example.data.ConnectionStatus.UNLOCKED,
+    isConnectionActionBusy: Boolean = false,
+    peerHandleLabel: String = "",
+    onSendChatRequest: () -> Unit = {},
+    onCancelChatRequest: () -> Unit = {},
+    onAcceptChatRequest: () -> Unit = {},
+    onDeclineChatRequest: () -> Unit = {},
     precomputedMessageItems: List<UiMessageItem>? = null,
     modifier: Modifier = Modifier
 ) {
@@ -1725,6 +1733,149 @@ fun ConversationPane(
                                     color = MorganTheme.colors.textSecondary,
                                     textAlign = TextAlign.Center
                                 )
+                            }
+                        }
+                    }
+                }
+            } else if (!chat.isGroup && !chat.isDemoChat && connectionStatus != com.example.data.ConnectionStatus.UNLOCKED) {
+                val targetLabel = peerHandleLabel.ifBlank { title }
+                Surface(
+                    color = chatColors.opaqueBarBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dm_connection_lock_bar")
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(color = chatColors.barHairline, thickness = 0.5.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            when (connectionStatus) {
+                                com.example.data.ConnectionStatus.NONE -> {
+                                    Text(
+                                        text = "Send a request to start chatting with $targetLabel",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MorganTheme.colors.textSecondary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Button(
+                                        onClick = {
+                                            FeedbackManager.playUiTap()
+                                            onSendChatRequest()
+                                        },
+                                        enabled = !isConnectionActionBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MorganTheme.colors.primary,
+                                            contentColor = MorganTheme.colors.onPrimary
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 42.dp)
+                                            .testTag("dm_lock_send_request_button")
+                                    ) {
+                                        if (isConnectionActionBusy) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MorganTheme.colors.onPrimary
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "Send Request",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                com.example.data.ConnectionStatus.OUTGOING_PENDING -> {
+                                    Text(
+                                        text = "Request sent — waiting for $targetLabel to accept",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MorganTheme.colors.textSecondary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            FeedbackManager.playUiTap()
+                                            onCancelChatRequest()
+                                        },
+                                        enabled = !isConnectionActionBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(1.dp, MorganTheme.colors.hairline),
+                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 40.dp)
+                                            .testTag("dm_lock_cancel_request_button")
+                                    ) {
+                                        Text(
+                                            text = if (isConnectionActionBusy) "Canceling..." else "Requested · Cancel",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MorganTheme.colors.textPrimary
+                                        )
+                                    }
+                                }
+
+                                com.example.data.ConnectionStatus.INCOMING_PENDING -> {
+                                    Text(
+                                        text = "$targetLabel wants to chat with you",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MorganTheme.colors.textSecondary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                FeedbackManager.playUiTap()
+                                                onAcceptChatRequest()
+                                            },
+                                            enabled = !isConnectionActionBusy,
+                                            shape = RoundedCornerShape(999.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MorganTheme.colors.primary,
+                                                contentColor = MorganTheme.colors.onPrimary
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 40.dp)
+                                                .testTag("dm_lock_accept_request_button")
+                                        ) {
+                                            Text(
+                                                text = "Accept",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                FeedbackManager.playUiTap()
+                                                onDeclineChatRequest()
+                                            },
+                                            enabled = !isConnectionActionBusy,
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(1.dp, MorganTheme.colors.hairline),
+                                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 40.dp)
+                                                .testTag("dm_lock_decline_request_button")
+                                        ) {
+                                            Text(
+                                                text = "Decline",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MorganTheme.colors.textPrimary
+                                            )
+                                        }
+                                    }
+                                }
+
+                                com.example.data.ConnectionStatus.UNLOCKED -> Unit
                             }
                         }
                     }

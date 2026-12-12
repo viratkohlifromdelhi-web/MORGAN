@@ -205,6 +205,33 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
                     }
                 }
 
+                "chat_request", "chat_request_accepted", "new_follower" -> {
+                    val title = data["title"]?.trim().orEmpty().ifBlank {
+                        when (type) {
+                            "chat_request" -> "New Chat Request"
+                            "chat_request_accepted" -> "Request Accepted"
+                            else -> "New Follower"
+                        }
+                    }
+                    val body = previewRaw.ifBlank {
+                        when (type) {
+                            "chat_request" -> "$senderName sent you a chat request"
+                            "chat_request_accepted" -> "$senderName accepted your chat request"
+                            else -> "$senderName started following you"
+                        }
+                    }
+                    val senderPhotoUrl = data["senderPhotoUrl"]?.trim().orEmpty()
+                    AppNotificationManager.showMessageNotificationBlocking(
+                        context = appCtx,
+                        chatId = "morgan_social_${type}_$senderId",
+                        senderName = title,
+                        previewText = body,
+                        senderUid = senderId.ifBlank { "morgan_social" },
+                        senderPhotoUrl = senderPhotoUrl,
+                        forceSystemAlert = true
+                    )
+                }
+
                 "app_update" -> {
                     val title = data["title"]?.trim().orEmpty().ifBlank { "Morgan Update Available" }
                     val body = previewRaw.ifBlank { "A fresh version of Morgan is ready to install." }

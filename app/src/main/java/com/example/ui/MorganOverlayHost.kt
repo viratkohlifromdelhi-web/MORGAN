@@ -83,13 +83,13 @@ suspend fun awaitFirstFrameAndIdle() {
  *  - Idle + 1600 ms: Low-priority `AssetVaultManager` 4-game boards/sprites + `SoundPool` bank
  */
 object MorganOverlayPrewarmDelays {
-    const val ROOT_TABS_IDLE_DELAY_MS = 350L
-    const val ROOT_TAB_PER_MOUNT_STAGGER_MS = 90L
-    const val CHAT_SHELL_MS = 750L
-    const val GAMES_HUB_MS = 1150L
-    const val CONTACT_PROFILE_MS = 1150L
-    const val ADMIN_PANEL_MS = 1150L
-    const val ASSET_VAULT_IDLE_DELAY_MS = 1600L
+    const val ROOT_TABS_IDLE_DELAY_MS = 450L
+    const val ROOT_TAB_PER_MOUNT_STAGGER_MS = 120L
+    const val CHAT_SHELL_MS = 850L
+    const val GAMES_HUB_MS = 1_050L
+    const val CONTACT_PROFILE_MS = 1_200L
+    const val ADMIN_PANEL_MS = 1_350L
+    const val ASSET_VAULT_IDLE_DELAY_MS = 1_650L
 }
 
 /**
@@ -106,8 +106,9 @@ object MorganOverlayPrewarmDelays {
 @Composable
 fun WarmOverlaySlot(
     isOpen: Boolean,
-    prewarmDelayMs: Long? = MorganOverlayPrewarmDelays.CHAT_SHELL_MS,
+    prewarmDelayMs: Long? = null,
     shouldPrewarm: Boolean = true,
+    disposeWhenClosed: Boolean = false,
     slideFraction: Float = 0.28f,
     scaleFrom: Float = 0.97f,
     zIndex: Float = 1f,
@@ -122,7 +123,7 @@ fun WarmOverlaySlot(
         isMounted = true
     }
 
-    // True post-first-frame-idle staggered pre-mounting (never competes with Cold Start Frame 1).
+    // Optional post-first-frame-idle pre-mounting (disabled when prewarmDelayMs == null).
     LaunchedEffect(shouldPrewarm, prewarmDelayMs) {
         if (!isMounted && shouldPrewarm && prewarmDelayMs != null) {
             awaitFirstFrameAndIdle()
@@ -142,9 +143,16 @@ fun WarmOverlaySlot(
         onProgressChanged?.invoke(progress)
     }
 
+    val effectivelyVisible = isOpen || progress > 0.004f
+    if (disposeWhenClosed && !effectivelyVisible) {
+        if (isMounted) {
+            isMounted = false
+        }
+        return
+    }
+
     if (!isMounted) return
 
-    val effectivelyVisible = isOpen || progress > 0.004f
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -166,7 +174,7 @@ fun WarmOverlaySlot(
                 clip = false
             }
             .then(
-                if (!isOpen) {
+                if (!isOpen && effectivelyVisible) {
                     Modifier
                         .semantics { invisibleToUser() }
                         .pointerInput(Unit) {
@@ -177,6 +185,8 @@ fun WarmOverlaySlot(
                                 }
                             }
                         }
+                } else if (!isOpen) {
+                    Modifier.semantics { invisibleToUser() }
                 } else {
                     Modifier
                 }

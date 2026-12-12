@@ -6,6 +6,8 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import com.example.data.ActivityLogEvent
 import com.example.data.ActivityLogger
 import com.example.data.AuthIdentityHelper
@@ -14,9 +16,13 @@ import com.example.data.ChatMessage
 import com.example.data.ChatRepository
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
+import com.example.data.ChatRequestRecord
+import com.example.data.ConnectionRepository
+import com.example.data.ConnectionStatus
 import com.example.data.DiagnosticErrorFormatter
 import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
+import com.example.data.FollowRepository
 import com.example.data.GifItem
 import com.example.data.GmailVerifyOutcome
 import com.example.data.MediaItem
@@ -277,7 +283,23 @@ class ChatWorkspaceViewModel(
     private var worldLoadedOnce: Boolean = false
     private var worldSearchJob: Job? = null
 
-    val deletedUserIds: StateFlow<Set<String>> = repository.observeDeletedUserIds()
+    private val connectionRepository = ConnectionRepository(repository.firestoreDb)
+    private val followRepository = FollowRepository(repository.firestoreDb)
+
+    private val _realtimeSyncEnabled = MutableStateFlow(false)
+
+    fun startRealtimeSync() {
+        if (!_realtimeSyncEnabled.compareAndSet(false, true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            syncUserProfileOnce()
+            repository.startUserPresence(currentUserId)
+        }
+    }
+
+    val deletedUserIds: StateFlow<Set<String>> = _realtimeSyncEnabled
+        .flatMapLatest { enabled ->
+            if (!enabled) flowOf(emptySet()) else repository.observeDeletedUserIds()
+        }
         .catch { emit(emptySet()) }
         .stateIn(
             scope = viewModelScope,
@@ -285,7 +307,77 @@ class ChatWorkspaceViewModel(
             initialValue = emptySet()
         )
 
-    val onlineUserIds: StateFlow<Set<String>> = repository.observeOnlineUserIds()
+    val onlineUserIds: StateFlow<Set<String>> = _realtimeSyncEnabled
+        .flatMapLatest { enabled ->
+            if (!enabled) flowOf(emptySet()) else repository.observeOnlineUserIds()
+        }
+        .catch { emit(emptySet()) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptySet()
+        )
+
+    // --- Phase 2: World Chat Requests State ---
+    private val _busyRequestPeerUids = MutableStateFlow<Set<String>>(emptySet())
+    val busyRequestPeerUids: StateFlow<Set<String>> = _busyRequestPeerUids.asStateFlow()
+
+    val chatRequestsByPeerUid: StateFlow<Map<String, ChatRequestRecord>> = _realtimeSyncEnabled
+        .flatMapLatest { enabled ->
+            if (!enabled) flowOf(emptyMap()) else connectionRepository.observeMyChatRequests(currentUserId)
+        }
+        .catch { emit(emptyMap()) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyMap()
+        )
+
+    val incomingChatRequests: StateFlow<List<ChatRequestRecord>> = chatRequestsByPeerUid
+        .map { map ->
+            map.values
+                .filter { it.isPending && it.toUid == currentUserId }
+                .sortedByDescending { it.updatedAtMs.coerceAtLeast(it.createdAtMs) }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    // --- Phase 3: Instagram-Style Follow Graph State ---
+    private val _optimisticFollowedAdded = MutableStateFlow<Set<String>>(emptySet())
+    private val _optimisticFollowedRemoved = MutableStateFlow<Set<String>>(emptySet())
+    private val _busyFollowTargetUids = MutableStateFlow<Set<String>>(emptySet())
+    val busyFollowTargetUids: StateFlow<Set<String>> = _busyFollowTargetUids.asStateFlow()
+
+    private val rawMyFollowingUids: StateFlow<Set<String>> = _realtimeSyncEnabled
+        .flatMapLatest { enabled ->
+            if (!enabled) flowOf(emptySet()) else followRepository.observeFollowingUids(currentUserId)
+        }
+        .catch { emit(emptySet()) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptySet()
+        )
+
+    val myFollowingUids: StateFlow<Set<String>> = combine(
+        rawMyFollowingUids,
+        _optimisticFollowedAdded,
+        _optimisticFollowedRemoved
+    ) { remote, added, removed ->
+        (remote + added) - removed
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptySet()
+    )
+
+    val myFollowerUids: StateFlow<Set<String>> = _realtimeSyncEnabled
+        .flatMapLatest { enabled ->
+            if (!enabled) flowOf(emptySet()) else followRepository.observeFollowerUids(currentUserId)
+        }
         .catch { emit(emptySet()) }
         .stateIn(
             scope = viewModelScope,
@@ -393,15 +485,20 @@ class ChatWorkspaceViewModel(
     }
 
     val currentUserProfile: StateFlow<UserProfile?> = combine(
-        _profileRefreshTrigger.flatMapLatest {
-            repository.observeUserProfile(currentUserId)
-                .catch { error ->
-                    val firestoreError = unwrapFirestoreException(error)
-                    if (firestoreError == null && error is CancellationException) throw error
-                    Log.w(TAG, "Error observing profile — staying signed in with fallback profile", firestoreError ?: error)
-                    emit(null)
+        combine(_realtimeSyncEnabled, _profileRefreshTrigger) { enabled, trigger -> enabled to trigger }
+            .flatMapLatest { (enabled, _) ->
+                if (!enabled) {
+                    flowOf(null)
+                } else {
+                    repository.observeUserProfile(currentUserId)
+                        .catch { error ->
+                            val firestoreError = unwrapFirestoreException(error)
+                            if (firestoreError == null && error is CancellationException) throw error
+                            Log.w(TAG, "Error observing profile — staying signed in with fallback profile", firestoreError ?: error)
+                            emit(null)
+                        }
                 }
-        },
+            },
         _localProfilePatch,
         com.example.data.AppPreloader.cachedCurrentUserProfile,
         _optimisticBlockedAdded,
@@ -440,7 +537,10 @@ class ChatWorkspaceViewModel(
             ?: fallbackCurrentUserProfile()
     )
 
-    val privateDetails: StateFlow<UserPrivateDetails?> = repository.observePrivateDetails(currentUserId)
+    val privateDetails: StateFlow<UserPrivateDetails?> = _realtimeSyncEnabled
+        .flatMapLatest { enabled ->
+            if (!enabled) flowOf(null) else repository.observePrivateDetails(currentUserId)
+        }
         .catch { error ->
             val firestoreError = unwrapFirestoreException(error)
             if (firestoreError == null && error is CancellationException) throw error
@@ -453,7 +553,10 @@ class ChatWorkspaceViewModel(
             initialValue = null
         )
 
-    val recentSessions: StateFlow<List<UserSessionLog>> = repository.observeRecentSessions(currentUserId)
+    val recentSessions: StateFlow<List<UserSessionLog>> = _realtimeSyncEnabled
+        .flatMapLatest { enabled ->
+            if (!enabled) flowOf(emptyList()) else repository.observeRecentSessions(currentUserId)
+        }
         .catch { error ->
             val firestoreError = unwrapFirestoreException(error)
             if (firestoreError == null && error is CancellationException) throw error
@@ -467,7 +570,13 @@ class ChatWorkspaceViewModel(
         )
 
     val chatsState: StateFlow<UiState<List<ChatRoom>>> = combine(
-        repository.observeUserChats(currentUserId),
+        _realtimeSyncEnabled.flatMapLatest { enabled ->
+            if (!enabled) {
+                com.example.data.AppPreloader.cachedChats
+            } else {
+                repository.observeUserChats(currentUserId)
+            }
+        },
         deletedUserIds,
         _locallyDeletedChatIds
     ) { rawRooms, deletedIds, locallyDeletedChats ->
@@ -520,6 +629,223 @@ class ChatWorkspaceViewModel(
                 ?.let { UiState.Success(it) }
                 ?: UiState.Loading
         )
+
+    /**
+     * Grandfathered DM peer UIDs: every user who already has an existing 1-on-1 DM document
+     * in `chats` is automatically treated as unlocked for messaging.
+     */
+    val existingDmPeerUids: StateFlow<Set<String>> = chatsState
+        .map { state ->
+            val rooms = (state as? UiState.Success)?.data.orEmpty()
+            rooms.asSequence()
+                .filter { !it.isGroup && !it.isDemoChat }
+                .mapNotNull { room -> room.participantIds.firstOrNull { it != currentUserId } }
+                .filter { it.isNotBlank() }
+                .toSet()
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptySet()
+        )
+
+    fun resolveConnectionStatus(targetUid: String): ConnectionStatus {
+        return ConnectionRepository.resolveStatus(
+            myUid = currentUserId,
+            targetUid = targetUid,
+            existingDmPeerUids = existingDmPeerUids.value,
+            requestsByPeerUid = chatRequestsByPeerUid.value,
+            myFollowingUids = myFollowingUids.value,
+            myFollowerUids = myFollowerUids.value
+        )
+    }
+
+    fun sendChatRequest(target: UserProfile) {
+        val targetUid = target.uid.ifBlank { target.id }.trim()
+        if (targetUid.isBlank() || targetUid == currentUserId) return
+        if (targetUid in _busyRequestPeerUids.value) return
+        _busyRequestPeerUids.update { it + targetUid }
+        val myName = currentUserProfile.value?.displayName?.ifBlank {
+            currentUserProfile.value?.username.orEmpty()
+        }.orEmpty().ifBlank { "Someone" }
+        val targetLabel = target.displayName.ifBlank { target.handleLabel }
+        viewModelScope.launch {
+            connectionRepository.sendChatRequest(
+                myUid = currentUserId,
+                myDisplayName = myName,
+                targetUid = targetUid
+            ).onSuccess { resultStatus ->
+                if (resultStatus == ChatRequestRecord.STATUS_ACCEPTED) {
+                    _snackbarEvents.tryEmit("Connected with $targetLabel! You can message now.")
+                } else {
+                    _snackbarEvents.tryEmit("Chat request sent to $targetLabel")
+                }
+            }.onFailure { err ->
+                reportExactError("send chat request", err)
+            }
+            _busyRequestPeerUids.update { it - targetUid }
+        }
+    }
+
+    fun cancelChatRequest(targetUid: String) {
+        val clean = targetUid.trim()
+        if (clean.isBlank() || clean in _busyRequestPeerUids.value) return
+        _busyRequestPeerUids.update { it + clean }
+        viewModelScope.launch {
+            connectionRepository.cancelChatRequest(
+                myUid = currentUserId,
+                targetUid = clean
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Chat request canceled")
+            }.onFailure { err ->
+                reportExactError("cancel chat request", err)
+            }
+            _busyRequestPeerUids.update { it - clean }
+        }
+    }
+
+    fun acceptChatRequest(requesterUid: String, openChatAfter: Boolean = false) {
+        val clean = requesterUid.trim()
+        if (clean.isBlank() || clean in _busyRequestPeerUids.value) return
+        _busyRequestPeerUids.update { it + clean }
+        val myName = currentUserProfile.value?.displayName?.ifBlank {
+            currentUserProfile.value?.username.orEmpty()
+        }.orEmpty().ifBlank { "Someone" }
+        viewModelScope.launch {
+            connectionRepository.acceptChatRequest(
+                myUid = currentUserId,
+                myDisplayName = myName,
+                requesterUid = clean
+            ).onSuccess {
+                val target = resolveCachedOrWorldProfile(clean)
+                val label = target?.displayName?.ifBlank { target.handleLabel } ?: "User"
+                _snackbarEvents.tryEmit("Accepted $label's request! You can chat now.")
+                if (openChatAfter && target != null) {
+                    startDirectMessageWithUser(target)
+                }
+            }.onFailure { err ->
+                reportExactError("accept chat request", err)
+            }
+            _busyRequestPeerUids.update { it - clean }
+        }
+    }
+
+    fun declineChatRequest(requesterUid: String) {
+        val clean = requesterUid.trim()
+        if (clean.isBlank() || clean in _busyRequestPeerUids.value) return
+        _busyRequestPeerUids.update { it + clean }
+        viewModelScope.launch {
+            connectionRepository.declineChatRequest(
+                myUid = currentUserId,
+                requesterUid = clean
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Chat request declined")
+            }.onFailure { err ->
+                reportExactError("decline chat request", err)
+            }
+            _busyRequestPeerUids.update { it - clean }
+        }
+    }
+
+    fun toggleFollowUser(target: UserProfile) {
+        val targetUid = target.uid.ifBlank { target.id }.trim()
+        if (targetUid.isBlank() || targetUid == currentUserId) return
+        if (targetUid in _busyFollowTargetUids.value) return
+
+        val currentlyFollowing = targetUid in myFollowingUids.value
+        _busyFollowTargetUids.update { it + targetUid }
+
+        if (currentlyFollowing) {
+            _optimisticFollowedAdded.update { it - targetUid }
+            _optimisticFollowedRemoved.update { it + targetUid }
+        } else {
+            _optimisticFollowedRemoved.update { it - targetUid }
+            _optimisticFollowedAdded.update { it + targetUid }
+        }
+
+        val myHandle = currentUserProfile.value?.handleLabel?.ifBlank {
+            currentUserProfile.value?.displayName.orEmpty()
+        }.orEmpty().ifBlank { "Someone" }
+
+        viewModelScope.launch {
+            val result = if (currentlyFollowing) {
+                followRepository.unfollowUser(
+                    myUid = currentUserId,
+                    targetUid = targetUid
+                )
+            } else {
+                followRepository.followUser(
+                    myUid = currentUserId,
+                    myHandleOrName = myHandle,
+                    targetUid = targetUid
+                )
+            }
+            result.onSuccess {
+                if (!currentlyFollowing && targetUid in myFollowerUids.value) {
+                    _snackbarEvents.tryEmit("Mutual follow! Messaging unlocked with ${target.displayName.ifBlank { target.handleLabel }}.")
+                }
+            }.onFailure { err ->
+                // Roll back optimistic state cleanly
+                if (currentlyFollowing) {
+                    _optimisticFollowedRemoved.update { it - targetUid }
+                } else {
+                    _optimisticFollowedAdded.update { it - targetUid }
+                }
+                reportExactError(if (currentlyFollowing) "unfollow user" else "follow user", err)
+            }
+            _busyFollowTargetUids.update { it - targetUid }
+        }
+    }
+
+    suspend fun loadFollowersProfiles(targetUid: String): List<UserProfile> {
+        val edges = followRepository.fetchFollowers(targetUid)
+        return followRepository.resolveProfilesForUids(edges.map { it.uid }, repository)
+    }
+
+    suspend fun loadFollowingProfiles(targetUid: String): List<UserProfile> {
+        val edges = followRepository.fetchFollowing(targetUid)
+        return followRepository.resolveProfilesForUids(edges.map { it.uid }, repository)
+    }
+
+    fun updateQuickBio(newBio: String, onDone: () -> Unit = {}) {
+        val cleanBio = newBio.trim().take(160)
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    repository.firestoreDb
+                        .collection("users")
+                        .document(currentUserId)
+                        .update(
+                            mapOf(
+                                "bio" to cleanBio,
+                                "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
+                            )
+                        )
+                        .await()
+                }
+            }.onSuccess {
+                _snackbarEvents.tryEmit("Bio updated")
+                onDone()
+            }.onFailure { err ->
+                reportExactError("update bio", err)
+                onDone()
+            }
+        }
+    }
+
+    fun resolveCachedOrWorldProfile(uid: String): UserProfile? {
+        val clean = uid.trim()
+        if (clean.isBlank()) return null
+        return _worldState.value.users.firstOrNull { it.uid == clean || it.id == clean }
+            ?: _worldState.value.remoteSearchUsers.firstOrNull { it.uid == clean || it.id == clean }
+            ?: com.example.data.AppPreloader.usersById.value[clean]
+    }
+
+    suspend fun fetchUserProfileByUid(uid: String): UserProfile? {
+        val cached = resolveCachedOrWorldProfile(uid)
+        if (cached != null) return cached
+        return runCatching { repository.fetchUserProfileByUid(uid) }.getOrNull()
+    }
 
     val activeChat: StateFlow<ChatRoom?> = combine(chatsState, selectedChatId) { state, chatId ->
         if (chatId == null) return@combine null
@@ -865,8 +1191,6 @@ class ChatWorkspaceViewModel(
         )
 
     init {
-        syncUserProfileOnce()
-        repository.startUserPresence(currentUserId)
         viewModelScope.launch {
             AuthSyncWarningStore.warning.collect { warning ->
                 if (!warning.isNullOrBlank()) {

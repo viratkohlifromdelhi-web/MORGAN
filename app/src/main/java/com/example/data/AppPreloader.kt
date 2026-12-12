@@ -42,9 +42,9 @@ object AppPreloader {
     private const val TAG = "AppPreloader"
     private const val PREFS_NAME = "morgan_instant_cache_v1"
     private const val KEY_MUTED_CHATS_PREFIX = "muted_chats_"
-    private const val RECENT_CHATS_PREFETCH_LIMIT = 20
-    private const val RECENT_MESSAGES_PER_CHAT = 60L
-    private const val MAX_MEDIA_PREFETCHES = 56
+    private const val RECENT_CHATS_PREFETCH_LIMIT = 5
+    private const val RECENT_MESSAGES_PER_CHAT = 30L
+    private const val MAX_MEDIA_PREFETCHES = 8
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -165,15 +165,15 @@ object AppPreloader {
                 }
             }
 
-            // Gently warm top-20 chat/group + top-15 World avatars & top-10 540px media thumbnails post-idle
+            // Gently warm top-10 chat avatars & top-5 540px media thumbnails post-idle
             warmTopChatAvatars(
                 appCtx = appCtx,
-                topChats = _cachedChats.value.take(20),
-                worldUsers = _usersById.value.values.take(15)
+                topChats = _cachedChats.value.take(10),
+                worldUsers = emptyList()
             )
             warmTopChatMediaThumbnails(
                 appCtx = appCtx,
-                topChats = _cachedChats.value.take(10),
+                topChats = _cachedChats.value.take(5),
                 messagesByChat = _cachedMessagesByChatId.value
             )
         }
@@ -207,7 +207,7 @@ object AppPreloader {
             }
             if (!thumb.isNullOrBlank()) urls.add(thumb)
         }
-        urls.take(10).forEach { url ->
+        urls.take(5).forEach { url ->
             runCatching {
                 val req = MorganImageRequests.buildChatThumbnailRequest(
                     context = appCtx,
@@ -324,13 +324,8 @@ object AppPreloader {
         val ctx = appContextRef ?: return
         usersPersistJob?.cancel()
         usersPersistJob = scope.launch {
-            delay(350L)
+            delay(450L)
             OfflineSnapshotStore.saveUsersDirectory(ctx, _usersById.value)
-            warmTopChatAvatars(
-                appCtx = ctx,
-                topChats = _cachedChats.value.take(20),
-                worldUsers = users.take(15)
-            )
         }
     }
 
@@ -395,7 +390,6 @@ object AppPreloader {
             if (cacheChats.isNotEmpty()) {
                 _cachedChats.value = cacheChats
                 scheduleChatsPersist(appCtx, cleanUid, cacheChats)
-                warmTopChatAvatars(appCtx, cacheChats.take(20))
             }
             if (cacheUsers.isNotEmpty()) {
                 updateCachedUsers(cacheUsers)
@@ -435,57 +429,52 @@ object AppPreloader {
             _isInitialCacheReady.value = true
             _isLiveSyncing.value = false
 
-            // Phase 3: Background prefetch recent messages of top chats + Coil avatars/thumbnails
-            // (On metered/2G connections, restrict to top 6 chats & avatars only to preserve data.)
+            // Phase 3: Gentle sequential prefetch of top recent chats + capped Coil avatars/thumbnails
+            // (Avoids parallel Firestore bursts, 20x JSON rewrites, and 100+ simultaneous bitmap decodes.)
             val isLowData = NetworkMonitor.isSlowOrMetered.value
-            val roomsToWarm = _cachedChats.value.take(if (isLowData) 6 else RECENT_CHATS_PREFETCH_LIMIT)
-            val imageUrls = LinkedHashSet<String>()
+            val roomsToWarm = _cachedChats.value.take(if (isLowData) 3 else RECENT_CHATS_PREFETCH_LIMIT)
+            val mediaUrls = LinkedHashSet<String>()
+            val batchedMessages = LinkedHashMap<String, List<ChatMessage>>()
 
-            roomsToWarm.take(10).forEach { room ->
-                if (room.groupIconUrl.startsWith("http")) imageUrls.add(room.groupIconUrl)
-                room.participantInfo.values.forEach { info ->
-                    if (info.photoURL.startsWith("http")) imageUrls.add(info.photoURL)
-                }
-            }
-            if (!isLowData) {
-                liveUsers.take(24).forEach { u ->
-                    if (u.photoURL.startsWith("http")) imageUrls.add(u.photoURL)
-                }
-            }
-
-            val fetchedMessages = roomsToWarm.map { room ->
-                async {
-                    val msgs = fetchRecentMessages(firestore, parserRepo, room.id)
-                    room.id to msgs
-                }
-            }.awaitAll()
-
-            fetchedMessages.forEach { (chatId, msgs) ->
+            for (room in roomsToWarm) {
+                val msgs = fetchRecentMessages(firestore, parserRepo, room.id)
                 if (msgs.isNotEmpty()) {
-                    updateCachedMessages(chatId, msgs)
+                    batchedMessages[room.id] = msgs.takeLast(60)
                     if (!isLowData) {
-                        msgs.takeLast(4).forEach { msg ->
-                            // Only prefetch images & lightweight video thumbnails — NEVER remote .mp4 videos!
+                        msgs.takeLast(2).forEach { msg ->
                             if (msg.messageType == MessageType.IMAGE) {
-                                msg.mediaUrl?.takeIf { it.startsWith("http") }?.let { imageUrls.add(it) }
+                                msg.mediaUrl?.takeIf { it.startsWith("http") }?.let { mediaUrls.add(it) }
                             } else if (msg.messageType == MessageType.VIDEO) {
-                                msg.mediaThumbnailUrl.takeIf { it.startsWith("http") }?.let { imageUrls.add(it) }
-                                msg.thumbnailUrl?.takeIf { it.startsWith("http") }?.let { imageUrls.add(it) }
+                                msg.mediaThumbnailUrl.takeIf { it.startsWith("http") }?.let { mediaUrls.add(it) }
+                                msg.thumbnailUrl?.takeIf { it.startsWith("http") }?.let { mediaUrls.add(it) }
                             }
                         }
                     }
                 }
+                delay(150L)
+            }
+
+            if (batchedMessages.isNotEmpty()) {
+                _cachedMessagesByChatId.update { current ->
+                    val next = LinkedHashMap(current)
+                    batchedMessages.forEach { (chatId, msgs) ->
+                        if (next[chatId].isNullOrEmpty() || msgs.size >= next[chatId].orEmpty().size) {
+                            next[chatId] = msgs
+                        }
+                    }
+                    next
+                }
+                scheduleMessagesPersist(appCtx, cleanUid)
             }
 
             val imageLoader = MorganGifImageLoader.get(appCtx)
-            // Warm avatars at exact downsampled bucket sizes (120px header & 192px chat/world row)
             warmTopChatAvatars(
                 appCtx = appCtx,
-                topChats = _cachedChats.value.take(20),
-                worldUsers = _usersById.value.values.take(15)
+                topChats = _cachedChats.value.take(10),
+                worldUsers = emptyList()
             )
-            val maxPrefetch = if (isLowData) 16 else MAX_MEDIA_PREFETCHES
-            imageUrls.take(maxPrefetch).forEach { url ->
+            val maxPrefetch = if (isLowData) 4 else MAX_MEDIA_PREFETCHES
+            mediaUrls.take(maxPrefetch).forEach { url ->
                 runCatching {
                     val req = MorganImageRequests.buildChatThumbnailRequest(
                         context = appCtx,
@@ -505,39 +494,28 @@ object AppPreloader {
     private fun warmTopChatAvatars(
         appCtx: Context,
         topChats: List<ChatRoom>,
-        worldUsers: List<UserProfile> = _usersById.value.values.take(15)
+        worldUsers: List<UserProfile> = emptyList()
     ) {
         val imageLoader = MorganGifImageLoader.get(appCtx)
         val urls = LinkedHashSet<String>()
-        // 1. Current user Profile avatar
         _cachedCurrentUserProfile.value?.photoURL?.takeIf { it.startsWith("http") }?.let { urls.add(it) }
-        // 2. Top 20 Chat & Group avatars
-        topChats.take(20).forEach { room ->
+        topChats.take(10).forEach { room ->
             if (room.groupIconUrl.startsWith("http")) urls.add(room.groupIconUrl)
             room.participantInfo.values.forEach { info ->
                 if (info.photoURL.startsWith("http")) urls.add(info.photoURL)
             }
         }
-        // 3. Top 15 World directory avatars
-        worldUsers.take(15).forEach { user ->
+        worldUsers.take(6).forEach { user ->
             if (user.photoURL.startsWith("http")) urls.add(user.photoURL)
         }
         if (urls.isEmpty()) return
-        urls.take(40).forEach { url ->
+        urls.take(12).forEach { url ->
             runCatching {
-                // Match ChatList/World row (52.dp -> 192px) and Conversation header (38.dp -> 120px) buckets
                 imageLoader.enqueue(
                     MorganImageRequests.buildAvatarRequest(
                         context = appCtx,
                         url = url,
                         bucketPx = MorganImageRequests.AVATAR_MEDIUM_PX
-                    )
-                )
-                imageLoader.enqueue(
-                    MorganImageRequests.buildAvatarRequest(
-                        context = appCtx,
-                        url = url,
-                        bucketPx = MorganImageRequests.AVATAR_SMALL_PX
                     )
                 )
             }

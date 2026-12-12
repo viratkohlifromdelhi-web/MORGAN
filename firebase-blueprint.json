@@ -134,6 +134,14 @@
           "type": "integer",
           "description": "Cumulative count of Ludo matches won by the user."
         },
+        "followersCount": {
+          "type": "integer",
+          "description": "Denormalized count of users following this user, updated atomically with followers subcollection."
+        },
+        "followingCount": {
+          "type": "integer",
+          "description": "Denormalized count of users this user follows, updated atomically with following subcollection."
+        },
         "isAdmin": {
           "type": "boolean",
           "description": "Server-managed flag granting access to the Morgan Admin Panel, Live Logs, and Users Data Inspector."
@@ -481,6 +489,68 @@
         "timestamp",
         "clientTimeMs"
       ]
+    },
+    "ChatRequest": {
+      "title": "ChatRequest",
+      "description": "World chat interaction request between two users stored under chat_requests/{pairId} with deterministic sorted pair ID.",
+      "type": "object",
+      "properties": {
+        "fromUid": {
+          "type": "string",
+          "description": "UID of the user who sent the request."
+        },
+        "toUid": {
+          "type": "string",
+          "description": "UID of the user receiving the request."
+        },
+        "participants": {
+          "type": "array",
+          "description": "Sorted 2-element array containing [minUid, maxUid]."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined"],
+          "description": "Lifecycle status of the chat request."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Latest update server timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "fromUid",
+        "toUid",
+        "participants",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FollowEdge": {
+      "title": "FollowEdge",
+      "description": "Directed follow relationship edge stored under users/{targetUid}/followers/{followerUid} and users/{followerUid}/following/{targetUid}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID of the related user matching the document ID."
+        },
+        "followedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Follow server timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "uid",
+        "followedAt"
+      ]
     }
   },
   "firestore": {
@@ -525,6 +595,24 @@
         "$ref": "#/entities/Message"
       },
       "description": "Real-time text, media, voice, poll, and GIF messages scoped to parent chat participants with sender-only soft delete and participant poll voting."
+    },
+    "/chat_requests/{pairId}": {
+      "schema": {
+        "$ref": "#/entities/ChatRequest"
+      },
+      "description": "World chat request documents keyed by deterministic sorted pairId (minUid_maxUid), accessible strictly to the two participants."
+    },
+    "/users/{uid}/followers/{followerUid}": {
+      "schema": {
+        "$ref": "#/entities/FollowEdge"
+      },
+      "description": "Public follower edges for a user's social profile, writable only by the follower (or removable by the profile owner)."
+    },
+    "/users/{uid}/following/{targetUid}": {
+      "schema": {
+        "$ref": "#/entities/FollowEdge"
+      },
+      "description": "Public following edges for a user's social profile, writable strictly by the owning user."
     }
   }
 }

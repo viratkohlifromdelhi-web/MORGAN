@@ -17,6 +17,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -187,6 +188,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Branded Android 12+ splash screen (Espresso Dark + ic_morgan_fg); never blocks on network/Firestore.
+        installSplashScreen()
         super.onCreate(savedInstanceState)
 
         // 1. MIUI-proof Safe-Boot check BEFORE Compose, Firebase, or loggers touch anything.
@@ -481,9 +484,22 @@ fun MorganAppRoot(
                                                 ?: "Cloud Firestore could not be initialized."
                                         )
                                     } else {
-                                        // Live Deleted-Account Watchdog: immediately kicks non-admin users if deleted by Super Admin.
-                                        androidx.compose.runtime.DisposableEffect(uid, firestore) {
-                                            if (com.example.admin.SuperAdminIdentity.isPrimarySuperAdminAuth(user)) {
+                                        val workspaceViewModel: ChatWorkspaceViewModel = viewModel(
+                                            key = uid,
+                                            factory = viewModelFactory {
+                                                initializer {
+                                                    ChatWorkspaceViewModel(
+                                                        repository = ChatRepository(firestore, auth),
+                                                        currentUserId = uid
+                                                    )
+                                                }
+                                            }
+                                        )
+
+                                        // Live Deleted-Account Watchdog: deferred slightly past Frame 1 so startup is zero-blocking.
+                                        var watchdogArmed by remember(uid) { mutableStateOf(false) }
+                                        androidx.compose.runtime.DisposableEffect(uid, firestore, watchdogArmed) {
+                                            if (!watchdogArmed || com.example.admin.SuperAdminIdentity.isPrimarySuperAdminAuth(user)) {
                                                 onDispose { }
                                             } else {
                                                 val reg = firestore.collection("deletedAccounts")
@@ -510,7 +526,7 @@ fun MorganAppRoot(
 
                                         // Stage-1 instant fast index hydration immediately on IO;
                                         // wait for Frame 1 + main-thread idle before firing heavy background
-                                        // watchers, FCM sync, WorkManager, Stage-2 preload, and startup permissions.
+                                        // listeners, watchers, FCM sync, WorkManager, Stage-2 preload, and startup permissions.
                                         LaunchedEffect(uid) {
                                             val appCtx = context.applicationContext
                                             val initialName = user.displayName.orEmpty().ifBlank {
@@ -523,21 +539,26 @@ fun MorganAppRoot(
                                                 PushDiagnosticsStore.saveCurrentUser(appCtx, uid, initialName)
                                             }
 
-                                            // Dismiss Android splash right after Frame 1 draws
+                                            // Dismiss Android splash & report fully drawn right after Frame 1 paints
                                             withFrameNanos { }
                                             runCatching { (context as? ComponentActivity)?.reportFullyDrawn() }
+
+                                            // Immediately wake ViewModel realtime Firestore/RTDB listeners off Frame 1
+                                            workspaceViewModel.startRealtimeSync()
+                                            watchdogArmed = true
 
                                             // Gate all secondary watchers & sync work strictly AFTER Frame 1 settles
                                             com.example.ui.awaitFirstFrameAndIdle()
 
                                             launch(Dispatchers.IO) {
+                                                // Keep the first ~2.2s completely free of secondary service/WorkManager contention
+                                                delay(2_200L)
                                                 AppNotificationManager.cancelLiveSyncNotification(appCtx)
                                                 NotificationWatcher.start(appCtx, uid)
                                                 MorganLiveSyncService.start(appCtx, uid)
                                                 PushDispatcher.syncFcmToken(appCtx, uid, initialName)
                                                 BackgroundDeliveryWorker.schedulePeriodicFallback(appCtx)
                                                 MorganBackgroundSyncWorker.schedulePeriodicSync(appCtx)
-                                                AppPreloader.startPreload(appCtx, uid)
 
                                                 // Auto-heal Super Admin role document in Firestore so rules checking role == 'super_admin' always pass
                                                 val emailLower = user.email?.trim()?.lowercase().orEmpty()
@@ -570,6 +591,10 @@ fun MorganAppRoot(
                                                     lastScreen = "Workspace",
                                                     dbOverride = firestore
                                                 )
+
+                                                // Run throttled background preload strictly after initial user interaction settles (~4.5s)
+                                                delay(2_300L)
+                                                AppPreloader.startPreload(appCtx, uid)
                                             }
 
                                             launch {
@@ -579,18 +604,6 @@ fun MorganAppRoot(
                                                 }
                                             }
                                         }
-
-                                        val workspaceViewModel: ChatWorkspaceViewModel = viewModel(
-                                            key = uid,
-                                            factory = viewModelFactory {
-                                                initializer {
-                                                    ChatWorkspaceViewModel(
-                                                        repository = ChatRepository(firestore, auth),
-                                                        currentUserId = uid
-                                                    )
-                                                }
-                                            }
-                                        )
                                         MorganWorkspaceScreen(
                                             viewModel = workspaceViewModel,
                                             themeSettings = themeSettings,

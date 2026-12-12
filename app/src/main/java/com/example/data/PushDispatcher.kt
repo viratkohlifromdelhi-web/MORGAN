@@ -434,6 +434,103 @@ object PushDispatcher {
         }
     }
 
+    fun notifyChatRequest(
+        senderId: String,
+        senderName: String,
+        recipientUid: String
+    ) {
+        val cleanRecipient = recipientUid.trim()
+        if (cleanRecipient.isBlank() || cleanRecipient == senderId || cleanRecipient == ChatSchemaConstants.DEMO_ARIA_UID) return
+        val safeSender = senderName.trim().ifBlank { "Someone" }
+        dispatchSocialPush(
+            eventType = "chat_request",
+            senderId = senderId,
+            senderName = safeSender,
+            recipientUid = cleanRecipient,
+            title = "New Chat Request",
+            body = "$safeSender sent you a chat request"
+        )
+    }
+
+    fun notifyChatRequestAccepted(
+        acceptorId: String,
+        acceptorName: String,
+        requesterUid: String
+    ) {
+        val cleanRecipient = requesterUid.trim()
+        if (cleanRecipient.isBlank() || cleanRecipient == acceptorId || cleanRecipient == ChatSchemaConstants.DEMO_ARIA_UID) return
+        val safeAcceptor = acceptorName.trim().ifBlank { "Someone" }
+        dispatchSocialPush(
+            eventType = "chat_request_accepted",
+            senderId = acceptorId,
+            senderName = safeAcceptor,
+            recipientUid = cleanRecipient,
+            title = "Request Accepted",
+            body = "$safeAcceptor accepted your chat request"
+        )
+    }
+
+    fun notifyNewFollower(
+        followerId: String,
+        followerHandleOrName: String,
+        targetUid: String
+    ) {
+        val cleanRecipient = targetUid.trim()
+        if (cleanRecipient.isBlank() || cleanRecipient == followerId || cleanRecipient == ChatSchemaConstants.DEMO_ARIA_UID) return
+        val safeHandle = followerHandleOrName.trim().ifBlank { "Someone" }
+        dispatchSocialPush(
+            eventType = "new_follower",
+            senderId = followerId,
+            senderName = safeHandle,
+            recipientUid = cleanRecipient,
+            title = "New Follower",
+            body = "$safeHandle started following you"
+        )
+    }
+
+    private fun dispatchSocialPush(
+        eventType: String,
+        senderId: String,
+        senderName: String,
+        recipientUid: String,
+        title: String,
+        body: String
+    ) {
+        scope.launch {
+            runCatching {
+                val tokens = collectRecipientTokens(
+                    recipientUids = listOf(recipientUid),
+                    excludeSelfToken = true,
+                    senderId = senderId,
+                    enforceBlockList = true
+                )
+                if (tokens.isEmpty()) return@launch
+                val senderPhoto = AppPreloader.usersById.value[senderId]?.photoURL.orEmpty()
+                val dataObj = JSONObject().apply {
+                    put("type", eventType)
+                    put("senderId", senderId)
+                    put("senderName", senderName)
+                    put("senderPhotoUrl", senderPhoto)
+                    put("title", title)
+                    put("body", body)
+                    put("preview", body)
+                    put("timestamp", System.currentTimeMillis().toString())
+                    put("priority", "high")
+                    put("dataOnly", "true")
+                }
+                postPushPayloadWithRetry(
+                    tokens = tokens,
+                    recipientUids = listOf(recipientUid),
+                    title = title,
+                    body = body,
+                    data = dataObj
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "dispatchSocialPush($eventType) error: ${err.message}")
+            }
+        }
+    }
+
     /**
      * 1-tap live Push Diagnostics test: refreshes this device's FCM token, syncs it to the named
      * Firestore DB, and invokes `send-push` targeting ONLY this device so you can verify closed-app

@@ -893,6 +893,149 @@ test("Super Admin aditya can inspect global chats, messages, private details, se
   );
 });
 
+// --- Chat Requests & Instagram-Style Follow Graph ---
+test("Chat Requests: send, cancel, accept, decline, re-send, and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const pairId = [ALICE_UID, BOB_UID].sort().join("_");
+  const now = pastDate(2000);
+
+  // Alice sends pending request to Bob
+  await assertSucceeds(
+    aliceDb.collection("chat_requests").doc(pairId).set({
+      fromUid: ALICE_UID,
+      toUid: BOB_UID,
+      participants: [ALICE_UID, BOB_UID].sort(),
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice and Bob can query their own chat_requests
+  await assertSucceeds(
+    aliceDb.collection("chat_requests").where("participants", "array-contains", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("chat_requests").where("participants", "array-contains", BOB_UID).get()
+  );
+
+  // Charlie cannot read or list Alice/Bob's request
+  await assertFails(charlieDb.collection("chat_requests").doc(pairId).get());
+  await assertFails(charlieDb.collection("chat_requests").get());
+
+  // Sender (Alice) cannot self-accept her own outgoing request
+  await assertFails(
+    aliceDb.collection("chat_requests").doc(pairId).update({
+      status: "accepted",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Bob declines the request
+  await assertSucceeds(
+    bobDb.collection("chat_requests").doc(pairId).update({
+      status: "declined",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Alice (or Bob) can re-send after declined
+  await assertSucceeds(
+    aliceDb.collection("chat_requests").doc(pairId).update({
+      fromUid: ALICE_UID,
+      toUid: BOB_UID,
+      status: "pending",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Bob accepts the re-sent request
+  await assertSucceeds(
+    bobDb.collection("chat_requests").doc(pairId).update({
+      status: "accepted",
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Accepted status is terminal for non-admin clients
+  await assertFails(
+    bobDb.collection("chat_requests").doc(pairId).update({
+      status: "declined",
+      updatedAt: pastDate(100),
+    })
+  );
+});
+
+test("Follow Graph: atomic follow/unfollow batch updates and strict anti-tamper guards", async () => {
+  const now = pastDate(5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      displayName: "Alice",
+      photoURL: "",
+      bio: "",
+      followersCount: 0,
+      followingCount: 0,
+      lastSeen: now,
+    });
+    await db.collection("users").doc(BOB_UID).set({
+      uid: BOB_UID,
+      displayName: "Bob",
+      photoURL: "",
+      bio: "",
+      followersCount: 0,
+      followingCount: 0,
+      lastSeen: now,
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Alice atomically follows Bob
+  const followBatch = aliceDb.batch();
+  followBatch.set(aliceDb.collection("users").doc(BOB_UID).collection("followers").doc(ALICE_UID), {
+    uid: ALICE_UID,
+    followedAt: pastDate(1000),
+  });
+  followBatch.set(aliceDb.collection("users").doc(ALICE_UID).collection("following").doc(BOB_UID), {
+    uid: BOB_UID,
+    followedAt: pastDate(1000),
+  });
+  followBatch.update(aliceDb.collection("users").doc(BOB_UID), { followersCount: 1 });
+  followBatch.update(aliceDb.collection("users").doc(ALICE_UID), { followingCount: 1 });
+  await assertSucceeds(followBatch.commit());
+
+  // Alice cannot spoof Bob's bio or tamper followersCount arbitrarily
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).update({ followersCount: 999 }));
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).update({ bio: "spoofed" }));
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("following").doc(CHARLIE_UID).set({
+      uid: CHARLIE_UID,
+      followedAt: pastDate(500),
+    })
+  );
+
+  // Alice atomically unfollows Bob
+  const unfollowBatch = aliceDb.batch();
+  unfollowBatch.delete(aliceDb.collection("users").doc(BOB_UID).collection("followers").doc(ALICE_UID));
+  unfollowBatch.delete(aliceDb.collection("users").doc(ALICE_UID).collection("following").doc(BOB_UID));
+  unfollowBatch.update(aliceDb.collection("users").doc(BOB_UID), { followersCount: 0 });
+  unfollowBatch.update(aliceDb.collection("users").doc(ALICE_UID), { followingCount: 0 });
+  await assertSucceeds(unfollowBatch.commit());
+
+  // Cannot follow self
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).collection("followers").doc(BOB_UID).set({
+      uid: BOB_UID,
+      followedAt: pastDate(200),
+    })
+  );
+});
+
 
 
 

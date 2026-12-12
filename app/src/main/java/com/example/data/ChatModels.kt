@@ -154,7 +154,9 @@ data class UserProfile(
     val fcmToken: String = "",
     val fcmTokens: List<String> = emptyList(),
     val blockedUids: List<String> = emptyList(),
-    val blockedBy: List<String> = emptyList()
+    val blockedBy: List<String> = emptyList(),
+    val followersCount: Int = 0,
+    val followingCount: Int = 0
 ) {
     @get:Exclude
     val handleLabel: String
@@ -174,6 +176,10 @@ data class UserProfile(
     @get:Exclude
     val effectiveChessStats: ChessProfileStats
         get() = if (chessStats.eloRating <= 0) chessStats.copy(eloRating = 1000) else chessStats
+
+    @get:Exclude
+    val totalMatchesPlayed: Int
+        get() = effectiveLudoStats.gamesPlayed + effectiveChessStats.gamesPlayed
 }
 
 @Immutable

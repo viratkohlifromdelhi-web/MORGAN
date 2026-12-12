@@ -89,6 +89,18 @@ class ChatRepository(
         }
     }
 
+    val firestoreDb: FirebaseFirestore
+        get() = db
+
+    suspend fun fetchUserProfileByUid(uid: String): UserProfile? {
+        val clean = uid.trim()
+        if (clean.isBlank()) return null
+        return runCatching {
+            val snap = db.collection("users").document(clean).get().await()
+            if (snap.exists()) snap.toUserProfile() else null
+        }.getOrNull()
+    }
+
     private fun requireUserId(): String {
         return auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in before accessing Firestore.")
@@ -2891,7 +2903,9 @@ class ChatRepository(
             fcmToken = safeString("fcmToken"),
             fcmTokens = (get("fcmTokens") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() }.orEmpty(),
             blockedUids = (get("blockedUids") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() }.orEmpty(),
-            blockedBy = (get("blockedBy") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() }.orEmpty()
+            blockedBy = (get("blockedBy") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() }.orEmpty(),
+            followersCount = safeInt("followersCount").coerceAtLeast(0),
+            followingCount = safeInt("followingCount").coerceAtLeast(0)
         )
     }
 

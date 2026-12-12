@@ -8,13 +8,54 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       return isSignedIn() && (
-        request.auth.token.email == 'aditya@chatapp.local' ||
+        ('email' in request.auth.token && request.auth.token.email == 'aditya@chatapp.local') ||
         request.auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super_admin' ||
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isSuperAdmin == true
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'super_admin' ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isSuperAdmin', false) == true
         ))
       );
+    }
+
+    function isValidFollowEdge(data, expectedUid) {
+      return data.keys().hasAll(['uid', 'followedAt']) &&
+        data.keys().hasOnly(['uid', 'followedAt']) &&
+        data.uid is string &&
+        data.uid == expectedUid &&
+        data.followedAt is timestamp &&
+        data.followedAt <= request.time;
+    }
+
+    function isAtomicFollowerCountUpdate(targetUid) {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let oldCount = ('followersCount' in resource.data && resource.data.followersCount is int)
+        ? resource.data.followersCount : 0;
+      let newCount = request.resource.data.followersCount;
+      return request.auth.uid != targetUid &&
+        affected.hasOnly(['followersCount']) &&
+        newCount is int &&
+        newCount >= 0 &&
+        (
+          (newCount == oldCount + 1 &&
+            !exists(/databases/$(database)/documents/users/$(targetUid)/followers/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/users/$(targetUid)/followers/$(request.auth.uid))) ||
+          ((newCount == oldCount - 1 || (oldCount == 0 && newCount == 0)) &&
+            exists(/databases/$(database)/documents/users/$(targetUid)/followers/$(request.auth.uid)) &&
+            !existsAfter(/databases/$(database)/documents/users/$(targetUid)/followers/$(request.auth.uid)))
+        );
+    }
+
+    function isValidChatRequest(data) {
+      return data.keys().hasAll(['fromUid', 'toUid', 'participants', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['fromUid', 'toUid', 'participants', 'status', 'createdAt', 'updatedAt']) &&
+        data.fromUid is string && data.fromUid.size() > 0 && data.fromUid.size() <= 128 &&
+        data.toUid is string && data.toUid.size() > 0 && data.toUid.size() <= 128 &&
+        data.fromUid != data.toUid &&
+        data.participants is list && data.participants.size() == 2 &&
+        data.fromUid in data.participants && data.toUid in data.participants &&
+        data.status in ['pending', 'accepted', 'declined'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     match /usernames/{username} {
@@ -33,7 +74,12 @@ service cloud.firestore {
 
     match /users/{uid} {
       allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
+      allow create: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
+      allow update: if isSignedIn() && (
+        request.auth.uid == uid ||
+        isSuperAdmin() ||
+        isAtomicFollowerCountUpdate(uid)
+      );
       allow delete: if isSuperAdmin();
 
       match /private/{docId} {
@@ -43,6 +89,81 @@ service cloud.firestore {
       match /sessions/{sessionId} {
         allow read, write: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
       }
+
+      match /followers/{followerUid} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() &&
+          request.auth.uid == followerUid &&
+          request.auth.uid != uid &&
+          isValidFollowEdge(request.resource.data, followerUid);
+        allow update: if false;
+        allow delete: if isSignedIn() && (
+          request.auth.uid == followerUid ||
+          request.auth.uid == uid ||
+          isSuperAdmin()
+        );
+      }
+
+      match /following/{targetUid} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() &&
+          request.auth.uid == uid &&
+          request.auth.uid != targetUid &&
+          isValidFollowEdge(request.resource.data, targetUid);
+        allow update: if false;
+        allow delete: if isSignedIn() && (
+          request.auth.uid == uid ||
+          isSuperAdmin()
+        );
+      }
+    }
+
+    match /chat_requests/{pairId} {
+      allow get: if isSignedIn() && (
+        resource == null ||
+        request.auth.uid in resource.data.participants ||
+        isSuperAdmin()
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.participants ||
+        isSuperAdmin()
+      );
+      allow create: if isSignedIn() &&
+        isValidChatRequest(request.resource.data) &&
+        request.resource.data.fromUid == request.auth.uid &&
+        request.resource.data.status == 'pending';
+      allow update: if isSignedIn() &&
+        isValidChatRequest(request.resource.data) && (
+          isSuperAdmin() ||
+          (
+            resource != null &&
+            resource.data.participants is list &&
+            request.auth.uid in resource.data.participants &&
+            request.resource.data.participants == resource.data.participants &&
+            request.resource.data.createdAt == resource.data.createdAt && (
+              (
+                resource.data.status == 'pending' &&
+                resource.data.toUid == request.auth.uid &&
+                request.resource.data.fromUid == resource.data.fromUid &&
+                request.resource.data.toUid == resource.data.toUid &&
+                request.resource.data.status in ['accepted', 'declined']
+              ) ||
+              (
+                resource.data.status == 'declined' &&
+                request.resource.data.fromUid == request.auth.uid &&
+                request.resource.data.status == 'pending'
+              )
+            )
+          )
+        );
+      allow delete: if isSignedIn() && (
+        isSuperAdmin() ||
+        (
+          resource != null &&
+          resource.data.status == 'pending' &&
+          resource.data.fromUid == request.auth.uid
+        )
+      );
     }
 
     match /chats/{chatId} {

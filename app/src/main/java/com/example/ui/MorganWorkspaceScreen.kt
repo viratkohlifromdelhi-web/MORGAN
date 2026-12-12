@@ -209,6 +209,13 @@ fun MorganWorkspaceScreen(
     val activeDmOtherProfile by viewModel.activeDmOtherProfile.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsers.collectAsStateWithLifecycle()
     val activeVoiceByChannel by viewModel.activeVoiceByChannel.collectAsStateWithLifecycle()
+    val chatRequestsByPeerUid by viewModel.chatRequestsByPeerUid.collectAsStateWithLifecycle()
+    val incomingChatRequests by viewModel.incomingChatRequests.collectAsStateWithLifecycle()
+    val existingDmPeerUids by viewModel.existingDmPeerUids.collectAsStateWithLifecycle()
+    val myFollowingUids by viewModel.myFollowingUids.collectAsStateWithLifecycle()
+    val myFollowerUids by viewModel.myFollowerUids.collectAsStateWithLifecycle()
+    val busyRequestPeerUids by viewModel.busyRequestPeerUids.collectAsStateWithLifecycle()
+    val busyFollowTargetUids by viewModel.busyFollowTargetUids.collectAsStateWithLifecycle()
     val currentUserDisplayName = currentUser?.displayName?.ifBlank { currentUser?.username.orEmpty() }.orEmpty()
 
     var activeTab by remember { mutableStateOf(WorkspaceNavTab.CHATS) }
@@ -220,12 +227,24 @@ fun MorganWorkspaceScreen(
     var isCreateGroupOpen by remember { mutableStateOf(false) }
     var isGroupInfoOpen by remember { mutableStateOf(false) }
     var contactProfileUid by remember { mutableStateOf<String?>(null) }
+    var isRequestsSheetOpen by remember { mutableStateOf(false) }
+    var followersSheetTarget by remember { mutableStateOf<Pair<UserProfile, Int>?>(null) }
     var groupMemberProfileTarget by remember { mutableStateOf<UserProfile?>(null) }
     var chatSearchTrigger by remember { mutableIntStateOf(0) }
     var chatVoiceTrigger by remember { mutableIntStateOf(0) }
     var showSoloLudoSetupSheet by remember { mutableStateOf(false) }
     var contextMenuChat by remember { mutableStateOf<ChatRoom?>(null) }
     var pendingDeleteChat by remember { mutableStateOf<ChatRoom?>(null) }
+
+    val handleOpenUserProfileFull: (UserProfile) -> Unit = { target ->
+        val targetUid = target.uid.ifBlank { target.id }
+        if (targetUid == viewModel.currentUserId) {
+            contactProfileUid = null
+            activeTab = WorkspaceNavTab.PROFILE
+        } else if (targetUid.isNotBlank()) {
+            contactProfileUid = targetUid
+        }
+    }
 
     LaunchedEffect(selectedChatId) {
         isGroupInfoOpen = false
@@ -284,32 +303,22 @@ fun MorganWorkspaceScreen(
             snakesUiState.room?.meta?.status == com.example.snakes.SnakesRoomStatus.FINISHED
         )
 
-    // Post-first-frame-idle staggered orchestrator:
-    //  - Idle + 0ms:    Game board theme prefs (IO)
-    //  - Idle + 750ms:  Stage-2 disk hydration (messages/users/rivalries/Coil thumbnails) + chat wallpaper
-    //  - Idle + 1400ms: Offline storage size scan (IO)
-    //  - Idle + 1600ms: Low-priority 4-game board/sprite baking + 48 kHz SoundPool bank
+    // Lightweight post-first-frame initializer:
+    // Never bakes game boards/SoundPool or scans offline cache dirs during cold start!
+    // Game assets bake strictly on-demand when Games opens; cache size scans strictly when Profile opens.
     LaunchedEffect(context, viewModel.currentUserId) {
         val appCtx = context.applicationContext
         awaitFirstFrameAndIdle()
 
+        delay(1_200L)
         launch(kotlinx.coroutines.Dispatchers.IO) {
             com.example.snakes.SnakesBoardThemePrefs.init(appCtx)
             com.example.chess.ChessBoardThemePrefs.init(appCtx)
             com.example.dots.DotsBoardThemePrefs.init(appCtx)
         }
 
-        delay(MorganOverlayPrewarmDelays.CHAT_SHELL_MS)
+        delay(2_300L) // Total ~3.5s after launch; still runs immediately on-demand if user taps a chat early
         com.example.data.AppPreloader.hydrateDeferredDataAsync(appCtx, viewModel.currentUserId)
-        launch(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { com.example.ui.components.ChatWallpaperCache.warmUp(appCtx) }
-        }
-
-        delay(650L) // Idle + 1400ms
-        viewModel.refreshOfflineCacheSize(appCtx)
-
-        delay(200L) // Idle + 1600ms
-        com.example.data.AssetVaultManager.ensureVaultReady(appCtx, immediate = true)
     }
 
     // On-demand override: if user taps a chat or Games Hub BEFORE the idle schedule finishes,
@@ -332,8 +341,10 @@ fun MorganWorkspaceScreen(
     }
 
     LaunchedEffect(activeTab) {
-        if (activeTab == WorkspaceNavTab.WORLD) {
-            viewModel.onWorldTabOpened()
+        when (activeTab) {
+            WorkspaceNavTab.WORLD -> viewModel.onWorldTabOpened()
+            WorkspaceNavTab.PROFILE -> viewModel.refreshOfflineCacheSize(context.applicationContext)
+            else -> Unit
         }
     }
 
@@ -724,9 +735,20 @@ fun MorganWorkspaceScreen(
                                     viewModel.selectChatFilter(ChatHubFilter.ALL)
                                 }
                             },
-                            onOpenUserProfile = viewModel::openWorldUserProfile,
+                            onOpenUserProfile = handleOpenUserProfileFull,
                             onDismissUserProfile = viewModel::dismissWorldUserProfile,
                             onInviteUserToLudo = handleInviteWorldUserToLudo,
+                            existingDmPeerUids = existingDmPeerUids,
+                            chatRequestsByPeerUid = chatRequestsByPeerUid,
+                            incomingRequests = incomingChatRequests,
+                            myFollowingUids = myFollowingUids,
+                            myFollowerUids = myFollowerUids,
+                            busyRequestPeerUids = busyRequestPeerUids,
+                            onSendChatRequest = viewModel::sendChatRequest,
+                            onCancelChatRequest = viewModel::cancelChatRequest,
+                            onAcceptChatRequest = { uid -> viewModel.acceptChatRequest(uid, openChatAfter = false) },
+                            onDeclineChatRequest = viewModel::declineChatRequest,
+                            onOpenRequestsSheet = { isRequestsSheetOpen = true },
                             precomputedDisplayedUsers = worldDisplayedUsers,
                             precomputedOnlineCount = worldOnlineCount,
                             modifier = Modifier
@@ -774,6 +796,12 @@ fun MorganWorkspaceScreen(
                                         selectedGameHub = 2
                                         isLudoOverlayOpen = true
                                     },
+                                    followersCount = currentUser?.followersCount ?: 0,
+                                    followingCount = currentUser?.followingCount ?: 0,
+                                    onOpenFollowersSheet = { tab ->
+                                        currentUser?.let { followersSheetTarget = it to tab }
+                                    },
+                                    onUpdateQuickBio = viewModel::updateQuickBio,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else if (activeTab == WorkspaceNavTab.GROUPS) {
@@ -818,6 +846,8 @@ fun MorganWorkspaceScreen(
                                     onlineUserIds = onlineUserIds,
                                     typingByChatId = homeTypingByChatId,
                                     activeVoiceByChannel = activeVoiceByChannel,
+                                    incomingRequestsCount = incomingChatRequests.size,
+                                    onOpenRequestsSheet = { isRequestsSheetOpen = true },
                                     uiChatRows = uiChatRows,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -928,6 +958,24 @@ fun MorganWorkspaceScreen(
                                         },
                                         isChatMuted = selectedRoom.isMutedBy(viewModel.currentUserId),
                                         onToggleMuteChat = { viewModel.toggleMuteChat(selectedRoom) },
+                                        connectionStatus = com.example.data.ConnectionRepository.resolveStatus(
+                                            myUid = viewModel.currentUserId,
+                                            targetUid = dmOtherUidExp,
+                                            existingDmPeerUids = existingDmPeerUids,
+                                            requestsByPeerUid = chatRequestsByPeerUid,
+                                            myFollowingUids = myFollowingUids,
+                                            myFollowerUids = myFollowerUids
+                                        ),
+                                        isConnectionActionBusy = dmOtherUidExp in busyRequestPeerUids,
+                                        peerHandleLabel = activeDmOtherProfile?.handleLabel.orEmpty(),
+                                        onSendChatRequest = {
+                                            val peer = activeDmOtherProfile ?: viewModel.resolveCachedOrWorldProfile(dmOtherUidExp)
+                                                ?: UserProfile(uid = dmOtherUidExp, id = dmOtherUidExp, displayName = selectedRoom.displayTitle(viewModel.currentUserId))
+                                            viewModel.sendChatRequest(peer)
+                                        },
+                                        onCancelChatRequest = { viewModel.cancelChatRequest(dmOtherUidExp) },
+                                        onAcceptChatRequest = { viewModel.acceptChatRequest(dmOtherUidExp) },
+                                        onDeclineChatRequest = { viewModel.declineChatRequest(dmOtherUidExp) },
                                         precomputedMessageItems = uiMessageItems,
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -976,14 +1024,13 @@ fun MorganWorkspaceScreen(
                                 translationX = -size.width * 0.12f * maxRootOverlayProgress
                             }
                     ) {
-                        // Keep-Alive Pre-Mounted Root Tab Engine:
-                        // Frame 0 mounts ONLY Messages (All list), then after Frame 1 + Idle + 350ms
-                        // gently staggers World, Groups & Profile 90ms apart in RAM.
+                        // Keep-Alive Root Tab Engine:
+                        // Mounts ONLY Messages on cold start; World, Groups & Profile mount strictly
+                        // on first tap and stay alive in RAM afterwards for zero-jank tab switching.
                         KeepAliveTabHost(
                             selectedIndex = workspacePaneKey.ordinal,
                             tabCount = WorkspacePaneKey.entries.size,
-                            prewarmDelayMs = MorganOverlayPrewarmDelays.ROOT_TABS_IDLE_DELAY_MS,
-                            perTabStaggerMs = MorganOverlayPrewarmDelays.ROOT_TAB_PER_MOUNT_STAGGER_MS,
+                            prewarmDelayMs = null,
                             modifier = Modifier.fillMaxSize()
                         ) { paneIndex ->
                             when (WorkspacePaneKey.entries[paneIndex]) {
@@ -1014,6 +1061,8 @@ fun MorganWorkspaceScreen(
                                         onlineUserIds = onlineUserIds,
                                         typingByChatId = homeTypingByChatId,
                                         activeVoiceByChannel = activeVoiceByChannel,
+                                        incomingRequestsCount = incomingChatRequests.size,
+                                        onOpenRequestsSheet = { isRequestsSheetOpen = true },
                                         uiChatRows = uiChatRows,
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -1035,9 +1084,20 @@ fun MorganWorkspaceScreen(
                                                 viewModel.selectChatFilter(ChatHubFilter.ALL)
                                             }
                                         },
-                                        onOpenUserProfile = viewModel::openWorldUserProfile,
+                                        onOpenUserProfile = handleOpenUserProfileFull,
                                         onDismissUserProfile = viewModel::dismissWorldUserProfile,
                                         onInviteUserToLudo = handleInviteWorldUserToLudo,
+                                        existingDmPeerUids = existingDmPeerUids,
+                                        chatRequestsByPeerUid = chatRequestsByPeerUid,
+                                        incomingRequests = incomingChatRequests,
+                                        myFollowingUids = myFollowingUids,
+                                        myFollowerUids = myFollowerUids,
+                                        busyRequestPeerUids = busyRequestPeerUids,
+                                        onSendChatRequest = viewModel::sendChatRequest,
+                                        onCancelChatRequest = viewModel::cancelChatRequest,
+                                        onAcceptChatRequest = { uid -> viewModel.acceptChatRequest(uid, openChatAfter = false) },
+                                        onDeclineChatRequest = viewModel::declineChatRequest,
+                                        onOpenRequestsSheet = { isRequestsSheetOpen = true },
                                         precomputedDisplayedUsers = worldDisplayedUsers,
                                         precomputedOnlineCount = worldOnlineCount,
                                         modifier = Modifier.fillMaxSize()
@@ -1096,6 +1156,12 @@ fun MorganWorkspaceScreen(
                                             selectedGameHub = 2
                                             isLudoOverlayOpen = true
                                         },
+                                        followersCount = currentUser?.followersCount ?: 0,
+                                        followingCount = currentUser?.followingCount ?: 0,
+                                        onOpenFollowersSheet = { tab ->
+                                            currentUser?.let { followersSheetTarget = it to tab }
+                                        },
+                                        onUpdateQuickBio = viewModel::updateQuickBio,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1139,11 +1205,12 @@ fun MorganWorkspaceScreen(
                     )
 
                     // Single Reusable Keep-Alive ConversationPane Shell:
-                    // Pre-mounted at +320ms after cold start with Midnight Carnival wallpaper warm in RAM.
-                    // Swapping chats updates activeChatId into this warm shell with zero screen inflation.
+                    // Mounts strictly on first chat tap (zero cold-start cost) and stays warm in RAM
+                    // afterwards so switching chats updates activeChatId with zero screen inflation.
                     WarmOverlaySlot(
                         isOpen = selectedRoom != null,
-                        prewarmDelayMs = MorganOverlayPrewarmDelays.CHAT_SHELL_MS,
+                        prewarmDelayMs = null,
+                        disposeWhenClosed = false,
                         slideFraction = 1.0f,
                         scaleFrom = 0.985f,
                         zIndex = 2f,
@@ -1242,6 +1309,24 @@ fun MorganWorkspaceScreen(
                                     },
                                     isChatMuted = roomToShow.isMutedBy(viewModel.currentUserId),
                                     onToggleMuteChat = { viewModel.toggleMuteChat(roomToShow) },
+                                    connectionStatus = com.example.data.ConnectionRepository.resolveStatus(
+                                        myUid = viewModel.currentUserId,
+                                        targetUid = dmOtherUidCompact,
+                                        existingDmPeerUids = existingDmPeerUids,
+                                        requestsByPeerUid = chatRequestsByPeerUid,
+                                        myFollowingUids = myFollowingUids,
+                                        myFollowerUids = myFollowerUids
+                                    ),
+                                    isConnectionActionBusy = dmOtherUidCompact in busyRequestPeerUids,
+                                    peerHandleLabel = activeDmOtherProfile?.handleLabel.orEmpty(),
+                                    onSendChatRequest = {
+                                        val peer = activeDmOtherProfile ?: viewModel.resolveCachedOrWorldProfile(dmOtherUidCompact)
+                                            ?: UserProfile(uid = dmOtherUidCompact, id = dmOtherUidCompact, displayName = roomToShow.displayTitle(viewModel.currentUserId))
+                                        viewModel.sendChatRequest(peer)
+                                    },
+                                    onCancelChatRequest = { viewModel.cancelChatRequest(dmOtherUidCompact) },
+                                    onAcceptChatRequest = { viewModel.acceptChatRequest(dmOtherUidCompact) },
+                                    onDeclineChatRequest = { viewModel.declineChatRequest(dmOtherUidCompact) },
                                     precomputedMessageItems = uiMessageItems,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -1268,10 +1353,11 @@ fun MorganWorkspaceScreen(
             inActiveLudoMatch ||
             isSnakesBoardActive
 
-        // Pre-Mounted Keep-Alive Games Hub (LudoLobbyScreen — staggered at +320ms, GPU slide-over)
+        // On-Demand Games Hub (LudoLobbyScreen — mounts only when open, disposes cleanly when closed)
         WarmOverlaySlot(
             isOpen = isLudoOverlayOpen && !hasActiveOnlineGame,
-            prewarmDelayMs = MorganOverlayPrewarmDelays.GAMES_HUB_MS,
+            prewarmDelayMs = null,
+            disposeWhenClosed = true,
             slideFraction = 0.28f,
             scaleFrom = 0.97f,
             zIndex = 3f,
@@ -1676,11 +1762,12 @@ fun MorganWorkspaceScreen(
             )
         }
 
-        // Strict Super Admin Command Center Overlay (Pre-mounted at +500ms ONLY for verified Super Admins)
+        // Strict Super Admin Command Center Overlay (strictly on-demand; disposes all RTDB/Firestore listeners on close)
         WarmOverlaySlot(
             isOpen = isAdminPanelOpen && isCurrentUserAdmin,
-            prewarmDelayMs = MorganOverlayPrewarmDelays.ADMIN_PANEL_MS,
-            shouldPrewarm = isCurrentUserAdmin,
+            prewarmDelayMs = null,
+            shouldPrewarm = false,
+            disposeWhenClosed = true,
             slideFraction = 0.28f,
             scaleFrom = 0.97f,
             zIndex = 6f,
@@ -1820,6 +1907,7 @@ fun MorganWorkspaceScreen(
         WarmOverlaySlot(
             isOpen = isGroupInfoOpen && activeGroupForInfo != null && activeGroupForInfo.isGroup,
             prewarmDelayMs = null,
+            disposeWhenClosed = true,
             slideFraction = 0.28f,
             scaleFrom = 0.97f,
             zIndex = 7f,
@@ -1891,7 +1979,8 @@ fun MorganWorkspaceScreen(
         }
         WarmOverlaySlot(
             isOpen = targetProfileUid != null,
-            prewarmDelayMs = MorganOverlayPrewarmDelays.CONTACT_PROFILE_MS,
+            prewarmDelayMs = null,
+            disposeWhenClosed = true,
             slideFraction = 0.28f,
             scaleFrom = 0.97f,
             zIndex = 8f,
@@ -1899,8 +1988,13 @@ fun MorganWorkspaceScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             val uidToShow = targetProfileUid ?: lastContactProfileUid.orEmpty()
-            val chatForContact = remember(activeChat, uidToShow) {
-                if (uidToShow.isBlank()) null else activeChat?.takeIf { !it.isGroup && uidToShow in it.participantIds }
+            val chatForContact = remember(activeChat, allChats, uidToShow) {
+                if (uidToShow.isBlank()) {
+                    null
+                } else {
+                    activeChat?.takeIf { !it.isGroup && uidToShow in it.participantIds }
+                        ?: allChats.firstOrNull { !it.isGroup && uidToShow in it.participantIds }
+                }
             }
             val fallbackSummary = chatForContact?.participantInfo?.get(uidToShow)
             val preloadedUsersById by com.example.data.AppPreloader.usersById.collectAsStateWithLifecycle()
@@ -2011,7 +2105,73 @@ fun MorganWorkspaceScreen(
                     if (cid.isNotBlank()) viewModel.loadChatMediaMessages(cid) else emptyList()
                 },
                 onShowSnackbar = viewModel::emitSnackbar,
+                isFollowing = uidToShow.isNotBlank() && uidToShow in myFollowingUids,
+                isFollowedByThem = uidToShow.isNotBlank() && uidToShow in myFollowerUids,
+                isFollowBusy = uidToShow.isNotBlank() && uidToShow in busyFollowTargetUids,
+                connectionStatus = com.example.data.ConnectionRepository.resolveStatus(
+                    myUid = viewModel.currentUserId,
+                    targetUid = uidToShow,
+                    existingDmPeerUids = existingDmPeerUids,
+                    requestsByPeerUid = chatRequestsByPeerUid,
+                    myFollowingUids = myFollowingUids,
+                    myFollowerUids = myFollowerUids
+                ),
+                isConnectionBusy = uidToShow.isNotBlank() && uidToShow in busyRequestPeerUids,
+                onToggleFollow = { viewModel.toggleFollowUser(resolvedContact) },
+                onSendChatRequest = { viewModel.sendChatRequest(resolvedContact) },
+                onCancelChatRequest = { viewModel.cancelChatRequest(uidToShow) },
+                onAcceptChatRequest = { viewModel.acceptChatRequest(uidToShow, openChatAfter = false) },
+                onDeclineChatRequest = { viewModel.declineChatRequest(uidToShow) },
+                onOpenMessage = {
+                    contactProfileUid = null
+                    viewModel.startDirectMessageWithUser(resolvedContact) {
+                        activeTab = WorkspaceNavTab.CHATS
+                        viewModel.selectChatFilter(ChatHubFilter.ALL)
+                    }
+                },
+                onOpenFollowersSheet = { tab ->
+                    followersSheetTarget = resolvedContact to tab
+                },
                 modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (isRequestsSheetOpen) {
+            ChatRequestsSheet(
+                incomingRequests = incomingChatRequests,
+                busyPeerUids = busyRequestPeerUids,
+                onlineUserIds = onlineUserIds,
+                resolveCachedProfile = viewModel::resolveCachedOrWorldProfile,
+                onFetchProfileByUid = viewModel::fetchUserProfileByUid,
+                onAcceptRequest = { requesterUid ->
+                    viewModel.acceptChatRequest(requesterUid, openChatAfter = true)
+                    isRequestsSheetOpen = false
+                },
+                onDeclineRequest = viewModel::declineChatRequest,
+                onOpenUserProfile = { uid ->
+                    contactProfileUid = uid
+                },
+                onDismiss = { isRequestsSheetOpen = false }
+            )
+        }
+
+        followersSheetTarget?.let { (sheetProfile, sheetInitialTab) ->
+            FollowersListSheet(
+                targetProfile = sheetProfile,
+                initialTab = sheetInitialTab,
+                currentUserId = viewModel.currentUserId,
+                myFollowingUids = myFollowingUids,
+                myFollowerUids = myFollowerUids,
+                busyFollowTargetUids = busyFollowTargetUids,
+                onlineUserIds = onlineUserIds,
+                onLoadFollowers = viewModel::loadFollowersProfiles,
+                onLoadFollowing = viewModel::loadFollowingProfiles,
+                onToggleFollow = viewModel::toggleFollowUser,
+                onOpenUserProfile = { tappedUser ->
+                    followersSheetTarget = null
+                    handleOpenUserProfileFull(tappedUser)
+                },
+                onDismiss = { followersSheetTarget = null }
             )
         }
 

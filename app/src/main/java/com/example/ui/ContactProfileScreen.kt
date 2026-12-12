@@ -36,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -48,16 +49,20 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.rounded.BrokenImage
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -105,6 +110,7 @@ import coil.compose.AsyncImage
 import com.example.data.ChatMessage
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
+import com.example.data.ConnectionStatus
 import com.example.data.FeedbackManager
 import com.example.data.MediaItem
 import com.example.data.MorganChatTheme
@@ -119,6 +125,8 @@ import com.example.ui.components.MorganSquircleShape
 import com.example.ui.components.MorganTonalCard
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.SlidingFilterPillBar
+import com.example.ui.theme.SlidingFilterPillItem
 import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.withTabularDigits
 import java.time.Instant
@@ -164,6 +172,18 @@ fun ContactProfileScreen(
     onReportUser: (reason: String, note: String) -> Unit,
     onLoadSharedMedia: suspend () -> List<ChatMessage>,
     onShowSnackbar: (String) -> Unit,
+    isFollowing: Boolean = false,
+    isFollowedByThem: Boolean = false,
+    isFollowBusy: Boolean = false,
+    connectionStatus: ConnectionStatus = ConnectionStatus.UNLOCKED,
+    isConnectionBusy: Boolean = false,
+    onToggleFollow: () -> Unit = {},
+    onSendChatRequest: () -> Unit = {},
+    onCancelChatRequest: () -> Unit = {},
+    onAcceptChatRequest: () -> Unit = {},
+    onDeclineChatRequest: () -> Unit = {},
+    onOpenMessage: () -> Unit = {},
+    onOpenFollowersSheet: (initialTab: Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -192,6 +212,7 @@ fun ContactProfileScreen(
     var showReportSheet by remember { mutableStateOf(false) }
     var showAllMediaModal by remember { mutableStateOf(false) }
     var avatarViewerOpen by remember { mutableStateOf(false) }
+    var selectedProfileTab by remember(contact.uid) { mutableIntStateOf(0) }
 
     var mediaMessages by remember(chat?.id) { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var isLoadingMedia by remember(chat?.id) { mutableStateOf(chat != null) }
@@ -403,135 +424,418 @@ fun ContactProfileScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    // 1. EDITORIAL HERO HEADER
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    // 1. INSTAGRAM-STYLE SOCIAL PROFILE HEADER
+                    MorganTonalCard(
+                        containerColor = colors.surface,
+                        cornerRadius = 22.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        val rimGradient = Brush.linearGradient(
-                            colors = listOf(colors.primary, colors.accentGold)
-                        )
-                        Box(
-                            contentAlignment = Alignment.Center,
+                        Column(
                             modifier = Modifier
-                                .size(104.dp)
-                                .clip(MorganSquircleShape)
-                                .border(2.dp, rimGradient, MorganSquircleShape)
-                                .padding(4.dp)
-                                .clickable(enabled = avatarUrl.isNotBlank()) {
-                                    FeedbackManager.playUiTap()
-                                    avatarViewerOpen = true
-                                }
-                                .testTag("contact_profile_avatar")
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            MorganSquircleAvatar(
-                                name = displayName,
-                                photoUrl = avatarUrl,
-                                size = 94.dp,
-                                seed = contact.uid.ifBlank { displayName },
-                                isOnline = !isBlockedEitherWay && presence.isOnline
-                            )
-                        }
+                            // Top Row: 78.dp Squircle Avatar + 3-column tabular stats (Followers | Following | Matches)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                val rimGradient = Brush.linearGradient(
+                                    colors = listOf(colors.primary, colors.accentGold)
+                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(84.dp)
+                                        .clip(MorganSquircleShape)
+                                        .border(2.dp, rimGradient, MorganSquircleShape)
+                                        .padding(3.dp)
+                                        .clickable(enabled = avatarUrl.isNotBlank()) {
+                                            FeedbackManager.playUiTap()
+                                            avatarViewerOpen = true
+                                        }
+                                        .testTag("contact_profile_avatar")
+                                ) {
+                                    MorganSquircleAvatar(
+                                        name = displayName,
+                                        photoUrl = avatarUrl,
+                                        size = 76.dp,
+                                        seed = contact.uid.ifBlank { displayName },
+                                        isOnline = !isBlockedEitherWay && presence.isOnline
+                                    )
+                                }
 
-                        Spacer(modifier = Modifier.height(2.dp))
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    InstagramProfileStatColumn(
+                                        count = contact.followersCount,
+                                        label = "Followers",
+                                        onClick = {
+                                            FeedbackManager.playUiTap()
+                                            onOpenFollowersSheet(0)
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("contact_profile_followers_stat")
+                                    )
+                                    InstagramProfileStatColumn(
+                                        count = contact.followingCount,
+                                        label = "Following",
+                                        onClick = {
+                                            FeedbackManager.playUiTap()
+                                            onOpenFollowersSheet(1)
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("contact_profile_following_stat")
+                                    )
+                                    InstagramProfileStatColumn(
+                                        count = contact.totalMatchesPlayed,
+                                        label = "Matches",
+                                        onClick = null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("contact_profile_matches_stat")
+                                    )
+                                }
+                            }
 
-                        Text(
-                            text = displayName,
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontFamily = DisplayFontFamily,
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = colors.textPrimary,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("contact_profile_display_name")
-                        )
-
-                        if (handleLabel.isNotBlank()) {
-                            Surface(
-                                onClick = {
-                                    FeedbackManager.playUiTap()
-                                    clipboard.setText(AnnotatedString(handleLabel))
-                                    Toast.makeText(context, "Copied $handleLabel", Toast.LENGTH_SHORT).show()
-                                },
-                                shape = CircleShape,
-                                color = colors.surfaceElevated,
-                                border = BorderStroke(0.75.dp, colors.hairline),
-                                modifier = Modifier.testTag("contact_profile_username_pill")
+                            // Name, @username, online status, bio, joined date
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = handleLabel,
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.SemiBold
+                                        text = displayName,
+                                        style = MaterialTheme.typography.titleLarge.copy(
+                                            fontFamily = DisplayFontFamily,
+                                            fontSize = 21.sp,
+                                            fontWeight = FontWeight.Bold
                                         ),
-                                        color = colors.textSecondary
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
-                                        contentDescription = "Copy username",
-                                        tint = colors.textSecondary.copy(alpha = 0.72f),
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        if (statusSubtitle.isNotBlank()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (!isBlockedEitherWay && presence.isOnline) {
-                                    Box(
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(emeraldOnline)
+                                            .weight(1f, fill = false)
+                                            .testTag("contact_profile_display_name")
+                                    )
+                                    if (isFollowedByThem && !isBlockedEitherWay) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = colors.surfaceElevated
+                                        ) {
+                                            Text(
+                                                text = "Follows you",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 10.5.sp
+                                                ),
+                                                color = colors.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (handleLabel.isNotBlank()) {
+                                        Surface(
+                                            onClick = {
+                                                FeedbackManager.playUiTap()
+                                                clipboard.setText(AnnotatedString(handleLabel))
+                                                Toast.makeText(context, "Copied $handleLabel", Toast.LENGTH_SHORT).show()
+                                            },
+                                            shape = CircleShape,
+                                            color = colors.surfaceElevated,
+                                            border = BorderStroke(0.75.dp, colors.hairline),
+                                            modifier = Modifier.testTag("contact_profile_username_pill")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                            ) {
+                                                Text(
+                                                    text = handleLabel,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = FontWeight.SemiBold
+                                                    ),
+                                                    color = colors.textSecondary
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.Outlined.ContentCopy,
+                                                    contentDescription = "Copy username",
+                                                    tint = colors.textSecondary.copy(alpha = 0.72f),
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (statusSubtitle.isNotBlank()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            if (!isBlockedEitherWay && presence.isOnline) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(emeraldOnline)
+                                                )
+                                            }
+                                            Text(
+                                                text = statusSubtitle,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = if (!isBlockedEitherWay && presence.isOnline) FontWeight.SemiBold else FontWeight.Normal
+                                                ),
+                                                color = when {
+                                                    isBlockedByMe -> destructiveRed
+                                                    presence.isOnline -> emeraldOnline
+                                                    else -> colors.textSecondary
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+
+                                val resolvedBio = contact.bio.trim().ifBlank { contact.statusMessage.trim() }
+                                if (resolvedBio.isNotBlank() && !isBlockedByThem) {
+                                    Text(
+                                        text = resolvedBio,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textPrimary.copy(alpha = 0.9f),
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp)
                                     )
                                 }
-                                Text(
-                                    text = statusSubtitle,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontWeight = if (!isBlockedEitherWay && presence.isOnline) FontWeight.SemiBold else FontWeight.Normal
-                                    ),
-                                    color = when {
-                                        isBlockedByMe -> destructiveRed
-                                        presence.isOnline -> emeraldOnline
-                                        else -> colors.textSecondary
-                                    }
-                                )
+
+                                if (joinedLabel.isNotBlank()) {
+                                    Text(
+                                        text = joinedLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary.copy(alpha = 0.72f)
+                                    )
+                                }
                             }
-                        }
 
-                        val resolvedBio = contact.bio.trim().ifBlank { contact.statusMessage.trim() }
-                        if (resolvedBio.isNotBlank() && !isBlockedByThem) {
-                            Text(
-                                text = "“$resolvedBio”",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontStyle = FontStyle.Italic
-                                ),
-                                color = colors.textPrimary.copy(alpha = 0.85f),
-                                textAlign = TextAlign.Center,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
-                            )
-                        }
+                            // Full-width Split Social Action Row: [ Follow / Following / Follow Back ] | [ Message / Send Request / Requested / Accept ]
+                            if (!isBlockedEitherWay) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (isFollowing) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                FeedbackManager.playUiTap()
+                                                onToggleFollow()
+                                            },
+                                            enabled = !isFollowBusy,
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(1.dp, colors.hairline),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .defaultMinSize(minHeight = 42.dp)
+                                                .testTag("contact_profile_follow_button")
+                                        ) {
+                                            if (isFollowBusy) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = colors.textPrimary
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = "Following",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = colors.textPrimary
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                FeedbackManager.playUiTap()
+                                                onToggleFollow()
+                                            },
+                                            enabled = !isFollowBusy,
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = colors.primary,
+                                                contentColor = colors.onPrimary
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .defaultMinSize(minHeight = 42.dp)
+                                                .testTag("contact_profile_follow_button")
+                                        ) {
+                                            if (isFollowBusy) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = colors.onPrimary
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = if (isFollowedByThem) "Follow Back" else "Follow",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                                )
+                                            }
+                                        }
+                                    }
 
-                        if (joinedLabel.isNotBlank()) {
-                            Text(
-                                text = joinedLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary.copy(alpha = 0.72f)
-                            )
+                                    when (connectionStatus) {
+                                        ConnectionStatus.UNLOCKED -> {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    FeedbackManager.playUiTap()
+                                                    onOpenMessage()
+                                                },
+                                                enabled = !isConnectionBusy,
+                                                shape = RoundedCornerShape(14.dp),
+                                                border = BorderStroke(1.dp, colors.hairline),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 42.dp)
+                                                    .testTag("contact_profile_message_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.Chat,
+                                                    contentDescription = null,
+                                                    tint = colors.textPrimary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Message",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = colors.textPrimary
+                                                )
+                                            }
+                                        }
+
+                                        ConnectionStatus.NONE -> {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    FeedbackManager.playUiTap()
+                                                    onSendChatRequest()
+                                                },
+                                                enabled = !isConnectionBusy,
+                                                shape = RoundedCornerShape(14.dp),
+                                                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.55f)),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 42.dp)
+                                                    .testTag("contact_profile_send_request_button")
+                                            ) {
+                                                if (isConnectionBusy) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(16.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = colors.primary
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PersonAdd,
+                                                        contentDescription = null,
+                                                        tint = colors.primary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(5.dp))
+                                                    Text(
+                                                        text = "Request",
+                                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                        color = colors.primary
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        ConnectionStatus.OUTGOING_PENDING -> {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    FeedbackManager.playUiTap()
+                                                    onCancelChatRequest()
+                                                },
+                                                enabled = !isConnectionBusy,
+                                                shape = RoundedCornerShape(14.dp),
+                                                border = BorderStroke(1.dp, colors.hairline),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 42.dp)
+                                                    .testTag("contact_profile_requested_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Schedule,
+                                                    contentDescription = null,
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text(
+                                                    text = "Requested",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = colors.textSecondary
+                                                )
+                                            }
+                                        }
+
+                                        ConnectionStatus.INCOMING_PENDING -> {
+                                            Button(
+                                                onClick = {
+                                                    FeedbackManager.playUiTap()
+                                                    onAcceptChatRequest()
+                                                },
+                                                enabled = !isConnectionBusy,
+                                                shape = RoundedCornerShape(14.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = colors.secondary,
+                                                    contentColor = colors.onPrimary
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 42.dp)
+                                                    .testTag("contact_profile_accept_request_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text(
+                                                    text = "Accept",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -545,11 +849,13 @@ fun ContactProfileScreen(
                         ProfileQuickActionTile(
                             icon = Icons.Outlined.HeadsetMic,
                             label = "Voice",
-                            enabled = !isBlockedEitherWay,
+                            enabled = !isBlockedEitherWay && connectionStatus == ConnectionStatus.UNLOCKED,
                             accent = colors.secondary,
                             onClick = {
                                 if (isBlockedEitherWay) {
                                     onShowSnackbar("Action unavailable")
+                                } else if (connectionStatus != ConnectionStatus.UNLOCKED) {
+                                    onShowSnackbar("Accept or unlock chat to start a voice call.")
                                 } else {
                                     FeedbackManager.playUiTap()
                                     onStartVoiceCall()
@@ -605,7 +911,36 @@ fun ContactProfileScreen(
                         )
                     }
 
-                    // 3. GAMING IDENTITY & HEAD-TO-HEAD RIVALRY CARD
+                    // 2.5 SEGMENTED PROFILE TABS (Games & Rivalry | Shared Media | Controls)
+                    val profileTabItems = remember(flatSharedMedia.size) {
+                        listOf(
+                            SlidingFilterPillItem(
+                                key = "contact_tab_games",
+                                label = "Games & Rivalry",
+                                testTag = "contact_tab_games"
+                            ),
+                            SlidingFilterPillItem(
+                                key = "contact_tab_media",
+                                label = if (flatSharedMedia.isNotEmpty()) "Media (${flatSharedMedia.size})" else "Shared Media",
+                                testTag = "contact_tab_media"
+                            ),
+                            SlidingFilterPillItem(
+                                key = "contact_tab_controls",
+                                label = "Controls",
+                                testTag = "contact_tab_controls"
+                            )
+                        )
+                    }
+                    SlidingFilterPillBar(
+                        items = profileTabItems,
+                        selectedIndex = selectedProfileTab,
+                        onSelect = { idx -> selectedProfileTab = idx },
+                        contentPadding = PaddingValues(horizontal = 0.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    // 3. GAMING IDENTITY & HEAD-TO-HEAD RIVALRY CARD (Tab 0)
+                    if (selectedProfileTab == 0) {
                     MorganTonalCard(
                         containerColor = colors.surface,
                         cornerRadius = 22.dp,
@@ -832,8 +1167,10 @@ fun ContactProfileScreen(
                             }
                         }
                     }
+                    }
 
-                    // 4. SHARED MEDIA & FILES PREVIEW CARD
+                    // 4. SHARED MEDIA & FILES PREVIEW CARD (Tab 1)
+                    if (selectedProfileTab == 1) {
                     if (chat != null) {
                         MorganTonalCard(
                             containerColor = colors.surface,
@@ -981,9 +1318,35 @@ fun ContactProfileScreen(
                                 }
                             }
                         }
+                    } else {
+                        MorganTonalCard(
+                            containerColor = colors.surface,
+                            cornerRadius = 22.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(18.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoLibrary,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Start a conversation to share photos and videos together.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                    }
                     }
 
-                    // 5. CHAT CONTROLS CARD
+                    // 5. CHAT CONTROLS & PRIVACY CARDS (Tab 2)
+                    if (selectedProfileTab == 2) {
                     if (chat != null) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1113,6 +1476,7 @@ fun ContactProfileScreen(
                                 modifier = Modifier.testTag("contact_profile_report_button")
                             )
                         }
+                    }
                     }
                 }
             }

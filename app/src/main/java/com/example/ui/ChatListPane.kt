@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.MarkChatUnread
+import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
@@ -159,6 +160,8 @@ fun ChatListPane(
     onlineUserIds: Set<String> = emptySet(),
     typingByChatId: Map<String, List<TypingMemberInfo>> = emptyMap(),
     activeVoiceByChannel: Map<String, List<VoiceParticipant>> = emptyMap(),
+    incomingRequestsCount: Int = 0,
+    onOpenRequestsSheet: () -> Unit = {},
     uiChatRows: List<UiChatRow>? = null,
     modifier: Modifier = Modifier
 ) {
@@ -210,16 +213,17 @@ fun ChatListPane(
         pageCount = { 3 }
     )
 
-    // Cold-start protection: Frame 0 composes ONLY Page 0 (All), then flips beyondViewportPageCount -> 2
-    // right after Frame 1 + main-thread idle so Unread & Voice Live stay warm with zero launch penalty.
-    var pagerOffscreenLimit by remember { mutableIntStateOf(if (selectedFilterIndex == 0) 0 else 2) }
-    if (selectedFilterIndex != 0 && pagerOffscreenLimit < 2) {
-        pagerOffscreenLimit = 2
+    // Cold-start protection: Frame 0 composes ONLY Page 0 (All), then waits 1.8s after idle
+    // before pre-mounting 1 neighbor page so initial scrolling & taps stay 100% responsive.
+    var pagerOffscreenLimit by remember { mutableIntStateOf(if (selectedFilterIndex == 0) 0 else 1) }
+    if (selectedFilterIndex != 0 && pagerOffscreenLimit < 1) {
+        pagerOffscreenLimit = 1
     }
     LaunchedEffect(Unit) {
-        if (pagerOffscreenLimit < 2) {
+        if (pagerOffscreenLimit < 1) {
             awaitFirstFrameAndIdle()
-            pagerOffscreenLimit = 2
+            kotlinx.coroutines.delay(1_800L)
+            pagerOffscreenLimit = 1
         }
     }
 
@@ -465,6 +469,47 @@ fun ChatListPane(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (incomingRequestsCount > 0) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                onOpenRequestsSheet()
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.primaryContainer,
+                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.30f)),
+                            modifier = Modifier.testTag("messages_requests_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MarkEmailUnread,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Requests ($incomingRequestsCount)",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold
+                                    ).withTabularDigits(),
+                                    color = colors.primary
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Presence-driven Live Voice & Online Now strip — OUTSIDE the filter Crossfade so

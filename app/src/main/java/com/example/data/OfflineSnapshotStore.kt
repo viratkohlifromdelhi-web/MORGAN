@@ -613,6 +613,8 @@ object OfflineSnapshotStore {
             put("hasPasswordLinked", u.hasPasswordLinked)
             put("blockedUids", JSONArray(u.blockedUids))
             put("blockedBy", JSONArray(u.blockedBy))
+            put("followersCount", u.followersCount.coerceAtLeast(0))
+            put("followingCount", u.followingCount.coerceAtLeast(0))
         }
     }
 
@@ -707,7 +709,9 @@ object OfflineSnapshotStore {
             hiddenFromWorld = obj.optBoolean("hiddenFromWorld", false),
             hasPasswordLinked = obj.optBoolean("hasPasswordLinked", false),
             blockedUids = decodeStringList(obj.optJSONArray("blockedUids")),
-            blockedBy = decodeStringList(obj.optJSONArray("blockedBy"))
+            blockedBy = decodeStringList(obj.optJSONArray("blockedBy")),
+            followersCount = obj.optInt("followersCount", 0).coerceAtLeast(0),
+            followingCount = obj.optInt("followingCount", 0).coerceAtLeast(0)
         )
     }
 
