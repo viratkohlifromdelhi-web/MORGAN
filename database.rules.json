@@ -171,6 +171,12 @@
         }
       }
     },
+    "truth_or_dare": {
+      "$chatId": {
+        ".read": "auth != null",
+        ".write": "auth != null"
+      }
+    },
     "adminOverrides": {
       ".read": "auth != null",
       ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",

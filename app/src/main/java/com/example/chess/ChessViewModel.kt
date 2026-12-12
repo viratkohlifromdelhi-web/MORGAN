@@ -33,6 +33,7 @@ class ChessViewModel(
      * avoiding unnecessary Firebase RTDB startup during cold launch.
      */
     fun ensureRealtimeConnected() {
+        ChessClockEngine.ensureSyncStarted()
         if (realtimeConnected && openRoomsJob?.isActive == true) return
         realtimeConnected = true
         startObservingOpenRooms()
@@ -171,6 +172,15 @@ class ChessViewModel(
         }
     }
 
+    fun updateWaitingTimeControl(tc: ChessTimeControl) {
+        val room = _uiState.value.room ?: return
+        if (room.meta.hostUid != currentUserId || room.game.phaseEnum != ChessRoomStatus.WAITING) return
+        _lobbyState.update { it.copy(selectedTimeControl = tc) }
+        viewModelScope.launch {
+            repository.updateWaitingTimeControl(room.meta.roomCode, tc)
+        }
+    }
+
     fun makeMove(fromSquare: String, toSquare: String, promotionPiece: String? = null) {
         val room = _uiState.value.room ?: return
         val game = room.game
@@ -186,7 +196,21 @@ class ChessViewModel(
             fenHistory = game.fenHistory
         ) ?: return
 
-        val nowMs = System.currentTimeMillis()
+        val nowServerMs = ChessClockEngine.nowServerMs()
+        val tc = room.meta.timeControlEnum
+        val isUnlimited = game.isUnlimited || tc.isUnlimited
+        val incrementMs = if (game.incrementMs > 0L) game.incrementMs else tc.incrementMs
+        var nextWhiteMs = game.whiteTimeMs
+        var nextBlackMs = game.blackTimeMs
+        if (!isUnlimited && game.effectiveTurnStartedAt > 0L) {
+            val elapsed = (nowServerMs - game.effectiveTurnStartedAt).coerceAtLeast(0L)
+            if (me.sideEnum == ChessSide.WHITE) {
+                nextWhiteMs = ((nextWhiteMs - elapsed).coerceAtLeast(0L)) + incrementMs
+            } else {
+                nextBlackMs = ((nextBlackMs - elapsed).coerceAtLeast(0L)) + incrementMs
+            }
+        }
+
         val nextRoom = room.copy(
             game = game.copy(
                 fen = optimistic.newFen,
@@ -198,7 +222,10 @@ class ChessViewModel(
                 checkedKingSquare = optimistic.checkedKingSquare.orEmpty(),
                 moveHistorySan = game.moveHistorySan + optimistic.san,
                 fenHistory = (game.fenHistory + optimistic.positionKey).takeLast(120),
-                turnStartedAt = nowMs,
+                whiteTimeMs = nextWhiteMs,
+                blackTimeMs = nextBlackMs,
+                turnStartedAt = nowServerMs,
+                lastTurnStartedAt = nowServerMs,
                 drawOfferByUid = ""
             )
         )
@@ -244,10 +271,26 @@ class ChessViewModel(
         viewModelScope.launch { repository.sendReaction(code, currentUserId, emoji) }
     }
 
-    fun sendChatMessage(text: String, senderName: String, stickerId: String = "") {
+    fun sendChatMessage(
+        text: String,
+        senderName: String,
+        stickerId: String = "",
+        replyTo: ChessChatMessage? = null
+    ) {
         val code = _uiState.value.activeRoomCode ?: return
         viewModelScope.launch {
-            repository.sendChatMessage(code, currentUserId, senderName, text, stickerId)
+            repository.sendChatMessage(
+                roomCode = code,
+                myUid = currentUserId,
+                senderName = senderName,
+                text = text,
+                stickerId = stickerId,
+                replyToMessageId = replyTo?.id.orEmpty(),
+                replyToSenderName = replyTo?.senderName.orEmpty(),
+                replyToText = replyTo?.let {
+                    if (it.text.isNotBlank()) it.text else "Sticker"
+                }.orEmpty()
+            )
         }
     }
 

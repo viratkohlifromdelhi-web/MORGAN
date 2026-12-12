@@ -124,8 +124,20 @@ data class UiMessageItem(
     val ludoInviteCode: String?,
     val contentType: String
 ) {
+    val stableId: String
+        get() = key
+
     fun containsMessageId(id: String): Boolean = id in containedMessageIds
 }
+
+/**
+ * Strictly `@Immutable` wrapper around `List<UiMessageItem>` so Compose treats
+ * `ChatMessageList`'s list parameter as stable and skips unchanged rows on send.
+ */
+@Immutable
+data class UiMessageList(
+    val items: List<UiMessageItem> = emptyList()
+)
 
 object UiDisplayModelMapper {
 
@@ -265,12 +277,16 @@ object UiDisplayModelMapper {
 
     /**
      * Builds reversed (newest-at-index-0 for reverseLayout = true) pre-computed UiMessageItems.
+     * When [previousItemsByKey] is supplied, unchanged historical messages reuse their exact
+     * previous [UiMessageItem] instance — skipping timestamp formatting, BreakIterator emoji
+     * counting, Ludo regex extraction, and object allocation for all untouched bubbles.
      */
     fun buildReversedUiMessageItems(
         messages: List<ChatMessage>,
         chat: ChatRoom,
         currentUserId: String,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        previousItemsByKey: Map<String, UiMessageItem> = emptyMap()
     ): List<UiMessageItem> {
         if (messages.isEmpty()) return emptyList()
 
@@ -406,6 +422,38 @@ object UiDisplayModelMapper {
             }
 
             val isOwn = msg.senderId == currentUserId
+            val receiptStatus = if (isOwn && !msg.isSystemMessage) {
+                chat.resolveOutgoingTickState(msg = msg, myUid = currentUserId)
+            } else {
+                MessageDeliveryStatus.SENT
+            }
+            val senderPhotoUrl = chat.participantInfo[msg.senderId]?.photoURL.orEmpty()
+            val senderDisplayName = msg.senderName.ifBlank {
+                chat.participantInfo[msg.senderId]?.displayName.orEmpty().ifBlank { "Member" }
+            }
+            val showSenderName = chat.isGroup && !isOwn && !groupedWithPrev
+
+            // Fast-path incremental reuse: if this historical bubble's inputs didn't change,
+            // return the exact existing @Immutable UiMessageItem instance with zero re-formatting.
+            val cachedItem = previousItemsByKey[entry.key]
+            if (cachedItem != null &&
+                cachedItem.message == msg &&
+                cachedItem.firstMessage == firstMsg &&
+                cachedItem.dayKey == currentDay &&
+                cachedItem.showDayDivider == showDayDivider &&
+                cachedItem.isOwnMessage == isOwn &&
+                cachedItem.isGroupChat == chat.isGroup &&
+                cachedItem.senderPhotoUrl == senderPhotoUrl &&
+                cachedItem.senderDisplayName == senderDisplayName &&
+                cachedItem.showSenderName == showSenderName &&
+                cachedItem.clusterPosition == clusterPosition &&
+                cachedItem.receiptStatus == receiptStatus &&
+                cachedItem.groupedMediaItems == entry.albumMediaItems
+            ) {
+                result.add(cachedItem)
+                continue
+            }
+
             val isDeleted = msg.isDeletedEffective
             val ludoCode = if (!isDeleted && msg.messageType == MessageType.TEXT) {
                 LudoInviteCodec.extractRoomCode(msg.text)
@@ -436,12 +484,6 @@ object UiDisplayModelMapper {
                 emptyList()
             }
 
-            val receiptStatus = if (isOwn && !msg.isSystemMessage) {
-                chat.resolveOutgoingTickState(msg = msg, myUid = currentUserId)
-            } else {
-                MessageDeliveryStatus.SENT
-            }
-
             val contentType = when {
                 msg.isSystemMessage -> "system_pill"
                 entry.albumMediaItems != null -> if (isOwn) "media_album_out" else "media_album_in"
@@ -467,11 +509,9 @@ object UiDisplayModelMapper {
                     isOwnMessage = isOwn,
                     isGroupChat = chat.isGroup,
                     isSystemMessage = msg.isSystemMessage,
-                    senderPhotoUrl = chat.participantInfo[msg.senderId]?.photoURL.orEmpty(),
-                    senderDisplayName = msg.senderName.ifBlank {
-                        chat.participantInfo[msg.senderId]?.displayName.orEmpty().ifBlank { "Member" }
-                    },
-                    showSenderName = chat.isGroup && !isOwn && !groupedWithPrev,
+                    senderPhotoUrl = senderPhotoUrl,
+                    senderDisplayName = senderDisplayName,
+                    showSenderName = showSenderName,
                     clusterPosition = clusterPosition,
                     isFirstInGroup = !groupedWithPrev,
                     isLastInGroup = !groupedWithNext,
@@ -535,6 +575,14 @@ object UiDisplayModelMapper {
             }
         } else {
             null
+        }
+
+        // Friendly preview for Truth & Dare Challenge cards dropped into chat
+        com.example.truthdare.TruthDareChallengeCodec.previewSummary(raw)?.let { tdSummary ->
+            return ResolvedChatPreview(
+                text = tdSummary,
+                senderPrefix = groupSenderPrefix
+            )
         }
 
         // Detect game invite previews and map to compact styled micro-badges

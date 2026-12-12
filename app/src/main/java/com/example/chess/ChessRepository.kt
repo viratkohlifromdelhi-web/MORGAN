@@ -6,6 +6,7 @@ import com.example.data.FirebaseProvider
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
 import java.security.SecureRandom
 import java.util.UUID
@@ -84,7 +85,9 @@ class ChessRepository {
                     "phase" to ChessRoomStatus.WAITING.wire,
                     "fen" to ChessEngineHelper.INITIAL_FEN,
                     "turnSide" to ChessSide.WHITE.wire,
+                    "activeTurn" to ChessSide.WHITE.wire,
                     "moveSeq" to 0,
+                    "moveCount" to 0,
                     "lastMoveUci" to "",
                     "lastMoveSan" to "",
                     "lastMoveEvent" to "MOVE",
@@ -93,7 +96,11 @@ class ChessRepository {
                     "fenHistory" to listOf(ChessEngineHelper.positionKey(ChessEngineHelper.INITIAL_FEN)),
                     "whiteTimeMs" to timeControl.initialMs,
                     "blackTimeMs" to timeControl.initialMs,
+                    "incrementMs" to timeControl.incrementMs,
+                    "isUnlimited" to timeControl.isUnlimited,
+                    "timeControlLabel" to timeControl.label,
                     "turnStartedAt" to 0L,
+                    "lastTurnStartedAt" to 0L,
                     "drawOfferByUid" to "",
                     "winnerUid" to "",
                     "winnerSide" to "",
@@ -188,7 +195,10 @@ class ChessRepository {
                 "meta/status" to ChessRoomStatus.PLAYING.wire,
                 "meta/lastActivityAt" to nowMs,
                 "game/phase" to ChessRoomStatus.PLAYING.wire,
-                "game/turnStartedAt" to nowMs,
+                "game/turnSide" to ChessSide.WHITE.wire,
+                "game/activeTurn" to ChessSide.WHITE.wire,
+                "game/turnStartedAt" to ServerValue.TIMESTAMP,
+                "game/lastTurnStartedAt" to ServerValue.TIMESTAMP,
                 "chat/$msgId" to mapOf(
                     "senderUid" to "system",
                     "senderName" to "Morgan",
@@ -222,6 +232,31 @@ class ChessRepository {
         }
     }
 
+    suspend fun updateWaitingTimeControl(
+        roomCode: String,
+        timeControl: ChessTimeControl
+    ): Result<Unit> {
+        return try {
+            val nowMs = System.currentTimeMillis()
+            rtdb().reference.child(ROOT_ROOMS).child(roomCode).updateChildren(
+                mapOf(
+                    "meta/timeControl" to timeControl.wire,
+                    "meta/lastActivityAt" to nowMs,
+                    "game/whiteTimeMs" to timeControl.initialMs,
+                    "game/blackTimeMs" to timeControl.initialMs,
+                    "game/incrementMs" to timeControl.incrementMs,
+                    "game/isUnlimited" to timeControl.isUnlimited,
+                    "game/timeControlLabel" to timeControl.label
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun makeMove(
         room: ChessRoom,
         myUid: String,
@@ -240,28 +275,31 @@ class ChessRepository {
                 return Result.failure(IllegalStateException("Wait for your turn."))
             }
 
-            val nowMs = System.currentTimeMillis()
+            val nowServerMs = ChessClockEngine.nowServerMs()
             val tc = room.meta.timeControlEnum
+            val isUnlimited = game.isUnlimited || tc.isUnlimited
+            val incrementMs = if (game.incrementMs > 0L) game.incrementMs else tc.incrementMs
             var whiteTime = game.whiteTimeMs
             var blackTime = game.blackTimeMs
 
-            // Clocks start ticking after White's first move (moveSeq >= 1) so nobody loses time while loading
-            if (tc.isTimed && game.moveSeq >= 1 && game.turnStartedAt > 0L) {
-                val elapsed = (nowMs - game.turnStartedAt).coerceAtLeast(0L)
+            // Server-offset authoritative deduction + atomic Fischer increment (+5s for 10+5 / 20+5)
+            val turnStart = game.effectiveTurnStartedAt
+            if (!isUnlimited && turnStart > 0L) {
+                val elapsed = (nowServerMs - turnStart).coerceAtLeast(0L)
                 if (me.sideEnum == ChessSide.WHITE) {
                     whiteTime = (whiteTime - elapsed).coerceAtLeast(0L)
                     if (whiteTime <= 0L) {
                         claimTimeout(room, timedOutSide = ChessSide.WHITE)
                         return Result.failure(IllegalStateException("Time expired!"))
                     }
-                    whiteTime += tc.incrementMs
+                    whiteTime += incrementMs
                 } else {
                     blackTime = (blackTime - elapsed).coerceAtLeast(0L)
                     if (blackTime <= 0L) {
                         claimTimeout(room, timedOutSide = ChessSide.BLACK)
                         return Result.failure(IllegalStateException("Time expired!"))
                     }
-                    blackTime += tc.incrementMs
+                    blackTime += incrementMs
                 }
             }
 
@@ -302,10 +340,12 @@ class ChessRepository {
             }
 
             val updates = mutableMapOf<String, Any?>(
-                "meta/lastActivityAt" to nowMs,
+                "meta/lastActivityAt" to ServerValue.TIMESTAMP,
                 "game/fen" to result.newFen,
                 "game/turnSide" to nextTurnSide.wire,
+                "game/activeTurn" to nextTurnSide.wire,
                 "game/moveSeq" to (game.moveSeq + 1),
+                "game/moveCount" to (game.moveSeq + 1),
                 "game/lastMoveUci" to result.uci,
                 "game/lastMoveSan" to result.san,
                 "game/lastMoveEvent" to result.eventType,
@@ -314,7 +354,11 @@ class ChessRepository {
                 "game/fenHistory" to nextFenHistory,
                 "game/whiteTimeMs" to whiteTime,
                 "game/blackTimeMs" to blackTime,
-                "game/turnStartedAt" to nowMs,
+                "game/incrementMs" to incrementMs,
+                "game/isUnlimited" to isUnlimited,
+                "game/timeControlLabel" to tc.label,
+                "game/turnStartedAt" to ServerValue.TIMESTAMP,
+                "game/lastTurnStartedAt" to ServerValue.TIMESTAMP,
                 "game/drawOfferByUid" to ""
             )
 
@@ -512,11 +556,13 @@ class ChessRepository {
                 val tc = room.meta.timeControlEnum
                 val updates = mutableMapOf<String, Any?>(
                     "meta/status" to ChessRoomStatus.PLAYING.wire,
-                    "meta/lastActivityAt" to nowMs,
+                    "meta/lastActivityAt" to ServerValue.TIMESTAMP,
                     "game/phase" to ChessRoomStatus.PLAYING.wire,
                     "game/fen" to ChessEngineHelper.INITIAL_FEN,
                     "game/turnSide" to ChessSide.WHITE.wire,
+                    "game/activeTurn" to ChessSide.WHITE.wire,
                     "game/moveSeq" to 0,
+                    "game/moveCount" to 0,
                     "game/lastMoveUci" to "",
                     "game/lastMoveSan" to "",
                     "game/lastMoveEvent" to "MOVE",
@@ -525,7 +571,11 @@ class ChessRepository {
                     "game/fenHistory" to listOf(ChessEngineHelper.positionKey(ChessEngineHelper.INITIAL_FEN)),
                     "game/whiteTimeMs" to tc.initialMs,
                     "game/blackTimeMs" to tc.initialMs,
-                    "game/turnStartedAt" to nowMs,
+                    "game/incrementMs" to tc.incrementMs,
+                    "game/isUnlimited" to tc.isUnlimited,
+                    "game/timeControlLabel" to tc.label,
+                    "game/turnStartedAt" to ServerValue.TIMESTAMP,
+                    "game/lastTurnStartedAt" to ServerValue.TIMESTAMP,
                     "game/drawOfferByUid" to "",
                     "game/winnerUid" to "",
                     "game/winnerSide" to "",
@@ -613,24 +663,31 @@ class ChessRepository {
         myUid: String,
         senderName: String,
         text: String,
-        stickerId: String = ""
+        stickerId: String = "",
+        replyToMessageId: String = "",
+        replyToSenderName: String = "",
+        replyToText: String = ""
     ) {
         val clean = text.trim().take(240)
         if (clean.isBlank() && stickerId.isBlank()) return
         runCatching {
-            val nowMs = System.currentTimeMillis()
+            val nowMs = ChessClockEngine.nowServerMs()
             val msgId = "${nowMs}_${UUID.randomUUID().toString().take(6)}"
+            val payload = mutableMapOf<String, Any>(
+                "senderUid" to myUid,
+                "senderName" to senderName.ifBlank { "Player" },
+                "text" to clean,
+                "stickerId" to stickerId,
+                "isSystem" to false,
+                "timestamp" to nowMs
+            )
+            if (replyToMessageId.isNotBlank()) {
+                payload["replyToMessageId"] = replyToMessageId
+                payload["replyToSenderName"] = replyToSenderName.trim().take(48)
+                payload["replyToText"] = replyToText.trim().take(120)
+            }
             rtdb().reference.child(ROOT_ROOMS).child(roomCode).child("chat").child(msgId)
-                .setValue(
-                    mapOf(
-                        "senderUid" to myUid,
-                        "senderName" to senderName.ifBlank { "Player" },
-                        "text" to clean,
-                        "stickerId" to stickerId,
-                        "isSystem" to false,
-                        "timestamp" to nowMs
-                    )
-                ).await()
+                .setValue(payload).await()
         }
     }
 
@@ -783,12 +840,24 @@ class ChessRepository {
             rematchReady[uid] = rChild.value == true
         }
 
+        val rawActiveTurn = (gSnap.child("activeTurn").value as? String)?.takeIf { it.isNotBlank() }
+            ?: (gSnap.child("turnSide").value as? String)?.takeIf { it.isNotBlank() }
+            ?: ChessSide.WHITE.wire
+        val parsedTurnStartedAt = (gSnap.child("turnStartedAt").value as? Number)?.toLong() ?: 0L
+        val parsedLastTurnStartedAt = (gSnap.child("lastTurnStartedAt").value as? Number)?.toLong() ?: parsedTurnStartedAt
+        val parsedIncrementMs = (gSnap.child("incrementMs").value as? Number)?.toLong() ?: meta.timeControlEnum.incrementMs
+        val parsedUnlimited = (gSnap.child("isUnlimited").value as? Boolean) ?: meta.timeControlEnum.isUnlimited
+        val parsedTcLabel = (gSnap.child("timeControlLabel").value as? String)?.takeIf { it.isNotBlank() }
+            ?: meta.timeControlEnum.label
+
         val game = ChessGameState(
             phase = gSnap.child("phase").value as? String ?: meta.status,
             fen = (gSnap.child("fen").value as? String)?.ifBlank { ChessEngineHelper.INITIAL_FEN }
                 ?: ChessEngineHelper.INITIAL_FEN,
-            turnSide = gSnap.child("turnSide").value as? String ?: ChessSide.WHITE.wire,
-            moveSeq = (gSnap.child("moveSeq").value as? Number)?.toInt() ?: 0,
+            turnSide = rawActiveTurn,
+            moveSeq = (gSnap.child("moveSeq").value as? Number)?.toInt()
+                ?: (gSnap.child("moveCount").value as? Number)?.toInt()
+                ?: 0,
             lastMoveUci = gSnap.child("lastMoveUci").value as? String ?: "",
             lastMoveSan = gSnap.child("lastMoveSan").value as? String ?: "",
             lastMoveEvent = gSnap.child("lastMoveEvent").value as? String ?: "MOVE",
@@ -797,7 +866,11 @@ class ChessRepository {
             fenHistory = fenHistory,
             whiteTimeMs = (gSnap.child("whiteTimeMs").value as? Number)?.toLong() ?: meta.timeControlEnum.initialMs,
             blackTimeMs = (gSnap.child("blackTimeMs").value as? Number)?.toLong() ?: meta.timeControlEnum.initialMs,
-            turnStartedAt = (gSnap.child("turnStartedAt").value as? Number)?.toLong() ?: 0L,
+            incrementMs = parsedIncrementMs,
+            isUnlimited = parsedUnlimited,
+            timeControlLabel = parsedTcLabel,
+            turnStartedAt = parsedTurnStartedAt,
+            lastTurnStartedAt = parsedLastTurnStartedAt,
             drawOfferByUid = gSnap.child("drawOfferByUid").value as? String ?: "",
             winnerUid = gSnap.child("winnerUid").value as? String ?: "",
             winnerSide = gSnap.child("winnerSide").value as? String ?: "",
@@ -821,6 +894,9 @@ class ChessRepository {
                 senderName = mChild.child("senderName").value as? String ?: "Player",
                 text = mChild.child("text").value as? String ?: "",
                 stickerId = mChild.child("stickerId").value as? String ?: "",
+                replyToMessageId = mChild.child("replyToMessageId").value as? String ?: "",
+                replyToSenderName = mChild.child("replyToSenderName").value as? String ?: "",
+                replyToText = mChild.child("replyToText").value as? String ?: "",
                 isSystem = mChild.child("isSystem").value == true,
                 timestamp = (mChild.child("timestamp").value as? Number)?.toLong() ?: 0L
             )

@@ -167,12 +167,8 @@ fun MorganWorkspaceScreen(
     val selectedChatId by viewModel.selectedChatId.collectAsStateWithLifecycle()
     val activeChat by viewModel.activeChat.collectAsStateWithLifecycle()
     val messagesState by viewModel.activeMessagesState.collectAsStateWithLifecycle()
-    val uiMessageItems by viewModel.uiMessageItems.collectAsStateWithLifecycle()
-    val recentlySentMessageIds by viewModel.recentlySentMessageIds.collectAsStateWithLifecycle()
+    val uiMessageList by viewModel.uiMessageList.collectAsStateWithLifecycle()
     val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
-    val composerText by viewModel.composerText.collectAsStateWithLifecycle()
-    val replyTarget by viewModel.replyTarget.collectAsStateWithLifecycle()
-    val editingTarget by viewModel.editingTarget.collectAsStateWithLifecycle()
     val newChatModalState by viewModel.newChatModalState.collectAsStateWithLifecycle()
     val profileModalState by viewModel.profileModalState.collectAsStateWithLifecycle()
     val gifPickerState by viewModel.gifPickerState.collectAsStateWithLifecycle()
@@ -887,12 +883,11 @@ fun MorganWorkspaceScreen(
                                         currentUserId = viewModel.currentUserId,
                                         messagesState = messagesState,
                                         uploadState = uploadState,
-                                        composerText = composerText,
-                                        replyTarget = replyTarget,
-                                        editingTarget = editingTarget,
+                                        composerTextFlow = viewModel.composerText,
+                                        replyTargetFlow = viewModel.replyTarget,
+                                        editingTargetFlow = viewModel.editingTarget,
                                         chatTheme = themeSettings.chatTheme,
                                         onSelectChatTheme = handleSelectChatTheme,
-                                        recentlySentMessageIds = recentlySentMessageIds,
                                         showBackButton = false,
                                         onBack = { viewModel.selectChat(null) },
                                         onComposerTextChanged = viewModel::updateComposerText,
@@ -976,7 +971,13 @@ fun MorganWorkspaceScreen(
                                         onCancelChatRequest = { viewModel.cancelChatRequest(dmOtherUidExp) },
                                         onAcceptChatRequest = { viewModel.acceptChatRequest(dmOtherUidExp) },
                                         onDeclineChatRequest = { viewModel.declineChatRequest(dmOtherUidExp) },
-                                        precomputedMessageItems = uiMessageItems,
+                                        onSendTruthDareChallengeMessage = { encoded ->
+                                            viewModel.sendTruthDareChallengeMessage(selectedRoom.id, encoded)
+                                        },
+                                        onSendTruthDareLeaderboardMessage = { encoded ->
+                                            viewModel.sendTruthDareLeaderboardMessage(selectedRoom.id, encoded)
+                                        },
+                                        precomputedMessageList = uiMessageList,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1238,12 +1239,11 @@ fun MorganWorkspaceScreen(
                                     currentUserId = viewModel.currentUserId,
                                     messagesState = messagesState,
                                     uploadState = uploadState,
-                                    composerText = composerText,
-                                    replyTarget = replyTarget,
-                                    editingTarget = editingTarget,
+                                    composerTextFlow = viewModel.composerText,
+                                    replyTargetFlow = viewModel.replyTarget,
+                                    editingTargetFlow = viewModel.editingTarget,
                                     chatTheme = themeSettings.chatTheme,
                                     onSelectChatTheme = handleSelectChatTheme,
-                                    recentlySentMessageIds = recentlySentMessageIds,
                                     showBackButton = true,
                                     onBack = { handleSelectChatDebounced(null) },
                                     onComposerTextChanged = viewModel::updateComposerText,
@@ -1327,7 +1327,13 @@ fun MorganWorkspaceScreen(
                                     onCancelChatRequest = { viewModel.cancelChatRequest(dmOtherUidCompact) },
                                     onAcceptChatRequest = { viewModel.acceptChatRequest(dmOtherUidCompact) },
                                     onDeclineChatRequest = { viewModel.declineChatRequest(dmOtherUidCompact) },
-                                    precomputedMessageItems = uiMessageItems,
+                                    onSendTruthDareChallengeMessage = { encoded ->
+                                        viewModel.sendTruthDareChallengeMessage(roomToShow.id, encoded)
+                                    },
+                                    onSendTruthDareLeaderboardMessage = { encoded ->
+                                        viewModel.sendTruthDareLeaderboardMessage(roomToShow.id, encoded)
+                                    },
+                                    precomputedMessageList = uiMessageList,
                                     modifier = Modifier.fillMaxSize()
                                 )
                         }
@@ -1527,11 +1533,13 @@ fun MorganWorkspaceScreen(
                     onResign = chessViewModel::resign,
                     onRequestRematch = chessViewModel::requestRematch,
                     onSendReaction = chessViewModel::sendReaction,
-                    onSendChatMessage = { text, stickerId ->
+                    onUpdateWaitingTimeControl = chessViewModel::updateWaitingTimeControl,
+                    onSendChatMessage = { text, stickerId, replyTo ->
                         chessViewModel.sendChatMessage(
                             text = text,
                             senderName = currentUserDisplayName.ifBlank { "Player" },
-                            stickerId = stickerId
+                            stickerId = stickerId,
+                            replyTo = replyTo
                         )
                     },
                     onSendDirectInvite = { targetUid ->

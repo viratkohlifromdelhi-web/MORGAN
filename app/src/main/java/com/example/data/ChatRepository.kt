@@ -316,7 +316,7 @@ class ChatRepository(
                 interests = cleanedInterests
             )
 
-            val userUpdates = mapOf(
+            val userUpdates = mutableMapOf<String, Any>(
                 "displayName" to trimmedName,
                 "bio" to trimmedBio,
                 "statusMessage" to trimmedStatus,
@@ -324,10 +324,21 @@ class ChatRepository(
                 "photoURL" to trimmedPhoto,
                 "interests" to cleanedInterests,
                 "searchKeywords" to searchKeywords,
+                "phoneNumber" to trimmedPhone,
+                "phone" to trimmedPhone,
+                "contactEmail" to normalizedGmail,
                 "lastSeen" to FieldValue.serverTimestamp(),
                 "lastActiveAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (ProfileCompletionValidator.isValidDisplayName(trimmedName) &&
+                ProfileCompletionValidator.isValidUsername(cleanUsernameForKeywords) &&
+                ProfileCompletionValidator.isValidEmail(normalizedGmail) &&
+                ProfileCompletionValidator.isValidIndianPhone(trimmedPhone)
+            ) {
+                userUpdates["profileCompleted"] = true
+                userUpdates["accountSetupCompleted"] = true
+            }
 
             val privatePayload = mutableMapOf<String, Any>(
                 "phoneNumber" to trimmedPhone,
@@ -1114,11 +1125,18 @@ class ChatRepository(
                 "displayName" to cleanDisplayName,
                 "contactEmail" to cleanEmail,
                 "phoneNumber" to cleanPhone,
+                "phone" to cleanPhone,
                 "dateOfBirth" to cleanDob,
                 "gender" to cleanGender,
                 "city" to cleanCity,
                 "bio" to cleanBio,
                 "accountSetupCompleted" to completed,
+                "profileCompleted" to (
+                    ProfileCompletionValidator.isValidDisplayName(cleanDisplayName) &&
+                        ProfileCompletionValidator.isValidUsername(cleanUsername) &&
+                        ProfileCompletionValidator.isValidEmail(cleanEmail) &&
+                        ProfileCompletionValidator.isValidIndianPhone(cleanPhone)
+                    ),
                 "searchKeywords" to keywords,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -1127,7 +1145,9 @@ class ChatRepository(
             }
             if (activeAuthEmail.isNotBlank()) {
                 userUpdates["authEmail"] = activeAuthEmail
-                userUpdates["email"] = activeAuthEmail
+                userUpdates["email"] = if (ProfileCompletionValidator.isValidEmail(cleanEmail)) cleanEmail else activeAuthEmail
+            } else if (ProfileCompletionValidator.isValidEmail(cleanEmail)) {
+                userUpdates["email"] = cleanEmail
             }
             db.collection("users").document(uid).set(userUpdates, SetOptions.merge()).await()
 
@@ -1187,6 +1207,197 @@ class ChatRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Mandatory Complete Profile Gate write (format validation ONLY — zero OTP, zero verification emails).
+     * Saves displayName, username (reserving `usernames/{handle}` if changed/new), contactEmail/email,
+     * `+91XXXXXXXXXX` phone/phoneNumber, and `profileCompleted = true` directly to `users/{uid}` and
+     * `users/{uid}/private/details`.
+     */
+    suspend fun saveMandatoryProfileGate(
+        uid: String,
+        displayName: String,
+        username: String,
+        previousUsername: String,
+        email: String,
+        tenDigitPhone: String,
+        bio: String = "",
+        city: String = "",
+        photoUrl: String = ""
+    ): Result<UserProfile> {
+        val path = "users/$uid"
+        return try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Refusing cross-user profile update." }
+
+            val cleanName = displayName.trim().take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
+            val cleanUsername = ProfileCompletionValidator.normalizeUsername(username)
+            val cleanPrevUsername = ProfileCompletionValidator.normalizeUsername(previousUsername)
+            val cleanEmail = email.trim().lowercase(Locale.US).take(254)
+            val cleanDigits = ProfileCompletionValidator.extractTenDigits(tenDigitPhone)
+            val formattedPhone = ProfileCompletionValidator.formatIndianPhone(cleanDigits)
+            val cleanBio = bio.trim().take(ChatSchemaConstants.MAX_BIO_LENGTH)
+            val cleanCity = city.trim().take(80)
+
+            require(ProfileCompletionValidator.isValidDisplayName(cleanName)) {
+                "Display name must be at least 2 characters."
+            }
+            require(ProfileCompletionValidator.isValidUsername(cleanUsername)) {
+                "Username must be 3–24 characters using lowercase letters, numbers, or underscores."
+            }
+            require(ProfileCompletionValidator.isValidEmail(cleanEmail)) {
+                "Enter a valid email address."
+            }
+            require(ProfileCompletionValidator.isValidTenDigitNumber(cleanDigits)) {
+                "Enter a valid 10-digit mobile number."
+            }
+
+            // Reserve username atomically in `usernames/{cleanUsername}` if new or changed
+            val usernameRef = db.collection("usernames").document(cleanUsername)
+            val existingHandle = usernameRef.get().await()
+            if (existingHandle.exists()) {
+                val ownerUid = existingHandle.getString("uid").orEmpty()
+                if (ownerUid.isNotBlank() && ownerUid != uid) {
+                    val deletedOwner = runCatching {
+                        db.collection("deletedAccounts").document(ownerUid).get().await().exists()
+                    }.getOrDefault(false)
+                    if (!deletedOwner) {
+                        return Result.failure(IllegalArgumentException("Username @$cleanUsername is already taken. Try another one."))
+                    }
+                }
+            }
+
+            val keywords = ChatSchemaConstants.buildSearchKeywords(
+                username = cleanUsername,
+                displayName = cleanName,
+                city = cleanCity,
+                interests = emptyList()
+            )
+            val device = DeviceMetadataCollector.collect()
+            val activeAuthEmail = auth.currentUser?.email?.trim()?.lowercase(Locale.US).orEmpty()
+
+            val userUpdates = mutableMapOf<String, Any>(
+                "uid" to uid,
+                "username" to cleanUsername,
+                "displayName" to cleanName,
+                "contactEmail" to cleanEmail,
+                "email" to cleanEmail,
+                "phone" to formattedPhone,
+                "phoneNumber" to formattedPhone,
+                "bio" to cleanBio,
+                "city" to cleanCity,
+                "profileCompleted" to true,
+                "accountSetupCompleted" to true,
+                "searchKeywords" to keywords,
+                "lastSeen" to FieldValue.serverTimestamp(),
+                "lastActiveAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (activeAuthEmail.isNotBlank()) {
+                userUpdates["authEmail"] = activeAuthEmail
+            }
+            if (photoUrl.isNotBlank()) {
+                userUpdates["photoURL"] = photoUrl.trim().take(1000)
+            }
+
+            val privatePayload = mapOf(
+                "username" to cleanUsername,
+                "gmail" to cleanEmail,
+                "phoneNumber" to formattedPhone,
+                "city" to cleanCity,
+                "deviceManufacturer" to device.deviceManufacturer,
+                "deviceModel" to device.deviceModel,
+                "deviceBrand" to device.deviceBrand,
+                "androidVersion" to device.androidVersion,
+                "sdkInt" to device.sdkInt,
+                "locale" to device.locale,
+                "timeZone" to device.timeZone,
+                "appVersion" to device.appVersion,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val batch = db.batch()
+            val userRef = db.collection("users").document(uid)
+            val privateRef = userRef.collection("private").document("details")
+            batch.set(userRef, userUpdates, SetOptions.merge())
+            batch.set(privateRef, privatePayload, SetOptions.merge())
+            batch.set(
+                usernameRef,
+                mapOf(
+                    "uid" to uid,
+                    "username" to cleanUsername,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            if (cleanPrevUsername.isNotBlank() && cleanPrevUsername != cleanUsername) {
+                runCatching {
+                    val prevSnap = db.collection("usernames").document(cleanPrevUsername).get().await()
+                    if (prevSnap.exists() && prevSnap.getString("uid") == uid) {
+                        batch.delete(prevSnap.reference)
+                    }
+                }
+            }
+            batch.commit().await()
+
+            // Refresh participantInfo in existing chats in the background
+            runCatching {
+                val userChats = db.collection("chats")
+                    .whereArrayContains("participantIds", uid)
+                    .get()
+                    .await()
+                if (!userChats.isEmpty) {
+                    val chatBatch = db.batch()
+                    val summary = mapOf(
+                        "displayName" to cleanName,
+                        "photoURL" to photoUrl,
+                        "username" to cleanUsername
+                    )
+                    userChats.documents.forEach { chatDoc ->
+                        chatBatch.update(chatDoc.reference, "participantInfo.$uid", summary)
+                    }
+                    chatBatch.commit().await()
+                }
+            }
+
+            ActivityLogger.log(
+                eventType = ActivityLogEvent.PROFILE_UPDATED,
+                screen = "CompleteProfileGate",
+                payload = mapOf(
+                    "profileCompleted" to true,
+                    "hasEmail" to true,
+                    "hasPhone" to true
+                ),
+                uidOverride = uid,
+                usernameOverride = cleanUsername,
+                dbOverride = db
+            )
+
+            Result.success(
+                UserProfile(
+                    id = uid,
+                    uid = uid,
+                    username = cleanUsername,
+                    displayName = cleanName,
+                    email = cleanEmail,
+                    authEmail = activeAuthEmail,
+                    contactEmail = cleanEmail,
+                    phone = formattedPhone,
+                    phoneNumber = formattedPhone,
+                    bio = cleanBio,
+                    city = cleanCity,
+                    photoURL = photoUrl,
+                    profileCompleted = true,
+                    accountSetupCompleted = true
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(withPathContext(e, path))
         }
     }
 
@@ -2419,6 +2630,7 @@ class ChatRepository(
                 MessageType.POLL -> "Poll: ${poll?.question ?: trimmed}"
                 MessageType.GIF -> trimmed.ifBlank { "GIF" }
                 MessageType.SYSTEM -> trimmed.ifBlank { "System update" }
+                MessageType.TD_LEADERBOARD -> "🏆 Truth & Dare Leaderboard"
             }.take(ChatSchemaConstants.MAX_MESSAGE_LENGTH)
 
             val cachedRoom = AppPreloader.cachedChats.value.firstOrNull { it.id == chatId }
@@ -2813,10 +3025,12 @@ class ChatRepository(
             email = safeString("email"),
             authEmail = safeString("authEmail"),
             contactEmail = safeString("contactEmail"),
-            phoneNumber = safeString("phoneNumber"),
+            phoneNumber = safeString("phoneNumber").ifBlank { safeString("phone") },
+            phone = safeString("phone").ifBlank { safeString("phoneNumber") },
             dateOfBirth = safeString("dateOfBirth"),
             gender = safeString("gender"),
-            accountSetupCompleted = safeBoolean("accountSetupCompleted"),
+            accountSetupCompleted = safeBoolean("accountSetupCompleted") || safeBoolean("profileCompleted"),
+            profileCompleted = safeBoolean("profileCompleted"),
             photoURL = safeString("photoURL"),
             bio = safeString("bio"),
             statusMessage = safeString("statusMessage"),

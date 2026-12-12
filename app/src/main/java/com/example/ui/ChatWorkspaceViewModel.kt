@@ -58,6 +58,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -72,6 +73,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -81,6 +83,12 @@ import java.io.File
 import java.util.UUID
 
 import kotlinx.coroutines.Job
+
+enum class ProfileGateStatus {
+    CHECKING,
+    INCOMPLETE,
+    COMPLETE
+}
 
 @androidx.compose.runtime.Immutable
 data class PendingMediaDraft(
@@ -270,6 +278,9 @@ class ChatWorkspaceViewModel(
 
     private val _profileRefreshTrigger = MutableStateFlow(0)
     private val _localProfilePatch = MutableStateFlow<UserProfile?>(null)
+    private val _hasLoadedRemoteProfile = MutableStateFlow(false)
+    private val _hasLoadedPrivateDetails = MutableStateFlow(false)
+    private val _profileGateTimeoutElapsed = MutableStateFlow(false)
     private val _optimisticBlockedAdded = MutableStateFlow<Set<String>>(emptySet())
     private val _optimisticBlockedRemoved = MutableStateFlow<Set<String>>(emptySet())
 
@@ -290,6 +301,10 @@ class ChatWorkspaceViewModel(
 
     fun startRealtimeSync() {
         if (!_realtimeSyncEnabled.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            delay(1_800L)
+            _profileGateTimeoutElapsed.value = true
+        }
         viewModelScope.launch(Dispatchers.IO) {
             syncUserProfileOnce()
             repository.startUserPresence(currentUserId)
@@ -491,10 +506,12 @@ class ChatWorkspaceViewModel(
                     flowOf(null)
                 } else {
                     repository.observeUserProfile(currentUserId)
+                        .onEach { _hasLoadedRemoteProfile.value = true }
                         .catch { error ->
                             val firestoreError = unwrapFirestoreException(error)
                             if (firestoreError == null && error is CancellationException) throw error
                             Log.w(TAG, "Error observing profile — staying signed in with fallback profile", firestoreError ?: error)
+                            _hasLoadedRemoteProfile.value = true
                             emit(null)
                         }
                 }
@@ -510,14 +527,18 @@ class ChatWorkspaceViewModel(
         val base = remote ?: cachedProfile?.takeIf { it.uid == currentUserId || it.id == currentUserId }
         val merged = when {
             base != null && localPatch != null -> base.copy(
+                username = localPatch.username.ifBlank { base.username },
                 displayName = localPatch.displayName.ifBlank { base.displayName },
-                contactEmail = localPatch.contactEmail,
-                phoneNumber = localPatch.phoneNumber,
-                dateOfBirth = localPatch.dateOfBirth,
-                gender = localPatch.gender,
-                city = localPatch.city,
-                bio = localPatch.bio,
-                accountSetupCompleted = localPatch.accountSetupCompleted
+                email = localPatch.email.ifBlank { base.email },
+                contactEmail = localPatch.contactEmail.ifBlank { base.contactEmail },
+                phone = localPatch.phone.ifBlank { base.phone },
+                phoneNumber = localPatch.phoneNumber.ifBlank { base.phoneNumber },
+                dateOfBirth = localPatch.dateOfBirth.ifBlank { base.dateOfBirth },
+                gender = localPatch.gender.ifBlank { base.gender },
+                city = localPatch.city.ifBlank { base.city },
+                bio = localPatch.bio.ifBlank { base.bio },
+                profileCompleted = localPatch.profileCompleted || base.profileCompleted,
+                accountSetupCompleted = localPatch.accountSetupCompleted || base.accountSetupCompleted
             )
             base != null -> base
             localPatch != null -> localPatch
@@ -540,11 +561,13 @@ class ChatWorkspaceViewModel(
     val privateDetails: StateFlow<UserPrivateDetails?> = _realtimeSyncEnabled
         .flatMapLatest { enabled ->
             if (!enabled) flowOf(null) else repository.observePrivateDetails(currentUserId)
+                .onEach { _hasLoadedPrivateDetails.value = true }
         }
         .catch { error ->
             val firestoreError = unwrapFirestoreException(error)
             if (firestoreError == null && error is CancellationException) throw error
             Log.w(TAG, "Error observing private details", firestoreError ?: error)
+            _hasLoadedPrivateDetails.value = true
             emit(null)
         }
         .stateIn(
@@ -552,6 +575,41 @@ class ChatWorkspaceViewModel(
             started = SharingStarted.Eagerly,
             initialValue = null
         )
+
+    /**
+     * Authoritative Complete Profile Gate state:
+     * - `COMPLETE` immediately on Frame 0 if cached or live profile already has valid displayName,
+     *   username, email, and `+91` 10-digit phone.
+     * - `CHECKING` briefly while Firestore loads the user's profile doc if not yet complete in cache.
+     * - `INCOMPLETE` once Firestore loads (or timeout settles) and ANY required field is missing/invalid.
+     */
+    val profileGateStatus: StateFlow<ProfileGateStatus> = combine(
+        currentUserProfile,
+        privateDetails,
+        _hasLoadedRemoteProfile,
+        _hasLoadedPrivateDetails,
+        _profileGateTimeoutElapsed
+    ) { profile, priv, loadedRemote, loadedPrivate, timedOut ->
+        if (com.example.data.ProfileCompletionValidator.isProfileComplete(profile, priv)) {
+            ProfileGateStatus.COMPLETE
+        } else if ((loadedRemote && loadedPrivate) || timedOut) {
+            ProfileGateStatus.INCOMPLETE
+        } else {
+            ProfileGateStatus.CHECKING
+        }
+    }.distinctUntilChanged().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = run {
+            val cached = com.example.data.AppPreloader.cachedCurrentUserProfile.value
+                ?.takeIf { it.uid == currentUserId || it.id == currentUserId }
+            if (com.example.data.ProfileCompletionValidator.isProfileComplete(cached, null)) {
+                ProfileGateStatus.COMPLETE
+            } else {
+                ProfileGateStatus.CHECKING
+            }
+        }
+    )
 
     val recentSessions: StateFlow<List<UserSessionLog>> = _realtimeSyncEnabled
         .flatMapLatest { enabled ->
@@ -1166,28 +1224,67 @@ class ChatWorkspaceViewModel(
 
     /**
      * Off-main-thread pre-computed reversed UiMessageItems for the active conversation,
-     * falling back instantaneously to [preloadedMessagesByChatId] on Frame 0 before live Firestore settles.
+     * with incremental item-reference reuse (`previousItemsByKey`) and room-metadata scoping
+     * so sending 1 message does NOT re-format or re-allocate any of the previous messages.
      */
-    val uiMessageItems: StateFlow<List<UiMessageItem>> = combine(
-        activeChat,
-        activeMessagesState,
-        preloadedMessagesByChatId
-    ) { chat, msgState, preloadedPool ->
-        if (chat == null) return@combine emptyList()
-        if (msgState.messages.isEmpty()) {
-            return@combine preloadedPool[chat.id].orEmpty()
+    private val messageMappingChatRoom: Flow<ChatRoom?> = activeChat
+        .distinctUntilChanged { old, new ->
+            old?.id == new?.id &&
+                old?.isGroup == new?.isGroup &&
+                old?.participantIds == new?.participantIds &&
+                old?.participantInfo == new?.participantInfo &&
+                old?.readCursors == new?.readCursors &&
+                old?.deliveryCursors == new?.deliveryCursors &&
+                old?.lastMessageStatus == new?.lastMessageStatus
         }
-        UiDisplayModelMapper.buildReversedUiMessageItems(
-            messages = msgState.messages,
-            chat = chat,
-            currentUserId = currentUserId
-        )
+
+    val uiMessageItems: StateFlow<List<UiMessageItem>> = run {
+        var lastChatId: String? = null
+        var previousByKey: Map<String, UiMessageItem> = emptyMap()
+        combine(
+            messageMappingChatRoom,
+            activeMessagesState.map { it.messages }.distinctUntilChanged(),
+            preloadedMessagesByChatId
+        ) { chat, rawMessages, preloadedPool ->
+            if (chat == null) {
+                lastChatId = null
+                previousByKey = emptyMap()
+                return@combine emptyList<UiMessageItem>()
+            }
+            if (rawMessages.isEmpty()) {
+                val preloaded = preloadedPool[chat.id].orEmpty()
+                if (lastChatId != chat.id) {
+                    lastChatId = chat.id
+                    previousByKey = preloaded.associateBy { it.key }
+                }
+                return@combine preloaded
+            }
+            val cache = if (lastChatId == chat.id) previousByKey else emptyMap()
+            val mapped = UiDisplayModelMapper.buildReversedUiMessageItems(
+                messages = rawMessages,
+                chat = chat,
+                currentUserId = currentUserId,
+                previousItemsByKey = cache
+            )
+            lastChatId = chat.id
+            previousByKey = mapped.associateBy { it.key }
+            mapped
+        }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = emptyList()
+            )
     }
-        .flowOn(Dispatchers.Default)
+
+    val uiMessageList: StateFlow<UiMessageList> = uiMessageItems
+        .map { UiMessageList(it) }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
-            initialValue = emptyList()
+            initialValue = UiMessageList()
         )
 
     init {
@@ -2033,6 +2130,48 @@ class ChatWorkspaceViewModel(
                 _snackbarEvents.tryEmit("Ludo invite sent to ${targetChat?.displayTitle(currentUserId) ?: "chat"}!")
             }.onFailure { err ->
                 _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send Ludo invite")
+            }
+        }
+    }
+
+    fun sendTruthDareChallengeMessage(chatId: String, encodedText: String) {
+        val cleanText = encodedText.trim()
+        if (chatId.isBlank() || cleanText.isBlank()) return
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val targetChat = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+        viewModelScope.launch {
+            repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.TEXT,
+                text = cleanText,
+                replyTo = null,
+                otherParticipantIds = targetChat?.participantIds.orEmpty()
+            ).onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't post challenge card")
+            }
+        }
+    }
+
+    fun sendTruthDareLeaderboardMessage(chatId: String, encodedLeaderboardText: String) {
+        val cleanText = encodedLeaderboardText.trim()
+        if (chatId.isBlank() || cleanText.isBlank()) return
+        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val targetChat = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+        viewModelScope.launch {
+            repository.sendRichMessage(
+                chatId = chatId,
+                senderId = sender.uid,
+                senderName = sender.displayName,
+                type = MessageType.TD_LEADERBOARD,
+                text = cleanText,
+                replyTo = null,
+                otherParticipantIds = targetChat?.participantIds.orEmpty()
+            ).onSuccess {
+                _snackbarEvents.tryEmit("Leaderboard saved to Group Chat!")
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't save leaderboard card")
             }
         }
     }
@@ -3278,7 +3417,8 @@ class ChatWorkspaceViewModel(
                 }
                 MessageType.GIF ->
                     "Haha, great reaction! $sentText ✨"
-                MessageType.SYSTEM -> return@launch
+                MessageType.SYSTEM,
+                MessageType.TD_LEADERBOARD -> return@launch
                 MessageType.TEXT -> when {
                     lower.contains("http://") || lower.contains("https://") ->
                         "Nice link! Notice the domain preview card rendered right below your bubble."
@@ -3540,6 +3680,45 @@ class ChatWorkspaceViewModel(
                 current
             }
             state.copy(interestsInput = next, errorMessage = null)
+        }
+    }
+
+    suspend fun saveMandatoryProfile(
+        displayName: String,
+        username: String,
+        email: String,
+        tenDigitPhone: String,
+        bio: String,
+        city: String
+    ): Result<Unit> {
+        val current = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val res = repository.saveMandatoryProfileGate(
+            uid = currentUserId,
+            displayName = displayName,
+            username = username,
+            previousUsername = current.username,
+            email = email,
+            tenDigitPhone = tenDigitPhone,
+            bio = bio,
+            city = city,
+            photoUrl = current.photoURL
+        )
+        return res.map { updated ->
+            val merged = current.copy(
+                username = updated.username,
+                displayName = updated.displayName,
+                email = updated.email,
+                contactEmail = updated.contactEmail,
+                phone = updated.phone,
+                phoneNumber = updated.phoneNumber,
+                bio = updated.bio,
+                city = updated.city,
+                profileCompleted = true,
+                accountSetupCompleted = true
+            )
+            _localProfilePatch.value = merged
+            com.example.data.AppPreloader.updateCachedProfile(merged)
+            Unit
         }
     }
 

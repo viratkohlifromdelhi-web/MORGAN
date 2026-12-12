@@ -475,6 +475,24 @@ fun AdminChatInspectorScreen(
                                                                 color = metaColor
                                                             )
                                                         }
+                                                        MessageType.TD_LEADERBOARD -> {
+                                                            val parsed = com.example.truthdare.TruthDareChallengeCodec.parseLeaderboardMessage(msg.text)
+                                                            if (parsed != null) {
+                                                                com.example.truthdare.TruthDareLeaderboardChatCard(
+                                                                    parsed = parsed,
+                                                                    onShareFlexCard = {
+                                                                        onShowSnackbar("Read-only inspector: sharing disabled")
+                                                                    },
+                                                                    onLongPress = {}
+                                                                )
+                                                            } else {
+                                                                Text(
+                                                                    text = "🏆 Truth & Dare Leaderboard",
+                                                                    style = MaterialTheme.typography.bodyMedium,
+                                                                    color = textColor
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
 

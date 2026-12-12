@@ -163,6 +163,7 @@ fun GameWaitingRoomView(
     onLeaveRoom: () -> Unit,
     onCopyCodeFeedback: () -> Unit = {},
     rivalryBadgeText: String? = null,
+    extraHeaderContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -355,6 +356,8 @@ fun GameWaitingRoomView(
                         )
                     }
                 }
+
+                extraHeaderContent?.invoke()
 
                 // Prominent 6-char Room Code + Copy + Invite Friend Row
                 Row(

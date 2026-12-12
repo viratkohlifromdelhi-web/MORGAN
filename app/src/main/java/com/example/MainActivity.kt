@@ -596,26 +596,61 @@ fun MorganAppRoot(
                                                 delay(2_300L)
                                                 AppPreloader.startPreload(appCtx, uid)
                                             }
+                                        }
 
-                                            launch {
-                                                delay(650L)
-                                                if (PermissionHelper.shouldAutoShowStartupPermissions(appCtx)) {
+                                        val profileGateStatus by workspaceViewModel.profileGateStatus.collectAsStateWithLifecycle()
+
+                                        LaunchedEffect(uid, profileGateStatus) {
+                                            if (profileGateStatus == com.example.ui.ProfileGateStatus.COMPLETE) {
+                                                delay(550L)
+                                                if (PermissionHelper.shouldAutoShowStartupPermissions(context.applicationContext)) {
                                                     showStartupPermissionsSheet = true
                                                 }
+                                            } else {
+                                                showStartupPermissionsSheet = false
                                             }
                                         }
-                                        MorganWorkspaceScreen(
-                                            viewModel = workspaceViewModel,
-                                            themeSettings = themeSettings,
-                                            onSelectThemeMode = setThemeMode,
-                                            onCycleTheme = cycleThemeMode,
-                                            onSelectChatTheme = setChatTheme,
-                                            onCycleChatTheme = cycleChatTheme,
-                                            onSelectAccentPalette = setAccentPalette,
-                                            onToggleOledPureBlack = setOledPureBlack,
-                                            pendingDeepLink = pendingDeepLink,
-                                            onDeepLinkConsumed = onDeepLinkConsumed
-                                        )
+
+                                        when (profileGateStatus) {
+                                            com.example.ui.ProfileGateStatus.CHECKING -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(MaterialTheme.colorScheme.background),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    androidx.compose.material3.CircularProgressIndicator(
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        strokeWidth = 3.dp
+                                                    )
+                                                }
+                                            }
+
+                                            com.example.ui.ProfileGateStatus.INCOMPLETE -> {
+                                                CompleteProfileScreen(
+                                                    viewModel = workspaceViewModel,
+                                                    firebaseAuthEmail = user.email,
+                                                    onDone = {
+                                                        // profileGateStatus flips to COMPLETE automatically upon save
+                                                    }
+                                                )
+                                            }
+
+                                            com.example.ui.ProfileGateStatus.COMPLETE -> {
+                                                MorganWorkspaceScreen(
+                                                    viewModel = workspaceViewModel,
+                                                    themeSettings = themeSettings,
+                                                    onSelectThemeMode = setThemeMode,
+                                                    onCycleTheme = cycleThemeMode,
+                                                    onSelectChatTheme = setChatTheme,
+                                                    onCycleChatTheme = cycleChatTheme,
+                                                    onSelectAccentPalette = setAccentPalette,
+                                                    onToggleOledPureBlack = setOledPureBlack,
+                                                    pendingDeepLink = pendingDeepLink,
+                                                    onDeepLinkConsumed = onDeepLinkConsumed
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -623,7 +658,7 @@ fun MorganAppRoot(
                     }
                 }
 
-                // Editorial Startup Permissions Sheet (triggered ~450ms after login when Alerts or Battery are missing)
+                // Editorial Startup Permissions Sheet (triggered automatically when Notifications, Mic, or Camera are missing)
                 if (showStartupPermissionsSheet) {
                     StartupPermissionsSheet(
                         onDismiss = { showStartupPermissionsSheet = false },

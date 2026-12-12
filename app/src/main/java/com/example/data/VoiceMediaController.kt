@@ -105,6 +105,7 @@ class VoiceNoteRecorder(private val context: Context) {
     }
 }
 
+@androidx.compose.runtime.Immutable
 data class AudioPlaybackUiState(
     val activeMessageId: String? = null,
     val isPlaying: Boolean = false,

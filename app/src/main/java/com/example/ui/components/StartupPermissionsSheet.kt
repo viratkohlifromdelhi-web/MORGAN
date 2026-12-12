@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -65,10 +69,17 @@ import com.example.data.PermissionHelper
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
 
+private tailrec fun Context.findActivityOrNull(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivityOrNull()
+    else -> null
+}
+
 /**
  * Editorial Espresso Dark / Oat Paper Light bottom sheet guiding the user through
- * Notifications, Unrestricted Battery, OEM Autostart (Xiaomi/Vivo/Oppo/OnePlus/Samsung),
- * and optional Microphone access so closed-app alerts & double-ticks work reliably.
+ * Morgan's required permissions: Notifications, Microphone (`RECORD_AUDIO`), Camera (`CAMERA`),
+ * Unrestricted Battery, and OEM Autostart — with 1-tap `RequestMultiplePermissions()` batching,
+ * permanent-denial App Settings fallback, and live `Lifecycle.Event.ON_RESUME` status sync.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,26 +88,31 @@ fun StartupPermissionsSheet(
     onMaybeLater: () -> Unit = onDismiss
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivityOrNull() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val colors = MorganTheme.colors
 
     val oemInfo = remember(context) { PermissionHelper.detectOemAutostartInfo(context) }
 
     var notifAllowed by remember(context) { mutableStateOf(PermissionHelper.isNotificationAllowed(context)) }
+    var micGranted by remember(context) { mutableStateOf(PermissionHelper.isMicGranted(context)) }
+    var cameraGranted by remember(context) { mutableStateOf(PermissionHelper.isCameraGranted(context)) }
     var batteryUnrestricted by remember(context) { mutableStateOf(PermissionHelper.isBatteryUnrestricted(context)) }
     var oemChecked by remember(context) { mutableStateOf(PermissionHelper.isOemAutostartChecked(context)) }
-    var micGranted by remember(context) { mutableStateOf(PermissionHelper.isMicGranted(context)) }
 
     fun refreshAll(playTickOnUpgrade: Boolean) {
         val nextNotif = PermissionHelper.isNotificationAllowed(context)
-        val nextBattery = PermissionHelper.isBatteryUnrestricted(context)
         val nextMic = PermissionHelper.isMicGranted(context)
+        val nextCamera = PermissionHelper.isCameraGranted(context)
+        val nextBattery = PermissionHelper.isBatteryUnrestricted(context)
         val upgraded = (nextNotif && !notifAllowed) ||
-            (nextBattery && !batteryUnrestricted) ||
-            (nextMic && !micGranted)
+            (nextMic && !micGranted) ||
+            (nextCamera && !cameraGranted) ||
+            (nextBattery && !batteryUnrestricted)
         notifAllowed = nextNotif
-        batteryUnrestricted = nextBattery
         micGranted = nextMic
+        cameraGranted = nextCamera
+        batteryUnrestricted = nextBattery
         oemChecked = PermissionHelper.isOemAutostartChecked(context)
         if (playTickOnUpgrade && upgraded) {
             FeedbackManager.playUiTap()
@@ -113,7 +129,22 @@ fun StartupPermissionsSheet(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
+    val multiplePermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (results.containsKey(Manifest.permission.POST_NOTIFICATIONS)) {
+            PermissionHelper.markNotificationRuntimePrompted(context)
+        }
+        if (results.containsKey(Manifest.permission.RECORD_AUDIO)) {
+            PermissionHelper.markMicRuntimePrompted(context)
+        }
+        if (results.containsKey(Manifest.permission.CAMERA)) {
+            PermissionHelper.markCameraRuntimePrompted(context)
+        }
+        refreshAll(playTickOnUpgrade = true)
+    }
+
+    val singleNotifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         PermissionHelper.markNotificationRuntimePrompted(context)
@@ -123,21 +154,56 @@ fun StartupPermissionsSheet(
         }
     }
 
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { _ ->
+    val singleMicLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        PermissionHelper.markMicRuntimePrompted(context)
         refreshAll(playTickOnUpgrade = true)
+        if (!granted && PermissionHelper.isPermanentlyDenied(activity, context, Manifest.permission.RECORD_AUDIO)) {
+            PermissionHelper.openAppDetailsSettings(context)
+        }
+    }
+
+    val singleCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        PermissionHelper.markCameraRuntimePrompted(context)
+        refreshAll(playTickOnUpgrade = true)
+        if (!granted && PermissionHelper.isPermanentlyDenied(activity, context, Manifest.permission.CAMERA)) {
+            PermissionHelper.openAppDetailsSettings(context)
+        }
     }
 
     val triggerNotificationsFlow = {
         FeedbackManager.playUiTap()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !PermissionHelper.isPermanentlyDenied(activity, context, Manifest.permission.POST_NOTIFICATIONS) &&
             !PermissionHelper.hasPromptedNotificationRuntimeOnce(context)
         ) {
             PermissionHelper.markNotificationRuntimePrompted(context)
-            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            singleNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             PermissionHelper.openNotificationSettings(context)
+        }
+    }
+
+    val triggerMicFlow = {
+        FeedbackManager.playUiTap()
+        if (PermissionHelper.isPermanentlyDenied(activity, context, Manifest.permission.RECORD_AUDIO)) {
+            PermissionHelper.openAppDetailsSettings(context)
+        } else {
+            PermissionHelper.markMicRuntimePrompted(context)
+            singleMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val triggerCameraFlow = {
+        FeedbackManager.playUiTap()
+        if (PermissionHelper.isPermanentlyDenied(activity, context, Manifest.permission.CAMERA)) {
+            PermissionHelper.openAppDetailsSettings(context)
+        } else {
+            PermissionHelper.markCameraRuntimePrompted(context)
+            singleCameraLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -156,18 +222,40 @@ fun StartupPermissionsSheet(
         }
     }
 
-    val triggerMicFlow = {
+    val triggerGrantAllRequired = {
         FeedbackManager.playUiTap()
-        val perms = buildList {
-            add(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                add(Manifest.permission.BLUETOOTH_CONNECT)
+        val missingRuntime = PermissionHelper.missingRequiredRuntimePermissions(context)
+        if (missingRuntime.isNotEmpty()) {
+            val requestable = missingRuntime.filterNot { perm ->
+                PermissionHelper.isPermanentlyDenied(activity, context, perm)
             }
+            if (requestable.isNotEmpty()) {
+                if (Manifest.permission.POST_NOTIFICATIONS in requestable) {
+                    PermissionHelper.markNotificationRuntimePrompted(context)
+                }
+                if (Manifest.permission.RECORD_AUDIO in requestable) {
+                    PermissionHelper.markMicRuntimePrompted(context)
+                }
+                if (Manifest.permission.CAMERA in requestable) {
+                    PermissionHelper.markCameraRuntimePrompted(context)
+                }
+                multiplePermissionsLauncher.launch(requestable.toTypedArray())
+            } else {
+                // All missing runtime permissions were permanently denied -> jump straight to App Settings
+                PermissionHelper.openAppDetailsSettings(context)
+            }
+        } else if (!notifAllowed) {
+            PermissionHelper.openNotificationSettings(context)
+        } else if (!batteryUnrestricted) {
+            triggerBatteryFlow()
+        } else {
+            PermissionHelper.markStartupPermissionsDismissed(context)
+            onDismiss()
         }
-        micPermissionLauncher.launch(perms.toTypedArray())
     }
 
-    val allRequiredGranted = notifAllowed && batteryUnrestricted
+    val allRequiredRuntimeGranted = notifAllowed && micGranted && cameraGranted
+    val allCoreReady = allRequiredRuntimeGranted && batteryUnrestricted
 
     ModalBottomSheet(
         onDismissRequest = onMaybeLater,
@@ -186,7 +274,7 @@ fun StartupPermissionsSheet(
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header with Terracotta Shield/Bell Emblem
+            // Header with Terracotta Shield Emblem
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -208,7 +296,7 @@ fun StartupPermissionsSheet(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Enable Instant Delivery",
+                        text = "Required Permissions",
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontFamily = DisplayFontFamily,
                             fontWeight = FontWeight.Bold,
@@ -217,7 +305,7 @@ fun StartupPermissionsSheet(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "Instant alerts & ✓✓ ticks even when Morgan is closed",
+                        text = "Enable alerts, microphone, and camera for full Morgan chat & voice",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
@@ -243,7 +331,41 @@ fun StartupPermissionsSheet(
                 testTag = "perm_row_notifications"
             )
 
-            // 2. Battery: No Restrictions (Required)
+            // 2. Microphone (Required)
+            PermissionChecklistCard(
+                icon = Icons.Rounded.Mic,
+                iconTint = colors.primary,
+                title = "Microphone",
+                subtitle = if (micGranted) {
+                    "Granted — ready for Live Voice Chat, Voice Notes & Truth/Dare VNs"
+                } else {
+                    "Required for Live Voice Chat, Voice Notes & Truth/Dare VNs"
+                },
+                tagLabel = "Required",
+                granted = micGranted,
+                actionLabel = "Allow",
+                onClick = { if (!micGranted) triggerMicFlow() else PermissionHelper.openAppDetailsSettings(context) },
+                testTag = "perm_row_microphone"
+            )
+
+            // 3. Camera (Required)
+            PermissionChecklistCard(
+                icon = Icons.Rounded.CameraAlt,
+                iconTint = colors.primary,
+                title = "Camera",
+                subtitle = if (cameraGranted) {
+                    "Granted — ready for direct in-chat Camera Photos & Videos"
+                } else {
+                    "Required for direct in-chat Camera Photos & Videos"
+                },
+                tagLabel = "Required",
+                granted = cameraGranted,
+                actionLabel = "Allow",
+                onClick = { if (!cameraGranted) triggerCameraFlow() else PermissionHelper.openAppDetailsSettings(context) },
+                testTag = "perm_row_camera"
+            )
+
+            // 4. Battery: No Restrictions
             PermissionChecklistCard(
                 icon = Icons.Rounded.BatteryChargingFull,
                 iconTint = colors.secondary,
@@ -253,14 +375,14 @@ fun StartupPermissionsSheet(
                 } else {
                     "Prevents Android from freezing background message delivery"
                 },
-                tagLabel = "Required",
+                tagLabel = "Recommended",
                 granted = batteryUnrestricted,
                 actionLabel = "Allow",
                 onClick = { triggerBatteryFlow() },
                 testTag = "perm_row_battery"
             )
 
-            // 3. OEM Autostart (Only on Xiaomi/Redmi/Poco, Vivo/iQOO, Oppo/Realme, OnePlus, Samsung)
+            // 5. OEM Autostart (Only on Xiaomi/Redmi/Poco, Vivo/iQOO, Oppo/Realme, OnePlus, Samsung)
             if (oemInfo != null) {
                 PermissionChecklistCard(
                     icon = Icons.Rounded.Bolt,
@@ -275,42 +397,15 @@ fun StartupPermissionsSheet(
                 )
             }
 
-            // 4. Microphone (Optional)
-            PermissionChecklistCard(
-                icon = Icons.Rounded.Mic,
-                iconTint = colors.primary.copy(alpha = 0.85f),
-                title = "Microphone",
-                subtitle = if (micGranted) {
-                    "Ready for voice notes & live Agora voice rooms"
-                } else {
-                    "Optional — needed only for voice notes & live voice calls"
-                },
-                tagLabel = "Optional",
-                granted = micGranted,
-                actionLabel = "Allow",
-                onClick = { if (!micGranted) triggerMicFlow() },
-                testTag = "perm_row_microphone"
-            )
-
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Primary CTA: Allow Next -> All Set — Enter Morgan
+            // 1-Tap Primary CTA: Grant Required Permissions -> All Set — Enter Morgan
             Button(
-                onClick = {
-                    when {
-                        !notifAllowed -> triggerNotificationsFlow()
-                        !batteryUnrestricted -> triggerBatteryFlow()
-                        else -> {
-                            FeedbackManager.playUiTap()
-                            PermissionHelper.markStartupPermissionsDismissed(context)
-                            onDismiss()
-                        }
-                    }
-                },
+                onClick = triggerGrantAllRequired,
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (allRequiredGranted) colors.secondary else colors.primary,
-                    contentColor = if (allRequiredGranted) Color.White else colors.onPrimary
+                    containerColor = if (allCoreReady) colors.secondary else colors.primary,
+                    contentColor = if (allCoreReady) Color.White else colors.onPrimary
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -318,7 +413,11 @@ fun StartupPermissionsSheet(
                     .testTag("startup_perms_primary_cta")
             ) {
                 Text(
-                    text = if (allRequiredGranted) "All Set — Enter Morgan" else "Allow Next",
+                    text = when {
+                        allCoreReady -> "All Set — Enter Morgan"
+                        !allRequiredRuntimeGranted -> "Grant Required Permissions"
+                        else -> "Allow Unrestricted Battery"
+                    },
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontFamily = DisplayFontFamily,
                         fontWeight = FontWeight.Bold
@@ -326,7 +425,7 @@ fun StartupPermissionsSheet(
                 )
             }
 
-            if (!allRequiredGranted) {
+            if (!allCoreReady) {
                 TextButton(
                     onClick = {
                         FeedbackManager.playUiTap()
@@ -427,16 +526,16 @@ private fun PermissionChecklistCard(
                         color = if (granted) {
                             colors.secondary.copy(alpha = 0.16f)
                         } else {
-                            colors.surface
+                            colors.primaryContainer.copy(alpha = 0.65f)
                         }
                     ) {
                         Text(
-                            text = if (granted) "Allowed" else tagLabel,
+                            text = if (granted) "Granted ✓" else tagLabel,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
-                            color = if (granted) colors.secondary else colors.textSecondary,
+                            color = if (granted) colors.secondary else colors.primary,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -457,7 +556,7 @@ private fun PermissionChecklistCard(
             if (granted) {
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "Allowed",
+                    contentDescription = "Granted",
                     tint = colors.secondary,
                     modifier = Modifier.size(24.dp)
                 )

@@ -124,38 +124,44 @@ fun ChessLobbySection(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ChessTimeControl.entries.forEach { tc ->
-                        val selected = lobbyState.selectedTimeControl == tc
-                        Surface(
-                            onClick = {
-                                FeedbackManager.playUiTap()
-                                onSelectTimeControl(tc)
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) colors.primary.copy(alpha = 0.18f) else colors.surfaceElevated,
-                            border = BorderStroke(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) colors.primary else colors.hairline.copy(alpha = 0.7f)
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .testTag("chess_tc_${tc.wire.lowercase()}")
+                val rows = remember { ChessTimeControl.entries.chunked(3) }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = tc.label,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 12.sp
+                            rowItems.forEach { tc ->
+                                val selected = lobbyState.selectedTimeControl == tc
+                                Surface(
+                                    onClick = {
+                                        FeedbackManager.playUiTap()
+                                        onSelectTimeControl(tc)
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (selected) colors.primary.copy(alpha = 0.18f) else colors.surfaceElevated,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) colors.primary else colors.hairline.copy(alpha = 0.7f)
                                     ),
-                                    color = if (selected) colors.primary else colors.textPrimary,
-                                    maxLines = 1
-                                )
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .testTag("chess_tc_${tc.wire.lowercase()}")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = if (tc.isUnlimited) "∞ Unlimited" else tc.label,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 12.sp
+                                            ),
+                                            color = if (selected) colors.primary else colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

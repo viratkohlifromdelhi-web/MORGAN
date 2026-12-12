@@ -31,7 +31,8 @@ enum class MessageType(val wireValue: String) {
     FILE("file"),
     POLL("poll"),
     GIF("gif"),
-    SYSTEM("system");
+    SYSTEM("system"),
+    TD_LEADERBOARD("td_leaderboard");
 
     companion object {
         fun fromWire(raw: String?): MessageType =
@@ -118,9 +119,11 @@ data class UserProfile(
     val authEmail: String = "",
     val contactEmail: String = "",
     val phoneNumber: String = "",
+    val phone: String = "",
     val dateOfBirth: String = "",
     val gender: String = "",
     val accountSetupCompleted: Boolean = false,
+    val profileCompleted: Boolean = false,
     val photoURL: String = "",
     val bio: String = "",
     val statusMessage: String = "",
@@ -180,6 +183,113 @@ data class UserProfile(
     @get:Exclude
     val totalMatchesPlayed: Int
         get() = effectiveLudoStats.gamesPlayed + effectiveChessStats.gamesPlayed
+
+    @get:Exclude
+    val effectiveContactEmail: String
+        get() = contactEmail.trim().ifBlank {
+            email.trim().takeUnless { it.endsWith("@chatapp.local", ignoreCase = true) }.orEmpty()
+        }
+
+    @get:Exclude
+    val effectivePhone: String
+        get() = phone.trim().ifBlank { phoneNumber.trim() }
+}
+
+/**
+ * Strict client-side profile completion & format validator (format-only: zero OTP, zero verification emails).
+ * A user profile is complete ONLY when displayName (min 2 chars), username (min 3 lowercase handle),
+ * email (valid Patterns.EMAIL_ADDRESS, non-synthetic), and phone (+91 followed by strictly 10 digits)
+ * are all valid.
+ */
+object ProfileCompletionValidator {
+    private val INDIAN_PHONE_FULL_REGEX = Regex("^\\+91\\d{10}$")
+    private val TEN_DIGITS_REGEX = Regex("^\\d{10}$")
+
+    fun isValidDisplayName(raw: String): Boolean = raw.trim().length >= 2
+
+    fun normalizeUsername(raw: String): String =
+        raw.trim().removePrefix("@").lowercase(Locale.US)
+
+    fun isValidUsername(raw: String): Boolean {
+        val clean = normalizeUsername(raw)
+        return clean.length >= 3 && ChatSchemaConstants.USERNAME_REGEX.matches(clean)
+    }
+
+    fun isSyntheticLocalEmail(raw: String): Boolean =
+        raw.trim().endsWith("@chatapp.local", ignoreCase = true)
+
+    fun isValidEmail(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || isSyntheticLocalEmail(trimmed)) return false
+        return android.util.Patterns.EMAIL_ADDRESS.matcher(trimmed).matches()
+    }
+
+    /**
+     * Extracts up to 10 Indian mobile digits from any stored phone format (`+919876543210`, `919876543210`, `9876543210`).
+     */
+    fun extractTenDigits(raw: String): String {
+        val trimmed = raw.trim()
+        val strippedPrefix = when {
+            trimmed.startsWith("+91") -> trimmed.removePrefix("+91")
+            else -> trimmed
+        }
+        val digitsOnly = strippedPrefix.filter { it.isDigit() }
+        return when {
+            digitsOnly.length == 12 && digitsOnly.startsWith("91") -> digitsOnly.drop(2)
+            digitsOnly.length == 11 && digitsOnly.startsWith("0") -> digitsOnly.drop(1)
+            else -> digitsOnly.take(10)
+        }
+    }
+
+    fun isValidTenDigitNumber(digits: String): Boolean = TEN_DIGITS_REGEX.matches(digits)
+
+    fun formatIndianPhone(tenDigits: String): String = "+91${tenDigits.filter { it.isDigit() }.take(10)}"
+
+    fun isValidIndianPhone(raw: String): Boolean = INDIAN_PHONE_FULL_REGEX.matches(raw.trim())
+
+    fun resolveEmail(
+        profile: UserProfile?,
+        privateDetails: UserPrivateDetails?,
+        firebaseAuthEmail: String? = null
+    ): String {
+        val candidates = listOf(
+            profile?.contactEmail.orEmpty(),
+            privateDetails?.gmail.orEmpty(),
+            profile?.email.orEmpty(),
+            firebaseAuthEmail.orEmpty()
+        )
+        return candidates
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() && !isSyntheticLocalEmail(it) }
+            .orEmpty()
+    }
+
+    fun resolvePhone(
+        profile: UserProfile?,
+        privateDetails: UserPrivateDetails?
+    ): String {
+        val candidates = listOf(
+            profile?.phone.orEmpty(),
+            profile?.phoneNumber.orEmpty(),
+            privateDetails?.phoneNumber.orEmpty()
+        )
+        return candidates.map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+    }
+
+    fun isProfileComplete(
+        profile: UserProfile?,
+        privateDetails: UserPrivateDetails? = null
+    ): Boolean {
+        if (profile == null) return false
+        val name = profile.displayName.trim()
+        val username = profile.username.trim().ifBlank { privateDetails?.username.orEmpty().trim() }
+        val email = resolveEmail(profile, privateDetails)
+        val phone = resolvePhone(profile, privateDetails)
+        return isValidDisplayName(name) &&
+            isValidUsername(username) &&
+            isValidEmail(email) &&
+            isValidIndianPhone(phone)
+    }
 }
 
 @Immutable
@@ -561,6 +671,10 @@ data class ChatMessage(
     @get:Exclude val serverTimestampMs: Long = 0L
 ) {
     @get:Exclude
+    val stableId: String
+        get() = id
+
+    @get:Exclude
     val isDeletedEffective: Boolean
         get() = deleted || deletedForEveryone
 
@@ -656,6 +770,7 @@ data class ChatMessage(
             MessageType.FILE -> fileName?.ifBlank { "File attachment" } ?: "File attachment"
             MessageType.POLL -> "Poll: ${poll?.question ?: text}"
             MessageType.GIF -> text.ifBlank { "GIF" }
+            MessageType.TD_LEADERBOARD -> "🏆 Truth & Dare Leaderboard"
         }
     }
 }

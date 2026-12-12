@@ -349,6 +349,7 @@ object OfflineSnapshotStore {
                         "audio" -> MessageType.AUDIO.wireValue
                         "poll" -> MessageType.POLL.wireValue
                         "gif" -> MessageType.GIF.wireValue
+                        "td_leaderboard" -> MessageType.TD_LEADERBOARD.wireValue
                         else -> MessageType.TEXT.wireValue
                     }
                     list.add(
@@ -536,9 +537,11 @@ object OfflineSnapshotStore {
             put("email", u.email)
             put("contactEmail", u.contactEmail)
             put("phoneNumber", u.phoneNumber)
+            put("phone", u.phone)
             put("dateOfBirth", u.dateOfBirth)
             put("gender", u.gender)
             put("accountSetupCompleted", u.accountSetupCompleted)
+            put("profileCompleted", u.profileCompleted)
             put("photoURL", u.photoURL)
             put("bio", u.bio)
             put("statusMessage", u.statusMessage)
@@ -683,10 +686,12 @@ object OfflineSnapshotStore {
             displayName = obj.optString("displayName"),
             email = obj.optString("email"),
             contactEmail = obj.optString("contactEmail"),
-            phoneNumber = obj.optString("phoneNumber"),
+            phoneNumber = obj.optString("phoneNumber").ifBlank { obj.optString("phone") },
+            phone = obj.optString("phone").ifBlank { obj.optString("phoneNumber") },
             dateOfBirth = obj.optString("dateOfBirth"),
             gender = obj.optString("gender"),
             accountSetupCompleted = obj.optBoolean("accountSetupCompleted", false),
+            profileCompleted = obj.optBoolean("profileCompleted", false),
             photoURL = obj.optString("photoURL"),
             bio = obj.optString("bio"),
             statusMessage = obj.optString("statusMessage"),

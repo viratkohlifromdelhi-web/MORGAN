@@ -577,6 +577,79 @@ sealed interface FlexCardData {
                     matchupBanner = "${winnerName.uppercase()} $winnerScore — $runnerScore ${rivalName.uppercase()}"
                 )
             }
+
+            fun fromTruthDareSession(
+                session: com.example.truthdare.TruthDareSession,
+                currentUserId: String,
+                currentUserHandle: String = ""
+            ): TabletopMatchFlex {
+                val ranked = session.rankedPlayers()
+                val winnerPair = ranked.firstOrNull()
+                val runnerPair = ranked.getOrNull(1)
+                val winner = winnerPair?.first
+                val winnerScore = winnerPair?.second
+                val runner = runnerPair?.first
+                val runnerScore = runnerPair?.second
+                val iWon = winner?.uid == currentUserId
+
+                val winnerName = winner?.bestName ?: "CHAMPION"
+                val rivalName = runner?.bestName ?: "GROUP SQUAD"
+                val resolvedHandle = currentUserHandle.ifBlank {
+                    session.playerByUid(currentUserId)?.username?.takeIf { it.isNotBlank() }
+                        ?.let { "@${it.removePrefix("@")}" } ?: ""
+                }
+                val winnerPts = winnerScore?.formattedPoints() ?: "0.0"
+                val runnerPts = runnerScore?.formattedPoints() ?: "0.0"
+                val rounds = session.completedPerformers.size.coerceAtLeast(session.currentRound.roundNumber).coerceAtLeast(1)
+                val playerCount = session.participants.size.coerceAtLeast(session.players.size)
+
+                return TabletopMatchFlex(
+                    topPillTag = "TRUTH & DARE",
+                    headline = if (iWon) "NO FEAR." else "BOLD MOVES.",
+                    stickerText = "#1 · $winnerPts / 10",
+                    playerName = winnerName,
+                    playerHandle = resolvedHandle,
+                    avatarUrl = winner?.photoUrl.orEmpty(),
+                    winnerName = winnerName,
+                    opponentName = rivalName,
+                    stat1Label = "TOP SCORE",
+                    stat1Value = "$winnerPts/10",
+                    stat2Label = "PLAYERS",
+                    stat2Value = "$playerCount",
+                    stat3Label = "ROUNDS",
+                    stat3Value = "$rounds",
+                    matchupBanner = "${winnerName.uppercase()} $winnerPts — $runnerPts ${rivalName.uppercase()}"
+                )
+            }
+
+            fun fromTruthDareLeaderboard(
+                parsed: com.example.truthdare.ParsedTruthDareLeaderboard,
+                currentUserHandle: String = ""
+            ): TabletopMatchFlex {
+                val winner = parsed.entries.firstOrNull()
+                val runner = parsed.entries.getOrNull(1)
+                val winnerName = winner?.name ?: "CHAMPION"
+                val runnerName = runner?.name ?: parsed.groupName
+                val winnerPts = winner?.scoreLabel ?: "0.0"
+                val runnerPts = runner?.scoreLabel ?: "0.0"
+                return TabletopMatchFlex(
+                    topPillTag = "TRUTH & DARE · ${parsed.groupName.uppercase()}",
+                    headline = "CROWNED.",
+                    stickerText = "#1 · $winnerPts / 10",
+                    playerName = winnerName,
+                    playerHandle = currentUserHandle,
+                    avatarUrl = winner?.photoUrl.orEmpty(),
+                    winnerName = winnerName,
+                    opponentName = runnerName,
+                    stat1Label = "TOP SCORE",
+                    stat1Value = "$winnerPts/10",
+                    stat2Label = "PLAYERS",
+                    stat2Value = "${parsed.entries.size}",
+                    stat3Label = "ROUNDS",
+                    stat3Value = "${parsed.totalRounds.coerceAtLeast(1)}",
+                    matchupBanner = "${winnerName.uppercase()} $winnerPts — $runnerPts ${runnerName.uppercase()}"
+                )
+            }
         }
     }
 

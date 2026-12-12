@@ -91,15 +91,24 @@ enum class ChessTimeControl(
     val incrementMs: Long
 ) {
     UNLIMITED("UNLIMITED", "Unlimited", 0L, 0L),
-    BLITZ_3_2("BLITZ_3_2", "3 + 2", 180_000L, 2_000L),
-    BLITZ_5_0("BLITZ_5_0", "5 min", 300_000L, 0L),
-    RAPID_10_0("RAPID_10_0", "10 min", 600_000L, 0L);
+    BLITZ_3_0("BLITZ_3_0", "3+0", 180_000L, 0L),
+    BLITZ_5_0("BLITZ_5_0", "5+0", 300_000L, 0L),
+    RAPID_10_0("RAPID_10_0", "10+0", 600_000L, 0L),
+    RAPID_10_5("RAPID_10_5", "10+5", 600_000L, 5_000L),
+    RAPID_20_5("RAPID_20_5", "20+5", 1_200_000L, 5_000L);
 
     val isTimed: Boolean get() = initialMs > 0L
+    val isUnlimited: Boolean get() = initialMs <= 0L
+    val pillLabel: String get() = if (isUnlimited) "∞ Unlimited" else label
 
     companion object {
-        fun fromWire(raw: String?): ChessTimeControl =
-            entries.firstOrNull { it.wire.equals(raw, ignoreCase = true) } ?: BLITZ_5_0
+        fun fromWire(raw: String?): ChessTimeControl {
+            val clean = raw?.trim().orEmpty()
+            if (clean.equals("BLITZ_3_2", ignoreCase = true)) return BLITZ_3_0
+            return entries.firstOrNull {
+                it.wire.equals(clean, ignoreCase = true) || it.label.equals(clean, ignoreCase = true)
+            } ?: RAPID_10_5
+        }
     }
 }
 
@@ -208,7 +217,11 @@ data class ChessGameState(
     val fenHistory: List<String> = emptyList(),
     val whiteTimeMs: Long = 0L,
     val blackTimeMs: Long = 0L,
+    val incrementMs: Long = 0L,
+    val isUnlimited: Boolean = false,
+    val timeControlLabel: String = "",
     val turnStartedAt: Long = 0L,
+    val lastTurnStartedAt: Long = 0L,
     val drawOfferByUid: String = "",
     val winnerUid: String = "",
     val winnerSide: String = "",
@@ -217,6 +230,7 @@ data class ChessGameState(
 ) {
     val phaseEnum: ChessRoomStatus get() = ChessRoomStatus.fromWire(phase)
     val turnSideEnum: ChessSide get() = ChessSide.fromWire(turnSide)
+    val effectiveTurnStartedAt: Long get() = if (lastTurnStartedAt > 0L) lastTurnStartedAt else turnStartedAt
     val lastMoveFrom: String? get() = lastMoveUci.takeIf { it.length >= 4 }?.substring(0, 2)
     val lastMoveTo: String? get() = lastMoveUci.takeIf { it.length >= 4 }?.substring(2, 4)
 }
@@ -226,7 +240,7 @@ data class ChessRoomMeta(
     val roomCode: String = "",
     val hostUid: String = "",
     val status: String = ChessRoomStatus.WAITING.wire,
-    val timeControl: String = ChessTimeControl.BLITZ_5_0.wire,
+    val timeControl: String = ChessTimeControl.RAPID_10_5.wire,
     val boardTheme: String = ChessBoardTheme.TOURNAMENT_GREEN.wire,
     val createdAt: Long = 0L,
     val lastActivityAt: Long = 0L,
@@ -244,6 +258,9 @@ data class ChessChatMessage(
     val senderName: String = "",
     val text: String = "",
     val stickerId: String = "",
+    val replyToMessageId: String = "",
+    val replyToSenderName: String = "",
+    val replyToText: String = "",
     val isSystem: Boolean = false,
     val timestamp: Long = 0L
 )
@@ -289,7 +306,7 @@ data class ChessOpenRoomSummary(
 
 @Immutable
 data class ChessLobbyUiState(
-    val selectedTimeControl: ChessTimeControl = ChessTimeControl.BLITZ_5_0,
+    val selectedTimeControl: ChessTimeControl = ChessTimeControl.RAPID_10_5,
     val selectedTheme: ChessBoardTheme = ChessBoardTheme.TOURNAMENT_GREEN,
     val preferredSide: ChessPreferredSide = ChessPreferredSide.WHITE,
     val joinCodeInput: String = "",

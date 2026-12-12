@@ -2,6 +2,7 @@ package com.example.data
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import java.util.Locale
@@ -26,6 +28,8 @@ data class OemAutostartInfo(
  *
  * - Guards `POST_NOTIFICATIONS` strictly with `Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU`
  *   so Android 10–12 devices never get false-DENIED results.
+ * - Tracks required Microphone (`RECORD_AUDIO`) and Camera (`CAMERA`) runtime permissions,
+ *   including permanent-denial detection so tapping Allow opens App Settings directly.
  * - Detects battery optimization throttling (`PowerManager.isIgnoringBatteryOptimizations`).
  * - Detects OEM Autostart settings for Xiaomi/Redmi/Poco, Vivo/iQOO, Oppo/Realme, OnePlus, and Samsung
  *   with `resolveActivity` verification and clean App Info fallback.
@@ -35,6 +39,8 @@ object PermissionHelper {
     private const val KEY_DISMISSED_AT = "startup_perms_dismissed_at"
     private const val KEY_OEM_AUTOSTART_CHECKED = "oem_autostart_checked"
     private const val KEY_NOTIF_PROMPTED_ONCE = "notif_runtime_prompted_once"
+    private const val KEY_MIC_PROMPTED_ONCE = "mic_runtime_prompted_once"
+    private const val KEY_CAMERA_PROMPTED_ONCE = "camera_runtime_prompted_once"
     private val DISMISS_COOLDOWN_MS = TimeUnit.DAYS.toMillis(3)
 
     private fun prefs(context: Context) =
@@ -71,8 +77,29 @@ object PermissionHelper {
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
+    fun isCameraGranted(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(
+            context.applicationContext,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+    fun areRequiredRuntimePermissionsGranted(context: Context): Boolean =
+        isNotificationAllowed(context) && isMicGranted(context) && isCameraGranted(context)
+
     fun areCoreDeliveryPermissionsReady(context: Context): Boolean =
-        isNotificationAllowed(context) && isBatteryUnrestricted(context)
+        areRequiredRuntimePermissionsGranted(context) && isBatteryUnrestricted(context)
+
+    fun missingRequiredRuntimePermissions(context: Context): Array<String> = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !isNotificationAllowed(context)) {
+            add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (!isMicGranted(context)) {
+            add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (!isCameraGranted(context)) {
+            add(Manifest.permission.CAMERA)
+        }
+    }.toTypedArray()
 
     fun hasPromptedNotificationRuntimeOnce(context: Context): Boolean =
         runCatching { prefs(context).getBoolean(KEY_NOTIF_PROMPTED_ONCE, false) }.getOrDefault(false)
@@ -81,6 +108,40 @@ object PermissionHelper {
         runCatching {
             prefs(context).edit().putBoolean(KEY_NOTIF_PROMPTED_ONCE, true).apply()
         }
+    }
+
+    fun hasPromptedMicRuntimeOnce(context: Context): Boolean =
+        runCatching { prefs(context).getBoolean(KEY_MIC_PROMPTED_ONCE, false) }.getOrDefault(false)
+
+    fun markMicRuntimePrompted(context: Context) {
+        runCatching {
+            prefs(context).edit().putBoolean(KEY_MIC_PROMPTED_ONCE, true).apply()
+        }
+    }
+
+    fun hasPromptedCameraRuntimeOnce(context: Context): Boolean =
+        runCatching { prefs(context).getBoolean(KEY_CAMERA_PROMPTED_ONCE, false) }.getOrDefault(false)
+
+    fun markCameraRuntimePrompted(context: Context) {
+        runCatching {
+            prefs(context).edit().putBoolean(KEY_CAMERA_PROMPTED_ONCE, true).apply()
+        }
+    }
+
+    fun isPermanentlyDenied(activity: Activity?, context: Context, permission: String): Boolean {
+        val granted = ContextCompat.checkSelfPermission(
+            context.applicationContext,
+            permission
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return false
+        val promptedBefore = when (permission) {
+            Manifest.permission.POST_NOTIFICATIONS -> hasPromptedNotificationRuntimeOnce(context)
+            Manifest.permission.RECORD_AUDIO -> hasPromptedMicRuntimeOnce(context)
+            Manifest.permission.CAMERA -> hasPromptedCameraRuntimeOnce(context)
+            else -> false
+        }
+        if (!promptedBefore || activity == null) return false
+        return !ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)
     }
 
     fun isOemAutostartChecked(context: Context): Boolean =
@@ -92,8 +153,16 @@ object PermissionHelper {
         }
     }
 
+    /**
+     * Automatically shows the Startup Permissions Sheet on launch whenever Notifications,
+     * Microphone, or Camera is not yet granted (or when battery optimization is still active
+     * outside the dismiss cooldown).
+     */
     fun shouldAutoShowStartupPermissions(context: Context): Boolean {
-        if (areCoreDeliveryPermissionsReady(context)) return false
+        if (!isNotificationAllowed(context) || !isMicGranted(context) || !isCameraGranted(context)) {
+            return true
+        }
+        if (isBatteryUnrestricted(context)) return false
         val dismissedAt = runCatching { prefs(context).getLong(KEY_DISMISSED_AT, 0L) }.getOrDefault(0L)
         if (dismissedAt <= 0L) return true
         return (System.currentTimeMillis() - dismissedAt) >= DISMISS_COOLDOWN_MS

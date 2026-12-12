@@ -111,7 +111,9 @@ object FeedbackManager {
         STING_CHARGE("sfx_sting_charge", "sfx_sting_charge.ogg", 0.96f),
         STING_SIREN("sfx_sting_siren", "sfx_sting_siren.ogg", 0.95f),
         STING_COWBELL("sfx_sting_cowbell", "sfx_sting_cowbell.ogg", 0.96f),
-        STING_POP("sfx_sting_pop", "sfx_sting_pop.ogg", 0.96f)
+        STING_POP("sfx_sting_pop", "sfx_sting_pop.ogg", 0.96f),
+        WHEEL_PEG_TICK("sfx_wheel_peg_tick", "sfx_wheel_peg_tick.wav", 0.86f, preferProcedural = true),
+        WHEEL_LAND_CHIME("sfx_wheel_land_chime", "sfx_wheel_land_chime.wav", 0.94f, preferProcedural = true)
     }
 
     private val hapticsInitialized = AtomicBoolean(false)
@@ -163,6 +165,9 @@ object FeedbackManager {
 
     @Volatile
     private var lastAudioWarmUpAtMs: Long = 0L
+
+    @Volatile
+    private var lastWheelTickHapticAtMs: Long = 0L
 
     @Volatile
     private var voiceDuckingActive: Boolean = false
@@ -684,6 +689,51 @@ object FeedbackManager {
         )
     }
 
+    /**
+     * Truth & Dare Physics Wheel: Crisp, low-latency wooden/plastic peg-flapper click
+     * synchronized to every slice boundary passing the top pointer, paired with subtle tick haptic.
+     */
+    fun playWheelPegTick(speedFraction: Float = 0.5f) {
+        val clampedSpeed = speedFraction.coerceIn(0f, 1f)
+        val pitchRate = (0.92f + clampedSpeed * 0.22f).coerceIn(0.90f, 1.20f)
+        val volScale = (0.78f + clampedSpeed * 0.22f).coerceIn(0.75f, 1.0f)
+        playSound(Sfx.WHEEL_PEG_TICK, rate = pitchRate, volumeScale = volScale, priority = 2)
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastWheelTickHapticAtMs >= 26L) {
+            lastWheelTickHapticAtMs = now
+            vibratePrimitiveOrOneShot(
+                primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
+                primitiveScale = (0.42f + (1f - clampedSpeed) * 0.28f).coerceIn(0.40f, 0.72f),
+                fallbackDurationMs = 8L,
+                fallbackAmplitude = 95
+            )
+        }
+    }
+
+    /**
+     * Truth & Dare Physics Wheel: Celebratory lock-in chime when the wheel settles on the selected player.
+     */
+    fun playWheelLandChime() {
+        playSound(Sfx.WHEEL_LAND_CHIME, priority = 3)
+        val played = vibrateCompositionIfSupported(
+            requiredPrimitives = intArrayOf(
+                VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                VibrationEffect.Composition.PRIMITIVE_CLICK
+            ),
+            build = { comp ->
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.78f, 0)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.94f, 60)
+            }
+        )
+        if (!played) {
+            vibrateWaveform(
+                timings = longArrayOf(0L, 20L, 48L, 34L),
+                amplitudes = intArrayOf(0, 160, 0, 225)
+            )
+        }
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private fun runOnMain(block: () -> Unit) {
@@ -1185,7 +1235,9 @@ object FeedbackManager {
             Sfx.STING_DRUMROLL,
             Sfx.STING_SAD_TROMBONE,
             Sfx.STING_SLOW_CLAP,
-            Sfx.STING_DRAMATIC
+            Sfx.STING_DRAMATIC,
+            Sfx.WHEEL_PEG_TICK,
+            Sfx.WHEEL_LAND_CHIME
         )
         val prioritizedSfx = instantPriority.toList() +
             Sfx.entries.filterNot { it in instantPriority }
@@ -1260,6 +1312,8 @@ object FeedbackManager {
         Sfx.STING_SIREN,
         Sfx.STING_COWBELL,
         Sfx.STING_POP -> synthEmojiPop()
+        Sfx.WHEEL_PEG_TICK -> synthWheelPegTick()
+        Sfx.WHEEL_LAND_CHIME -> synthWheelLandChime()
     }
 
     /**
@@ -2292,6 +2346,69 @@ object FeedbackManager {
             }
         }
         return normalize(buf, 0.92f)
+    }
+
+    /**
+     * Truth & Dare Wheel Peg Flapper Click (~26ms, 48 kHz mono):
+     * Crisp wooden/acrylic peg strike (short 2ms bandpass impulse @ 2.5 kHz + damped 940 Hz & 2180 Hz wood modes).
+     */
+    private fun synthWheelPegTick(): FloatArray {
+        val totalSamples = (SAMPLE_RATE * 0.026f).toInt()
+        val buf = FloatArray(totalSamples)
+        val rng = Random(9_137)
+        val clickLen = (SAMPLE_RATE * 0.0020f).toInt().coerceAtLeast(16)
+        val bp = BiquadBandPass(centerFreq = 2_550f, q = 2.6f)
+
+        for (i in 0 until totalSamples) {
+            val t = i.toFloat() / SAMPLE_RATE
+            val impulse = if (i < clickLen) {
+                val win = sin(PI * i.toDouble() / clickLen.toDouble()).toFloat()
+                (rng.nextFloat() * 2f - 1f) * win
+            } else {
+                0f
+            }
+            val snap = bp.process(impulse) * 0.62f
+            val atk = min(1f, t / 0.0003f)
+            val woodBody = (
+                sin(2.0 * PI * 940.0 * t).toFloat() * exp(-t / 0.0042f) * 0.58f +
+                    sin(2.0 * PI * 2_180.0 * t).toFloat() * exp(-t / 0.0024f) * 0.34f +
+                    sin(2.0 * PI * 420.0 * t).toFloat() * exp(-t / 0.0060f) * 0.22f
+                ) * atk
+            buf[i] = snap + woodBody
+        }
+        return normalize(buf, 0.88f)
+    }
+
+    /**
+     * Truth & Dare Wheel Lock-In Celebratory Chime (~0.52s, 48 kHz mono):
+     * Warm ascending 4-note glockenspiel/marimba fanfare (G5 -> B5 -> D6 -> G6).
+     */
+    private fun synthWheelLandChime(): FloatArray {
+        val totalSamples = (SAMPLE_RATE * 0.54f).toInt()
+        val buf = FloatArray(totalSamples)
+        val notes = listOf(
+            Pair(0.00f, 783.99f),   // G5
+            Pair(0.065f, 987.77f),  // B5
+            Pair(0.130f, 1174.66f), // D6
+            Pair(0.200f, 1567.98f)  // G6
+        )
+        notes.forEachIndexed { idx, (startSec, freq) ->
+            val startIdx = (startSec * SAMPLE_RATE).toInt()
+            val decay = if (idx == notes.lastIndex) 6.5f else 11.0f
+            val amp = if (idx == notes.lastIndex) 0.95f else 0.72f
+            for (i in startIdx until totalSamples) {
+                val t = (i - startIdx).toFloat() / SAMPLE_RATE
+                val atk = min(1f, t / 0.003f)
+                val env = atk * exp(-t * decay)
+                val tone = (
+                    0.78f * sin(2.0 * PI * freq * t) +
+                        0.28f * sin(2.0 * PI * freq * 2.0 * t) * exp(-t * 14f) +
+                        0.12f * sin(2.0 * PI * freq * 3.0 * t) * exp(-t * 20f)
+                    ).toFloat()
+                buf[i] += amp * env * tone
+            }
+        }
+        return normalize(buf, 0.90f)
     }
 
     private fun normalize(buf: FloatArray, peak: Float = 0.9f): FloatArray {

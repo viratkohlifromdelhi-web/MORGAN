@@ -60,6 +60,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -112,6 +114,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -120,6 +123,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -213,6 +217,7 @@ import com.example.ui.theme.MorganThemeDefaults
 import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.BreakIterator
@@ -225,9 +230,9 @@ fun ConversationPane(
     currentUserId: String,
     messagesState: ActiveMessagesState,
     uploadState: MediaUploadState,
-    composerText: String,
-    replyTarget: ChatMessage?,
-    editingTarget: ChatMessage?,
+    composerTextFlow: StateFlow<String>,
+    replyTargetFlow: StateFlow<ChatMessage?>,
+    editingTargetFlow: StateFlow<ChatMessage?>,
     showBackButton: Boolean,
     onBack: () -> Unit,
     onComposerTextChanged: (String) -> Unit,
@@ -274,7 +279,6 @@ fun ConversationPane(
     onDeleteChat: () -> Unit = {},
     chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL,
     onSelectChatTheme: (MorganChatTheme) -> Unit = {},
-    recentlySentMessageIds: Set<String> = emptySet(),
     openSearchTrigger: Int = 0,
     startVoiceTrigger: Int = 0,
     isOtherUserBlockedByMe: Boolean = false,
@@ -290,6 +294,9 @@ fun ConversationPane(
     onCancelChatRequest: () -> Unit = {},
     onAcceptChatRequest: () -> Unit = {},
     onDeclineChatRequest: () -> Unit = {},
+    onSendTruthDareChallengeMessage: (String) -> Unit = {},
+    onSendTruthDareLeaderboardMessage: (String) -> Unit = {},
+    precomputedMessageList: UiMessageList? = null,
     precomputedMessageItems: List<UiMessageItem>? = null,
     modifier: Modifier = Modifier
 ) {
@@ -359,16 +366,75 @@ fun ConversationPane(
     var isChatThemeDialogOpen by remember(chat.id) { mutableStateOf(false) }
     var highlightedMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
 
+    // --- Live Group Chat–Only Truth & Dare Mode (1-icon docked stage right inside ConversationPane) ---
+    val truthDareRepo = remember { com.example.truthdare.TruthDareRepository() }
+    val canRunTruthDare = chat.isGroup && !chat.isDemoChat && chat.id.isNotBlank() && !chat.id.startsWith("__warm_")
+    val truthDareFlow = remember(chat.id, isOverlayActive, canRunTruthDare) {
+        if (isOverlayActive && canRunTruthDare) {
+            truthDareRepo.observeSession(chat.id)
+        } else {
+            flowOf(null)
+        }
+    }
+    val truthDareSession by truthDareFlow.collectAsStateWithLifecycle(initialValue = null)
+    val isTruthDareActive = canRunTruthDare && truthDareSession != null
+    var isTruthDareCollapsed by remember(chat.id) { mutableStateOf(false) }
+    var lastExpandedLeaderboardTs by remember(chat.id) { mutableStateOf(0L) }
+    var lastPostedResultKey by remember(chat.id) { mutableStateOf("") }
+    var truthDareFlexData by remember(chat.id) { mutableStateOf<com.example.ui.flex.FlexCardData?>(null) }
+
+    val truthDarePlayers = remember(chat.participantIds, chat.participantInfo, currentUserId, currentUserDisplayName) {
+        chat.participantIds
+            .filter { it.isNotBlank() }
+            .distinct()
+            .map { uid ->
+                val info = chat.participantInfo[uid]
+                com.example.truthdare.TruthDarePlayer(
+                    uid = uid,
+                    displayName = info?.displayName?.ifBlank {
+                        if (uid == currentUserId) currentUserDisplayName else info.username
+                    } ?: if (uid == currentUserId) currentUserDisplayName.ifBlank { "You" } else "Player",
+                    username = info?.username.orEmpty(),
+                    photoUrl = info?.photoURL.orEmpty()
+                )
+            }
+    }
+
+    LaunchedEffect(truthDareSession?.status, truthDareSession?.updatedAtMs) {
+        val active = truthDareSession ?: return@LaunchedEffect
+        if (active.status == com.example.truthdare.TruthDareStatus.LEADERBOARD &&
+            active.updatedAtMs != lastExpandedLeaderboardTs
+        ) {
+            lastExpandedLeaderboardTs = active.updatedAtMs
+            // Stay 100% non-blocking: expand the Docked Stage inline leaderboard instead of covering chat
+            isTruthDareCollapsed = false
+        }
+        if (active.status == com.example.truthdare.TruthDareStatus.ROUND_RESULT &&
+            active.hostUid == currentUserId
+        ) {
+            val round = active.currentRound
+            val key = "${round.roundNumber}_${round.performerUid}_${round.spinStartAtMs}"
+            if (key != lastPostedResultKey) {
+                lastPostedResultKey = key
+                val performerName = active.playerByUid(round.performerUid)?.shortFirstName ?: "Player"
+                val encodedResult = com.example.truthdare.TruthDareChallengeCodec.encodeResultMessage(
+                    roundNumber = round.roundNumber,
+                    choice = round.choice,
+                    performerName = performerName,
+                    scoreLabel = round.formattedAvgRating(),
+                    passed = true,
+                    skipped = false,
+                    pointsAwarded = (round.avgRating * 10.0).toInt()
+                )
+                onSendTruthDareChallengeMessage(encodedResult)
+            }
+        }
+    }
+
     LaunchedEffect(highlightedMessageId) {
         if (highlightedMessageId != null) {
             delay(950L)
             highlightedMessageId = null
-        }
-    }
-
-    LaunchedEffect(recentlySentMessageIds) {
-        if (recentlySentMessageIds.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(0) }
         }
     }
 
@@ -612,7 +678,8 @@ fun ConversationPane(
         }
     }
 
-    val uiItems = remember(
+    val uiMessageList = remember(
+        precomputedMessageList,
         precomputedMessageItems,
         searchQuery,
         filteredMessages,
@@ -623,16 +690,19 @@ fun ConversationPane(
         chat.deliveryCursors,
         currentUserId
     ) {
-        if (searchQuery.isBlank() && precomputedMessageItems != null) {
-            precomputedMessageItems
-        } else {
-            UiDisplayModelMapper.buildReversedUiMessageItems(
-                messages = filteredMessages,
-                chat = chat,
-                currentUserId = currentUserId
+        when {
+            searchQuery.isBlank() && precomputedMessageList != null -> precomputedMessageList
+            searchQuery.isBlank() && precomputedMessageItems != null -> UiMessageList(precomputedMessageItems)
+            else -> UiMessageList(
+                UiDisplayModelMapper.buildReversedUiMessageItems(
+                    messages = filteredMessages,
+                    chat = chat,
+                    currentUserId = currentUserId
+                )
             )
         }
     }
+    val uiItems = uiMessageList.items
 
     val title = chat.displayTitle(currentUserId)
     val photoUrl = chat.displayPhotoUrl(currentUserId)
@@ -959,6 +1029,43 @@ fun ConversationPane(
                         }
                     }
 
+                    // 1-Icon Group Chat–Only Truth & Dare Live Trigger (Hidden in 1-on-1 DMs)
+                    if (canRunTruthDare) {
+                        IconButton(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                val active = truthDareSession
+                                if (active == null || active.status == com.example.truthdare.TruthDareStatus.IDLE) {
+                                    if (truthDarePlayers.size < 2) {
+                                        onShowSnackbar("Add at least 2 members to play Truth & Dare!")
+                                    } else {
+                                        isTruthDareCollapsed = false
+                                        FeedbackManager.warmUpAudioMixer()
+                                        scope.launch {
+                                            truthDareRepo.startGroupSession(
+                                                chatId = chat.id,
+                                                hostUid = currentUserId,
+                                                players = truthDarePlayers
+                                            ).onFailure { err ->
+                                                onShowSnackbar(err.localizedMessage ?: "Couldn't start Truth & Dare")
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    isTruthDareCollapsed = !isTruthDareCollapsed
+                                }
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("header_pill_truth_dare")
+                        ) {
+                            com.example.truthdare.TruthDareHeaderEmblem(
+                                isActive = isTruthDareActive,
+                                size = 22.dp
+                            )
+                        }
+                    }
+
                     // Single crisp Ludo icon button
                     IconButton(
                         onClick = {
@@ -1270,6 +1377,117 @@ fun ConversationPane(
                     }
                 }
 
+                // Docked Collapsible Group Chat Truth & Dare Live Stage (100% non-blocking above live GC)
+                AnimatedVisibility(
+                    visible = isTruthDareActive,
+                    enter = expandVertically(animationSpec = MorganMotion.GentleBannerExpandSpring) + fadeIn(tween(170)),
+                    exit = shrinkVertically(animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)) + fadeOut(tween(130))
+                ) {
+                    truthDareSession?.let { activeTd ->
+                        com.example.truthdare.TruthDareDockedStageCard(
+                            session = activeTd,
+                            currentUserId = currentUserId,
+                            isCollapsed = isTruthDareCollapsed,
+                            audioState = audioState,
+                            onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
+                            onToggleCollapsed = { isTruthDareCollapsed = !isTruthDareCollapsed },
+                            onFinishSpin = {
+                                scope.launch { truthDareRepo.finishSpin(activeTd) }
+                            },
+                            onSelectChoice = { choice ->
+                                val performerHandle = activeTd.playerByUid(activeTd.currentRound.performerUid)?.mentionHandle
+                                    ?: currentUserDisplayName.substringBefore(" ").ifBlank { "Player" }
+                                val encodedChoice = com.example.truthdare.TruthDareChallengeCodec.encodeChoiceAnnouncement(
+                                    roundNumber = activeTd.currentRound.roundNumber,
+                                    performerName = performerHandle,
+                                    choice = choice
+                                )
+                                scope.launch { truthDareRepo.selectChoice(activeTd, choice) }
+                                onSendTruthDareChallengeMessage(encodedChoice)
+                            },
+                            onPickRandomAsker = {
+                                scope.launch {
+                                    truthDareRepo.pickRandomAsker(activeTd).onFailure { err ->
+                                        onShowSnackbar(err.localizedMessage ?: "Couldn't pick asker")
+                                    }
+                                }
+                            },
+                            onSubmitAskerPrompt = { promptText, audioUrl, durationSec ->
+                                val performerName = activeTd.playerByUid(activeTd.currentRound.performerUid)?.shortFirstName ?: "Player"
+                                val askerName = activeTd.playerByUid(activeTd.currentRound.askerUid)?.shortFirstName
+                                    ?: currentUserDisplayName.substringBefore(" ").ifBlank { "Asker" }
+                                val encodedCard = com.example.truthdare.TruthDareChallengeCodec.encodeChallengeMessage(
+                                    roundNumber = activeTd.currentRound.roundNumber,
+                                    choice = activeTd.currentRound.choice,
+                                    performerName = performerName,
+                                    askerName = askerName,
+                                    promptText = promptText,
+                                    audioUrl = audioUrl,
+                                    audioDurationSec = durationSec
+                                )
+                                scope.launch {
+                                    truthDareRepo.submitAskerPrompt(
+                                        chatId = activeTd.chatId,
+                                        promptText = promptText,
+                                        promptAudioUrl = audioUrl,
+                                        promptAudioDurationSec = durationSec
+                                    ).onFailure { err ->
+                                        onShowSnackbar(err.localizedMessage ?: "Couldn't send challenge")
+                                    }
+                                }
+                                onSendTruthDareChallengeMessage(encodedCard)
+                            },
+                            onApproveCompletion = {
+                                scope.launch { truthDareRepo.approveCompletion(activeTd, currentUserId) }
+                            },
+                            onSubmitRating = { rating ->
+                                scope.launch { truthDareRepo.submitRating(activeTd, currentUserId, rating) }
+                            },
+                            onSpinNextPlayer = {
+                                scope.launch { truthDareRepo.spinNextPlayer(activeTd) }
+                            },
+                            onOpenLeaderboard = {
+                                scope.launch { truthDareRepo.openLeaderboard(activeTd.chatId) }
+                            },
+                            onSaveLeaderboardToChat = {
+                                val encodedLb = com.example.truthdare.TruthDareChallengeCodec.encodeLeaderboardMessage(
+                                    session = activeTd,
+                                    groupName = chat.displayTitle(currentUserId)
+                                )
+                                onSendTruthDareLeaderboardMessage(encodedLb)
+                                scope.launch { truthDareRepo.markLeaderboardSaved(activeTd.chatId) }
+                            },
+                            onShareFlexCard = {
+                                val myHandle = chat.participantInfo[currentUserId]?.username
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?.let { "@${it.removePrefix("@")}" }
+                                    .orEmpty()
+                                truthDareFlexData = com.example.ui.flex.FlexCardData.TabletopMatchFlex.fromTruthDareSession(
+                                    session = activeTd,
+                                    currentUserId = currentUserId,
+                                    currentUserHandle = myHandle
+                                )
+                            },
+                            onPlayAgain = {
+                                isTruthDareCollapsed = false
+                                scope.launch {
+                                    truthDareRepo.startGroupSession(
+                                        chatId = chat.id,
+                                        hostUid = currentUserId,
+                                        players = truthDarePlayers
+                                    ).onFailure { err ->
+                                        onShowSnackbar(err.localizedMessage ?: "Couldn't restart Truth & Dare")
+                                    }
+                                }
+                            },
+                            onCloseArena = {
+                                scope.launch { truthDareRepo.closeSession(activeTd.chatId) }
+                            },
+                            onShowToast = onShowSnackbar
+                        )
+                    }
+                }
+
                 HorizontalDivider(
                     color = chatColors.barHairline,
                     thickness = 0.5.dp
@@ -1289,6 +1507,13 @@ fun ConversationPane(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {}
+                    )
+                }
+
+                if (isTruthDareActive) {
+                    com.example.truthdare.TruthDareBackgroundAura(
+                        isDark = MorganTheme.colors.isDark,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
 
@@ -1340,15 +1565,99 @@ fun ConversationPane(
                     }
 
                     else -> {
-                        LazyColumn(
-                            state = listState,
-                            reverseLayout = true,
-                            contentPadding = PaddingValues(
-                                start = 12.dp,
-                                end = 12.dp,
-                                top = 10.dp,
-                                bottom = 10.dp
-                            ),
+                        val latestUiItems by rememberUpdatedState(uiItems)
+                        val latestTitle by rememberUpdatedState(title)
+                        val latestChat by rememberUpdatedState(chat)
+                        val latestOnTogglePollVote by rememberUpdatedState(onTogglePollVote)
+                        val latestOnOpenPhotoLightbox by rememberUpdatedState(onOpenPhotoLightbox)
+                        val latestOnOpenVideoPlayer by rememberUpdatedState(onOpenVideoPlayer)
+                        val latestOnCopyCode by rememberUpdatedState(onCopyCode)
+                        val latestOnStartReply by rememberUpdatedState(onStartReply)
+                        val latestOnToggleReaction by rememberUpdatedState(onToggleReaction)
+                        val latestOnRetryFailedMessage by rememberUpdatedState(onRetryFailedMessage)
+                        val latestOnJoinLudoInvite by rememberUpdatedState(onJoinLudoInvite)
+
+                        val stableMessageCallbacks = remember(playbackManager, listState, currentUserId, haptics, scope) {
+                            MessageRowCallbacks(
+                                onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
+                                onAudioSeek = { msgId, frac -> playbackManager.seekToFraction(msgId, frac) },
+                                onAudioCycleSpeed = { msgId -> playbackManager.cycleSpeed(msgId) },
+                                onTogglePollVote = { msgId, optId -> latestOnTogglePollVote(msgId, optId) },
+                                onViewPollVotes = { poll -> pollVotesTarget = poll },
+                                onOpenPhotoLightbox = { url -> latestOnOpenPhotoLightbox(url) },
+                                onOpenVideoPlayer = { url -> latestOnOpenVideoPlayer(url) },
+                                onOpenMediaViewer = { mediaList, tappedIndex, sourceMsg, formattedTime, isAlbum ->
+                                    mediaViewerPayload = MediaViewerPayload(
+                                        items = mediaList,
+                                        initialIndex = tappedIndex,
+                                        senderName = if (sourceMsg.senderId == currentUserId) "You" else sourceMsg.senderName.ifBlank { latestTitle },
+                                        timestampLabel = formattedTime,
+                                        caption = if (isAlbum) "" else sourceMsg.text
+                                    )
+                                },
+                                onCopyCode = { _ -> latestOnCopyCode() },
+                                onJumpToQuotedMessage = { quotedId ->
+                                    val targetIdx = latestUiItems.indexOfFirst { it.containsMessageId(quotedId) }
+                                    if (targetIdx >= 0) {
+                                        highlightedMessageId = quotedId
+                                        scope.launch { listState.animateScrollToItem(targetIdx) }
+                                    }
+                                },
+                                onSwipeReply = { msg ->
+                                    if (!msg.isDeletedEffective && !msg.isSendingLocal && !msg.isFailedLocal) {
+                                        latestOnStartReply(msg)
+                                    }
+                                },
+                                onDoubleTapHeart = { msg ->
+                                    if (!msg.isDeletedEffective && !msg.isSendingLocal && !msg.isFailedLocal) {
+                                        FeedbackManager.playEmojiPop()
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        latestOnToggleReaction(msg.id, "❤️")
+                                    }
+                                },
+                                onReactionChipClick = { msg, emoji ->
+                                    if (!msg.isDeletedEffective && !msg.isSendingLocal && !msg.isFailedLocal) {
+                                        FeedbackManager.playUiTap()
+                                        latestOnToggleReaction(msg.id, emoji)
+                                    }
+                                },
+                                onLongPressActions = { msg ->
+                                    if (!msg.isSendingLocal && !msg.isFailedLocal) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        actionTargetMessage = msg
+                                    }
+                                },
+                                onRetryFailed = { msgId -> latestOnRetryFailedMessage(msgId) },
+                                onJoinLudoInvite = { code -> latestOnJoinLudoInvite(code) },
+                                onShareTruthDareLeaderboardFlex = { parsedLb ->
+                                    val myHandle = latestChat.participantInfo[currentUserId]?.username
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { "@${it.removePrefix("@")}" }
+                                        .orEmpty()
+                                    truthDareFlexData = com.example.ui.flex.FlexCardData.TabletopMatchFlex.fromTruthDareLeaderboard(
+                                        parsed = parsedLb,
+                                        currentUserHandle = myHandle
+                                    )
+                                }
+                            )
+                        }
+
+                        ChatMessageList(
+                            uiMessageList = uiMessageList,
+                            listState = listState,
+                            currentUserId = currentUserId,
+                            isGroupChat = chat.isGroup,
+                            showTypingBubble = typingMembers.isNotEmpty() && searchQuery.isBlank(),
+                            typingLabel = typingLabel,
+                            uploadState = uploadState,
+                            canLoadOlder = messagesState.canLoadOlder && searchQuery.isBlank(),
+                            isLoadingOlder = messagesState.isLoadingOlder,
+                            highlightedMessageId = highlightedMessageId,
+                            audioState = audioState,
+                            callbacks = stableMessageCallbacks,
+                            onCancelUpload = onCancelUpload,
+                            onRetryUpload = if (uploadState.canRetry) onRetryUpload else null,
+                            onLoadOlderMessages = onLoadOlderMessages,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .then(
@@ -1358,195 +1667,7 @@ fun ConversationPane(
                                         else -> Modifier
                                     }
                                 )
-                        ) {
-                            // Index 0 (bottom): Instagram-style 3-dot animated incoming typing bubble
-                            if (typingMembers.isNotEmpty() && searchQuery.isBlank()) {
-                                item(key = "typing_indicator_bubble", contentType = "typing_indicator") {
-                                    IncomingTypingBubble(
-                                        groupTypingLabel = if (chat.isGroup) typingLabel else null,
-                                        modifier = Modifier.padding(top = 8.dp)
-                                    )
-                                }
-                            }
-
-                            // Blurry Media Preview Bubble while uploading OR inline Retry upload pill on failure
-                            if (uploadState.isUploading || !uploadState.failedError.isNullOrBlank()) {
-                                item(key = "uploading_media_preview", contentType = "uploading_media") {
-                                    UploadingMediaBubble(
-                                        previewUri = uploadState.previewUri,
-                                        progress = uploadState.progress,
-                                        statusLabel = uploadState.statusLabel,
-                                        onCancel = onCancelUpload,
-                                        failedError = uploadState.failedError,
-                                        onRetry = if (uploadState.canRetry) onRetryUpload else null,
-                                        modifier = Modifier.padding(top = 10.dp)
-                                    )
-                                }
-                            }
-
-                            // Reversed display items: index 0 = newest message or clustered media album at bottom
-                            items(
-                                count = uiItems.size,
-                                key = { revIdx -> uiItems[revIdx].key },
-                                contentType = { revIdx -> uiItems[revIdx].contentType }
-                            ) { revIdx ->
-                                val item = uiItems[revIdx]
-                                val msg = item.message
-                                val topGap = if (!item.isFirstInGroup) 3.dp else 12.dp
-
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .animateItem(
-                                            fadeInSpec = tween(140),
-                                            placementSpec = spring(
-                                                dampingRatio = 0.86f,
-                                                stiffness = 460f
-                                            )
-                                        )
-                                ) {
-                                    if (item.showDayDivider) {
-                                        DayDividerPill(
-                                            label = item.dayHeaderLabel,
-                                            modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
-                                        )
-                                    }
-
-                                    if (item.isSystemMessage) {
-                                        SystemEventPill(
-                                            text = msg.text.ifBlank { "Group updated" },
-                                            modifier = Modifier.padding(vertical = 6.dp)
-                                        )
-                                    } else {
-                                        SwipeableMessageBubbleRow(
-                                            message = msg,
-                                            overrideMediaItems = item.groupedMediaItems,
-                                            precomputedTime = item.formattedTime,
-                                            precomputedEmojiOnlyCount = item.emojiOnlyCount,
-                                            precomputedLudoCode = item.ludoInviteCode,
-                                            precomputedResolvedMedia = item.resolvedMediaItems,
-                                            currentUserId = currentUserId,
-                                            senderPhotoUrl = item.senderPhotoUrl,
-                                            isGroupChat = item.isGroupChat,
-                                            isOwnMessage = item.isOwnMessage,
-                                            isRecentlySent = msg.id in recentlySentMessageIds,
-                                            isHighlighted = highlightedMessageId == msg.id,
-                                            receiptStatus = item.receiptStatus,
-                                            showSenderName = item.showSenderName,
-                                            isFirstInGroup = item.isFirstInGroup,
-                                            isLastInGroup = item.isLastInGroup,
-                                            audioState = audioState,
-                                            onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
-                                            onAudioSeek = { msgId, frac -> playbackManager.seekToFraction(msgId, frac) },
-                                            onAudioCycleSpeed = { msgId -> playbackManager.cycleSpeed(msgId) },
-                                            onTogglePollVote = onTogglePollVote,
-                                            onViewPollVotes = { poll -> pollVotesTarget = poll },
-                                            onOpenPhotoLightbox = onOpenPhotoLightbox,
-                                            onOpenVideoPlayer = onOpenVideoPlayer,
-                                            onOpenMediaViewer = { mediaList, tappedIndex, sourceMsg ->
-                                                mediaViewerPayload = MediaViewerPayload(
-                                                    items = mediaList,
-                                                    initialIndex = tappedIndex,
-                                                    senderName = if (sourceMsg.senderId == currentUserId) "You" else sourceMsg.senderName.ifBlank { title },
-                                                    timestampLabel = item.formattedTime,
-                                                    caption = if (item.groupedMediaItems != null) "" else sourceMsg.text
-                                                )
-                                            },
-                                            onCopyCode = { onCopyCode() },
-                                            onJumpToQuotedMessage = { quotedId ->
-                                                val targetIdx = uiItems.indexOfFirst { it.containsMessageId(quotedId) }
-                                                if (targetIdx >= 0) {
-                                                    highlightedMessageId = quotedId
-                                                    scope.launch { listState.animateScrollToItem(targetIdx) }
-                                                }
-                                            },
-                                            onSwipeReply = {
-                                                if (!msg.isDeletedEffective && !msg.isSendingLocal && !msg.isFailedLocal) onStartReply(msg)
-                                            },
-                                            onDoubleTapHeart = {
-                                                if (!msg.isDeletedEffective && !msg.isSendingLocal && !msg.isFailedLocal) {
-                                                    FeedbackManager.playEmojiPop()
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    onToggleReaction(msg.id, "❤️")
-                                                }
-                                            },
-                                            onReactionChipClick = { emoji ->
-                                                if (!msg.isDeletedEffective && !msg.isSendingLocal && !msg.isFailedLocal) {
-                                                    FeedbackManager.playUiTap()
-                                                    onToggleReaction(msg.id, emoji)
-                                                }
-                                            },
-                                            onLongPressActions = {
-                                                if (!msg.isSendingLocal && !msg.isFailedLocal) {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    actionTargetMessage = msg
-                                                }
-                                            },
-                                            onRetryFailed = { onRetryFailedMessage(msg.id) },
-                                            onJoinLudoInvite = onJoinLudoInvite,
-                                            modifier = Modifier.padding(top = topGap)
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Top of list (last item in reverseLayout): sleek borderless Load Older pill
-                            if (messagesState.canLoadOlder && searchQuery.isBlank()) {
-                                item(key = "load_older_header") {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 4.dp, bottom = 10.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Surface(
-                                            onClick = onLoadOlderMessages,
-                                            enabled = !messagesState.isLoadingOlder,
-                                            shape = CircleShape,
-                                            color = chatColors.datePillBg,
-                                            modifier = Modifier.testTag("load_older_button")
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                if (messagesState.isLoadingOlder) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(13.dp),
-                                                        strokeWidth = 1.8.dp,
-                                                        color = chatColors.datePillText
-                                                    )
-                                                    Text(
-                                                        text = stringResource(R.string.chats_loading_older),
-                                                        style = MaterialTheme.typography.labelSmall.copy(
-                                                            fontSize = 11.5.sp,
-                                                            fontWeight = FontWeight.Medium
-                                                        ),
-                                                        color = chatColors.datePillText
-                                                    )
-                                                } else {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.ExpandLess,
-                                                        contentDescription = null,
-                                                        tint = chatColors.datePillText,
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
-                                                    Text(
-                                                        text = stringResource(R.string.chats_load_older),
-                                                        style = MaterialTheme.typography.labelSmall.copy(
-                                                            fontSize = 11.5.sp,
-                                                            fontWeight = FontWeight.Medium
-                                                        ),
-                                                        color = chatColors.datePillText
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        )
                     }
                 }
 
@@ -1913,96 +2034,12 @@ fun ConversationPane(
                     }
                 }
             } else {
-                // @mention autocomplete popup when typing '@' in a group chat
-                val activeMentionQuery = remember(composerText, chat.isGroup) {
-                    if (!chat.isGroup) null else extractTrailingMentionQuery(composerText)
-                }
-                val mentionSuggestions = remember(activeMentionQuery, chat.participantIds, chat.participantInfo, currentUserId) {
-                    if (activeMentionQuery == null) emptyList()
-                    else chat.participantIds
-                        .distinct()
-                        .filter { it.isNotBlank() && it != currentUserId }
-                        .mapNotNull { uid ->
-                            val info = chat.participantInfo[uid] ?: return@mapNotNull null
-                            val handle = info.username.ifBlank { info.displayName.lowercase().replace(" ", "_") }
-                            val name = info.displayName.ifBlank { handle }
-                            if (activeMentionQuery.isEmpty() ||
-                                handle.contains(activeMentionQuery, ignoreCase = true) ||
-                                name.contains(activeMentionQuery, ignoreCase = true)
-                            ) {
-                                Triple(uid, name, Pair(handle, info.photoURL))
-                            } else {
-                                null
-                            }
-                        }
-                        .take(5)
-                }
-
-                AnimatedVisibility(
-                    visible = mentionSuggestions.isNotEmpty(),
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
-                ) {
-                    Surface(
-                        color = MorganTheme.colors.surface,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("group_mention_suggestions")
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            HorizontalDivider(color = chatColors.barHairline, thickness = 0.5.dp)
-                            mentionSuggestions.forEachIndexed { idx, (uid, name, handleAndPhoto) ->
-                                val (handle, photo) = handleAndPhoto
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            FeedbackManager.playUiTap()
-                                            val updated = replaceTrailingMention(composerText, handle)
-                                            onComposerTextChanged(updated)
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                                        .testTag("mention_suggestion_$handle"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    MorganSquircleAvatar(
-                                        name = name,
-                                        photoUrl = photo,
-                                        size = 30.dp,
-                                        seed = uid
-                                    )
-                                    Text(
-                                        text = name,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MorganTheme.colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "@$handle",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MorganTheme.colors.primary,
-                                        maxLines = 1
-                                    )
-                                }
-                                if (idx < mentionSuggestions.lastIndex) {
-                                    HorizontalDivider(
-                                        color = chatColors.barHairline,
-                                        thickness = 0.5.dp,
-                                        modifier = Modifier.padding(start = 56.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                FloatingPillComposer(
-                    composerText = composerText,
-                    replyTarget = replyTarget,
-                    editingTarget = editingTarget,
+                ChatComposerBar(
+                    chat = chat,
+                    currentUserId = currentUserId,
+                    composerTextFlow = composerTextFlow,
+                    replyTargetFlow = replyTargetFlow,
+                    editingTargetFlow = editingTargetFlow,
                     isUploading = uploadState.isUploading,
                     isRecordingVoice = isRecordingVoice,
                     isVoiceLocked = isVoiceLocked,
@@ -2062,9 +2099,7 @@ fun ConversationPane(
                             .onFailure { err ->
                                 onShowSnackbar(err.localizedMessage ?: "Recording was too short")
                             }
-                    },
-                    applyBottomInsets = true,
-                    modifier = Modifier.fillMaxWidth()
+                    }
                 )
             }
         }
@@ -2199,10 +2234,11 @@ fun ConversationPane(
     }
 
     if (pendingMediaDrafts.isNotEmpty()) {
+        val initialCaptionSnapshot = remember(pendingMediaDrafts.isNotEmpty()) { composerTextFlow.value }
         MediaComposerOverlay(
             items = pendingMediaDrafts,
             recipientTitle = title,
-            initialCaption = composerText,
+            initialCaption = initialCaptionSnapshot,
             onRemoveAt = { idx ->
                 pendingMediaDrafts = pendingMediaDrafts.filterIndexed { i, _ -> i != idx }
             },
@@ -2227,6 +2263,14 @@ fun ConversationPane(
             timestampLabel = payload.timestampLabel,
             caption = payload.caption,
             onDismiss = { mediaViewerPayload = null }
+        )
+    }
+
+    truthDareFlexData?.let { flexData ->
+        com.example.ui.flex.FlexCardPreviewSheet(
+            data = flexData,
+            onDismiss = { truthDareFlexData = null },
+            initialPalette = com.example.ui.flex.FlexCardPalette.TERRACOTTA_ZINE
         )
     }
 }
@@ -2300,62 +2344,417 @@ private fun SystemEventPill(
     }
 }
 
+private val IDLE_AUDIO_PLAYBACK_STATE = AudioPlaybackUiState()
+
+/**
+ * Strictly `@Immutable` callback container hoisted ONCE per chat inside `ConversationPane`
+ * so `ChatMessageList` never allocates fresh lambdas per item and Compose skips 100% of
+ * unchanged historical message bubbles when a new message is sent.
+ */
+@Immutable
+private class MessageRowCallbacks(
+    val onToggleAudioPlay: (String, String) -> Unit,
+    val onAudioSeek: (String, Float) -> Unit,
+    val onAudioCycleSpeed: (String) -> Unit,
+    val onTogglePollVote: (String, String) -> Unit,
+    val onViewPollVotes: (com.example.data.PollData) -> Unit,
+    val onOpenPhotoLightbox: (String) -> Unit,
+    val onOpenVideoPlayer: (String) -> Unit,
+    val onOpenMediaViewer: (List<MediaItem>, Int, ChatMessage, String, Boolean) -> Unit,
+    val onCopyCode: (String) -> Unit,
+    val onJumpToQuotedMessage: (String) -> Unit,
+    val onSwipeReply: (ChatMessage) -> Unit,
+    val onDoubleTapHeart: (ChatMessage) -> Unit,
+    val onReactionChipClick: (ChatMessage, String) -> Unit,
+    val onLongPressActions: (ChatMessage) -> Unit,
+    val onRetryFailed: (String) -> Unit,
+    val onJoinLudoInvite: (String) -> Unit,
+    val onShareTruthDareLeaderboardFlex: (com.example.truthdare.ParsedTruthDareLeaderboard) -> Unit
+)
+
+/**
+ * Isolated, strictly skippable Message List Composable (`LazyColumn`).
+ * Never reads composer `draftText`, never uses `.animateItem()` across shifted historical bubbles,
+ * and keys strictly by unchanging `item.stableId` (`clientMessageId` / Firestore doc ID).
+ */
+@Composable
+private fun ChatMessageList(
+    uiMessageList: UiMessageList,
+    listState: LazyListState,
+    currentUserId: String,
+    isGroupChat: Boolean,
+    showTypingBubble: Boolean,
+    typingLabel: String?,
+    uploadState: MediaUploadState,
+    canLoadOlder: Boolean,
+    isLoadingOlder: Boolean,
+    highlightedMessageId: String?,
+    audioState: AudioPlaybackUiState,
+    callbacks: MessageRowCallbacks,
+    onCancelUpload: () -> Unit,
+    onRetryUpload: (() -> Unit)?,
+    onLoadOlderMessages: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val chatColors = MorganThemeDefaults.chatColors
+    LazyColumn(
+        state = listState,
+        reverseLayout = true,
+        contentPadding = PaddingValues(
+            start = 12.dp,
+            end = 12.dp,
+            top = 10.dp,
+            bottom = 10.dp
+        ),
+        modifier = modifier
+    ) {
+        if (showTypingBubble) {
+            item(key = "typing_indicator_bubble", contentType = "typing_indicator") {
+                IncomingTypingBubble(
+                    groupTypingLabel = if (isGroupChat) typingLabel else null,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+
+        if (uploadState.isUploading || !uploadState.failedError.isNullOrBlank()) {
+            item(key = "uploading_media_preview", contentType = "uploading_media") {
+                UploadingMediaBubble(
+                    previewUri = uploadState.previewUri,
+                    progress = uploadState.progress,
+                    statusLabel = uploadState.statusLabel,
+                    onCancel = onCancelUpload,
+                    failedError = uploadState.failedError,
+                    onRetry = onRetryUpload,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+            }
+        }
+
+        items(
+            items = uiMessageList.items,
+            key = { it.stableId },
+            contentType = { it.contentType }
+        ) { item ->
+            val topGap = if (!item.isFirstInGroup) 3.dp else 12.dp
+            val needsAudioUpdates = item.message.messageType == MessageType.AUDIO ||
+                com.example.truthdare.TruthDareChallengeCodec.isVoiceChallengePayload(item.message.text)
+            val rowAudioState = if (needsAudioUpdates) audioState else IDLE_AUDIO_PLAYBACK_STATE
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (item.showDayDivider) {
+                    DayDividerPill(
+                        label = item.dayHeaderLabel,
+                        modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
+                    )
+                }
+
+                if (item.isSystemMessage) {
+                    SystemEventPill(
+                        text = item.message.text.ifBlank { "Group updated" },
+                        modifier = Modifier.padding(vertical = 6.dp)
+                    )
+                } else {
+                    SwipeableMessageBubbleRow(
+                        item = item,
+                        currentUserId = currentUserId,
+                        isHighlighted = highlightedMessageId == item.message.id,
+                        audioState = rowAudioState,
+                        callbacks = callbacks,
+                        modifier = Modifier.padding(top = topGap)
+                    )
+                }
+            }
+        }
+
+        if (canLoadOlder) {
+            item(key = "load_older_header", contentType = "load_older") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        onClick = onLoadOlderMessages,
+                        enabled = !isLoadingOlder,
+                        shape = CircleShape,
+                        color = chatColors.datePillBg,
+                        modifier = Modifier.testTag("load_older_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (isLoadingOlder) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = chatColors.datePillText
+                                )
+                                Text(
+                                    text = stringResource(R.string.chats_loading_older),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = chatColors.datePillText
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.ExpandLess,
+                                    contentDescription = null,
+                                    tint = chatColors.datePillText,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.chats_load_older),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = chatColors.datePillText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Isolated Bottom Composer Bar: collects `composerTextFlow`, `replyTargetFlow`, and
+ * `editingTargetFlow` locally so keystrokes, mention suggestions, and clearing the draft on send
+ * NEVER recompose `ConversationPane` or `ChatMessageList`.
+ */
+@Composable
+private fun ChatComposerBar(
+    chat: ChatRoom,
+    currentUserId: String,
+    composerTextFlow: StateFlow<String>,
+    replyTargetFlow: StateFlow<ChatMessage?>,
+    editingTargetFlow: StateFlow<ChatMessage?>,
+    isUploading: Boolean,
+    isRecordingVoice: Boolean,
+    isVoiceLocked: Boolean,
+    recordingElapsedSec: Int,
+    voiceAmplitude: Float,
+    recentMediaUrls: List<String>,
+    showQuickMediaStrip: Boolean,
+    onToggleQuickMediaStrip: () -> Unit,
+    onQuickPickPhoto: () -> Unit,
+    onQuickPickVideo: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onRecordVideo: () -> Unit,
+    onQuickOpenDoodle: () -> Unit,
+    onQuickOpenPoll: () -> Unit,
+    onOpenPhotoPreview: (String) -> Unit,
+    onComposerTextChanged: (String) -> Unit,
+    onSendMessage: () -> Unit,
+    onCancelReply: () -> Unit,
+    onCancelEditing: () -> Unit,
+    onOpenAttachments: () -> Unit,
+    onOpenGifPicker: () -> Unit,
+    onStartVoiceTap: () -> Unit,
+    onStartVoiceHold: () -> Unit,
+    onLockVoiceRecording: () -> Unit,
+    onCancelVoiceRecording: () -> Unit,
+    onSendVoiceRecording: () -> Unit
+) {
+    val chatColors = MorganThemeDefaults.chatColors
+    val composerText by composerTextFlow.collectAsStateWithLifecycle()
+    val replyTarget by replyTargetFlow.collectAsStateWithLifecycle()
+    val editingTarget by editingTargetFlow.collectAsStateWithLifecycle()
+
+    val activeMentionQuery = remember(composerText, chat.isGroup) {
+        if (!chat.isGroup) null else extractTrailingMentionQuery(composerText)
+    }
+    val mentionSuggestions = remember(activeMentionQuery, chat.participantIds, chat.participantInfo, currentUserId) {
+        if (activeMentionQuery == null) emptyList()
+        else chat.participantIds
+            .distinct()
+            .filter { it.isNotBlank() && it != currentUserId }
+            .mapNotNull { uid ->
+                val info = chat.participantInfo[uid] ?: return@mapNotNull null
+                val handle = info.username.ifBlank { info.displayName.lowercase().replace(" ", "_") }
+                val name = info.displayName.ifBlank { handle }
+                if (activeMentionQuery.isEmpty() ||
+                    handle.contains(activeMentionQuery, ignoreCase = true) ||
+                    name.contains(activeMentionQuery, ignoreCase = true)
+                ) {
+                    Triple(uid, name, Pair(handle, info.photoURL))
+                } else {
+                    null
+                }
+            }
+            .take(5)
+    }
+
+    AnimatedVisibility(
+        visible = mentionSuggestions.isNotEmpty(),
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut()
+    ) {
+        Surface(
+            color = MorganTheme.colors.surface,
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("group_mention_suggestions")
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = chatColors.barHairline, thickness = 0.5.dp)
+                mentionSuggestions.forEachIndexed { idx, (uid, name, handleAndPhoto) ->
+                    val (handle, photo) = handleAndPhoto
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                FeedbackManager.playUiTap()
+                                val updated = replaceTrailingMention(composerText, handle)
+                                onComposerTextChanged(updated)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .testTag("mention_suggestion_$handle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MorganSquircleAvatar(
+                            name = name,
+                            photoUrl = photo,
+                            size = 30.dp,
+                            seed = uid
+                        )
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MorganTheme.colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "@$handle",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MorganTheme.colors.primary,
+                            maxLines = 1
+                        )
+                    }
+                    if (idx < mentionSuggestions.lastIndex) {
+                        HorizontalDivider(
+                            color = chatColors.barHairline,
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(start = 56.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    FloatingPillComposer(
+        composerText = composerText,
+        replyTarget = replyTarget,
+        editingTarget = editingTarget,
+        isUploading = isUploading,
+        isRecordingVoice = isRecordingVoice,
+        isVoiceLocked = isVoiceLocked,
+        recordingElapsedSec = recordingElapsedSec,
+        voiceAmplitude = voiceAmplitude,
+        recentMediaUrls = recentMediaUrls,
+        showQuickMediaStrip = showQuickMediaStrip,
+        onToggleQuickMediaStrip = onToggleQuickMediaStrip,
+        onQuickPickPhoto = onQuickPickPhoto,
+        onQuickPickVideo = onQuickPickVideo,
+        onTakePhoto = onTakePhoto,
+        onRecordVideo = onRecordVideo,
+        onQuickOpenDoodle = onQuickOpenDoodle,
+        onQuickOpenPoll = onQuickOpenPoll,
+        onOpenPhotoPreview = onOpenPhotoPreview,
+        onComposerTextChanged = onComposerTextChanged,
+        onSendMessage = onSendMessage,
+        onCancelReply = onCancelReply,
+        onCancelEditing = onCancelEditing,
+        onOpenAttachments = onOpenAttachments,
+        onOpenGifPicker = onOpenGifPicker,
+        onStartVoiceTap = onStartVoiceTap,
+        onStartVoiceHold = onStartVoiceHold,
+        onLockVoiceRecording = onLockVoiceRecording,
+        onCancelVoiceRecording = onCancelVoiceRecording,
+        onSendVoiceRecording = onSendVoiceRecording,
+        applyBottomInsets = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SwipeableMessageBubbleRow(
-    message: ChatMessage,
-    overrideMediaItems: List<MediaItem>? = null,
-    precomputedTime: String? = null,
-    precomputedEmojiOnlyCount: Int? = null,
-    precomputedLudoCode: String? = null,
-    precomputedResolvedMedia: List<MediaItem>? = null,
+    item: UiMessageItem,
     currentUserId: String,
-    senderPhotoUrl: String,
-    isGroupChat: Boolean,
-    isOwnMessage: Boolean,
-    isRecentlySent: Boolean = false,
-    isHighlighted: Boolean = false,
-    receiptStatus: MessageDeliveryStatus,
-    showSenderName: Boolean,
-    isFirstInGroup: Boolean,
-    isLastInGroup: Boolean,
+    isHighlighted: Boolean,
     audioState: AudioPlaybackUiState,
-    onToggleAudioPlay: (String, String) -> Unit,
-    onAudioSeek: (String, Float) -> Unit,
-    onAudioCycleSpeed: (String) -> Unit,
-    onTogglePollVote: (String, String) -> Unit,
-    onViewPollVotes: (com.example.data.PollData) -> Unit = {},
-    onOpenPhotoLightbox: (String) -> Unit,
-    onOpenVideoPlayer: (String) -> Unit,
-    onOpenMediaViewer: (List<MediaItem>, Int, ChatMessage) -> Unit = { _, _, _ -> },
-    onCopyCode: (String) -> Unit,
-    onSwipeReply: () -> Unit,
-    onJumpToQuotedMessage: (String) -> Unit = {},
-    onDoubleTapHeart: () -> Unit,
-    onReactionChipClick: (String) -> Unit,
-    onLongPressActions: () -> Unit,
-    onRetryFailed: () -> Unit = {},
-    onJoinLudoInvite: (String) -> Unit = {},
+    callbacks: MessageRowCallbacks,
     modifier: Modifier = Modifier
 ) {
+    val message = item.message
+    val overrideMediaItems = item.groupedMediaItems
+    val precomputedTime = item.formattedTime
+    val precomputedEmojiOnlyCount = item.emojiOnlyCount
+    val precomputedLudoCode = item.ludoInviteCode
+    val precomputedResolvedMedia = item.resolvedMediaItems
+    val senderPhotoUrl = item.senderPhotoUrl
+    val isGroupChat = item.isGroupChat
+    val isOwnMessage = item.isOwnMessage
+    val receiptStatus = item.receiptStatus
+    val showSenderName = item.showSenderName
+    val isFirstInGroup = item.isFirstInGroup
+    val isLastInGroup = item.isLastInGroup
+
+    val onToggleAudioPlay = callbacks.onToggleAudioPlay
+    val onAudioSeek = callbacks.onAudioSeek
+    val onAudioCycleSpeed = callbacks.onAudioCycleSpeed
+    val onTogglePollVote = callbacks.onTogglePollVote
+    val onViewPollVotes = callbacks.onViewPollVotes
+    val onOpenPhotoLightbox = callbacks.onOpenPhotoLightbox
+    val onOpenVideoPlayer = callbacks.onOpenVideoPlayer
+    val onOpenMediaViewer: (List<MediaItem>, Int, ChatMessage) -> Unit = remember(item.stableId, callbacks) {
+        { mediaList, tappedIndex, sourceMsg ->
+            callbacks.onOpenMediaViewer(mediaList, tappedIndex, sourceMsg, item.formattedTime, item.groupedMediaItems != null)
+        }
+    }
+    val onCopyCode = callbacks.onCopyCode
+    val onJumpToQuotedMessage = callbacks.onJumpToQuotedMessage
+    val onSwipeReply: () -> Unit = remember(item.message, callbacks) { { callbacks.onSwipeReply(item.message) } }
+    val onDoubleTapHeart: () -> Unit = remember(item.message, callbacks) { { callbacks.onDoubleTapHeart(item.message) } }
+    val onReactionChipClick: (String) -> Unit = remember(item.message, callbacks) {
+        { emoji -> callbacks.onReactionChipClick(item.message, emoji) }
+    }
+    val onLongPressActions: () -> Unit = remember(item.message, callbacks) { { callbacks.onLongPressActions(item.message) } }
+    val onRetryFailed: () -> Unit = remember(item.message.id, callbacks) { { callbacks.onRetryFailed(item.message.id) } }
+    val onJoinLudoInvite = callbacks.onJoinLudoInvite
+    val onShareTruthDareLeaderboardFlex = callbacks.onShareTruthDareLeaderboardFlex
+
     val chatColors = MorganThemeDefaults.chatColors
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val dragOffsetX = remember { Animatable(0f) }
     var hapticTriggered by remember { mutableStateOf(false) }
 
-    // One-shot silky spring send-launch physics for locally sent messages
-    val startTranslationPx = with(density) { 28.dp.toPx() }
-    val enterTranslationY = remember(message.id) {
-        Animatable(if (isRecentlySent) startTranslationPx else 0f)
+    // One-shot silky spring send-launch physics strictly for the single newly sent local bubble (never old bubbles)
+    val startTranslationPx = with(density) { 24.dp.toPx() }
+    val enterTranslationY = remember(item.stableId) {
+        Animatable(if (message.isSendingLocal) startTranslationPx else 0f)
     }
-    val enterScale = remember(message.id) {
-        Animatable(if (isRecentlySent) 0.90f else 1f)
+    val enterScale = remember(item.stableId) {
+        Animatable(if (message.isSendingLocal) 0.93f else 1f)
     }
-    val enterAlpha = remember(message.id) {
-        Animatable(if (isRecentlySent) 0.25f else 1f)
+    val enterAlpha = remember(item.stableId) {
+        Animatable(if (message.isSendingLocal) 0.35f else 1f)
     }
-    LaunchedEffect(message.id) {
+    LaunchedEffect(item.stableId) {
         if (enterScale.value < 0.99f) {
             launch {
                 enterTranslationY.animateTo(
@@ -2421,6 +2820,34 @@ private fun SwipeableMessageBubbleRow(
         LudoInviteCodec.extractRoomCode(message.text)
     } else {
         null
+    }
+    val parsedTruthDareChoice = remember(message.id, message.text, isDeleted) {
+        if (!isDeleted && message.messageType == MessageType.TEXT) {
+            com.example.truthdare.TruthDareChallengeCodec.parseChoiceAnnouncement(message.text)
+        } else {
+            null
+        }
+    }
+    val parsedTruthDareCard = remember(message.id, message.text, isDeleted) {
+        if (!isDeleted && message.messageType == MessageType.TEXT) {
+            com.example.truthdare.TruthDareChallengeCodec.parseChallengeMessage(message.text)
+        } else {
+            null
+        }
+    }
+    val parsedTruthDareResult = remember(message.id, message.text, isDeleted) {
+        if (!isDeleted && message.messageType == MessageType.TEXT) {
+            com.example.truthdare.TruthDareChallengeCodec.parseResultMessage(message.text)
+        } else {
+            null
+        }
+    }
+    val parsedTruthDareLeaderboard = remember(message.id, message.text, message.type, isDeleted) {
+        if (!isDeleted && (message.messageType == MessageType.TD_LEADERBOARD || message.messageType == MessageType.TEXT)) {
+            com.example.truthdare.TruthDareChallengeCodec.parseLeaderboardMessage(message.text)
+        } else {
+            null
+        }
     }
 
     val resolvedMedia = precomputedResolvedMedia ?: remember(message.id, message.mediaItems, message.mediaUrls, message.mediaUrl, overrideMediaItems) {
@@ -2598,6 +3025,101 @@ private fun SwipeableMessageBubbleRow(
                         StandaloneLudoInviteCard(
                             roomCode = ludoInviteCode,
                             onTapJoin = { onJoinLudoInvite(ludoInviteCode) },
+                            onLongPress = onLongPressActions,
+                            modifier = Modifier.testTag("message_bubble_${message.id}")
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        MessageMetaStamp(
+                            message = message,
+                            precomputedTime = precomputedTime,
+                            isOwnMessage = isOwnMessage,
+                            receiptStatus = receiptStatus,
+                            timeColor = chatColors.incomingTimestamp,
+                            isStandalone = true,
+                            onRetryFailed = onRetryFailed,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+                } else if (parsedTruthDareChoice != null) {
+                    Column(
+                        horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
+                        modifier = Modifier.alpha(if (message.isSendingLocal) 0.84f else 1f)
+                    ) {
+                        com.example.truthdare.TruthDareChoiceChatPill(
+                            parsed = parsedTruthDareChoice,
+                            onLongPress = onLongPressActions,
+                            modifier = Modifier.testTag("message_bubble_${message.id}")
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        MessageMetaStamp(
+                            message = message,
+                            precomputedTime = precomputedTime,
+                            isOwnMessage = isOwnMessage,
+                            receiptStatus = receiptStatus,
+                            timeColor = chatColors.incomingTimestamp,
+                            isStandalone = true,
+                            onRetryFailed = onRetryFailed,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+                } else if (parsedTruthDareCard != null) {
+                    // Styled standalone Truth & Dare Challenge Card (text + playable VN!) inside the message stream
+                    Column(
+                        horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
+                        modifier = Modifier.alpha(if (message.isSendingLocal) 0.84f else 1f)
+                    ) {
+                        com.example.truthdare.TruthDareChallengeChatCard(
+                            messageId = message.id,
+                            parsed = parsedTruthDareCard,
+                            audioState = audioState,
+                            onToggleAudioPlay = onToggleAudioPlay,
+                            onLongPress = onLongPressActions,
+                            modifier = Modifier.testTag("message_bubble_${message.id}")
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        MessageMetaStamp(
+                            message = message,
+                            precomputedTime = precomputedTime,
+                            isOwnMessage = isOwnMessage,
+                            receiptStatus = receiptStatus,
+                            timeColor = chatColors.incomingTimestamp,
+                            isStandalone = true,
+                            onRetryFailed = onRetryFailed,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+                } else if (parsedTruthDareResult != null) {
+                    // Compact styled Truth & Dare Round Result milestone card in the chat timeline
+                    Column(
+                        horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
+                        modifier = Modifier.alpha(if (message.isSendingLocal) 0.84f else 1f)
+                    ) {
+                        com.example.truthdare.TruthDareResultChatPill(
+                            parsed = parsedTruthDareResult,
+                            onLongPress = onLongPressActions,
+                            modifier = Modifier.testTag("message_bubble_${message.id}")
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        MessageMetaStamp(
+                            message = message,
+                            precomputedTime = precomputedTime,
+                            isOwnMessage = isOwnMessage,
+                            receiptStatus = receiptStatus,
+                            timeColor = chatColors.incomingTimestamp,
+                            isStandalone = true,
+                            onRetryFailed = onRetryFailed,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+                } else if (parsedTruthDareLeaderboard != null) {
+                    // Permanent Saved Truth & Dare Final Leaderboard Card (`type = "td_leaderboard"`)
+                    Column(
+                        horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
+                        modifier = Modifier.alpha(if (message.isSendingLocal) 0.84f else 1f)
+                    ) {
+                        com.example.truthdare.TruthDareLeaderboardChatCard(
+                            parsed = parsedTruthDareLeaderboard,
+                            onShareFlexCard = { onShareTruthDareLeaderboardFlex(parsedTruthDareLeaderboard) },
                             onLongPress = onLongPressActions,
                             modifier = Modifier.testTag("message_bubble_${message.id}")
                         )
@@ -2896,6 +3418,13 @@ private fun SwipeableMessageBubbleRow(
                                                         fontStyle = FontStyle.Italic
                                                     ),
                                                     color = timeColor
+                                                )
+                                            }
+                                            MessageType.TD_LEADERBOARD -> {
+                                                Text(
+                                                    text = "🏆 Truth & Dare Leaderboard",
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = textColor
                                                 )
                                             }
                                         }
