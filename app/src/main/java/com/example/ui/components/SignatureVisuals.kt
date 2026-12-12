@@ -77,7 +77,10 @@ import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.theme.drawSlidingPillBase
+import com.example.ui.theme.measureSlidingPillTab
 import com.example.ui.theme.morganBounceClick
+import com.example.ui.theme.rememberSlidingPillDeckState
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -275,7 +278,7 @@ fun FloatingPillNavDock(
     }
 
     val activeIndex = activeTab.ordinal
-    val density = LocalDensity.current
+    val deckState = rememberSlidingPillDeckState()
 
     Box(
         modifier = modifier
@@ -292,81 +295,65 @@ fun FloatingPillNavDock(
             border = if (colors.isDark) BorderStroke(0.5.dp, colors.hairline) else null,
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .height(60.dp)
+                .height(62.dp)
                 .testTag("floating_pill_nav_dock")
         ) {
-            BoxWithConstraints(
+            Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .drawSlidingPillBase(
+                        state = deckState,
+                        selectedIndex = activeIndex,
+                        indicatorColor = colors.primaryContainer,
+                        cornerRadius = 999.dp,
+                        indicatorBorderColor = if (colors.isDark) colors.primary.copy(alpha = 0.16f) else Color.Transparent
+                    ),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val tabCount = 4
-                val slotWidth = maxWidth / tabCount
-                val pillOffsetDp by animateDpAsState(
-                    targetValue = slotWidth * activeIndex,
-                    animationSpec = MorganMotion.TabIndicatorSpring,
-                    label = "dock_sliding_pill"
-                )
-
-                // Gliding active indicator pill — offset deferred to layout/draw lambda
-                Box(
+                DockTabChip(
+                    selected = activeTab == WorkspaceNavTab.CHATS,
+                    label = stringResource(R.string.nav_tab_chats),
+                    icon = if (activeTab == WorkspaceNavTab.CHATS) Icons.Rounded.ChatBubble else Icons.Outlined.ChatBubbleOutline,
+                    onClick = { selectWithHaptic(WorkspaceNavTab.CHATS) },
                     modifier = Modifier
-                        .offset {
-                            IntOffset(
-                                x = with(density) { pillOffsetDp.toPx().roundToInt() },
-                                y = 0
-                            )
-                        }
-                        .width(slotWidth)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(colors.primaryContainer)
+                        .weight(1f)
+                        .measureSlidingPillTab(deckState, WorkspaceNavTab.CHATS.ordinal)
+                        .testTag("dock_tab_chats")
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    DockTabChip(
-                        selected = activeTab == WorkspaceNavTab.CHATS,
-                        label = stringResource(R.string.nav_tab_chats),
-                        icon = if (activeTab == WorkspaceNavTab.CHATS) Icons.Rounded.ChatBubble else Icons.Outlined.ChatBubbleOutline,
-                        onClick = { selectWithHaptic(WorkspaceNavTab.CHATS) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("dock_tab_chats")
-                    )
+                DockTabChip(
+                    selected = activeTab == WorkspaceNavTab.WORLD,
+                    label = stringResource(R.string.nav_tab_world),
+                    icon = if (activeTab == WorkspaceNavTab.WORLD) Icons.Rounded.Public else Icons.Outlined.Public,
+                    onClick = { selectWithHaptic(WorkspaceNavTab.WORLD) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .measureSlidingPillTab(deckState, WorkspaceNavTab.WORLD.ordinal)
+                        .testTag("dock_tab_world")
+                )
 
-                    DockTabChip(
-                        selected = activeTab == WorkspaceNavTab.WORLD,
-                        label = stringResource(R.string.nav_tab_world),
-                        icon = if (activeTab == WorkspaceNavTab.WORLD) Icons.Rounded.Public else Icons.Outlined.Public,
-                        onClick = { selectWithHaptic(WorkspaceNavTab.WORLD) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("dock_tab_world")
-                    )
+                DockTabChip(
+                    selected = activeTab == WorkspaceNavTab.GROUPS,
+                    label = stringResource(R.string.nav_tab_groups),
+                    icon = if (activeTab == WorkspaceNavTab.GROUPS) Icons.Rounded.Groups else Icons.Outlined.Groups,
+                    onClick = { selectWithHaptic(WorkspaceNavTab.GROUPS) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .measureSlidingPillTab(deckState, WorkspaceNavTab.GROUPS.ordinal)
+                        .testTag("dock_tab_groups")
+                )
 
-                    DockTabChip(
-                        selected = activeTab == WorkspaceNavTab.GROUPS,
-                        label = stringResource(R.string.nav_tab_groups),
-                        icon = if (activeTab == WorkspaceNavTab.GROUPS) Icons.Rounded.Groups else Icons.Outlined.Groups,
-                        onClick = { selectWithHaptic(WorkspaceNavTab.GROUPS) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("dock_tab_groups")
-                    )
-
-                    DockTabChip(
-                        selected = activeTab == WorkspaceNavTab.PROFILE,
-                        label = stringResource(R.string.nav_tab_profile),
-                        icon = if (activeTab == WorkspaceNavTab.PROFILE) Icons.Rounded.Person else Icons.Outlined.PersonOutline,
-                        onClick = { selectWithHaptic(WorkspaceNavTab.PROFILE) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("dock_tab_profile")
-                    )
-                }
+                DockTabChip(
+                    selected = activeTab == WorkspaceNavTab.PROFILE,
+                    label = stringResource(R.string.nav_tab_profile),
+                    icon = if (activeTab == WorkspaceNavTab.PROFILE) Icons.Rounded.Person else Icons.Outlined.PersonOutline,
+                    onClick = { selectWithHaptic(WorkspaceNavTab.PROFILE) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .measureSlidingPillTab(deckState, WorkspaceNavTab.PROFILE.ordinal)
+                        .testTag("dock_tab_profile")
+                )
             }
         }
     }
@@ -560,23 +547,23 @@ private fun DockTabChip(
     val colors = MorganTheme.colors
     val fg by animateColorAsState(
         targetValue = if (selected) colors.primary else colors.textSecondary,
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = tween(durationMillis = 180),
         label = "dock_fg"
     )
     val iconScale by animateFloatAsState(
-        targetValue = if (selected) 1.12f else 1.0f,
-        animationSpec = MorganMotion.TactilePressSpring,
+        targetValue = if (selected) 1.08f else 1.0f,
+        animationSpec = MorganMotion.GentleDeckSpring,
         label = "dock_icon_scale"
     )
 
-    Row(
+    Column(
         modifier = modifier
             .fillMaxHeight()
-            .morganBounceClick(pressedScale = 0.92f, haptic = true, onClick = onClick)
+            .morganBounceClick(pressedScale = 0.94f, haptic = true, onClick = onClick)
             .clip(CircleShape)
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+            .padding(horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
     ) {
         Icon(
             imageVector = icon,
@@ -589,20 +576,21 @@ private fun DockTabChip(
                     scaleY = iconScale
                 }
         )
-        if (selected) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontFamily = DisplayFontFamily,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.sp
-                ),
-                color = fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        // Constant FontWeight.SemiBold across states so slot geometry never shifts on tap
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = DisplayFontFamily,
+                fontSize = 10.5.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp
+            ),
+            color = fg,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

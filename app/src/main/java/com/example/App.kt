@@ -17,9 +17,11 @@ import com.example.data.MorganLiveSyncService
 import com.example.data.NetworkMonitor
 import com.example.data.NotificationWatcher
 import com.example.data.PushDiagnosticsStore
+import com.example.data.PushDispatcher
 import com.example.data.VoiceCallManager
 import com.example.ludo.LudoBoardThemePrefs
 import com.example.ui.components.MorganGifImageLoader
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,6 +50,8 @@ class App : Application(), ImageLoaderFactory {
 
         installCrashHandler()
         runCatching { FirebaseProvider.ensureInitialized(this) }
+        runCatching { PushDispatcher.bindContext(this) }
+        runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true }
         runCatching { AppLifecycleTracker.init() }
         runCatching { NetworkMonitor.init(this) }
         runCatching { AppNotificationManager.init(this) }

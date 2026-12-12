@@ -125,6 +125,27 @@ object FirebaseProvider {
         }
     }
 
+    /**
+     * Returns a compact diagnostic summary of the active default [FirebaseApp] options
+     * (never logs secret key values, only presence booleans and project ID).
+     */
+    fun diagnosticFcmConfigSummary(context: Context? = appContextRef): String {
+        val ctx = context?.applicationContext ?: appContextRef
+        if (ctx != null) {
+            ensureInitialized(ctx)
+        }
+        return runCatching {
+            val opts = FirebaseApp.getInstance().options
+            val hasSender = !opts.gcmSenderId.isNullOrBlank()
+            val hasApiKey = !opts.apiKey.isNullOrBlank()
+            val hasAppId = !opts.applicationId.isNullOrBlank()
+            val projectId = opts.projectId.orEmpty().ifBlank { "missing" }
+            "gcmSenderIdPresent=$hasSender apiKeyPresent=$hasApiKey appIdPresent=$hasAppId project=$projectId"
+        }.getOrElse { err ->
+            "firebaseAppMissing=${err.javaClass.simpleName}:${err.message}"
+        }
+    }
+
     fun getAuth(context: Context? = appContextRef): Result<FirebaseAuth> = runCatching {
         cachedAuth?.let { return@runCatching it }
         synchronized(this) {

@@ -135,11 +135,15 @@ object PushDiagnosticsStore {
 
     fun recordTokenSync(context: Context, token: String, status: String) {
         runCatching {
-            prefs(context).edit()
-                .putString(KEY_LAST_FCM_TOKEN, token.trim())
+            val cleanToken = token.trim()
+            val editor = prefs(context).edit()
                 .putLong(KEY_LAST_TOKEN_SYNC_AT, System.currentTimeMillis())
-                .putString(KEY_LAST_TOKEN_SYNC_STATUS, status.take(180))
-                .apply()
+                .putString(KEY_LAST_TOKEN_SYNC_STATUS, status.take(360))
+            // Never wipe a previously valid cached FCM token with an empty string on a transient error
+            if (cleanToken.isNotBlank()) {
+                editor.putString(KEY_LAST_FCM_TOKEN, cleanToken)
+            }
+            editor.apply()
             _snapshot.value = readSnapshot(context)
         }
     }
@@ -158,7 +162,7 @@ object PushDiagnosticsStore {
                 .putInt(KEY_LAST_PUSH_HTTP_CODE, httpCode)
                 .putString(KEY_LAST_PUSH_RESPONSE, responseBody.take(360))
                 .putInt(KEY_LAST_PUSH_RECIPIENTS, recipientCount)
-                .putString(KEY_LAST_PUSH_ERROR, error.take(260))
+                .putString(KEY_LAST_PUSH_ERROR, error.take(320))
                 .apply()
             _snapshot.value = readSnapshot(context)
         }

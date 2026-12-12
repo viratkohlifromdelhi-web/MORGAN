@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -182,7 +184,7 @@ fun StartupPermissionsSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Header with Terracotta Shield/Bell Emblem
             Row(
@@ -225,7 +227,7 @@ fun StartupPermissionsSheet(
             Spacer(modifier = Modifier.height(2.dp))
 
             // 1. Notifications (Required)
-            PermissionChecklistRow(
+            PermissionChecklistCard(
                 icon = Icons.Rounded.NotificationsActive,
                 iconTint = colors.primary,
                 title = "Notifications",
@@ -242,7 +244,7 @@ fun StartupPermissionsSheet(
             )
 
             // 2. Battery: No Restrictions (Required)
-            PermissionChecklistRow(
+            PermissionChecklistCard(
                 icon = Icons.Rounded.BatteryChargingFull,
                 iconTint = colors.secondary,
                 title = "Battery: No Restrictions",
@@ -260,7 +262,7 @@ fun StartupPermissionsSheet(
 
             // 3. OEM Autostart (Only on Xiaomi/Redmi/Poco, Vivo/iQOO, Oppo/Realme, OnePlus, Samsung)
             if (oemInfo != null) {
-                PermissionChecklistRow(
+                PermissionChecklistCard(
                     icon = Icons.Rounded.Bolt,
                     iconTint = colors.accentGold,
                     title = "Background Autostart (${oemInfo.brandLabel})",
@@ -274,7 +276,7 @@ fun StartupPermissionsSheet(
             }
 
             // 4. Microphone (Optional)
-            PermissionChecklistRow(
+            PermissionChecklistCard(
                 icon = Icons.Rounded.Mic,
                 iconTint = colors.primary.copy(alpha = 0.85f),
                 title = "Microphone",
@@ -348,7 +350,7 @@ fun StartupPermissionsSheet(
 }
 
 @Composable
-private fun PermissionChecklistRow(
+private fun PermissionChecklistCard(
     icon: ImageVector,
     iconTint: Color,
     title: String,
@@ -370,6 +372,7 @@ private fun PermissionChecklistRow(
         border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
+            .wrapContentHeight()
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
@@ -377,7 +380,8 @@ private fun PermissionChecklistRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 13.dp),
+                .wrapContentHeight()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -396,17 +400,27 @@ private fun PermissionChecklistRow(
                 )
             }
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .wrapContentHeight(),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.textPrimary
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 14.5.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Surface(
                         shape = CircleShape,
@@ -423,14 +437,21 @@ private fun PermissionChecklistRow(
                                 fontWeight = FontWeight.SemiBold
                             ),
                             color = if (granted) colors.secondary else colors.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
                 }
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    ),
+                    color = colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             if (granted) {
@@ -449,6 +470,8 @@ private fun PermissionChecklistRow(
                         text = actionLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = colors.primary,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }

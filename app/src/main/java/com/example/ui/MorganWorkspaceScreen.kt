@@ -550,12 +550,12 @@ fun MorganWorkspaceScreen(
     val handleSelectTab: (WorkspaceNavTab) -> Unit = { tab ->
         if (tab != activeTab) {
             activeTab = tab
-            when (tab) {
-                WorkspaceNavTab.CHATS -> viewModel.selectChatFilter(ChatHubFilter.ALL)
-                WorkspaceNavTab.WORLD -> Unit
-                WorkspaceNavTab.GROUPS -> viewModel.selectChatFilter(ChatHubFilter.GROUPS)
-                WorkspaceNavTab.PROFILE -> Unit
-            }
+        }
+        when (tab) {
+            WorkspaceNavTab.CHATS -> viewModel.selectChatFilter(ChatHubFilter.ALL)
+            WorkspaceNavTab.WORLD -> Unit
+            WorkspaceNavTab.GROUPS -> viewModel.selectChatFilter(ChatHubFilter.GROUPS)
+            WorkspaceNavTab.PROFILE -> Unit
         }
     }
 
@@ -875,19 +875,13 @@ fun MorganWorkspaceScreen(
                         AnimatedContent(
                             targetState = workspacePaneKey,
                             transitionSpec = {
-                                val fromIdx = initialState.ordinal
-                                val toIdx = targetState.ordinal
-                                val dir = if (toIdx >= fromIdx) 1 else -1
-                                (slideInHorizontally(
-                                    animationSpec = tween(160, easing = FastOutSlowInEasing)
-                                ) { width -> (dir * width * 0.06f).toInt() } + fadeIn(
-                                    animationSpec = tween(160, easing = FastOutSlowInEasing)
-                                )).togetherWith(
-                                    slideOutHorizontally(
-                                        animationSpec = tween(140, easing = FastOutSlowInEasing)
-                                    ) { width -> (-dir * width * 0.06f).toInt() } + fadeOut(
-                                        animationSpec = tween(140, easing = FastOutSlowInEasing)
-                                    )
+                                val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                                (fadeIn(animationSpec = tween(170, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(
+                                        animationSpec = MorganMotion.GentleContentSlideSpring,
+                                        initialOffsetX = { fullWidth -> dir * (fullWidth / 16) }
+                                    )).togetherWith(
+                                    fadeOut(animationSpec = tween(110, easing = FastOutSlowInEasing))
                                 ).using(null)
                             },
                             label = "workspace_bottom_tabs",
@@ -1566,8 +1560,19 @@ fun MorganWorkspaceScreen(
             )
         }
 
-        // Strict Super Admin Command Center Overlay
-        if (isAdminPanelOpen && isCurrentUserAdmin) {
+        // Strict Super Admin Command Center Overlay (spring push/pop)
+        AnimatedVisibility(
+            visible = isAdminPanelOpen && isCurrentUserAdmin,
+            enter = slideInHorizontally(
+                animationSpec = MorganMotion.GentlePanelPushSpring,
+                initialOffsetX = { fullWidth -> fullWidth / 3 }
+            ) + fadeIn(tween(180)),
+            exit = slideOutHorizontally(
+                animationSpec = MorganMotion.GentlePanelPushSpring,
+                targetOffsetX = { fullWidth -> fullWidth / 3 }
+            ) + fadeOut(tween(140)),
+            modifier = Modifier.fillMaxSize()
+        ) {
             AdminPanelScreen(
                 uid = viewModel.currentUserId,
                 adminHandle = currentUser?.handleLabel ?: "@aditya",
@@ -1652,8 +1657,19 @@ fun MorganWorkspaceScreen(
             )
         }
 
-        // Create Group Full-Screen Overlay
-        if (isCreateGroupOpen) {
+        // Create Group Full-Screen Overlay (spring push/pop)
+        AnimatedVisibility(
+            visible = isCreateGroupOpen,
+            enter = slideInHorizontally(
+                animationSpec = MorganMotion.GentlePanelPushSpring,
+                initialOffsetX = { fullWidth -> fullWidth / 3 }
+            ) + fadeIn(tween(180)),
+            exit = slideOutHorizontally(
+                animationSpec = MorganMotion.GentlePanelPushSpring,
+                targetOffsetX = { fullWidth -> fullWidth / 3 }
+            ) + fadeOut(tween(140)),
+            modifier = Modifier.fillMaxSize()
+        ) {
             CreateGroupScreen(
                 currentUserId = viewModel.currentUserId,
                 allUsers = directoryUsers,
@@ -1682,19 +1698,23 @@ fun MorganWorkspaceScreen(
 
         // Group Info & Admin Controls Full-Screen Push Overlay
         val activeGroupForInfo = activeChat
+        var lastGroupForInfo by remember { mutableStateOf(activeGroupForInfo?.takeIf { it.isGroup }) }
+        if (activeGroupForInfo != null && activeGroupForInfo.isGroup) {
+            lastGroupForInfo = activeGroupForInfo
+        }
         AnimatedVisibility(
             visible = isGroupInfoOpen && activeGroupForInfo != null && activeGroupForInfo.isGroup,
             enter = slideInHorizontally(
-                animationSpec = MorganMotion.SnappyPanelSpring,
-                initialOffsetX = { fullWidth -> fullWidth }
-            ) + fadeIn(tween(130)),
+                animationSpec = MorganMotion.GentlePanelPushSpring,
+                initialOffsetX = { fullWidth -> fullWidth / 3 }
+            ) + fadeIn(tween(180)),
             exit = slideOutHorizontally(
-                animationSpec = MorganMotion.SnappyPanelSpring,
-                targetOffsetX = { fullWidth -> fullWidth }
-            ) + fadeOut(tween(120)),
+                animationSpec = MorganMotion.GentlePanelPushSpring,
+                targetOffsetX = { fullWidth -> fullWidth / 3 }
+            ) + fadeOut(tween(140)),
             modifier = Modifier.fillMaxSize()
         ) {
-            val groupChat = activeGroupForInfo?.takeIf { it.isGroup } ?: return@AnimatedVisibility
+            val groupChat = activeGroupForInfo?.takeIf { it.isGroup } ?: lastGroupForInfo ?: return@AnimatedVisibility
             GroupInfoScreen(
                 chat = groupChat,
                 currentUserId = viewModel.currentUserId,
@@ -1753,19 +1773,23 @@ fun MorganWorkspaceScreen(
 
         // Contact Profile Full-Screen Push Overlay (1-on-1 DM header tap or "View Profile")
         val targetProfileUid = contactProfileUid
+        var lastContactProfileUid by remember { mutableStateOf(targetProfileUid) }
+        if (targetProfileUid != null) {
+            lastContactProfileUid = targetProfileUid
+        }
         AnimatedVisibility(
             visible = targetProfileUid != null,
             enter = slideInHorizontally(
-                animationSpec = MorganMotion.SnappyPanelSpring,
-                initialOffsetX = { fullWidth -> fullWidth }
-            ) + fadeIn(tween(130)),
+                animationSpec = MorganMotion.GentlePanelPushSpring,
+                initialOffsetX = { fullWidth -> fullWidth / 3 }
+            ) + fadeIn(tween(180)),
             exit = slideOutHorizontally(
-                animationSpec = MorganMotion.SnappyPanelSpring,
-                targetOffsetX = { fullWidth -> fullWidth }
-            ) + fadeOut(tween(120)),
+                animationSpec = MorganMotion.GentlePanelPushSpring,
+                targetOffsetX = { fullWidth -> fullWidth / 3 }
+            ) + fadeOut(tween(140)),
             modifier = Modifier.fillMaxSize()
         ) {
-            val uidToShow = targetProfileUid ?: return@AnimatedVisibility
+            val uidToShow = targetProfileUid ?: lastContactProfileUid ?: return@AnimatedVisibility
             val chatForContact = activeChat?.takeIf { !it.isGroup && uidToShow in it.participantIds }
             val fallbackSummary = chatForContact?.participantInfo?.get(uidToShow)
             val contactProfileFlow = remember(uidToShow) { viewModel.observeContactProfile(uidToShow) }

@@ -23,6 +23,13 @@
     @com.google.firebase.database.PropertyName <methods>;
 }
 
+# Keep Firebase Messaging, Installations, CloudMessaging, and ComponentRegistrars (prevents R8 from stripping FCM registration IPC)
+-keep class com.google.firebase.messaging.** { *; }
+-keep class com.google.firebase.installations.** { *; }
+-keep class com.google.firebase.iid.** { *; }
+-keep class com.google.android.gms.cloudmessaging.** { *; }
+-keep class * implements com.google.firebase.components.ComponentRegistrar { *; }
+
 # Keep WorkManager, Startup initializers, Coroutines SPI, Agora JNI, and Chesslib
 -keep class androidx.work.WorkManagerInitializer { *; }
 -keep class androidx.work.impl.WorkDatabase_Impl { *; }

@@ -78,6 +78,8 @@ import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganSpacing
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.SlidingFilterPillBar
+import com.example.ui.theme.SlidingFilterPillItem
 import com.example.ui.theme.withTabularDigits
 
 enum class WorldFilter {
@@ -308,38 +310,39 @@ fun WorldScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // 3. Tonal Filter Pills: All | Online | Newest
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            MorganFilterChip(
-                label = stringResource(R.string.world_filter_all),
-                selected = state.activeFilter == WorldFilter.ALL,
-                onClick = { onSelectFilter(WorldFilter.ALL) },
-                modifier = Modifier.testTag("world_filter_all")
-            )
-            MorganFilterChip(
-                label = if (onlineCount > 0) {
-                    "${stringResource(R.string.world_filter_online)} ($onlineCount)"
-                } else {
-                    stringResource(R.string.world_filter_online)
-                },
-                selected = state.activeFilter == WorldFilter.ONLINE,
-                onClick = { onSelectFilter(WorldFilter.ONLINE) },
-                leadingDotColor = colors.secondary,
-                modifier = Modifier.testTag("world_filter_online")
-            )
-            MorganFilterChip(
-                label = stringResource(R.string.world_filter_newest),
-                selected = state.activeFilter == WorldFilter.NEWEST,
-                onClick = { onSelectFilter(WorldFilter.NEWEST) },
-                modifier = Modifier.testTag("world_filter_newest")
+        // 3. Tonal Filter Pills with GentleDeckSpring sliding base: All | Online | Newest
+        val worldAllLabel = stringResource(R.string.world_filter_all)
+        val worldOnlineLabel = stringResource(R.string.world_filter_online)
+        val worldNewestLabel = stringResource(R.string.world_filter_newest)
+        val worldFilterItems = remember(worldAllLabel, worldOnlineLabel, worldNewestLabel, onlineCount, colors.secondary) {
+            listOf(
+                SlidingFilterPillItem(
+                    key = "world_all",
+                    label = worldAllLabel,
+                    testTag = "world_filter_all"
+                ),
+                SlidingFilterPillItem(
+                    key = "world_online",
+                    label = if (onlineCount > 0) "$worldOnlineLabel ($onlineCount)" else worldOnlineLabel,
+                    leadingDotColor = colors.secondary,
+                    testTag = "world_filter_online"
+                ),
+                SlidingFilterPillItem(
+                    key = "world_newest",
+                    label = worldNewestLabel,
+                    testTag = "world_filter_newest"
+                )
             )
         }
+        SlidingFilterPillBar(
+            items = worldFilterItems,
+            selectedIndex = state.activeFilter.ordinal,
+            onSelect = { idx ->
+                onSelectFilter(WorldFilter.entries.getOrElse(idx) { WorldFilter.ALL })
+            },
+            contentPadding = PaddingValues(horizontal = 18.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
 
         Spacer(modifier = Modifier.height(10.dp))
 

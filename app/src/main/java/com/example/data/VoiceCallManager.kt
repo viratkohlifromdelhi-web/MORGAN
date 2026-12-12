@@ -378,15 +378,19 @@ object VoiceCallManager {
 
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                val byChannel = LinkedHashMap<String, List<VoiceParticipant>>()
-                for (channelSnap in snapshot.children) {
-                    val key = channelSnap.key ?: continue
-                    val list = parseParticipants(channelSnap)
-                    if (list.isNotEmpty()) {
-                        byChannel[key] = list
+                runCatching {
+                    val byChannel = LinkedHashMap<String, List<VoiceParticipant>>()
+                    for (channelSnap in snapshot.children) {
+                        val key = channelSnap.key?.trim()?.takeIf { it.isNotBlank() } ?: continue
+                        val list = parseParticipants(channelSnap)
+                        if (list.isNotEmpty()) {
+                            byChannel[key] = list
+                        }
                     }
+                    trySend(byChannel)
+                }.onFailure { err ->
+                    Log.w(TAG, "voicePresence snapshot parse error: ${err.message}")
                 }
-                trySend(byChannel)
             }
 
             override fun onCancelled(error: DatabaseError) {
@@ -403,18 +407,25 @@ object VoiceCallManager {
     private fun parseParticipants(channelSnapshot: DataSnapshot): List<VoiceParticipant> {
         val list = mutableListOf<VoiceParticipant>()
         for (child in channelSnapshot.children) {
-            val uid = child.child("uid").getValue(String::class.java) ?: child.key ?: continue
-            val name = child.child("displayName").getValue(String::class.java).orEmpty().ifBlank { "Player" }
-            val agoraUid = (child.child("agoraUid").value as? Number)?.toInt() ?: toAgoraUid(uid)
-            val joinedAt = (child.child("joinedAt").value as? Number)?.toLong() ?: 0L
-            list.add(
-                VoiceParticipant(
-                    uid = uid,
-                    displayName = name,
-                    agoraUid = agoraUid,
-                    joinedAt = joinedAt
+            runCatching {
+                val rawUid = child.child("uid").value
+                val uid = ((rawUid as? String) ?: rawUid?.toString() ?: child.key)?.trim()
+                    ?.takeIf { it.isNotBlank() } ?: return@runCatching
+                val rawName = child.child("displayName").value
+                val name = ((rawName as? String) ?: rawName?.toString()).orEmpty()
+                    .trim()
+                    .ifBlank { "Player" }
+                val agoraUid = (child.child("agoraUid").value as? Number)?.toInt() ?: toAgoraUid(uid)
+                val joinedAt = (child.child("joinedAt").value as? Number)?.toLong() ?: 0L
+                list.add(
+                    VoiceParticipant(
+                        uid = uid,
+                        displayName = name,
+                        agoraUid = agoraUid,
+                        joinedAt = joinedAt
+                    )
                 )
-            )
+            }
         }
         return list.sortedBy { it.joinedAt }
     }

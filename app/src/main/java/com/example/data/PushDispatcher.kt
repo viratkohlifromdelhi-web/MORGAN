@@ -3,10 +3,14 @@ package com.example.data
 import android.content.Context
 import android.util.Log
 import com.example.BuildConfig
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.tasks.Tasks
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.messaging.FirebaseMessaging
 import java.io.IOException
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,6 +110,46 @@ object PushDispatcher {
         }
     }
 
+    private fun checkGooglePlayServicesStatus(context: Context): String = runCatching {
+        when (val code = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)) {
+            ConnectionResult.SUCCESS -> "SUCCESS"
+            ConnectionResult.SERVICE_MISSING -> "SERVICE_MISSING"
+            ConnectionResult.SERVICE_UPDATING -> "SERVICE_UPDATING"
+            ConnectionResult.SERVICE_VERSION_UPDATE_REQUIRED -> "UPDATE_REQUIRED"
+            ConnectionResult.SERVICE_DISABLED -> "SERVICE_DISABLED"
+            ConnectionResult.SERVICE_INVALID -> "SERVICE_INVALID"
+            else -> "CODE_$code"
+        }
+    }.getOrElse { err ->
+        "CHECK_ERR(${err.javaClass.simpleName})"
+    }
+
+    private fun formatExceptionChain(err: Throwable): String {
+        val primary = if (err is ExecutionException && err.cause != null) err.cause!! else err
+        val primaryPart = "${primary.javaClass.simpleName}: ${primary.message.orEmpty().ifBlank { "no message" }}"
+        val nested = primary.cause
+        return if (nested != null && nested !== primary) {
+            "$primaryPart | cause=${nested.javaClass.simpleName}: ${nested.message.orEmpty().ifBlank { "no message" }}"
+        } else {
+            primaryPart
+        }
+    }
+
+    private fun resolveExistingLocalToken(appCtx: Context): String {
+        cachedLocalToken?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+        PushDiagnosticsStore.getSavedToken(appCtx)?.trim()?.takeIf { it.isNotBlank() }?.let {
+            cachedLocalToken = it
+            return it
+        }
+        return runCatching {
+            appCtx.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_TOKEN, null)
+                ?.trim()
+        }.getOrNull()?.takeIf { it.isNotBlank() }?.also {
+            cachedLocalToken = it
+        }.orEmpty()
+    }
+
     suspend fun refreshFcmTokenNow(context: Context, uid: String): Result<String> =
         withContext(Dispatchers.IO) {
             val cleanUid = uid.trim()
@@ -114,22 +158,58 @@ object PushDispatcher {
             }
             val appCtx = context.applicationContext
             appContextRef = appCtx
-            runCatching {
-                val token = FirebaseMessaging.getInstance().token.await()?.trim().orEmpty()
-                if (token.isBlank()) {
-                    PushDiagnosticsStore.recordTokenSync(appCtx, "", "Empty token returned by FCM")
-                    throw IllegalStateException("FCM returned an empty token")
-                }
-                saveFcmTokenInternal(appCtx, cleanUid, token)
-                token
-            }.onFailure { err ->
-                Log.w(TAG, "FCM token fetch failed for $cleanUid: ${err.message}")
-                PushDiagnosticsStore.recordTokenSync(
-                    appCtx,
-                    cachedLocalToken.orEmpty(),
-                    "Token fetch error: ${err.message}"
-                )
+
+            val initState = FirebaseProvider.ensureInitialized(appCtx)
+            val configSummary = FirebaseProvider.diagnosticFcmConfigSummary(appCtx)
+            val gmsStatus = checkGooglePlayServicesStatus(appCtx)
+
+            if (initState is FirebaseStartupState.Unavailable) {
+                val diag = "Firebase init unavailable: ${initState.reason} | gms=$gmsStatus | $configSummary"
+                Log.w(TAG, diag)
+                PushDiagnosticsStore.recordTokenSync(appCtx, resolveExistingLocalToken(appCtx), diag)
+                return@withContext Result.failure(IllegalStateException(diag))
             }
+
+            // Ensure FCM auto-init is enabled (never call deleteToken() before fetching token)
+            runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true }
+
+            val retryDelaysMs = longArrayOf(0L, 1_500L, 3_500L)
+            var lastThrowable: Throwable? = null
+
+            for (attempt in retryDelaysMs.indices) {
+                if (retryDelaysMs[attempt] > 0L) {
+                    delay(retryDelaysMs[attempt])
+                }
+                try {
+                    val token = Tasks.await(
+                        FirebaseMessaging.getInstance().token,
+                        12L,
+                        TimeUnit.SECONDS
+                    )?.trim().orEmpty()
+
+                    if (token.isNotBlank()) {
+                        saveFcmTokenInternal(appCtx, cleanUid, token)
+                        return@withContext Result.success(token)
+                    }
+                    lastThrowable = IllegalStateException("FCM returned an empty token (attempt ${attempt + 1}/3)")
+                } catch (err: Throwable) {
+                    lastThrowable = err
+                    Log.w(
+                        TAG,
+                        "FCM token attempt ${attempt + 1}/3 failed for $cleanUid: ${formatExceptionChain(err)} | gms=$gmsStatus | $configSummary"
+                    )
+                }
+            }
+
+            val rootErr = lastThrowable ?: IllegalStateException("FCM token registration failed")
+            val detailedDiag = "${formatExceptionChain(rootErr)} | gms=$gmsStatus | $configSummary"
+            val preservedToken = resolveExistingLocalToken(appCtx)
+            PushDiagnosticsStore.recordTokenSync(
+                appCtx,
+                preservedToken,
+                "Token fetch error: $detailedDiag"
+            )
+            Result.failure(IllegalStateException(detailedDiag, rootErr))
         }
 
     fun saveFcmToken(context: Context, uid: String, token: String) {
@@ -378,9 +458,38 @@ object PushDispatcher {
         }
 
         val tokenRes = refreshFcmTokenNow(appCtx, cleanUid)
-        val token = tokenRes.getOrNull()?.trim().orEmpty()
+        var token = tokenRes.getOrNull()?.trim().orEmpty()
+
+        // If live FCM token fetch failed transiently, fall back to any valid cached local token
+        // or the user's saved token in the named Firestore DB so Supabase send-push can still be tested.
         if (token.isBlank()) {
-            val err = tokenRes.exceptionOrNull()?.message ?: "Unable to fetch FCM token"
+            token = resolveExistingLocalToken(appCtx)
+        }
+        if (token.isBlank()) {
+            val db = FirebaseProvider.getFirestore(appCtx).getOrNull()
+            if (db != null) {
+                val snap = runCatching {
+                    withTimeoutOrNull(3_500L) {
+                        db.collection("users").document(cleanUid).get().await()
+                    }
+                }.getOrNull()
+                if (snap != null && snap.exists()) {
+                    val direct = snap.getString("fcmToken")?.trim().orEmpty()
+                    val fromList = (snap.get("fcmTokens") as? List<*>)
+                        ?.mapNotNull { (it as? String)?.trim() }
+                        ?.lastOrNull { it.isNotBlank() }
+                        .orEmpty()
+                    token = direct.ifBlank { fromList }
+                    if (token.isNotBlank()) {
+                        cachedLocalToken = token
+                    }
+                }
+            }
+        }
+
+        if (token.isBlank()) {
+            val err = tokenRes.exceptionOrNull()?.message
+                ?: "Unable to fetch FCM token | gms=${checkGooglePlayServicesStatus(appCtx)} | ${FirebaseProvider.diagnosticFcmConfigSummary(appCtx)}"
             PushDiagnosticsStore.recordOutgoingPush(appCtx, 0, "", 0, err)
             return@withContext PushDispatchResult(
                 isSuccess = false,
@@ -570,7 +679,7 @@ object PushDispatcher {
                         httpCode = res.code,
                         responseBody = respText.take(360),
                         recipientCount = tokens.size,
-                        error = if (ok) "" else "HTTP ${res.code}: ${respText.take(160).ifBlank { res.message }}"
+                        error = if (ok) "" else "HTTP ${res.code}: ${respText.take(320).ifBlank { res.message }}"
                     )
                     PushDiagnosticsStore.recordOutgoingPush(
                         context = appContextRef,
@@ -582,7 +691,7 @@ object PushDispatcher {
                     if (ok) {
                         return lastResult
                     }
-                    Log.w(TAG, "Push dispatch attempt ${attempt + 1} non-2xx: HTTP ${res.code} | ${respText.take(200)}")
+                    Log.w(TAG, "Push dispatch attempt ${attempt + 1} non-2xx: HTTP ${res.code} | ${respText.take(320)}")
                     // Don't retry client 4xx errors (except 408 / 429)
                     if (res.code in 400..499 && res.code != 408 && res.code != 429) {
                         return lastResult

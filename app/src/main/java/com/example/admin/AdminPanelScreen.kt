@@ -12,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -101,6 +102,8 @@ import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganSpacing
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.SlidingFilterPillBar
+import com.example.ui.theme.SlidingFilterPillItem
 import com.google.firebase.firestore.DocumentSnapshot
 import kotlinx.coroutines.launch
 import java.io.File
@@ -794,45 +797,27 @@ fun AdminPanelScreen(
             } else {
                 val liveRoomsCount = remember(ludoRooms) { ludoRooms.count { it.isLiveNow() } }
 
-                // 5-Tab Horizontal Scrollable Switcher with Live Counts
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = MorganSpacing.md, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(MorganSpacing.xs)
-                ) {
-                    MorganFilterChip(
-                        label = "Users (${adminUsers.size})",
-                        selected = selectedTab == AdminSectionTab.USERS,
-                        onClick = { selectedTab = AdminSectionTab.USERS },
-                        modifier = Modifier.testTag("admin_tab_users")
-                    )
-                    MorganFilterChip(
-                        label = "Chats (${allChats.size})",
-                        selected = selectedTab == AdminSectionTab.CHATS,
-                        onClick = { selectedTab = AdminSectionTab.CHATS },
-                        modifier = Modifier.testTag("admin_tab_chats")
-                    )
-                    MorganFilterChip(
-                        label = "Ludo ($liveRoomsCount/${ludoRooms.size})",
-                        selected = selectedTab == AdminSectionTab.GAMES,
-                        onClick = { selectedTab = AdminSectionTab.GAMES },
-                        modifier = Modifier.testTag("admin_tab_games")
-                    )
-                    MorganFilterChip(
-                        label = "Logs (${logs.size})",
-                        selected = selectedTab == AdminSectionTab.LOGS,
-                        onClick = { selectedTab = AdminSectionTab.LOGS },
-                        modifier = Modifier.testTag("admin_tab_logs")
-                    )
-                    MorganFilterChip(
-                        label = stringResource(R.string.admin_tab_controls),
-                        selected = selectedTab == AdminSectionTab.CONTROLS,
-                        onClick = { selectedTab = AdminSectionTab.CONTROLS },
-                        modifier = Modifier.testTag("admin_tab_controls")
+                // 5-Tab Horizontal Scrollable Switcher with GentleDeckSpring sliding base
+                val controlsLabel = stringResource(R.string.admin_tab_controls)
+                val adminTabs = remember(adminUsers.size, allChats.size, liveRoomsCount, ludoRooms.size, logs.size, controlsLabel) {
+                    listOf(
+                        SlidingFilterPillItem("users", "Users (${adminUsers.size})", testTag = "admin_tab_users"),
+                        SlidingFilterPillItem("chats", "Chats (${allChats.size})", testTag = "admin_tab_chats"),
+                        SlidingFilterPillItem("games", "Ludo ($liveRoomsCount/${ludoRooms.size})", testTag = "admin_tab_games"),
+                        SlidingFilterPillItem("logs", "Logs (${logs.size})", testTag = "admin_tab_logs"),
+                        SlidingFilterPillItem("controls", controlsLabel, testTag = "admin_tab_controls")
                     )
                 }
+                SlidingFilterPillBar(
+                    items = adminTabs,
+                    selectedIndex = selectedTab.ordinal,
+                    onSelect = { idx ->
+                        selectedTab = AdminSectionTab.entries.getOrElse(idx) { AdminSectionTab.USERS }
+                    },
+                    contentPadding = PaddingValues(horizontal = MorganSpacing.md, vertical = 6.dp),
+                    itemSpacing = MorganSpacing.xs,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 when (selectedTab) {
                     AdminSectionTab.USERS -> {

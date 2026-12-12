@@ -294,11 +294,11 @@ fun PushDiagnosticsCard(
                 val outgoingSummary = when {
                     diag.lastPushAt <= 0L -> "No outgoing push recorded yet"
                     diag.lastPushHttpCode in 200..299 -> {
-                        val resp = diag.lastPushResponse.ifBlank { "OK" }.take(90)
+                        val resp = diag.lastPushResponse.ifBlank { "OK" }.take(200)
                         "HTTP ${diag.lastPushHttpCode} • ${formatAgo(diag.lastPushAt)} • $resp"
                     }
                     else -> {
-                        val err = diag.lastPushError.ifBlank { diag.lastPushResponse }.ifBlank { "Failed" }.take(110)
+                        val err = diag.lastPushError.ifBlank { diag.lastPushResponse }.ifBlank { "Failed" }.take(320)
                         "HTTP ${diag.lastPushHttpCode} • ${formatAgo(diag.lastPushAt)} • $err"
                     }
                 }
@@ -396,9 +396,9 @@ fun PushDiagnosticsCard(
                             )
                             isSendingTestPush = false
                             testPushStatusLine = if (res.isSuccess) {
-                                "HTTP ${res.httpCode} OK — ${res.responseBody.ifBlank { "Dispatched" }.take(120)}"
+                                "HTTP ${res.httpCode} OK — ${res.responseBody.ifBlank { "Dispatched" }.take(240)}"
                             } else {
-                                "HTTP ${res.httpCode} FAILED — ${res.error.ifBlank { res.responseBody }.take(140)}"
+                                "HTTP ${res.httpCode} FAILED — ${res.error.ifBlank { res.responseBody }.take(320)}"
                             }
                             onFeedback(
                                 if (res.isSuccess) "Test push sent (HTTP ${res.httpCode})"
@@ -424,7 +424,7 @@ fun PushDiagnosticsCard(
                             color = colors.onPrimary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Sending...", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        Text("Sending...", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Send,
@@ -433,11 +433,11 @@ fun PushDiagnosticsCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Send Test Push to Myself",
+                            text = "Send Test Push",
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false
                         )
                     }
                 }
@@ -485,7 +485,7 @@ private fun DiagLine(
                     lineHeight = 15.sp
                 ),
                 color = accent ?: colors.textPrimary,
-                maxLines = 3,
+                maxLines = 10,
                 overflow = TextOverflow.Ellipsis
             )
         }

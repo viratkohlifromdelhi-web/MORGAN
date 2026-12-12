@@ -1100,8 +1100,8 @@ fun ConversationPane(
                 // Live Voice Banner (Joinable) or Slim Floating Active Voice Bar
                 AnimatedVisibility(
                     visible = canUseLiveVoice && !isInThisChatVoice && otherVoiceParticipants.isNotEmpty(),
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
+                    enter = expandVertically(animationSpec = MorganMotion.GentleBannerExpandSpring) + fadeIn(tween(160)),
+                    exit = shrinkVertically(animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)) + fadeOut(tween(120))
                 ) {
                     LiveVoiceJoinBanner(
                         participants = otherVoiceParticipants,
@@ -1114,8 +1114,8 @@ fun ConversationPane(
 
                 AnimatedVisibility(
                     visible = isInThisChatVoice,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
+                    enter = expandVertically(animationSpec = MorganMotion.GentleBannerExpandSpring) + fadeIn(tween(160)),
+                    exit = shrinkVertically(animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)) + fadeOut(tween(120))
                 ) {
                     ActiveChatVoiceBar(
                         voiceState = voiceState,
@@ -3563,7 +3563,7 @@ private fun ActiveChatVoiceBar(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -3574,11 +3574,11 @@ private fun ActiveChatVoiceBar(
                     val photoUrl = chat.participantInfo[p.uid]?.photoURL
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(36.dp)
                             .clip(MorganSquircleShape)
                             .border(
-                                width = if (isSpeaking) 2.dp else 0.dp,
-                                color = if (isSpeaking) colors.secondary else Color.Transparent,
+                                width = if (isSpeaking) 2.dp else 1.dp,
+                                color = if (isSpeaking) colors.secondary else Color.White.copy(alpha = 0.10f),
                                 shape = MorganSquircleShape
                             )
                             .padding(2.dp),
@@ -3587,7 +3587,7 @@ private fun ActiveChatVoiceBar(
                         UserAvatar(
                             name = p.displayName,
                             photoUrl = photoUrl.orEmpty(),
-                            size = 24.dp
+                            size = 30.dp
                         )
                     }
                 }
@@ -3599,69 +3599,105 @@ private fun ActiveChatVoiceBar(
             ) {
                 Text(
                     text = statusText,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 14.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ).withTabularDigits(),
                     color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = if (voiceState.isMuted) "Mic muted" else if (voiceState.isSpeakerOn) "Speaker on" else "Earpiece",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp
+                    ),
                     color = if (voiceState.isMuted) colors.accentGold else colors.secondary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            IconButton(
-                onClick = onToggleMute,
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(if (voiceState.isMuted) colors.accentGold.copy(alpha = 0.22f) else colors.surfaceElevated)
-                    .testTag("chat_voice_mute_button")
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = if (voiceState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                    contentDescription = if (voiceState.isMuted) "Unmute mic" else "Mute mic",
-                    tint = if (voiceState.isMuted) colors.accentGold else colors.secondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+                val controlBorder = Color.White.copy(alpha = 0.10f)
 
-            IconButton(
-                onClick = onToggleSpeaker,
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfaceElevated)
-                    .testTag("chat_voice_speaker_button")
-            ) {
-                Icon(
-                    imageVector = if (voiceState.isSpeakerOn) {
-                        Icons.AutoMirrored.Rounded.VolumeUp
-                    } else {
-                        Icons.Rounded.Hearing
-                    },
-                    contentDescription = if (voiceState.isSpeakerOn) "Switch to earpiece" else "Switch to speaker",
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (voiceState.isMuted) colors.accentGold.copy(alpha = 0.22f)
+                            else colors.surfaceElevated
+                        )
+                        .border(1.dp, controlBorder, CircleShape)
+                        .morganBounceClick(
+                            pressedScale = 0.90f,
+                            playSound = false,
+                            onClick = onToggleMute
+                        )
+                        .testTag("chat_voice_mute_button")
+                ) {
+                    Icon(
+                        imageVector = if (voiceState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                        contentDescription = if (voiceState.isMuted) "Unmute mic" else "Mute mic",
+                        tint = if (voiceState.isMuted) colors.accentGold else colors.secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
 
-            IconButton(
-                onClick = onLeaveVoice,
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(colors.dangerContainer)
-                    .testTag("chat_voice_end_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.CallEnd,
-                    contentDescription = "End live voice",
-                    tint = colors.danger,
-                    modifier = Modifier.size(18.dp)
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, controlBorder, CircleShape)
+                        .morganBounceClick(
+                            pressedScale = 0.90f,
+                            playSound = false,
+                            onClick = onToggleSpeaker
+                        )
+                        .testTag("chat_voice_speaker_button")
+                ) {
+                    Icon(
+                        imageVector = if (voiceState.isSpeakerOn) {
+                            Icons.AutoMirrored.Rounded.VolumeUp
+                        } else {
+                            Icons.Rounded.Hearing
+                        },
+                        contentDescription = if (voiceState.isSpeakerOn) "Switch to earpiece" else "Switch to speaker",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(colors.dangerContainer)
+                        .border(1.dp, controlBorder, CircleShape)
+                        .morganBounceClick(
+                            pressedScale = 0.90f,
+                            playSound = false,
+                            onClick = onLeaveVoice
+                        )
+                        .testTag("chat_voice_end_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CallEnd,
+                        contentDescription = "End live voice",
+                        tint = colors.danger,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }

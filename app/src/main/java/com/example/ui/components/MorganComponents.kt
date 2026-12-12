@@ -64,6 +64,9 @@ import com.example.data.FeedbackManager
 import com.example.ui.theme.EspressoOnPrimary
 import com.example.ui.theme.EspressoPrimary
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.drawSlidingPillBase
+import com.example.ui.theme.measureSlidingPillTab
+import com.example.ui.theme.rememberSlidingPillDeckState
 
 /**
  * Squircle avatar shape (34% rounded square) for deliberate Material 3 Expressive shape contrast.
@@ -442,6 +445,9 @@ fun MorganSegmentedPill(
     swatchColors: List<Color?> = emptyList()
 ) {
     val colors = MorganTheme.colors
+    val deckState = rememberSlidingPillDeckState()
+    val safeSelected = selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0))
+
     Surface(
         shape = CircleShape,
         color = colors.surfaceElevated,
@@ -450,19 +456,20 @@ fun MorganSegmentedPill(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(4.dp),
+                .padding(4.dp)
+                .drawSlidingPillBase(
+                    state = deckState,
+                    selectedIndex = safeSelected,
+                    indicatorColor = colors.primary,
+                    cornerRadius = 999.dp
+                ),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             options.forEachIndexed { idx, label ->
-                val selected = idx == selectedIndex
-                val bg by animateColorAsState(
-                    targetValue = if (selected) colors.primary else Color.Transparent,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "seg_bg_$idx"
-                )
+                val selected = idx == safeSelected
                 val fg by animateColorAsState(
                     targetValue = if (selected) colors.onPrimary else colors.textSecondary,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    animationSpec = tween(durationMillis = 180),
                     label = "seg_fg_$idx"
                 )
                 val swatch = swatchColors.getOrNull(idx)
@@ -470,9 +477,9 @@ fun MorganSegmentedPill(
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .measureSlidingPillTab(deckState, idx)
                         .height(42.dp)
                         .clip(CircleShape)
-                        .background(bg)
                         .clickable(enabled = enabled) {
                             if (!selected) {
                                 FeedbackManager.playUiTap()
@@ -502,7 +509,7 @@ fun MorganSegmentedPill(
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 fontSize = 13.5.sp
                             ),
                             color = fg,

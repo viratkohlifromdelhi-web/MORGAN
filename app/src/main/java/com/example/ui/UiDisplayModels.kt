@@ -138,60 +138,72 @@ object UiDisplayModelMapper {
         nowMillis: Long = System.currentTimeMillis()
     ): List<UiChatRow> {
         if (chats.isEmpty()) return emptyList()
-        return chats.map { chat ->
-            val title = chat.displayTitle(currentUserId)
-            val photoUrl = chat.displayPhotoUrl(currentUserId)
-            val formattedTimestamp = ChatSchemaConstants.formatRelativeTimestamp(
-                timestamp = chat.lastMessageAt ?: chat.createdAt,
-                nowMillis = nowMillis
-            )
-            val typingMembers = typingByChatId[chat.id].orEmpty()
-            val typingPreview = formatTypingPreview(typingMembers, chat)
-            val resolvedPreview = resolveChatPreview(chat, currentUserId)
-            val otherUid = if (!chat.isGroup) {
-                chat.participantIds.firstOrNull { it != currentUserId }
-            } else {
-                null
-            }
-            val isOnline = otherUid != null && otherUid in onlineUserIds
-            val liveVoiceCount = if (chat.isDemoChat) {
-                0
-            } else {
-                activeVoiceByChannel[VoiceCallManager.chatChannelId(chat.id)].orEmpty().size
-            }
-            val isLastMessageOutgoing = chat.lastMessageSenderId == currentUserId &&
-                chat.lastMessageText.isNotBlank()
-            val lastReceiptStatus = if (isLastMessageOutgoing) {
-                chat.receiptStatusFor(
-                    currentUserId = currentUserId,
-                    messageTimestampMs = chat.lastMessageTimestampMs,
-                    useRoomLastStatusFallback = true
+        val seenIds = HashSet<String>(chats.size)
+        val rows = ArrayList<UiChatRow>(chats.size)
+        for (chat in chats) {
+            val chatId = chat.id.trim()
+            if (chatId.isEmpty() || !seenIds.add(chatId)) continue
+            val row = runCatching {
+                val title = chat.displayTitle(currentUserId).ifBlank {
+                    if (chat.isGroup) "Group Chat" else "Conversation"
+                }
+                val photoUrl = chat.displayPhotoUrl(currentUserId)
+                val formattedTimestamp = ChatSchemaConstants.formatRelativeTimestamp(
+                    timestamp = chat.lastMessageAt ?: chat.createdAt,
+                    nowMillis = nowMillis
                 )
-            } else {
-                MessageDeliveryStatus.SENT
+                val typingMembers = typingByChatId[chatId].orEmpty()
+                val typingPreview = formatTypingPreview(typingMembers, chat)
+                val resolvedPreview = resolveChatPreview(chat, currentUserId)
+                val otherUid = if (!chat.isGroup) {
+                    chat.participantIds.firstOrNull { it.isNotBlank() && it != currentUserId }
+                } else {
+                    null
+                }
+                val isOnline = otherUid != null && otherUid in onlineUserIds
+                val liveVoiceCount = if (chat.isDemoChat) {
+                    0
+                } else {
+                    activeVoiceByChannel[VoiceCallManager.chatChannelId(chatId)].orEmpty().size
+                }
+                val isLastMessageOutgoing = chat.lastMessageSenderId == currentUserId &&
+                    chat.lastMessageText.isNotBlank()
+                val lastReceiptStatus = if (isLastMessageOutgoing) {
+                    chat.receiptStatusFor(
+                        currentUserId = currentUserId,
+                        messageTimestampMs = chat.lastMessageTimestampMs,
+                        useRoomLastStatusFallback = true
+                    )
+                } else {
+                    MessageDeliveryStatus.SENT
+                }
+                UiChatRow(
+                    chatId = chatId,
+                    chat = chat,
+                    title = title,
+                    photoUrl = photoUrl,
+                    formattedTimestamp = formattedTimestamp,
+                    previewText = resolvedPreview.text,
+                    previewBadgeKind = resolvedPreview.badgeKind,
+                    previewSenderPrefix = resolvedPreview.senderPrefix,
+                    isPreviewEmpty = resolvedPreview.isEmptyPlaceholder,
+                    typingPreview = typingPreview,
+                    isGroup = chat.isGroup,
+                    isDemoChat = chat.isDemoChat,
+                    isMuted = chat.isMutedBy(currentUserId),
+                    isOnline = isOnline,
+                    liveVoiceCount = liveVoiceCount,
+                    unreadCount = chat.unreadCountFor(currentUserId),
+                    isLastMessageOutgoing = isLastMessageOutgoing,
+                    lastReceiptStatus = lastReceiptStatus,
+                    contentType = if (chat.isGroup) "group_thread" else "dm_thread"
+                )
+            }.getOrNull()
+            if (row != null) {
+                rows.add(row)
             }
-            UiChatRow(
-                chatId = chat.id,
-                chat = chat,
-                title = title,
-                photoUrl = photoUrl,
-                formattedTimestamp = formattedTimestamp,
-                previewText = resolvedPreview.text,
-                previewBadgeKind = resolvedPreview.badgeKind,
-                previewSenderPrefix = resolvedPreview.senderPrefix,
-                isPreviewEmpty = resolvedPreview.isEmptyPlaceholder,
-                typingPreview = typingPreview,
-                isGroup = chat.isGroup,
-                isDemoChat = chat.isDemoChat,
-                isMuted = chat.isMutedBy(currentUserId),
-                isOnline = isOnline,
-                liveVoiceCount = liveVoiceCount,
-                unreadCount = chat.unreadCountFor(currentUserId),
-                isLastMessageOutgoing = isLastMessageOutgoing,
-                lastReceiptStatus = lastReceiptStatus,
-                contentType = if (chat.isGroup) "group_thread" else "dm_thread"
-            )
         }
+        return rows
     }
 
     fun buildHomeFilteredLists(
