@@ -116,6 +116,8 @@ import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganSquircleShape
 import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.MorganTonalTextField
+import com.example.ui.theme.CarnivalPrimary
+import com.example.ui.theme.CarnivalSurface
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.EspressoCanvas
 import com.example.ui.theme.EspressoPrimary
@@ -595,7 +597,7 @@ fun MagazineProfileScreen(
                 }
             }
 
-            // 5. Appearance Switcher (Espresso Dark / Oat Paper Light 2-pill with swatch dots)
+            // 5. Appearance Switcher (Espresso Dark / Oat Paper Light / Midnight Carnival)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SectionLabel("Appearance")
                 Row(
@@ -607,7 +609,7 @@ fun MagazineProfileScreen(
                         subtitle = "Warm charcoal & terracotta",
                         swatchBg = EspressoCanvas,
                         swatchAccent = EspressoPrimary,
-                        selected = colors.isDark,
+                        selected = colors.isDark && !colors.isMidnightCarnival,
                         onClick = {
                             FeedbackManager.playUiTap()
                             onSelectThemeMode(ThemeMode.DARK)
@@ -631,6 +633,20 @@ fun MagazineProfileScreen(
                             .testTag("profile_theme_candy_card")
                     )
                 }
+                AppearancePillCard(
+                    title = "Midnight Carnival",
+                    subtitle = "Slate-teal, luminous mint, serif bubbles & doodle art",
+                    swatchBg = CarnivalSurface,
+                    swatchAccent = CarnivalPrimary,
+                    selected = colors.isMidnightCarnival,
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        onSelectThemeMode(ThemeMode.MIDNIGHT_CARNIVAL)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_theme_carnival_card")
+                )
             }
 
             // 6. Inset Grouped Settings Block: Account & Security

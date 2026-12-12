@@ -12,20 +12,23 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
-enum class ThemeMode {
-    DARK,   // Noir Social (Default)
-    LIGHT,  // Candy Pop
-    SYSTEM;
+enum class ThemeMode(val displayLabel: String) {
+    DARK("Espresso Dark"),                 // Warm Editorial Dark (Default)
+    LIGHT("Oat Paper Light"),              // Editorial Daylight
+    MIDNIGHT_CARNIVAL("Midnight Carnival"),// Deep Slate-Teal, Mint & Doodle Wallpaper
+    SYSTEM("System");
 
     fun next(): ThemeMode = when (this) {
         DARK -> LIGHT
-        LIGHT -> DARK
+        LIGHT -> MIDNIGHT_CARNIVAL
+        MIDNIGHT_CARNIVAL -> DARK
         SYSTEM -> DARK
     }
 
     fun isCandyLight(systemDark: Boolean): Boolean = when (this) {
         DARK -> false
         LIGHT -> true
+        MIDNIGHT_CARNIVAL -> false
         SYSTEM -> !systemDark
     }
 }

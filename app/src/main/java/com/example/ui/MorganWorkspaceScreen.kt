@@ -89,6 +89,7 @@ fun MorganWorkspaceScreen(
     val selectedChatId by viewModel.selectedChatId.collectAsStateWithLifecycle()
     val activeChat by viewModel.activeChat.collectAsStateWithLifecycle()
     val messagesState by viewModel.activeMessagesState.collectAsStateWithLifecycle()
+    val recentlySentMessageIds by viewModel.recentlySentMessageIds.collectAsStateWithLifecycle()
     val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
     val composerText by viewModel.composerText.collectAsStateWithLifecycle()
     val replyTarget by viewModel.replyTarget.collectAsStateWithLifecycle()
@@ -438,7 +439,12 @@ fun MorganWorkspaceScreen(
 
     val handleSelectThemeMode: (ThemeMode) -> Unit = { mode ->
         onSelectThemeMode(mode)
-        viewModel.syncThemePreference(if (mode == ThemeMode.LIGHT) "candy" else "noir")
+        val wireTheme = when (mode) {
+            ThemeMode.LIGHT -> "candy"
+            ThemeMode.MIDNIGHT_CARNIVAL -> "carnival"
+            else -> "noir"
+        }
+        viewModel.syncThemePreference(wireTheme)
     }
     val handleCycleTheme: () -> Unit = {
         val next = themeSettings.themeMode.next()
@@ -629,6 +635,9 @@ fun MorganWorkspaceScreen(
                             replyTarget = replyTarget,
                             editingTarget = editingTarget,
                             chatWallpaper = themeSettings.chatWallpaper,
+                            themeMode = themeSettings.themeMode,
+                            onCycleThemeMode = handleCycleTheme,
+                            recentlySentMessageIds = recentlySentMessageIds,
                             showBackButton = false,
                             onBack = { viewModel.selectChat(null) },
                             onCycleWallpaper = onCycleChatWallpaper,
@@ -711,6 +720,9 @@ fun MorganWorkspaceScreen(
                         replyTarget = replyTarget,
                         editingTarget = editingTarget,
                         chatWallpaper = themeSettings.chatWallpaper,
+                        themeMode = themeSettings.themeMode,
+                        onCycleThemeMode = handleCycleTheme,
+                        recentlySentMessageIds = recentlySentMessageIds,
                         showBackButton = true,
                         onBack = { viewModel.selectChat(null) },
                         onCycleWallpaper = onCycleChatWallpaper,

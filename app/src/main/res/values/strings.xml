@@ -16,7 +16,7 @@
     <string name="chats_loading_older">Loading older messages…</string>
     <string name="chats_no_messages_yet">Say hello to begin the conversation.</string>
     <string name="chats_deleted_message">This message was deleted</string>
-    <string name="chats_message_placeholder">Write a message…</string>
+    <string name="chats_message_placeholder">Message…</string>
     <string name="chats_send_desc">Send message</string>
     <string name="chats_back_desc">Back to chats</string>
     <string name="chats_profile_desc">Open profile and appearance settings</string>

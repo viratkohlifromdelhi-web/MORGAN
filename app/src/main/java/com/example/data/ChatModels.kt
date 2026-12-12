@@ -415,7 +415,8 @@ data class ChatRoom(
 data class ReplyPreview(
     val messageId: String = "",
     val senderName: String = "",
-    val textSnippet: String = ""
+    val textSnippet: String = "",
+    val senderId: String = ""
 )
 
 @Immutable

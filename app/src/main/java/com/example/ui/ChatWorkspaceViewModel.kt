@@ -208,6 +208,9 @@ class ChatWorkspaceViewModel(
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
+    private val _recentlySentMessageIds = MutableStateFlow<Set<String>>(emptySet())
+    val recentlySentMessageIds: StateFlow<Set<String>> = _recentlySentMessageIds.asStateFlow()
+
     private val _isUploadingAvatar = MutableStateFlow(false)
     val isUploadingAvatar: StateFlow<Boolean> = _isUploadingAvatar.asStateFlow()
 
@@ -519,6 +522,10 @@ class ChatWorkspaceViewModel(
             LiveMessagesStream.Loading -> ActiveMessagesState(isLoading = true)
             is LiveMessagesStream.Failed -> ActiveMessagesState(errorMessage = live.message)
             is LiveMessagesStream.Ready -> {
+                val liveIds = live.messages.asSequence().map { it.id }.toHashSet()
+                if (pending.any { it.id in liveIds }) {
+                    _pendingMessages.update { list -> list.filterNot { it.id in liveIds } }
+                }
                 val mergedMessages = OptimisticMessageMerger.merge(
                     older = older,
                     live = live.messages,
@@ -1204,9 +1211,13 @@ class ChatWorkspaceViewModel(
         )
 
         _pendingMessages.update { it + optimisticMessage }
+        _recentlySentMessageIds.update { it + messageId }
+        viewModelScope.launch {
+            delay(750L)
+            _recentlySentMessageIds.update { it - messageId }
+        }
         _composerText.value = ""
         _replyTarget.value = null
-        FeedbackManager.playMessageSent()
 
         commitOptimisticMessage(
             chatId = chatId,
@@ -1251,7 +1262,19 @@ class ChatWorkspaceViewModel(
                 mentions = message.mentions
             )
             result.onSuccess { sentId ->
-                _pendingMessages.update { list -> list.filterNot { it.id == message.id } }
+                // Transition optimistic bubble smoothly from SENDING -> SENT in place; live snapshot deduplicates by stable ID with zero jump
+                _pendingMessages.update { list ->
+                    list.map { item ->
+                        if (item.id == message.id) {
+                            item.copy(
+                                isPendingLocal = false,
+                                deliveryStatus = MessageDeliveryStatus.SENT
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                }
                 ActivityLogger.log(
                     eventType = ActivityLogEvent.MESSAGE_SENT,
                     screen = "Conversation",
@@ -3108,7 +3131,8 @@ class ChatWorkspaceViewModel(
         ReplyPreview(
             messageId = target.id,
             senderName = target.senderName.ifBlank { "Member" },
-            textSnippet = target.previewSnippet().take(ChatSchemaConstants.MAX_REPLY_SNIPPET_LENGTH)
+            textSnippet = target.previewSnippet().take(ChatSchemaConstants.MAX_REPLY_SNIPPET_LENGTH),
+            senderId = target.senderId
         )
     }
 

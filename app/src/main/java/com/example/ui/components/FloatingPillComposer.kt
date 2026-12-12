@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -81,6 +82,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,7 +120,9 @@ import com.example.data.ChatMessage
 import com.example.data.ChatSchemaConstants
 import com.example.data.FeedbackManager
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.MorganThemeDefaults
 import com.example.ui.theme.withTabularDigits
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -158,11 +162,20 @@ fun FloatingPillComposer(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val chatColors = MorganThemeDefaults.chatColors
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val sendLaunchBounce = remember { Animatable(1f) }
     val dispatchSend = {
         if (composerText.isNotBlank() && editingTarget == null) {
             // Instant 0ms haptic + crisp send pop right on finger tap while keeping keyboard open
             FeedbackManager.playMessageSent()
+            scope.launch {
+                sendLaunchBounce.snapTo(1f)
+                sendLaunchBounce.animateTo(0.85f, tween(50))
+                sendLaunchBounce.animateTo(1.06f, tween(70))
+                sendLaunchBounce.animateTo(1.0f, tween(60))
+            }
         }
         onSendMessage()
     }
@@ -173,7 +186,7 @@ fun FloatingPillComposer(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.canvas)
+            .background(chatColors.composerBarBg)
             .then(
                 if (applyBottomInsets) {
                     Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
@@ -184,7 +197,7 @@ fun FloatingPillComposer(
     ) {
         HorizontalDivider(
             thickness = 0.5.dp,
-            color = colors.hairline
+            color = chatColors.barHairline
         )
         Column(
             modifier = Modifier
@@ -481,14 +494,15 @@ fun FloatingPillComposer(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Elevated 54.dp Input Capsule (`28.dp`) with subtle warm rim border
+                // Elevated 52.dp Input Capsule (`28.dp`) with subtle rim border
                 Surface(
                     shape = RoundedCornerShape(28.dp),
-                    color = if (colors.isDark) Color(0xFF26221E) else colors.surfaceElevated,
+                    color = chatColors.composerPillBg,
                     border = BorderStroke(
                         width = 1.dp,
                         color = when {
                             isRecordingVoice -> colors.danger.copy(alpha = 0.75f)
+                            colors.isMidnightCarnival -> Color(0x26FFFFFF)
                             colors.isDark -> Color(0x22F5F0E6)
                             else -> Color(0x16191C1A)
                         }
@@ -496,7 +510,7 @@ fun FloatingPillComposer(
                     shadowElevation = if (colors.isDark) 2.dp else 1.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 54.dp)
+                        .heightIn(min = 52.dp)
                 ) {
                     if (isRecordingVoice) {
                         VoiceRecordingPillBody(
@@ -509,21 +523,22 @@ fun FloatingPillComposer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 4.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                                .padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                             verticalAlignment = Alignment.Bottom
                         ) {
                             IconButton(
                                 onClick = onOpenAttachments,
                                 enabled = !isUploading,
                                 modifier = Modifier
-                                    .size(48.dp)
+                                    .size(42.dp)
+                                    .padding(bottom = 2.dp)
                                     .testTag("attach_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
                                     contentDescription = stringResource(R.string.chats_attach_desc),
                                     tint = colors.primary,
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.size(23.dp)
                                 )
                             }
 
@@ -531,7 +546,7 @@ fun FloatingPillComposer(
                                 modifier = Modifier
                                     .weight(1f)
                                     .animateContentSize()
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = 46.dp)
                                     .padding(
                                         start = 2.dp,
                                         end = if (composerText.isEmpty()) 4.dp else 12.dp,
@@ -541,14 +556,21 @@ fun FloatingPillComposer(
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 val inputStyle = ChatMessageBodyStyle.copy(
+                                    fontFamily = chatColors.bubbleFontFamily,
                                     fontSize = 15.5.sp,
                                     lineHeight = 21.sp
                                 )
                                 if (composerText.isEmpty()) {
                                     Text(
                                         text = stringResource(R.string.chats_message_placeholder),
-                                        style = inputStyle,
-                                        color = colors.textSecondary.copy(alpha = 0.76f)
+                                        style = ChatMessageBodyStyle.copy(
+                                            fontSize = 15.5.sp,
+                                            lineHeight = 21.sp
+                                        ),
+                                        color = colors.textSecondary.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 BasicTextField(
@@ -590,15 +612,17 @@ fun FloatingPillComposer(
                                 exit = fadeOut(tween(120)) + shrinkHorizontally(shrinkTowards = Alignment.End)
                             ) {
                                 Row(
-                                    modifier = Modifier.height(48.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    modifier = Modifier.height(46.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    IconButton(
-                                        onClick = onTakePhoto,
-                                        enabled = !isUploading,
+                                    Box(
                                         modifier = Modifier
-                                            .size(42.dp)
-                                            .testTag("camera_capture_button")
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .clickable(enabled = !isUploading, onClick = onTakePhoto)
+                                            .testTag("camera_capture_button"),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.PhotoCamera,
@@ -608,12 +632,13 @@ fun FloatingPillComposer(
                                         )
                                     }
 
-                                    IconButton(
-                                        onClick = onToggleQuickMediaStrip,
-                                        enabled = !isUploading,
+                                    Box(
                                         modifier = Modifier
-                                            .size(42.dp)
-                                            .testTag("quick_media_strip_toggle")
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .clickable(enabled = !isUploading, onClick = onToggleQuickMediaStrip)
+                                            .testTag("quick_media_strip_toggle"),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.PhotoLibrary,
@@ -623,12 +648,13 @@ fun FloatingPillComposer(
                                         )
                                     }
 
-                                    IconButton(
-                                        onClick = onOpenGifPicker,
-                                        enabled = !isUploading,
+                                    Box(
                                         modifier = Modifier
-                                            .size(42.dp)
-                                            .testTag("gif_picker_button")
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .clickable(enabled = !isUploading, onClick = onOpenGifPicker)
+                                            .testTag("gif_picker_button"),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.GifBox,
@@ -704,7 +730,7 @@ fun FloatingPillComposer(
                     Box(
                         modifier = Modifier
                             .size(52.dp)
-                            .scale(fabScale)
+                            .scale(fabScale * sendLaunchBounce.value)
                             .clip(CircleShape)
                             .background(fabBg)
                             .clickable(

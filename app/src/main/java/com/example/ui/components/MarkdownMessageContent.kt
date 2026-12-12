@@ -49,14 +49,15 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.MorganThemeDefaults
 import java.net.URI
 import kotlin.math.max
 
 val ChatMessageBodyStyle = TextStyle(
     fontFamily = FontFamily.SansSerif,
     fontWeight = FontWeight.Normal,
-    fontSize = 14.5.sp,
-    lineHeight = 19.sp,
+    fontSize = 15.5.sp,
+    lineHeight = 21.sp,
     letterSpacing = 0.sp
 )
 
@@ -116,9 +117,12 @@ fun MarkdownMessageContent(
                             inlineCodeText = inlineCodeText
                         )
                     }
+                    val bubbleStyle = ChatMessageBodyStyle.copy(
+                        fontFamily = MorganThemeDefaults.chatColors.bubbleFontFamily
+                    )
                     Text(
                         text = annotated,
-                        style = ChatMessageBodyStyle,
+                        style = bubbleStyle,
                         color = textColor
                     )
                 }
@@ -178,12 +182,16 @@ fun InlineChatTextWithMeta(
         )
     }
 
+    val bubbleStyle = ChatMessageBodyStyle.copy(
+        fontFamily = MorganThemeDefaults.chatColors.bubbleFontFamily
+    )
+
     Layout(
         modifier = modifier,
         content = {
             Text(
                 text = annotated,
-                style = ChatMessageBodyStyle,
+                style = bubbleStyle,
                 color = textColor
             )
             metaContent()
@@ -194,7 +202,7 @@ fun InlineChatTextWithMeta(
         val metaPlaceable = measurables[1].measure(loose)
         val inlineGapPx = 8.dp.roundToPx()
         val stackedGapPx = 2.dp.roundToPx()
-        val singleLineMaxHeightPx = 26.dp.roundToPx()
+        val singleLineMaxHeightPx = 30.dp.roundToPx()
 
         val fitsInline = textPlaceable.height <= singleLineMaxHeightPx &&
             (textPlaceable.width + inlineGapPx + metaPlaceable.width) <= constraints.maxWidth

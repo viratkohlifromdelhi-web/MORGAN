@@ -30,6 +30,16 @@ val BodyFontFamily = FontFamily(
 )
 
 /**
+ * Crisp Editorial Serif font for Midnight Carnival chat bubbles: Lora (bundled locally in res/font/).
+ */
+val BubbleSerifFontFamily = FontFamily(
+    Font(R.font.lora, FontWeight.Normal),
+    Font(R.font.lora, FontWeight.Medium),
+    Font(R.font.lora, FontWeight.SemiBold),
+    Font(R.font.lora, FontWeight.Bold)
+)
+
+/**
  * Shared tabular-numeral modifier style for timestamps, turn timers, and stat counters.
  */
 fun TextStyle.withTabularDigits(): TextStyle = copy(fontFeatureSettings = "tnum")

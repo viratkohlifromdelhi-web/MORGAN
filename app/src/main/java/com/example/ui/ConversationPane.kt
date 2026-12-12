@@ -18,6 +18,7 @@ import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -40,11 +41,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -114,6 +118,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -152,6 +158,7 @@ import com.example.data.MediaItem
 import com.example.data.MessageDeliveryStatus
 import com.example.data.MessageType
 import com.example.data.ReplyPreview
+import com.example.data.ThemeMode
 import com.example.data.TypingMemberInfo
 import com.example.data.UserPresenceInfo
 import com.example.data.VoiceCallManager
@@ -175,6 +182,7 @@ import com.example.ui.components.MarkdownMessageContent
 import com.example.ui.components.MediaComposerOverlay
 import com.example.ui.components.MessageContextOverlay
 import com.example.ui.components.MessageFeedSkeleton
+import com.example.ui.components.MidnightCarnivalWallpaper
 import com.example.ui.components.NoirMoodyWallpaperBackdrop
 import com.example.ui.components.PollMessageBlock
 import com.example.ui.components.MorganSquircleAvatar
@@ -191,6 +199,7 @@ import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.BreakIterator
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -247,6 +256,9 @@ fun ConversationPane(
     onDeleteMessageForMe: (ChatMessage) -> Unit = {},
     onForwardMessage: (ChatMessage, ChatRoom) -> Unit = { _, _ -> },
     onSendMediaBatch: (List<PendingMediaDraft>, String) -> Unit = { _, _ -> },
+    themeMode: ThemeMode = ThemeMode.DARK,
+    onCycleThemeMode: () -> Unit = {},
+    recentlySentMessageIds: Set<String> = emptySet(),
     openSearchTrigger: Int = 0,
     startVoiceTrigger: Int = 0,
     modifier: Modifier = Modifier
@@ -295,6 +307,20 @@ fun ConversationPane(
     var searchQuery by remember(chat.id) { mutableStateOf("") }
     var isChatLocked by remember(chat.id) { mutableStateOf(false) }
     var isOverflowMenuOpen by remember(chat.id) { mutableStateOf(false) }
+    var highlightedMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(highlightedMessageId) {
+        if (highlightedMessageId != null) {
+            delay(950L)
+            highlightedMessageId = null
+        }
+    }
+
+    LaunchedEffect(recentlySentMessageIds) {
+        if (recentlySentMessageIds.isNotEmpty()) {
+            runCatching { listState.animateScrollToItem(0) }
+        }
+    }
 
     LaunchedEffect(openSearchTrigger) {
         if (openSearchTrigger > 0) {
@@ -965,7 +991,7 @@ fun ConversationPane(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Theme: ${chatWallpaper.label}",
+                                        text = "Theme: ${themeMode.displayLabel}",
                                         style = MaterialTheme.typography.bodyMedium
                                     )
                                 },
@@ -978,11 +1004,35 @@ fun ConversationPane(
                                 },
                                 onClick = {
                                     isOverflowMenuOpen = false
-                                    onCycleWallpaper()
-                                    onShowSnackbar("Backdrop: ${chatWallpaper.next().label}")
+                                    val nextTheme = themeMode.next()
+                                    onCycleThemeMode()
+                                    onShowSnackbar("Theme: ${nextTheme.displayLabel}")
                                 },
-                                modifier = Modifier.testTag("chat_wallpaper_button")
+                                modifier = Modifier.testTag("chat_theme_switch_button")
                             )
+                            if (!chatColors.isMidnightCarnival) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Backdrop: ${chatWallpaper.label}",
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Palette,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        isOverflowMenuOpen = false
+                                        onCycleWallpaper()
+                                        onShowSnackbar("Backdrop: ${chatWallpaper.next().label}")
+                                    },
+                                    modifier = Modifier.testTag("chat_wallpaper_button")
+                                )
+                            }
                         }
                     }
                 }
@@ -1147,10 +1197,16 @@ fun ConversationPane(
                     .background(chatColors.chatFeedCanvas)
                     .clipToBounds()
             ) {
-                NoirMoodyWallpaperBackdrop(
-                    wallpaper = chatWallpaper,
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (chatColors.isMidnightCarnival) {
+                    MidnightCarnivalWallpaper(
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    NoirMoodyWallpaperBackdrop(
+                        wallpaper = chatWallpaper,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
                 when {
                     messagesState.isLoading && messages.isEmpty() -> {
@@ -1290,7 +1346,17 @@ fun ConversationPane(
                                 }
                                 val clusteredMediaItems = (entry as? ChatDisplayItem.MediaAlbumCluster)?.items
 
-                                Column(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem(
+                                            fadeInSpec = tween(140),
+                                            placementSpec = spring(
+                                                dampingRatio = 0.86f,
+                                                stiffness = 460f
+                                            )
+                                        )
+                                ) {
                                     if (showDayDivider) {
                                         DayDividerPill(
                                             label = ChatSchemaConstants.formatDayHeader(firstMsg.createdAt),
@@ -1311,6 +1377,8 @@ fun ConversationPane(
                                             senderPhotoUrl = senderPhoto,
                                             isGroupChat = chat.isGroup,
                                             isOwnMessage = msg.senderId == currentUserId,
+                                            isRecentlySent = msg.id in recentlySentMessageIds,
+                                            isHighlighted = highlightedMessageId == msg.id,
                                             receiptStatus = receiptStatus,
                                             showSenderName = chat.isGroup && msg.senderId != currentUserId && !groupedWithPrev,
                                             isFirstInGroup = !groupedWithPrev,
@@ -1336,6 +1404,7 @@ fun ConversationPane(
                                             onJumpToQuotedMessage = { quotedId ->
                                                 val targetIdx = reversedDisplayItems.indexOfFirst { it.containsMessageId(quotedId) }
                                                 if (targetIdx >= 0) {
+                                                    highlightedMessageId = quotedId
                                                     scope.launch { listState.animateScrollToItem(targetIdx) }
                                                 }
                                             },
@@ -1344,12 +1413,14 @@ fun ConversationPane(
                                             },
                                             onDoubleTapHeart = {
                                                 if (!msg.isDeletedEffective && !msg.isSendingLocal && !msg.isFailedLocal) {
+                                                    FeedbackManager.playEmojiPop()
                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     onToggleReaction(msg.id, "❤️")
                                                 }
                                             },
                                             onReactionChipClick = { emoji ->
                                                 if (!msg.isDeletedEffective && !msg.isSendingLocal && !msg.isFailedLocal) {
+                                                    FeedbackManager.playUiTap()
                                                     onToggleReaction(msg.id, emoji)
                                                 }
                                             },
@@ -1940,6 +2011,8 @@ private fun SwipeableMessageBubbleRow(
     senderPhotoUrl: String,
     isGroupChat: Boolean,
     isOwnMessage: Boolean,
+    isRecentlySent: Boolean = false,
+    isHighlighted: Boolean = false,
     receiptStatus: MessageDeliveryStatus,
     showSenderName: Boolean,
     isFirstInGroup: Boolean,
@@ -1964,28 +2037,91 @@ private fun SwipeableMessageBubbleRow(
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
-    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val dragOffsetX = remember { Animatable(0f) }
     var hapticTriggered by remember { mutableStateOf(false) }
 
-    val triggerThresholdPx = 110f
-    val maxSwipePx = 160f
+    // One-shot silky spring send-launch physics for locally sent messages
+    val startTranslationPx = with(density) { 28.dp.toPx() }
+    val enterTranslationY = remember(message.id) {
+        Animatable(if (isRecentlySent) startTranslationPx else 0f)
+    }
+    val enterScale = remember(message.id) {
+        Animatable(if (isRecentlySent) 0.90f else 1f)
+    }
+    val enterAlpha = remember(message.id) {
+        Animatable(if (isRecentlySent) 0.25f else 1f)
+    }
+    LaunchedEffect(message.id) {
+        if (enterScale.value < 0.99f) {
+            launch {
+                enterTranslationY.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)
+                )
+            }
+            launch {
+                enterScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)
+                )
+            }
+            launch {
+                enterAlpha.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 130)
+                )
+            }
+        }
+    }
 
-    // Adaptive grouped corners: 20dp outer, 6dp inner facing edge within a 3-minute cluster
+    // Double-tap heart pop-scale animation
+    val heartPopScale = remember { Animatable(0f) }
+    val heartPopAlpha = remember { Animatable(0f) }
+    val triggerHeartBurst = {
+        onDoubleTapHeart()
+        scope.launch {
+            heartPopScale.snapTo(0.4f)
+            heartPopAlpha.snapTo(1f)
+            heartPopScale.animateTo(
+                targetValue = 1.25f,
+                animationSpec = spring(dampingRatio = 0.55f, stiffness = 520f)
+            )
+            heartPopScale.animateTo(
+                targetValue = 1.0f,
+                animationSpec = tween(110)
+            )
+            delay(180L)
+            heartPopAlpha.animateTo(0f, tween(180))
+            heartPopScale.snapTo(0f)
+        }
+    }
+
+    // Subtle highlight pulse when jumping to a quoted message
+    val highlightScale by animateFloatAsState(
+        targetValue = if (isHighlighted) 1.035f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+        label = "quote_jump_pulse"
+    )
+
+    val triggerThresholdPx = with(density) { 40.dp.toPx() }
+    val maxSwipePx = with(density) { 56.dp.toPx() }
+
+    // Instagram-inspired clustered pill corners: 22.dp outer, tight 5.dp touching inner corners
     val bubbleShape = if (isOwnMessage) {
         RoundedCornerShape(
-            topStart = 20.dp,
-            topEnd = if (isFirstInGroup) 20.dp else 6.dp,
-            bottomStart = 20.dp,
-            bottomEnd = if (isLastInGroup) 20.dp else 6.dp
+            topStart = 22.dp,
+            topEnd = if (isFirstInGroup) 22.dp else 5.dp,
+            bottomStart = 22.dp,
+            bottomEnd = if (isLastInGroup) 22.dp else 5.dp
         )
     } else {
         RoundedCornerShape(
-            topStart = if (isFirstInGroup) 20.dp else 6.dp,
-            topEnd = 20.dp,
-            bottomStart = if (isLastInGroup) 20.dp else 6.dp,
-            bottomEnd = 20.dp
+            topStart = if (isFirstInGroup) 22.dp else 5.dp,
+            topEnd = 22.dp,
+            bottomStart = if (isLastInGroup) 22.dp else 5.dp,
+            bottomEnd = 22.dp
         )
     }
 
@@ -2008,24 +2144,51 @@ private fun SwipeableMessageBubbleRow(
     val isCompactMediaGrid = !isDeleted && resolvedMedia.isNotEmpty()
     val isCaptionlessMedia = isCompactMediaGrid && (overrideMediaItems != null || message.text.isBlank())
 
+    // Bubbleless large emoji-only messages (1..5 emojis only, no reply/forward/media)
+    val emojiOnlyCount = remember(message.id, message.text, message.type, isDeleted, message.replyTo, message.forwarded) {
+        if (!isDeleted &&
+            !message.forwarded &&
+            message.messageType == MessageType.TEXT &&
+            message.replyTo == null &&
+            ludoInviteCode == null
+        ) {
+            countEmojiOnlyGraphemes(message.text)
+        } else {
+            0
+        }
+    }
+    val isBubblelessEmoji = emojiOnlyCount in 1..5
+
     val isRichMediaBubble = message.messageType != MessageType.TEXT || isDeleted
     val minWidth = when {
         isCompactMediaGrid -> 184.dp
         message.messageType in setOf(MessageType.POLL, MessageType.AUDIO, MessageType.FILE, MessageType.VIDEO) -> 244.dp
         message.messageType in setOf(MessageType.IMAGE, MessageType.GIF) -> 196.dp
-        else -> 52.dp
+        else -> 58.dp
     }
 
-    val swipeProgress = (abs(dragOffsetX.value) / triggerThresholdPx).coerceIn(0f, 1f)
+    val swipeProgress = (dragOffsetX.value / triggerThresholdPx).coerceIn(0f, 1f)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .pointerInput(message.id, isDeleted, isOwnMessage) {
+            .graphicsLayer {
+                translationY = enterTranslationY.value
+                val combinedScale = enterScale.value * highlightScale
+                scaleX = combinedScale
+                scaleY = combinedScale
+                alpha = enterAlpha.value
+                transformOrigin = if (isOwnMessage) {
+                    TransformOrigin(0.92f, 1f)
+                } else {
+                    TransformOrigin(0.08f, 1f)
+                }
+            }
+            .pointerInput(message.id, isDeleted) {
                 if (isDeleted || message.isSendingLocal || message.isFailedLocal) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragEnd = {
-                        val reached = abs(dragOffsetX.value) >= triggerThresholdPx
+                        val reached = dragOffsetX.value >= triggerThresholdPx
                         hapticTriggered = false
                         scope.launch {
                             dragOffsetX.animateTo(
@@ -2043,30 +2206,29 @@ private fun SwipeableMessageBubbleRow(
                         scope.launch { dragOffsetX.animateTo(0f, spring()) }
                     },
                     onHorizontalDrag = { _, dragAmount ->
-                        val next = if (isOwnMessage) {
-                            (dragOffsetX.value + dragAmount).coerceIn(-maxSwipePx, 0f)
-                        } else {
-                            (dragOffsetX.value + dragAmount).coerceIn(0f, maxSwipePx)
-                        }
+                        // Smooth right-drag up to 56.dp with soft spring resistance
+                        val resistance = if (dragOffsetX.value > triggerThresholdPx) 0.42f else 0.78f
+                        val next = (dragOffsetX.value + dragAmount * resistance).coerceIn(0f, maxSwipePx)
                         scope.launch { dragOffsetX.snapTo(next) }
-                        if (abs(next) >= triggerThresholdPx && !hapticTriggered) {
+                        if (next >= triggerThresholdPx && !hapticTriggered) {
                             hapticTriggered = true
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            FeedbackManager.playUiTap()
                         }
                     }
                 )
             }
     ) {
-        // Curved Swipe-to-Reply Indicator behind bubble
+        // Circular Swipe-to-Reply Indicator revealed on left edge while dragging right
         if (swipeProgress > 0.08f) {
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primaryContainer,
+                shadowElevation = 2.dp,
                 modifier = Modifier
-                    .align(if (isOwnMessage) Alignment.CenterEnd else Alignment.CenterStart)
-                    .padding(horizontal = 8.dp)
-                    .size(32.dp)
-                    .scale(0.6f + 0.4f * swipeProgress)
+                    .align(Alignment.CenterStart)
+                    .padding(start = 6.dp)
+                    .size(34.dp)
+                    .scale(0.62f + 0.38f * swipeProgress)
                     .alpha(swipeProgress)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -2074,7 +2236,7 @@ private fun SwipeableMessageBubbleRow(
                         imageVector = Icons.AutoMirrored.Rounded.Reply,
                         contentDescription = "Swipe to reply",
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -2087,7 +2249,7 @@ private fun SwipeableMessageBubbleRow(
             horizontalArrangement = if (isOwnMessage) Arrangement.End else Arrangement.Start,
             verticalAlignment = Alignment.Bottom
         ) {
-            // Hide avatars in 1-on-1 chats; show a compact 26dp avatar ONLY on the last bubble of a group cluster
+            // Strictly hide avatars next to 1-on-1 incoming bubbles; show compact 26dp avatar ONLY on last bubble of group clusters
             if (isGroupChat && !isOwnMessage) {
                 if (isLastInGroup) {
                     UserAvatar(
@@ -2118,11 +2280,22 @@ private fun SwipeableMessageBubbleRow(
                     )
                 }
 
+                // Instagram-Style Quoted Reply Block rendered cleanly ABOVE the main bubble
+                if (message.replyTo != null && !isDeleted && ludoInviteCode == null) {
+                    InstagramQuotedReplyBlock(
+                        reply = message.replyTo,
+                        isOwnMessage = isOwnMessage,
+                        currentUserId = currentUserId,
+                        onClick = { onJumpToQuotedMessage(message.replyTo.messageId) },
+                        modifier = Modifier.padding(bottom = 3.dp)
+                    )
+                }
+
                 if (ludoInviteCode != null) {
                     // Sleek standalone Ludo Invite Card — NEVER wrapped inside an outer bubble!
                     Column(
                         horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
-                        modifier = Modifier.alpha(if (message.isSendingLocal) 0.78f else 1f)
+                        modifier = Modifier.alpha(if (message.isSendingLocal) 0.84f else 1f)
                     ) {
                         StandaloneLudoInviteCard(
                             roomCode = ludoInviteCode,
@@ -2141,226 +2314,197 @@ private fun SwipeableMessageBubbleRow(
                             modifier = Modifier.padding(horizontal = 4.dp)
                         )
                     }
+                } else if (isBubblelessEmoji) {
+                    // Large bubbleless floating emoji-only message (1-3 -> 34.sp, 4-5 -> 28.sp)
+                    Box(contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
+                            modifier = Modifier
+                                .alpha(if (message.isSendingLocal) 0.84f else 1f)
+                                .pointerInput(message.id) {
+                                    detectTapGestures(
+                                        onDoubleTap = { triggerHeartBurst() },
+                                        onLongPress = { onLongPressActions() }
+                                    )
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("message_bubble_${message.id}")
+                        ) {
+                            Text(
+                                text = message.text.trim(),
+                                fontSize = if (emojiOnlyCount <= 3) 34.sp else 28.sp,
+                                lineHeight = if (emojiOnlyCount <= 3) 40.sp else 34.sp
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = chatColors.datePillBg.copy(alpha = 0.72f)
+                            ) {
+                                MessageMetaStamp(
+                                    message = message,
+                                    isOwnMessage = isOwnMessage,
+                                    receiptStatus = receiptStatus,
+                                    timeColor = chatColors.datePillText,
+                                    isStandalone = true,
+                                    onRetryFailed = onRetryFailed,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (heartPopAlpha.value > 0.02f) {
+                            Text(
+                                text = "❤️",
+                                fontSize = 30.sp,
+                                modifier = Modifier
+                                    .scale(heartPopScale.value)
+                                    .alpha(heartPopAlpha.value)
+                            )
+                        }
+                    }
                 } else {
-                    // Obsidian Editorial Borderless Bubble (Indigo-Violet gradient for sent, matte charcoal for received)
                     val bubbleBgModifier = if (isOwnMessage) {
                         Modifier.background(chatColors.outgoingBubbleBrush, shape = bubbleShape)
                     } else {
                         Modifier.background(chatColors.incomingBubble, shape = bubbleShape)
                     }
 
-                    val errorBorderModifier = if (message.isFailedLocal) {
-                        Modifier.border(1.dp, MaterialTheme.colorScheme.error, bubbleShape)
-                    } else {
-                        Modifier
+                    val highlightBorderModifier = when {
+                        message.isFailedLocal -> Modifier.border(1.dp, MaterialTheme.colorScheme.error, bubbleShape)
+                        isHighlighted -> Modifier.border(1.5.dp, MorganTheme.colors.primary, bubbleShape)
+                        else -> Modifier
                     }
 
                     val useInlineMeta = !isDeleted &&
                         !message.forwarded &&
                         message.messageType == MessageType.TEXT &&
-                        message.replyTo == null &&
                         canRenderInlineTimestamp(message.text)
 
-                    Box(
-                        modifier = Modifier
-                            .widthIn(min = minWidth, max = 304.dp)
-                            .alpha(if (message.isSendingLocal) 0.78f else 1f)
-                            .clip(bubbleShape)
-                            .then(bubbleBgModifier)
-                            .then(errorBorderModifier)
-                            .pointerInput(message.id, isDeleted) {
-                                detectTapGestures(
-                                    onDoubleTap = { onDoubleTapHeart() },
-                                    onLongPress = { onLongPressActions() }
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .widthIn(min = minWidth, max = 306.dp)
+                                .then(
+                                    if (!isRichMediaBubble) Modifier.defaultMinSize(minHeight = 40.dp) else Modifier
                                 )
-                            }
-                            .testTag("message_bubble_${message.id}")
-                    ) {
-                        if (useInlineMeta) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                            ) {
-                                InlineChatTextWithMeta(
-                                    text = message.text,
-                                    isOwnMessage = isOwnMessage,
-                                    textColor = textColor,
-                                    metaContent = {
-                                        MessageMetaStamp(
-                                            message = message,
-                                            isOwnMessage = isOwnMessage,
-                                            receiptStatus = receiptStatus,
-                                            timeColor = timeColor,
-                                            onRetryFailed = onRetryFailed
-                                        )
-                                    }
-                                )
-                            }
-                        } else {
-                            Column(
-                                modifier = Modifier.padding(
-                                    horizontal = when {
-                                        isCompactMediaGrid -> 3.dp
-                                        isRichMediaBubble -> 9.dp
-                                        else -> 14.dp
-                                    },
-                                    vertical = when {
-                                        isCompactMediaGrid -> 3.dp
-                                        isRichMediaBubble -> 8.dp
-                                        else -> 9.dp
-                                    }
-                                )
-                            ) {
-                                if (message.forwarded && !isDeleted) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.padding(
-                                            start = if (isCompactMediaGrid) 7.dp else 0.dp,
-                                            top = if (isCompactMediaGrid) 3.dp else 0.dp,
-                                            bottom = 3.dp
-                                        )
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.Forward,
-                                            contentDescription = null,
-                                            tint = timeColor.copy(alpha = 0.85f),
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Text(
-                                            text = "Forwarded",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 10.5.sp,
-                                                fontStyle = FontStyle.Italic,
-                                                fontWeight = FontWeight.Medium
-                                            ),
-                                            color = timeColor.copy(alpha = 0.85f)
-                                        )
-                                    }
+                                .alpha(if (message.isSendingLocal) 0.84f else 1f)
+                                .clip(bubbleShape)
+                                .then(bubbleBgModifier)
+                                .then(highlightBorderModifier)
+                                .pointerInput(message.id, isDeleted) {
+                                    detectTapGestures(
+                                        onDoubleTap = { if (!isDeleted) triggerHeartBurst() },
+                                        onLongPress = { onLongPressActions() }
+                                    )
                                 }
-
-                                if (message.replyTo != null && !isDeleted) {
-                                    QuotedReplyBox(
-                                        reply = message.replyTo,
+                                .testTag("message_bubble_${message.id}"),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (useInlineMeta) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
+                                ) {
+                                    InlineChatTextWithMeta(
+                                        text = message.text,
                                         isOwnMessage = isOwnMessage,
-                                        onClick = { onJumpToQuotedMessage(message.replyTo.messageId) },
-                                        modifier = Modifier.padding(
-                                            horizontal = if (isCompactMediaGrid) 4.dp else 0.dp,
-                                            vertical = 3.dp
-                                        )
+                                        textColor = textColor,
+                                        metaContent = {
+                                            MessageMetaStamp(
+                                                message = message,
+                                                isOwnMessage = isOwnMessage,
+                                                receiptStatus = receiptStatus,
+                                                timeColor = timeColor,
+                                                onRetryFailed = onRetryFailed
+                                            )
+                                        }
                                     )
                                 }
-
-                                if (isDeleted) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.DoNotDisturb,
-                                            contentDescription = null,
-                                            tint = timeColor,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Text(
-                                            text = message.deletedDisplayText(),
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontFamily = FontFamily.SansSerif,
-                                                fontSize = 13.5.sp,
-                                                fontStyle = FontStyle.Italic
-                                            ),
-                                            color = timeColor
-                                        )
-                                    }
-                                } else if (isCompactMediaGrid) {
-                                    WhatsAppMediaGrid(
-                                        items = resolvedMedia,
-                                        onItemClick = { index ->
-                                            onOpenMediaViewer(resolvedMedia, index, message)
+                            } else {
+                                Column(
+                                    modifier = Modifier.padding(
+                                        horizontal = when {
+                                            isCompactMediaGrid -> 3.dp
+                                            isRichMediaBubble -> 10.dp
+                                            else -> 15.dp
                                         },
-                                        overlayFooter = if (isCaptionlessMedia) {
-                                            {
-                                                MessageMetaStamp(
-                                                    message = message,
-                                                    isOwnMessage = isOwnMessage,
-                                                    receiptStatus = receiptStatus,
-                                                    timeColor = Color.White,
-                                                    onRetryFailed = onRetryFailed
-                                                )
-                                            }
-                                        } else {
-                                            null
+                                        vertical = when {
+                                            isCompactMediaGrid -> 3.dp
+                                            isRichMediaBubble -> 9.dp
+                                            else -> 10.dp
                                         }
                                     )
-                                    if (!isCaptionlessMedia) {
-                                        Spacer(modifier = Modifier.height(5.dp))
-                                        Box(modifier = Modifier.padding(horizontal = 8.dp)) {
-                                            MarkdownMessageContent(
-                                                text = message.text,
-                                                isOwnMessage = isOwnMessage,
-                                                textColor = textColor,
-                                                onCopyCode = onCopyCode
+                                ) {
+                                    if (message.forwarded && !isDeleted) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(
+                                                start = if (isCompactMediaGrid) 7.dp else 0.dp,
+                                                top = if (isCompactMediaGrid) 3.dp else 0.dp,
+                                                bottom = 3.dp
+                                            )
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.Forward,
+                                                contentDescription = null,
+                                                tint = timeColor.copy(alpha = 0.85f),
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = "Forwarded",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 10.5.sp,
+                                                    fontStyle = FontStyle.Italic,
+                                                    fontWeight = FontWeight.Medium
+                                                ),
+                                                color = timeColor.copy(alpha = 0.85f)
                                             )
                                         }
                                     }
-                                } else {
-                                    when (message.messageType) {
-                                        MessageType.TEXT -> {
-                                            MarkdownMessageContent(
-                                                text = message.text,
-                                                isOwnMessage = isOwnMessage,
-                                                textColor = textColor,
-                                                onCopyCode = onCopyCode
+
+                                    if (isDeleted) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DoNotDisturb,
+                                                contentDescription = null,
+                                                tint = timeColor,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = message.deletedDisplayText(),
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontFamily = FontFamily.SansSerif,
+                                                    fontSize = 13.5.sp,
+                                                    fontStyle = FontStyle.Italic
+                                                ),
+                                                color = timeColor
                                             )
                                         }
-                                        MessageType.IMAGE -> {
-                                            ImageMessageBlock(
-                                                message = message,
-                                                isOwnMessage = isOwnMessage,
-                                                textColor = textColor,
-                                                onOpenLightbox = onOpenPhotoLightbox,
-                                                onCopyCode = onCopyCode
-                                            )
-                                        }
-                                        MessageType.VIDEO -> {
-                                            VideoMessageBlock(
-                                                message = message,
-                                                isOwnMessage = isOwnMessage,
-                                                textColor = textColor,
-                                                onPlayVideo = onOpenVideoPlayer,
-                                                onCopyCode = onCopyCode
-                                            )
-                                        }
-                                        MessageType.AUDIO -> {
-                                            AudioMessageBlock(
-                                                message = message,
-                                                isOwnMessage = isOwnMessage,
-                                                textColor = textColor,
-                                                audioState = audioState,
-                                                onTogglePlay = onToggleAudioPlay,
-                                                onSeek = onAudioSeek,
-                                                onCycleSpeed = onAudioCycleSpeed
-                                            )
-                                        }
-                                        MessageType.FILE -> {
-                                            FileMessageBlock(
-                                                message = message,
-                                                isOwnMessage = isOwnMessage,
-                                                textColor = textColor
-                                            )
-                                        }
-                                        MessageType.POLL -> {
-                                            val poll = message.poll
-                                            if (poll != null) {
-                                                PollMessageBlock(
-                                                    message = message,
-                                                    poll = poll,
-                                                    currentUserId = currentUserId,
-                                                    isOwnMessage = isOwnMessage,
-                                                    textColor = textColor,
-                                                    onToggleVote = onTogglePollVote,
-                                                    onViewVotes = { onViewPollVotes(poll) }
-                                                )
+                                    } else if (isCompactMediaGrid) {
+                                        WhatsAppMediaGrid(
+                                            items = resolvedMedia,
+                                            onItemClick = { index ->
+                                                onOpenMediaViewer(resolvedMedia, index, message)
+                                            },
+                                            overlayFooter = if (isCaptionlessMedia) {
+                                                {
+                                                    MessageMetaStamp(
+                                                        message = message,
+                                                        isOwnMessage = isOwnMessage,
+                                                        receiptStatus = receiptStatus,
+                                                        timeColor = Color.White,
+                                                        onRetryFailed = onRetryFailed
+                                                    )
+                                                }
                                             } else {
+                                                null
+                                            }
+                                        )
+                                        if (!isCaptionlessMedia) {
+                                            Spacer(modifier = Modifier.height(5.dp))
+                                            Box(modifier = Modifier.padding(horizontal = 8.dp)) {
                                                 MarkdownMessageContent(
                                                     text = message.text,
                                                     isOwnMessage = isOwnMessage,
@@ -2369,49 +2513,127 @@ private fun SwipeableMessageBubbleRow(
                                                 )
                                             }
                                         }
-                                        MessageType.GIF -> {
-                                            GifMessageBlock(
-                                                message = message,
-                                                isOwnMessage = isOwnMessage,
-                                                textColor = textColor
-                                            )
-                                        }
-                                        MessageType.SYSTEM -> {
-                                            Text(
-                                                text = message.text.ifBlank { "System update" },
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontFamily = FontFamily.SansSerif,
-                                                    fontStyle = FontStyle.Italic
-                                                ),
-                                                color = timeColor
-                                            )
+                                    } else {
+                                        when (message.messageType) {
+                                            MessageType.TEXT -> {
+                                                MarkdownMessageContent(
+                                                    text = message.text,
+                                                    isOwnMessage = isOwnMessage,
+                                                    textColor = textColor,
+                                                    onCopyCode = onCopyCode
+                                                )
+                                            }
+                                            MessageType.IMAGE -> {
+                                                ImageMessageBlock(
+                                                    message = message,
+                                                    isOwnMessage = isOwnMessage,
+                                                    textColor = textColor,
+                                                    onOpenLightbox = onOpenPhotoLightbox,
+                                                    onCopyCode = onCopyCode
+                                                )
+                                            }
+                                            MessageType.VIDEO -> {
+                                                VideoMessageBlock(
+                                                    message = message,
+                                                    isOwnMessage = isOwnMessage,
+                                                    textColor = textColor,
+                                                    onPlayVideo = onOpenVideoPlayer,
+                                                    onCopyCode = onCopyCode
+                                                )
+                                            }
+                                            MessageType.AUDIO -> {
+                                                AudioMessageBlock(
+                                                    message = message,
+                                                    isOwnMessage = isOwnMessage,
+                                                    textColor = textColor,
+                                                    audioState = audioState,
+                                                    onTogglePlay = onToggleAudioPlay,
+                                                    onSeek = onAudioSeek,
+                                                    onCycleSpeed = onAudioCycleSpeed
+                                                )
+                                            }
+                                            MessageType.FILE -> {
+                                                FileMessageBlock(
+                                                    message = message,
+                                                    isOwnMessage = isOwnMessage,
+                                                    textColor = textColor
+                                                )
+                                            }
+                                            MessageType.POLL -> {
+                                                val poll = message.poll
+                                                if (poll != null) {
+                                                    PollMessageBlock(
+                                                        message = message,
+                                                        poll = poll,
+                                                        currentUserId = currentUserId,
+                                                        isOwnMessage = isOwnMessage,
+                                                        textColor = textColor,
+                                                        onToggleVote = onTogglePollVote,
+                                                        onViewVotes = { onViewPollVotes(poll) }
+                                                    )
+                                                } else {
+                                                    MarkdownMessageContent(
+                                                        text = message.text,
+                                                        isOwnMessage = isOwnMessage,
+                                                        textColor = textColor,
+                                                        onCopyCode = onCopyCode
+                                                    )
+                                                }
+                                            }
+                                            MessageType.GIF -> {
+                                                GifMessageBlock(
+                                                    message = message,
+                                                    isOwnMessage = isOwnMessage,
+                                                    textColor = textColor
+                                                )
+                                            }
+                                            MessageType.SYSTEM -> {
+                                                Text(
+                                                    text = message.text.ifBlank { "System update" },
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontFamily = FontFamily.SansSerif,
+                                                        fontStyle = FontStyle.Italic
+                                                    ),
+                                                    color = timeColor
+                                                )
+                                            }
                                         }
                                     }
-                                }
 
-                                if (!isCaptionlessMedia) {
-                                    Spacer(modifier = Modifier.height(2.dp))
+                                    if (!isCaptionlessMedia) {
+                                        Spacer(modifier = Modifier.height(3.dp))
 
-                                    MessageMetaStamp(
-                                        message = message,
-                                        isOwnMessage = isOwnMessage,
-                                        receiptStatus = receiptStatus,
-                                        timeColor = timeColor,
-                                        onRetryFailed = onRetryFailed,
-                                        modifier = Modifier
-                                            .align(Alignment.End)
-                                            .padding(
-                                                end = if (isCompactMediaGrid) 7.dp else 0.dp,
-                                                bottom = if (isCompactMediaGrid) 3.dp else 0.dp
-                                            )
-                                    )
+                                        MessageMetaStamp(
+                                            message = message,
+                                            isOwnMessage = isOwnMessage,
+                                            receiptStatus = receiptStatus,
+                                            timeColor = timeColor,
+                                            onRetryFailed = onRetryFailed,
+                                            modifier = Modifier
+                                                .align(Alignment.End)
+                                                .padding(
+                                                    end = if (isCompactMediaGrid) 7.dp else 0.dp,
+                                                    bottom = if (isCompactMediaGrid) 3.dp else 0.dp
+                                                )
+                                        )
+                                    }
                                 }
                             }
+                        }
+
+                        if (heartPopAlpha.value > 0.02f) {
+                            Text(
+                                text = "❤️",
+                                fontSize = 28.sp,
+                                modifier = Modifier
+                                    .scale(heartPopScale.value)
+                                    .alpha(heartPopAlpha.value)
+                            )
                         }
                     }
                 }
 
-                // Compact Reaction Chips anchored tightly to the bottom corner of the parent bubble
+                // Corner-Tucked Reaction Pills with pop-scale entrance
                 if (message.reactions.isNotEmpty() && !isDeleted) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -2423,6 +2645,17 @@ private fun SwipeableMessageBubbleRow(
                     ) {
                         message.reactions.entries.forEach { (emoji, uids) ->
                             val reactedByMe = currentUserId in uids
+                            val chipScale = remember(message.id, emoji) { Animatable(0.45f) }
+                            LaunchedEffect(message.id, emoji, uids.size) {
+                                chipScale.animateTo(
+                                    targetValue = 1.22f,
+                                    animationSpec = spring(dampingRatio = 0.55f, stiffness = 560f)
+                                )
+                                chipScale.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f)
+                                )
+                            }
                             Surface(
                                 shape = CircleShape,
                                 color = if (reactedByMe) {
@@ -2432,10 +2665,11 @@ private fun SwipeableMessageBubbleRow(
                                 },
                                 border = BorderStroke(
                                     width = 2.dp,
-                                    color = MorganTheme.colors.canvas
+                                    color = if (chatColors.isMidnightCarnival) chatColors.chatFeedCanvas else MorganTheme.colors.canvas
                                 ),
                                 shadowElevation = 2.dp,
                                 modifier = Modifier
+                                    .scale(chipScale.value)
                                     .clip(CircleShape)
                                     .clickable { onReactionChipClick(emoji) }
                             ) {
@@ -2444,7 +2678,7 @@ private fun SwipeableMessageBubbleRow(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    Text(text = emoji, fontSize = 11.5.sp)
+                                    Text(text = emoji, fontSize = 12.sp)
                                     if (uids.size > 1) {
                                         Text(
                                             text = uids.size.toString(),
@@ -2479,6 +2713,7 @@ private fun MessageMetaStamp(
     isStandalone: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val chatColors = MorganThemeDefaults.chatColors
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -2500,12 +2735,12 @@ private fun MessageMetaStamp(
         Text(
             text = ChatSchemaConstants.formatMessageTime(message.createdAt),
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
+                fontSize = 10.5.sp,
+                lineHeight = 13.sp,
                 fontWeight = FontWeight.Normal,
                 letterSpacing = 0.sp
             ).withTabularDigits(),
-            color = timeColor,
+            color = timeColor.copy(alpha = if (isOwnMessage && !isStandalone) 0.76f else 0.82f),
             maxLines = 1
         )
         when {
@@ -2542,26 +2777,26 @@ private fun MessageMetaStamp(
                 Icon(
                     imageVector = Icons.Outlined.Schedule,
                     contentDescription = "Sending",
-                    tint = timeColor,
+                    tint = timeColor.copy(alpha = 0.72f),
                     modifier = Modifier.size(11.dp)
                 )
             }
             isOwnMessage && !message.isDeletedEffective -> {
                 val colors = MorganTheme.colors
-                val sentTickColor = if (isStandalone) {
-                    colors.textSecondary.copy(alpha = 0.65f)
-                } else {
-                    colors.onPrimary.copy(alpha = 0.65f)
+                val sentTickColor = when {
+                    isStandalone -> colors.textSecondary.copy(alpha = 0.72f)
+                    chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.78f)
+                    else -> colors.onPrimary.copy(alpha = 0.68f)
                 }
-                val deliveredTickColor = if (isStandalone) {
-                    colors.textSecondary.copy(alpha = 0.78f)
-                } else {
-                    colors.onPrimary.copy(alpha = 0.72f)
+                val deliveredTickColor = when {
+                    isStandalone -> colors.textSecondary.copy(alpha = 0.84f)
+                    chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.90f)
+                    else -> colors.onPrimary.copy(alpha = 0.78f)
                 }
-                val seenTickColor = when {
-                    isStandalone -> colors.accentGold
-                    colors.isDark -> Color(0xFFFFF6DC)
-                    else -> Color(0xFFFFE08A)
+                val seenTickColor = if (isStandalone) {
+                    colors.accentGold
+                } else {
+                    chatColors.outgoingReadTick
                 }
                 val (tickIcon, tickTint, tickDesc) = when (receiptStatus) {
                     MessageDeliveryStatus.SEEN -> Triple(
@@ -2591,57 +2826,168 @@ private fun MessageMetaStamp(
     }
 }
 
+/**
+ * Instagram-style quoted reply block rendered above the main reply bubble:
+ * micro-label ("You replied" / "Replied to you") + muted translucent preview pill
+ * paired with a crisp 3.dp vertical accent bar on the right (outgoing) or left (incoming).
+ */
 @Composable
-private fun QuotedReplyBox(
+private fun InstagramQuotedReplyBlock(
     reply: ReplyPreview,
     isOwnMessage: Boolean,
+    currentUserId: String,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
-    val bgColor = if (isOwnMessage) chatColors.outgoingReplyBg else chatColors.incomingReplyBg
-    val barColor = if (isOwnMessage) chatColors.outgoingReplyBar else chatColors.incomingReplyBar
-    val titleColor = if (isOwnMessage) chatColors.outgoingReplyBar else MaterialTheme.colorScheme.primary
-    val bodyColor = if (isOwnMessage) {
-        chatColors.onOutgoingBubble.copy(alpha = 0.85f)
+    val colors = MorganTheme.colors
+    val replyLabel = when {
+        isOwnMessage && reply.senderId == currentUserId -> "You replied to yourself"
+        isOwnMessage -> "You replied"
+        reply.senderId == currentUserId -> "Replied to you"
+        reply.senderName.isNotBlank() -> "Replied to ${reply.senderName}"
+        else -> "Replied"
+    }
+    val labelColor = if (chatColors.isMidnightCarnival) {
+        Color.White.copy(alpha = 0.78f)
     } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+        colors.textSecondary.copy(alpha = 0.78f)
+    }
+    val quoteTextColor = if (chatColors.isMidnightCarnival) {
+        Color(0xFFD5E1EC)
+    } else {
+        colors.textPrimary.copy(alpha = 0.78f)
     }
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(bgColor)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Column(
+        horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
+        modifier = modifier.widthIn(max = 282.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .height(30.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(barColor)
+        Text(
+            text = replyLabel,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 11.5.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = labelColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(
+                start = if (isOwnMessage) 0.dp else 10.dp,
+                end = if (isOwnMessage) 10.dp else 0.dp,
+                bottom = 3.dp
+            )
         )
-        Spacer(modifier = Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = reply.senderName.ifBlank { "Member" },
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = titleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = reply.textSnippet,
-                style = MaterialTheme.typography.bodySmall,
-                color = bodyColor,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .height(IntrinsicSize.Min)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        ) {
+            if (!isOwnMessage) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 2.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(chatColors.quotedAccentBar)
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = chatColors.quotedBubbleBg,
+                modifier = Modifier.widthIn(min = 48.dp, max = 264.dp)
+            ) {
+                Text(
+                    text = reply.textSnippet.ifBlank { "Message" },
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = chatColors.bubbleFontFamily,
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp
+                    ),
+                    color = quoteTextColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                )
+            }
+
+            if (isOwnMessage) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 2.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(chatColors.quotedAccentBar)
+                )
+            }
         }
     }
+}
+
+/**
+ * Returns the emoji grapheme count (1..5) if [raw] contains strictly 1 to 5 emojis
+ * (with optional spaces) and zero regular text, digits, or punctuation; otherwise 0.
+ */
+private fun countEmojiOnlyGraphemes(raw: String): Int {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 48) return 0
+    val iterator = BreakIterator.getCharacterInstance()
+    iterator.setText(trimmed)
+    var start = iterator.first()
+    var end = iterator.next()
+    var emojiCount = 0
+    while (end != BreakIterator.DONE) {
+        val cluster = trimmed.substring(start, end)
+        if (!cluster.all { it.isWhitespace() }) {
+            if (!isEmojiCluster(cluster)) return 0
+            emojiCount++
+            if (emojiCount > 5) return 0
+        }
+        start = end
+        end = iterator.next()
+    }
+    return emojiCount
+}
+
+private fun isEmojiCluster(cluster: String): Boolean {
+    var hasEmojiCore = false
+    var i = 0
+    while (i < cluster.length) {
+        val cp = cluster.codePointAt(i)
+        i += Character.charCount(cp)
+        val isModifierOrJoiner = cp == 0x200D ||
+            cp == 0xFE0F ||
+            cp == 0xFE0E ||
+            cp == 0x20E3 ||
+            cp in 0x1F3FB..0x1F3FF
+        if (isModifierOrJoiner) continue
+        val isEmojiCp = cp in 0x1F300..0x1FAFF ||
+            cp in 0x2600..0x27BF ||
+            cp in 0x2300..0x23FF ||
+            cp in 0x1F1E6..0x1F1FF ||
+            cp == 0x2B50 ||
+            cp == 0x2B55 ||
+            cp == 0x3030 ||
+            cp == 0x303D ||
+            cp == 0x3297 ||
+            cp == 0x3299 ||
+            cp == 0x203C ||
+            cp == 0x2049 ||
+            cp in 0x2194..0x21AA ||
+            cp in 0x2934..0x2935 ||
+            cp in 0x2B05..0x2B07
+        if (!isEmojiCp) return false
+        hasEmojiCore = true
+    }
+    return hasEmojiCore
 }
 
 @Composable

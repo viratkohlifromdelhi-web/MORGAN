@@ -2125,11 +2125,14 @@ class ChatRepository(
             path = messageRef.path
 
             val replyMap = replyTo?.let { reply ->
-                mapOf(
-                    "messageId" to reply.messageId,
-                    "senderName" to reply.senderName.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH).ifBlank { "Member" },
-                    "textSnippet" to reply.textSnippet.take(ChatSchemaConstants.MAX_REPLY_SNIPPET_LENGTH).ifBlank { "Message" }
-                )
+                buildMap<String, Any> {
+                    put("messageId", reply.messageId)
+                    put("senderName", reply.senderName.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH).ifBlank { "Member" })
+                    put("textSnippet", reply.textSnippet.take(ChatSchemaConstants.MAX_REPLY_SNIPPET_LENGTH).ifBlank { "Message" })
+                    if (reply.senderId.isNotBlank()) {
+                        put("senderId", reply.senderId)
+                    }
+                }
             }
 
             val pollMap = poll?.let { p ->
@@ -2768,8 +2771,14 @@ class ChatRepository(
             val msgId = map["messageId"] as? String ?: ""
             val senderName = map["senderName"] as? String ?: ""
             val snippet = map["textSnippet"] as? String ?: ""
+            val replySenderId = map["senderId"] as? String ?: ""
             if (msgId.isNotBlank()) {
-                ReplyPreview(messageId = msgId, senderName = senderName, textSnippet = snippet)
+                ReplyPreview(
+                    messageId = msgId,
+                    senderName = senderName,
+                    textSnippet = snippet,
+                    senderId = replySenderId
+                )
             } else {
                 null
             }

@@ -18,6 +18,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.example.data.AccentPalette
@@ -36,10 +37,12 @@ val MorganShapes = Shapes(
  * Curated semantic design tokens for Morgan's editorial palettes:
  * - Espresso & Terracotta (Warm Dark Default)
  * - Oat Paper & Matcha (Editorial Light)
+ * - Midnight Carnival (Deep Slate-Teal, Luminous Mint & Serif Chat Bubbles)
  */
 @Immutable
 data class MorganColors(
     val isDark: Boolean,
+    val isMidnightCarnival: Boolean = false,
     val canvas: Color,
     val surface: Color,
     val surfaceElevated: Color,
@@ -59,6 +62,7 @@ data class MorganColors(
 
 val EspressoDarkMorganColors = MorganColors(
     isDark = true,
+    isMidnightCarnival = false,
     canvas = EspressoCanvas,
     surface = EspressoSurface,
     surfaceElevated = EspressoSurfaceElevated,
@@ -78,6 +82,7 @@ val EspressoDarkMorganColors = MorganColors(
 
 val OatLightMorganColors = MorganColors(
     isDark = false,
+    isMidnightCarnival = false,
     canvas = OatCanvas,
     surface = OatSurface,
     surfaceElevated = OatSurfaceElevated,
@@ -95,14 +100,37 @@ val OatLightMorganColors = MorganColors(
     hairline = OatHairline
 )
 
+val MidnightCarnivalMorganColors = MorganColors(
+    isDark = true,
+    isMidnightCarnival = true,
+    canvas = CarnivalCanvas,
+    surface = CarnivalSurface,
+    surfaceElevated = CarnivalSurfaceElevated,
+    surfaceSubtle = CarnivalSurfaceSubtle,
+    primary = CarnivalPrimary,
+    primaryContainer = CarnivalPrimaryContainer,
+    onPrimary = CarnivalOnPrimary,
+    secondary = CarnivalSecondary,
+    secondaryContainer = CarnivalSecondaryContainer,
+    accentGold = CarnivalAccentGold,
+    danger = CarnivalDanger,
+    dangerContainer = CarnivalDangerContainer,
+    textPrimary = CarnivalTextPrimary,
+    textSecondary = CarnivalTextSecondary,
+    hairline = CarnivalHairline
+)
+
 @Immutable
 data class MorganChatColors(
     val isNoirDark: Boolean,
+    val isMidnightCarnival: Boolean = false,
+    val bubbleFontFamily: FontFamily = BodyFontFamily,
     val hairlineBorder: Color,
     val outgoingBubble: Color,
     val outgoingBubbleGradient: List<Color>,
     val onOutgoingBubble: Color,
     val outgoingTimestamp: Color,
+    val outgoingReadTick: Color,
     val outgoingReplyBg: Color,
     val outgoingReplyBar: Color,
     val incomingBubble: Color,
@@ -110,6 +138,10 @@ data class MorganChatColors(
     val incomingTimestamp: Color,
     val incomingReplyBg: Color,
     val incomingReplyBar: Color,
+    val quotedBubbleBg: Color,
+    val quotedAccentBar: Color,
+    val composerBarBg: Color,
+    val composerPillBg: Color,
     val selectedChatRow: Color,
     val chatFeedCanvas: Color,
     val datePillBg: Color,
@@ -201,15 +233,93 @@ private fun buildEspressoDarkColorScheme(): ColorScheme = darkColorScheme(
     onErrorContainer = OnErrorContainerDark
 )
 
-private fun buildChatColors(useDark: Boolean): MorganChatColors {
+private fun buildMidnightCarnivalColorScheme(): ColorScheme = darkColorScheme(
+    primary = CarnivalPrimary,
+    onPrimary = CarnivalOnPrimary,
+    primaryContainer = CarnivalPrimaryContainer,
+    onPrimaryContainer = CarnivalTextPrimary,
+    secondary = CarnivalSecondary,
+    onSecondary = CarnivalOnPrimary,
+    secondaryContainer = CarnivalSecondaryContainer,
+    onSecondaryContainer = CarnivalTextPrimary,
+    tertiary = CarnivalAccentGold,
+    onTertiary = CarnivalCanvas,
+    tertiaryContainer = Color(0xFF283A44),
+    onTertiaryContainer = CarnivalTextPrimary,
+    background = CarnivalCanvas,
+    onBackground = CarnivalTextPrimary,
+    surface = CarnivalSurface,
+    onSurface = CarnivalTextPrimary,
+    surfaceVariant = CarnivalSurfaceSubtle,
+    onSurfaceVariant = CarnivalTextSecondary,
+    surfaceContainerLowest = CarnivalCanvas,
+    surfaceContainerLow = CarnivalSurfaceSubtle,
+    surfaceContainer = CarnivalSurface,
+    surfaceContainerHigh = CarnivalSurfaceElevated,
+    surfaceContainerHighest = CarnivalSurfaceHighest,
+    outline = Color(0xFF2F5B74),
+    outlineVariant = CarnivalHairline,
+    error = CarnivalDanger,
+    onError = CarnivalOnPrimary,
+    errorContainer = CarnivalDangerContainer,
+    onErrorContainer = Color(0xFFFFD8DD)
+)
+
+private fun buildChatColors(isMidnightCarnival: Boolean, useDark: Boolean): MorganChatColors {
+    if (isMidnightCarnival) {
+        return MorganChatColors(
+            isNoirDark = true,
+            isMidnightCarnival = true,
+            bubbleFontFamily = BubbleSerifFontFamily,
+            hairlineBorder = CarnivalHairline,
+            outgoingBubble = CarnivalOutgoingBubble,
+            outgoingBubbleGradient = listOf(CarnivalOutgoingBubble, CarnivalOutgoingBubble),
+            onOutgoingBubble = CarnivalOnOutgoingBubble,
+            outgoingTimestamp = CarnivalOutgoingTimestamp,
+            outgoingReadTick = CarnivalOutgoingReadTick,
+            outgoingReplyBg = CarnivalQuotedBubbleBg,
+            outgoingReplyBar = Color.White,
+            incomingBubble = CarnivalIncomingBubble,
+            onIncomingBubble = CarnivalOnIncomingBubble,
+            incomingTimestamp = CarnivalIncomingTimestamp,
+            incomingReplyBg = CarnivalQuotedBubbleBg,
+            incomingReplyBar = Color.White,
+            quotedBubbleBg = CarnivalQuotedBubbleBg,
+            quotedAccentBar = Color.White,
+            composerBarBg = CarnivalSurface,
+            composerPillBg = CarnivalComposerFill,
+            selectedChatRow = CarnivalSurfaceElevated,
+            chatFeedCanvas = CarnivalFeedBackdrop,
+            datePillBg = Color(0xCC163649),
+            datePillText = CarnivalTextPrimary,
+            translucentBarBg = CarnivalSurface,
+            opaqueBarBg = CarnivalSurface,
+            barHairline = CarnivalHairline,
+            shimmerBase = CarnivalSurface,
+            shimmerHighlight = CarnivalSurfaceElevated,
+            scallopedBadgeBg = CarnivalPrimaryContainer,
+            scallopedBadgeText = CarnivalPrimary,
+            displayAccent = CarnivalPrimary,
+            ctaGradientColors = listOf(CarnivalPrimary, CarnivalSecondary),
+            pastelFolders = CandyPastelFolders,
+            dockBackground = CarnivalSurface,
+            dockBorder = CarnivalHairline,
+            dockContent = CarnivalTextSecondary,
+            dockActivePill = CarnivalPrimaryContainer,
+            dockActiveContent = CarnivalPrimary
+        )
+    }
     if (!useDark) {
         return MorganChatColors(
             isNoirDark = false,
+            isMidnightCarnival = false,
+            bubbleFontFamily = BodyFontFamily,
             hairlineBorder = OatHairline,
             outgoingBubble = OatPrimary,
             outgoingBubbleGradient = listOf(OatPrimary, OatPrimary),
             onOutgoingBubble = OatOnPrimary,
             outgoingTimestamp = OatOnPrimary.copy(alpha = 0.78f),
+            outgoingReadTick = Color(0xFFFFE08A),
             outgoingReplyBg = Color.Black.copy(alpha = 0.14f),
             outgoingReplyBar = OatAccentGold,
             incomingBubble = OatSurface,
@@ -217,6 +327,10 @@ private fun buildChatColors(useDark: Boolean): MorganChatColors {
             incomingTimestamp = OatTextSecondary,
             incomingReplyBg = OatSurfaceSubtle,
             incomingReplyBar = OatPrimary,
+            quotedBubbleBg = Color(0xDCEAE4D7),
+            quotedAccentBar = OatPrimary,
+            composerBarBg = OatCanvas,
+            composerPillBg = OatSurfaceElevated,
             selectedChatRow = OatSurfaceElevated,
             chatFeedCanvas = OatCanvas,
             datePillBg = OatSurfaceElevated,
@@ -240,11 +354,14 @@ private fun buildChatColors(useDark: Boolean): MorganChatColors {
     } else {
         return MorganChatColors(
             isNoirDark = true,
+            isMidnightCarnival = false,
+            bubbleFontFamily = BodyFontFamily,
             hairlineBorder = EspressoHairline,
             outgoingBubble = EspressoPrimary,
             outgoingBubbleGradient = listOf(EspressoPrimary, EspressoPrimary),
             onOutgoingBubble = EspressoOnPrimary,
             outgoingTimestamp = EspressoOnPrimary.copy(alpha = 0.80f),
+            outgoingReadTick = Color(0xFFFFF6DC),
             outgoingReplyBg = Color.Black.copy(alpha = 0.20f),
             outgoingReplyBar = EspressoAccentGold,
             incomingBubble = Color(0xFF24201C),
@@ -252,6 +369,10 @@ private fun buildChatColors(useDark: Boolean): MorganChatColors {
             incomingTimestamp = EspressoTextSecondary,
             incomingReplyBg = EspressoTextPrimary.copy(alpha = 0.06f),
             incomingReplyBar = EspressoPrimary,
+            quotedBubbleBg = Color(0xCC26211D),
+            quotedAccentBar = EspressoPrimary,
+            composerBarBg = EspressoCanvas,
+            composerPillBg = Color(0xFF26221E),
             selectedChatRow = EspressoSurfaceElevated,
             chatFeedCanvas = EspressoCanvas,
             datePillBg = EspressoSurfaceElevated,
@@ -284,7 +405,7 @@ fun accentSwatchColor(accent: AccentPalette, isDark: Boolean): Color = when (acc
     AccentPalette.DYNAMIC -> if (isDark) EspressoAccentGold else OatSecondary
 }
 
-private val FallbackDarkChatColors = buildChatColors(useDark = true)
+private val FallbackDarkChatColors = buildChatColors(isMidnightCarnival = false, useDark = true)
 
 val LocalMorganColors = staticCompositionLocalOf { EspressoDarkMorganColors }
 val LocalMorganChatColors = staticCompositionLocalOf { FallbackDarkChatColors }
@@ -317,15 +438,28 @@ fun MorganTheme(
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
+    val isMidnightCarnival = themeSettings.themeMode == ThemeMode.MIDNIGHT_CARNIVAL
     val useDark = when (themeSettings.themeMode) {
         ThemeMode.SYSTEM -> systemDark
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
+        ThemeMode.MIDNIGHT_CARNIVAL -> true
     }
 
-    val morganColors = if (useDark) EspressoDarkMorganColors else OatLightMorganColors
-    val colorScheme = if (useDark) buildEspressoDarkColorScheme() else buildOatLightColorScheme()
-    val chatColors = buildChatColors(useDark = useDark)
+    val morganColors = when {
+        isMidnightCarnival -> MidnightCarnivalMorganColors
+        useDark -> EspressoDarkMorganColors
+        else -> OatLightMorganColors
+    }
+    val colorScheme = when {
+        isMidnightCarnival -> buildMidnightCarnivalColorScheme()
+        useDark -> buildEspressoDarkColorScheme()
+        else -> buildOatLightColorScheme()
+    }
+    val chatColors = buildChatColors(
+        isMidnightCarnival = isMidnightCarnival,
+        useDark = useDark
+    )
 
     // Keep system status bar and navigation bar icon luminance cleanly synchronized with Espresso Dark / Oat Light
     val view = LocalView.current

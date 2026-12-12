@@ -511,6 +511,7 @@ fun ProfileModalSheet(
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
+        ThemeMode.MIDNIGHT_CARNIVAL -> true
     }
 
     ModalBottomSheet(
@@ -795,9 +796,9 @@ fun ProfileModalSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val options = listOf(
-                    Triple(ThemeMode.DARK, "Noir", Icons.Outlined.DarkMode),
-                    Triple(ThemeMode.LIGHT, "Candy", Icons.Outlined.LightMode),
-                    Triple(ThemeMode.SYSTEM, "Auto", Icons.Outlined.SettingsBrightness)
+                    Triple(ThemeMode.DARK, "Espresso", Icons.Outlined.DarkMode),
+                    Triple(ThemeMode.LIGHT, "Oat", Icons.Outlined.LightMode),
+                    Triple(ThemeMode.MIDNIGHT_CARNIVAL, "Carnival", Icons.Outlined.SettingsBrightness)
                 )
                 options.forEach { (mode, label, icon) ->
                     FilterChip(
