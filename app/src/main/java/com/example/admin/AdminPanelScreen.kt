@@ -84,6 +84,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ActivityLogEntry
 import com.example.data.ActivityLogger
@@ -735,14 +736,16 @@ fun AdminPanelScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = stringResource(R.string.admin_panel_title),
-                            style = MaterialTheme.typography.titleLarge.copy(
+                            text = "Super Admin",
+                            style = MaterialTheme.typography.titleMedium.copy(
                                 fontFamily = DisplayFontFamily,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 18.sp
                             ),
                             color = colors.textPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                     Text(

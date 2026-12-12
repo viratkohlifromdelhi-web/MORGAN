@@ -76,7 +76,8 @@ object MorganImageRequests {
         url: String,
         targetSizePx: Int,
         bucketTag: String,
-        enableVideoFrameDecoder: Boolean = false
+        enableVideoFrameDecoder: Boolean = false,
+        placeholderMemoryCacheKey: String? = null
     ): ImageRequest {
         val safePx = targetSizePx.coerceIn(48, 1440)
         val cacheKey = stableCacheKey(url, bucketTag)
@@ -91,6 +92,9 @@ object MorganImageRequests {
             .diskCacheKey(cacheKey)
             .crossfade(false)
             .apply {
+                if (!placeholderMemoryCacheKey.isNullOrBlank()) {
+                    placeholderMemoryCacheKey(placeholderMemoryCacheKey)
+                }
                 if (enableVideoFrameDecoder) {
                     decoderFactory(VideoFrameDecoder.Factory())
                 }
@@ -164,13 +168,21 @@ fun MorganCachedImage(
             fallback()
         }
         if (url.isNotBlank()) {
-            val request = remember(url, targetPx, bucketTag, enableVideoFrameDecoder) {
+            val placeholderKey = remember(url, targetPx, useAvatarBuckets) {
+                if (useAvatarBuckets && targetPx > MorganImageRequests.AVATAR_MEDIUM_PX) {
+                    MorganImageRequests.stableCacheKey(url, "av${MorganImageRequests.AVATAR_MEDIUM_PX}")
+                } else {
+                    null
+                }
+            }
+            val request = remember(url, targetPx, bucketTag, enableVideoFrameDecoder, placeholderKey) {
                 MorganImageRequests.buildRequest(
                     context = context,
                     url = url,
                     targetSizePx = targetPx,
                     bucketTag = bucketTag,
-                    enableVideoFrameDecoder = enableVideoFrameDecoder
+                    enableVideoFrameDecoder = enableVideoFrameDecoder,
+                    placeholderMemoryCacheKey = placeholderKey
                 )
             }
             AsyncImage(

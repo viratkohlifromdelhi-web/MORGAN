@@ -235,10 +235,146 @@ object OfflineSnapshotStore {
                 obj.put("totalMatches", rec.totalMatches)
                 obj.put("lastMatchId", rec.lastMatchId)
                 obj.put("lastPlayedAt", rec.lastPlayedAt)
+                obj.put("chessWinsByUid", JSONObject().apply { rec.chessWinsByUid.forEach { (k, v) -> put(k, v) } })
+                obj.put("chessDraws", rec.chessDraws)
+                obj.put("chessTotalMatches", rec.chessTotalMatches)
+                obj.put("lastChessMatchId", rec.lastChessMatchId)
                 arr.put(obj)
             }
             atomicWriteText(rivalriesFile(context, cleanUid), arr.toString())
         }.onFailure { Log.w(TAG, "saveRivalries failed: ${it.message}") }
+    }
+
+    /**
+     * Silently updates local `chats_index` and per-chat cached messages when an incoming FCM
+     * chat push arrives in the background, so cold-opening Morgan shows the message immediately
+     * without waiting for a Firestore round-trip.
+     */
+    suspend fun upsertIncomingMessageSnapshot(
+        context: Context,
+        uid: String,
+        chatId: String,
+        messageId: String,
+        senderId: String,
+        senderName: String,
+        senderPhotoUrl: String,
+        isGroup: Boolean,
+        groupName: String,
+        previewText: String,
+        mediaType: String,
+        timestampMs: Long
+    ) = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        val cleanChatId = chatId.trim()
+        if (cleanUid.isBlank() || cleanChatId.isBlank()) return@withContext
+        val safeTs = timestampMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        runCatching {
+            val appCtx = context.applicationContext
+            val existingChats = readChats(appCtx, cleanUid).toMutableList()
+            val existingIdx = existingChats.indexOfFirst { it.id == cleanChatId }
+            val updatedChat = if (existingIdx >= 0) {
+                val cur = existingChats[existingIdx]
+                if (cur.lastMessageTimestampMs > safeTs) {
+                    cur
+                } else {
+                    val nextUnread = cur.unreadCount.toMutableMap().apply {
+                        if (senderId.isNotBlank() && senderId != cleanUid) {
+                            put(cleanUid, ((get(cleanUid) ?: 0) + 1).coerceAtLeast(1))
+                        }
+                    }
+                    val nextParticipants = cur.participantInfo.toMutableMap()
+                    if (senderId.isNotBlank()) {
+                        val prev = nextParticipants[senderId]
+                        nextParticipants[senderId] = ParticipantSummary(
+                            displayName = prev?.displayName?.ifBlank { senderName } ?: senderName,
+                            photoURL = prev?.photoURL?.ifBlank { senderPhotoUrl } ?: senderPhotoUrl,
+                            username = prev?.username.orEmpty()
+                        )
+                    }
+                    cur.copy(
+                        lastMessageText = previewText.take(240),
+                        lastMessageSenderId = senderId.ifBlank { cur.lastMessageSenderId },
+                        lastMessageStatus = "delivered",
+                        lastMessageAt = Timestamp(Date(safeTs)),
+                        lastMessageTimestampMs = safeTs,
+                        unreadCount = nextUnread,
+                        participantInfo = nextParticipants
+                    )
+                }
+            } else {
+                val participants = listOf(cleanUid, senderId).filter { it.isNotBlank() }.distinct()
+                val pInfo = if (senderId.isNotBlank()) {
+                    mapOf(
+                        senderId to ParticipantSummary(
+                            displayName = senderName,
+                            photoURL = senderPhotoUrl,
+                            username = ""
+                        )
+                    )
+                } else {
+                    emptyMap()
+                }
+                ChatRoom(
+                    id = cleanChatId,
+                    isGroup = isGroup,
+                    groupName = if (isGroup) groupName.ifBlank { senderName } else null,
+                    participantIds = participants,
+                    participantInfo = pInfo,
+                    lastMessageText = previewText.take(240),
+                    lastMessageSenderId = senderId,
+                    lastMessageStatus = "delivered",
+                    lastMessageAt = Timestamp(Date(safeTs)),
+                    unreadCount = if (senderId.isNotBlank() && senderId != cleanUid) mapOf(cleanUid to 1) else emptyMap(),
+                    lastMessageTimestampMs = safeTs
+                )
+            }
+            if (existingIdx >= 0) {
+                existingChats[existingIdx] = updatedChat
+            } else {
+                existingChats.add(0, updatedChat)
+            }
+            val chatsArr = JSONArray()
+            existingChats.sortedByDescending { it.lastMessageTimestampMs }
+                .take(MAX_CHATS)
+                .forEach { chatsArr.put(encodeChatRoom(it)) }
+            atomicWriteText(chatsIndexFile(appCtx, cleanUid), chatsArr.toString())
+
+            if (messageId.isNotBlank()) {
+                val msgMap = readMessagesMap(appCtx, cleanUid).toMutableMap()
+                val list = msgMap[cleanChatId].orEmpty().toMutableList()
+                if (list.none { it.id == messageId }) {
+                    val wireType = when (mediaType.lowercase()) {
+                        "image", "album" -> MessageType.IMAGE.wireValue
+                        "video" -> MessageType.VIDEO.wireValue
+                        "audio" -> MessageType.AUDIO.wireValue
+                        "poll" -> MessageType.POLL.wireValue
+                        "gif" -> MessageType.GIF.wireValue
+                        else -> MessageType.TEXT.wireValue
+                    }
+                    list.add(
+                        ChatMessage(
+                            id = messageId,
+                            senderId = senderId,
+                            senderName = senderName,
+                            type = wireType,
+                            text = previewText.take(500),
+                            createdAt = Timestamp(Date(safeTs)),
+                            status = "delivered",
+                            deliveryStatus = MessageDeliveryStatus.DELIVERED,
+                            serverTimestampMs = safeTs
+                        )
+                    )
+                    msgMap[cleanChatId] = list.takeLast(MAX_MESSAGES_PER_CHAT)
+                    val root = JSONObject()
+                    msgMap.entries.take(MAX_MESSAGE_CHATS).forEach { (cid, msgs) ->
+                        val arr = JSONArray()
+                        msgs.forEach { arr.put(encodeChatMessage(it)) }
+                        root.put(cid, arr)
+                    }
+                    atomicWriteText(messagesFile(appCtx, cleanUid), root.toString())
+                }
+            }
+        }.onFailure { Log.w(TAG, "upsertIncomingMessageSnapshot failed: ${it.message}") }
     }
 
     /**
@@ -375,7 +511,11 @@ object OfflineSnapshotStore {
                 cutsByUid = decodeIntMap(obj.optJSONObject("cutsByUid")),
                 totalMatches = obj.optInt("totalMatches", 0),
                 lastMatchId = obj.optString("lastMatchId"),
-                lastPlayedAt = obj.optLong("lastPlayedAt", 0L)
+                lastPlayedAt = obj.optLong("lastPlayedAt", 0L),
+                chessWinsByUid = decodeIntMap(obj.optJSONObject("chessWinsByUid")),
+                chessDraws = obj.optInt("chessDraws", 0),
+                chessTotalMatches = obj.optInt("chessTotalMatches", 0),
+                lastChessMatchId = obj.optString("lastChessMatchId")
             )
         }
         out
@@ -387,6 +527,7 @@ object OfflineSnapshotStore {
 
     private fun encodeUserProfile(u: UserProfile): JSONObject {
         val ls = u.effectiveLudoStats
+        val cs = u.effectiveChessStats
         return JSONObject().apply {
             put("id", u.id.ifBlank { u.uid })
             put("uid", u.uid.ifBlank { u.id })
@@ -423,6 +564,48 @@ object OfflineSnapshotStore {
                     put("lm", ls.lastRecordedMatchId)
                 }
             )
+            put(
+                "chessStats",
+                JSONObject().apply {
+                    put("elo", cs.eloRating)
+                    put("gp", cs.gamesPlayed)
+                    put("w", cs.wins)
+                    put("d", cs.draws)
+                    put("l", cs.losses)
+                    put("aa", cs.avgAccuracyPercent)
+                    put("tas", cs.totalAccuracySum)
+                    put("br", cs.brilliantMoves)
+                    put("gr", cs.greatMoves)
+                    put("be", cs.bestMoves)
+                    put("lm", cs.lastRecordedMatchId)
+                    put(
+                        "rm",
+                        JSONArray().apply {
+                            cs.recentMatches.take(10).forEach { m ->
+                                put(
+                                    JSONObject().apply {
+                                        put("id", m.matchId)
+                                        put("ou", m.opponentUid)
+                                        put("on", m.opponentName)
+                                        put("r", m.result)
+                                        put("rs", m.reason)
+                                        put("sd", m.mySide)
+                                        put("tc", m.timeControl)
+                                        put("ac", m.accuracyPercent)
+                                        put("br", m.brilliantMoves)
+                                        put("gr", m.greatMoves)
+                                        put("be", m.bestMoves)
+                                        put("ed", m.eloDelta)
+                                        put("ea", m.eloAfter)
+                                        put("mc", m.moveCount)
+                                        put("at", m.playedAtMs)
+                                    }
+                                )
+                            }
+                        }
+                    )
+                }
+            )
             put("role", u.role)
             put("isAdmin", u.isAdmin)
             put("isSuperAdmin", u.isSuperAdmin)
@@ -445,6 +628,52 @@ object OfflineSnapshotStore {
             bestWinStreak = lsObj?.optInt("bs", 0) ?: 0,
             lastRecordedMatchId = lsObj?.optString("lm").orEmpty()
         )
+        val csObj = obj.optJSONObject("chessStats")
+        val chessStats = if (csObj == null) {
+            ChessProfileStats()
+        } else {
+            val rmArr = csObj.optJSONArray("rm")
+            val recentMatches = buildList {
+                if (rmArr != null) {
+                    for (i in 0 until rmArr.length()) {
+                        val m = rmArr.optJSONObject(i) ?: continue
+                        add(
+                            ChessMatchSummary(
+                                matchId = m.optString("id"),
+                                opponentUid = m.optString("ou"),
+                                opponentName = m.optString("on"),
+                                result = m.optString("r", "DRAW"),
+                                reason = m.optString("rs"),
+                                mySide = m.optString("sd", "WHITE"),
+                                timeControl = m.optString("tc", "5 min"),
+                                accuracyPercent = m.optInt("ac", 0),
+                                brilliantMoves = m.optInt("br", 0),
+                                greatMoves = m.optInt("gr", 0),
+                                bestMoves = m.optInt("be", 0),
+                                eloDelta = m.optInt("ed", 0),
+                                eloAfter = m.optInt("ea", 1000),
+                                moveCount = m.optInt("mc", 0),
+                                playedAtMs = m.optLong("at", 0L)
+                            )
+                        )
+                    }
+                }
+            }.take(10)
+            ChessProfileStats(
+                eloRating = csObj.optInt("elo", 1000).coerceAtLeast(100),
+                gamesPlayed = csObj.optInt("gp", 0),
+                wins = csObj.optInt("w", 0),
+                draws = csObj.optInt("d", 0),
+                losses = csObj.optInt("l", 0),
+                avgAccuracyPercent = csObj.optInt("aa", 0),
+                totalAccuracySum = csObj.optInt("tas", 0),
+                brilliantMoves = csObj.optInt("br", 0),
+                greatMoves = csObj.optInt("gr", 0),
+                bestMoves = csObj.optInt("be", 0),
+                lastRecordedMatchId = csObj.optString("lm"),
+                recentMatches = recentMatches
+            )
+        }
         return UserProfile(
             id = uid,
             uid = uid,
@@ -471,6 +700,7 @@ object OfflineSnapshotStore {
             ludoMatchesPlayed = stats.gamesPlayed,
             ludoWins = stats.gamesWon,
             ludoStats = stats,
+            chessStats = chessStats,
             role = obj.optString("role"),
             isAdmin = obj.optBoolean("isAdmin", false),
             isSuperAdmin = obj.optBoolean("isSuperAdmin", false),

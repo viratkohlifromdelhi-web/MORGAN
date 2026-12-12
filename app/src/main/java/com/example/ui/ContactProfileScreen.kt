@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SportsEsports
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreVert
@@ -176,7 +177,13 @@ fun ContactProfileScreen(
     }
     val rawHandle = contact.username.trim().removePrefix("@")
     val handleLabel = if (rawHandle.isNotBlank()) "@$rawHandle" else ""
-    val avatarUrl = if (isBlockedByThem) "" else contact.photoURL
+    val avatarUrl = if (isBlockedByThem) {
+        ""
+    } else {
+        contact.photoURL.trim().ifBlank {
+            chat?.participantInfo?.get(contact.uid)?.photoURL?.trim().orEmpty()
+        }
+    }
 
     var isOverflowOpen by remember { mutableStateOf(false) }
     var showGamePicker by remember { mutableStateOf(false) }
@@ -244,6 +251,7 @@ fun ContactProfileScreen(
     }
 
     val ludoStats = contact.effectiveLudoStats
+    val chessStats = contact.effectiveChessStats
     val winRatePercent = if (ludoStats.gamesPlayed > 0) {
         ((ludoStats.gamesWon * 100f) / ludoStats.gamesPlayed).roundToInt()
     } else {
@@ -728,7 +736,7 @@ fun ContactProfileScreen(
 
                             HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
 
-                            // Friend's Stats Chips
+                            // Friend's Ludo Stats Chips
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -748,6 +756,76 @@ fun ContactProfileScreen(
                                 ContactStatChip(
                                     value = ludoStats.bestWinStreak.toString(),
                                     label = "Best Streak",
+                                    accent = colors.primary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
+
+                            // Friend's Chess Identity & Head-to-Head Rivalry
+                            val myChessWins = rivalryRecord?.chessWinsByUid?.get(currentUserId) ?: 0
+                            val theirChessWins = rivalryRecord?.chessWinsByUid?.get(contact.uid) ?: 0
+                            val chessDraws = rivalryRecord?.chessDraws ?: 0
+                            val totalChessH2H = rivalryRecord?.chessTotalMatches ?: 0
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "♟️ CHESS IDENTITY",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.8.sp
+                                    ),
+                                    color = colors.textSecondary
+                                )
+                                Surface(
+                                    onClick = {
+                                        if (isBlockedEitherWay) {
+                                            onShowSnackbar("Action unavailable")
+                                        } else {
+                                            FeedbackManager.playUiTap()
+                                            onChallengeGame(2)
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    color = colors.secondaryContainer,
+                                    modifier = Modifier.testTag("contact_profile_chess_challenge_button")
+                                ) {
+                                    Text(
+                                        text = "Play Chess →",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.secondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ContactStatChip(
+                                    value = "${chessStats.eloRating}",
+                                    label = "Chess ELO",
+                                    accent = colors.accentGold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ContactStatChip(
+                                    value = if (chessStats.gamesPlayed > 0) "${chessStats.avgAccuracyPercent}%" else "—",
+                                    label = "Accuracy",
+                                    accent = colors.secondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ContactStatChip(
+                                    value = if (totalChessH2H > 0) {
+                                        if (chessDraws > 0) "$myChessWins–$theirChessWins ($chessDraws)" else "$myChessWins–$theirChessWins"
+                                    } else {
+                                        "0–0"
+                                    },
+                                    label = "Chess H2H",
                                     accent = colors.primary,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -852,6 +930,7 @@ fun ContactProfileScreen(
                                     ) {
                                         flatSharedMedia.take(10).forEachIndexed { idx, (item, _, _) ->
                                             val thumbUrl = item.thumbnailUrl.ifBlank { item.url }
+                                            val decodeVideoFrame = item.isVideo && item.thumbnailUrl.isBlank()
                                             Box(
                                                 modifier = Modifier
                                                     .size(70.dp)
@@ -868,6 +947,15 @@ fun ContactProfileScreen(
                                                     targetSizeDp = 70.dp,
                                                     contentDescription = if (item.isVideo) "Shared video" else "Shared photo",
                                                     contentScale = ContentScale.Crop,
+                                                    enableVideoFrameDecoder = decodeVideoFrame,
+                                                    fallback = {
+                                                        Icon(
+                                                            imageVector = if (item.isVideo) Icons.Rounded.PlayArrow else Icons.Rounded.BrokenImage,
+                                                            contentDescription = null,
+                                                            tint = colors.textSecondary.copy(alpha = 0.45f),
+                                                            modifier = Modifier.size(22.dp)
+                                                        )
+                                                    },
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                                 if (item.isVideo) {
@@ -1114,10 +1202,22 @@ fun ContactProfileScreen(
                                     viewerStartIndex = index
                                 }
                         ) {
-                            AsyncImage(
-                                model = item.thumbnailUrl.ifBlank { item.url },
+                            val gridThumbUrl = item.thumbnailUrl.ifBlank { item.url }
+                            val gridDecodeVideo = item.isVideo && item.thumbnailUrl.isBlank()
+                            MorganCachedImage(
+                                url = gridThumbUrl,
+                                targetSizeDp = 128.dp,
                                 contentDescription = if (item.isVideo) "Video" else "Photo",
                                 contentScale = ContentScale.Crop,
+                                enableVideoFrameDecoder = gridDecodeVideo,
+                                fallback = {
+                                    Icon(
+                                        imageVector = if (item.isVideo) Icons.Rounded.PlayArrow else Icons.Rounded.BrokenImage,
+                                        contentDescription = null,
+                                        tint = colors.textSecondary.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
                             if (item.isVideo) {

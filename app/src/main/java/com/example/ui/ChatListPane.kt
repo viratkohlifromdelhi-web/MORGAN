@@ -164,7 +164,6 @@ fun ChatListPane(
 ) {
     val colors = MorganTheme.colors
     val isAdmin = SuperAdminIdentity.isSuperAdminUser(currentUser)
-    val isLiveSyncing by AppPreloader.isLiveSyncing.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
     var titleTapCount by remember { mutableIntStateOf(0) }
     var lastTitleTapMs by remember { mutableLongStateOf(0L) }
@@ -203,25 +202,24 @@ fun ChatListPane(
     val selectedFilterIndex = when (resolvedFilter) {
         ChatHubFilter.ALL -> 0
         ChatHubFilter.UNREAD -> 1
-        ChatHubFilter.GROUPS -> 2
-        ChatHubFilter.VOICE_LIVE -> 3
-        ChatHubFilter.PERSONAL -> 0
+        ChatHubFilter.VOICE_LIVE -> 2
+        ChatHubFilter.GROUPS, ChatHubFilter.PERSONAL -> 0
     }
     val filterPagerState = rememberPagerState(
         initialPage = selectedFilterIndex,
-        pageCount = { 4 }
+        pageCount = { 3 }
     )
 
-    // Cold-start protection: Frame 0 composes ONLY Page 0 (All), then flips beyondViewportPageCount -> 3
-    // right after Frame 1 + main-thread idle so Unread/Groups/Voice Live are warm with zero launch penalty.
-    var pagerOffscreenLimit by remember { mutableIntStateOf(if (selectedFilterIndex == 0) 0 else 3) }
-    if (selectedFilterIndex != 0 && pagerOffscreenLimit < 3) {
-        pagerOffscreenLimit = 3
+    // Cold-start protection: Frame 0 composes ONLY Page 0 (All), then flips beyondViewportPageCount -> 2
+    // right after Frame 1 + main-thread idle so Unread & Voice Live stay warm with zero launch penalty.
+    var pagerOffscreenLimit by remember { mutableIntStateOf(if (selectedFilterIndex == 0) 0 else 2) }
+    if (selectedFilterIndex != 0 && pagerOffscreenLimit < 2) {
+        pagerOffscreenLimit = 2
     }
     LaunchedEffect(Unit) {
-        if (pagerOffscreenLimit < 3) {
+        if (pagerOffscreenLimit < 2) {
             awaitFirstFrameAndIdle()
-            pagerOffscreenLimit = 3
+            pagerOffscreenLimit = 2
         }
     }
 
@@ -306,53 +304,6 @@ fun ChatListPane(
                                 }
                             )
                         )
-
-                        // Subtle non-blocking live sync pill while background Firestore catches up
-                        AnimatedVisibility(
-                            visible = isLiveSyncing,
-                            enter = fadeIn(tween(140)),
-                            exit = fadeOut(tween(240))
-                        ) {
-                            val pulseTransition = rememberInfiniteTransition(label = "live_sync_dot_pulse")
-                            val dotAlpha by pulseTransition.animateFloat(
-                                initialValue = 0.35f,
-                                targetValue = 1.0f,
-                                animationSpec = infiniteRepeatable(
-                                    animation = tween(680, easing = EaseInOutSine),
-                                    repeatMode = RepeatMode.Reverse
-                                ),
-                                label = "live_sync_dot_alpha"
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.surfaceElevated,
-                                border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f)),
-                                modifier = Modifier.testTag("messages_live_sync_pill")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .graphicsLayer { alpha = dotAlpha }
-                                            .clip(CircleShape)
-                                            .background(colors.primary)
-                                    )
-                                    Text(
-                                        text = "Syncing…",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 10.5.sp
-                                        ),
-                                        color = colors.textSecondary,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
                     }
 
                     // 3-icon header cluster: Search | Vibrant 4-Color Ludo Games Hub | New Chat (+)
@@ -472,12 +423,11 @@ fun ChatListPane(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // GPU-only drawBehind GentleDeckSpring sliding pill bar: All | Unread | Groups | Voice Live
+                // GPU-only drawBehind GentleDeckSpring sliding pill bar: All | Unread | Voice Live
                 val unreadChatsCount = homeLists.unreadCount
                 val liveVoiceChatsCount = homeLists.voiceLiveCount
                 val allFilterLabel = stringResource(R.string.chats_filter_all)
-                val groupsFilterLabel = stringResource(R.string.chats_filter_groups)
-                val filterItems = remember(allFilterLabel, groupsFilterLabel, unreadChatsCount, liveVoiceChatsCount) {
+                val filterItems = remember(allFilterLabel, unreadChatsCount, liveVoiceChatsCount) {
                     listOf(
                         SlidingFilterPillItem(
                             key = "filter_all",
@@ -488,11 +438,6 @@ fun ChatListPane(
                             key = "filter_unread",
                             label = if (unreadChatsCount > 0) "Unread · $unreadChatsCount" else "Unread",
                             testTag = "chat_filter_unread"
-                        ),
-                        SlidingFilterPillItem(
-                            key = "filter_groups",
-                            label = groupsFilterLabel,
-                            testTag = "chat_filter_groups"
                         ),
                         SlidingFilterPillItem(
                             key = "filter_voice",
@@ -621,8 +566,7 @@ fun ChatListPane(
 
 private fun chatHubFilterForPage(pageIndex: Int): ChatHubFilter = when (pageIndex) {
     1 -> ChatHubFilter.UNREAD
-    2 -> ChatHubFilter.GROUPS
-    3 -> ChatHubFilter.VOICE_LIVE
+    2 -> ChatHubFilter.VOICE_LIVE
     else -> ChatHubFilter.ALL
 }
 

@@ -24,7 +24,8 @@ class DotsViewModel(
     private var roomObserverJob: Job? = null
     private var openRoomsJob: Job? = null
 
-    init {
+    fun ensureRealtimeConnected() {
+        if (openRoomsJob?.isActive == true) return
         startObservingOpenRooms()
     }
 

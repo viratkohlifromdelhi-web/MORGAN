@@ -132,6 +132,7 @@ import kotlinx.coroutines.launch
 private enum class WorkspacePaneKey {
     MESSAGES,
     WORLD,
+    GROUPS,
     PROFILE
 }
 
@@ -497,10 +498,12 @@ fun MorganWorkspaceScreen(
         )
     }
 
-    // Never attach Ludo RTDB listeners at app launch — only connect once the user opens Ludo
+    // Never attach Game RTDB listeners at app launch — only connect once the user opens Games Hub
     LaunchedEffect(isLudoOverlayOpen) {
         if (isLudoOverlayOpen) {
             ludoViewModel.ensureRealtimeConnected()
+            chessViewModel.ensureRealtimeConnected()
+            dotsViewModel.ensureRealtimeConnected()
         }
     }
 
@@ -611,9 +614,13 @@ fun MorganWorkspaceScreen(
             activeTab = tab
         }
         when (tab) {
-            WorkspaceNavTab.CHATS -> viewModel.selectChatFilter(ChatHubFilter.ALL)
+            WorkspaceNavTab.CHATS -> {
+                if (viewModel.selectedChatFilter.value == ChatHubFilter.GROUPS) {
+                    viewModel.selectChatFilter(ChatHubFilter.ALL)
+                }
+            }
             WorkspaceNavTab.WORLD -> Unit
-            WorkspaceNavTab.GROUPS -> viewModel.selectChatFilter(ChatHubFilter.GROUPS)
+            WorkspaceNavTab.GROUPS -> Unit
             WorkspaceNavTab.PROFILE -> Unit
         }
     }
@@ -622,6 +629,7 @@ fun MorganWorkspaceScreen(
         VoiceCallManager.leaveChannel()
         com.example.data.NotificationWatcher.stop(clearPersistedWatermarks = true, context = context)
         com.example.data.MorganLiveSyncService.stop(context, clearSavedUser = true)
+        com.example.data.MorganBackgroundSyncWorker.cancelPeriodicSync(context)
         com.example.data.AppNotificationManager.cancelAll()
         com.example.data.AppPreloader.clearOnSignOut(context)
         localLudoController.stopMatch()
@@ -762,6 +770,25 @@ fun MorganWorkspaceScreen(
                                     hoistedOfflineCacheBytes = offlineCacheBytes,
                                     isClearingOfflineCache = isClearingOfflineCache,
                                     onClearOfflineTempCaches = { viewModel.clearOfflineTempCaches(context) },
+                                    onOpenChessHub = {
+                                        selectedGameHub = 2
+                                        isLudoOverlayOpen = true
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else if (activeTab == WorkspaceNavTab.GROUPS) {
+                                GroupsScreen(
+                                    currentUserId = viewModel.currentUserId,
+                                    chatsState = chatsState,
+                                    selectedChatId = selectedChatId,
+                                    homeFilteredListsFlow = viewModel.homeFilteredLists,
+                                    typingByChatId = homeTypingByChatId,
+                                    onSelectChat = viewModel::selectChat,
+                                    onLongPressChat = { chat -> contextMenuChat = chat },
+                                    onOpenCreateGroup = {
+                                        viewModel.ensureDirectoryUsersLoaded()
+                                        isCreateGroupOpen = true
+                                    },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -937,8 +964,9 @@ fun MorganWorkspaceScreen(
                     // Underlying Home Tabs Shell — kept mounted so scroll positions stay intact
                     // and shifts -12% purely on the GPU as any slide-over overlay glides in.
                     val workspacePaneKey = when (activeTab) {
-                        WorkspaceNavTab.CHATS, WorkspaceNavTab.GROUPS -> WorkspacePaneKey.MESSAGES
+                        WorkspaceNavTab.CHATS -> WorkspacePaneKey.MESSAGES
                         WorkspaceNavTab.WORLD -> WorkspacePaneKey.WORLD
+                        WorkspaceNavTab.GROUPS -> WorkspacePaneKey.GROUPS
                         WorkspaceNavTab.PROFILE -> WorkspacePaneKey.PROFILE
                     }
                     Box(
@@ -950,7 +978,7 @@ fun MorganWorkspaceScreen(
                     ) {
                         // Keep-Alive Pre-Mounted Root Tab Engine:
                         // Frame 0 mounts ONLY Messages (All list), then after Frame 1 + Idle + 350ms
-                        // gently staggers World & Profile 90ms apart in RAM.
+                        // gently staggers World, Groups & Profile 90ms apart in RAM.
                         KeepAliveTabHost(
                             selectedIndex = workspacePaneKey.ordinal,
                             tabCount = WorkspacePaneKey.entries.size,
@@ -1016,6 +1044,23 @@ fun MorganWorkspaceScreen(
                                     )
                                 }
 
+                                WorkspacePaneKey.GROUPS -> {
+                                    GroupsScreen(
+                                        currentUserId = viewModel.currentUserId,
+                                        chatsState = chatsState,
+                                        selectedChatId = selectedChatId,
+                                        homeFilteredListsFlow = viewModel.homeFilteredLists,
+                                        typingByChatId = homeTypingByChatId,
+                                        onSelectChat = { id -> handleSelectChatDebounced(id) },
+                                        onLongPressChat = { chat -> contextMenuChat = chat },
+                                        onOpenCreateGroup = {
+                                            viewModel.ensureDirectoryUsersLoaded()
+                                            isCreateGroupOpen = true
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+
                                 WorkspacePaneKey.PROFILE -> {
                                     MagazineProfileScreen(
                                         userProfile = currentUser,
@@ -1047,6 +1092,10 @@ fun MorganWorkspaceScreen(
                                         hoistedOfflineCacheBytes = offlineCacheBytes,
                                         isClearingOfflineCache = isClearingOfflineCache,
                                         onClearOfflineTempCaches = { viewModel.clearOfflineTempCaches(context) },
+                                        onOpenChessHub = {
+                                            selectedGameHub = 2
+                                            isLudoOverlayOpen = true
+                                        },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1058,6 +1107,7 @@ fun MorganWorkspaceScreen(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
+                                .zIndex(2f)
                                 .fillMaxWidth()
                                 .height(96.dp)
                                 .background(
@@ -1075,7 +1125,9 @@ fun MorganWorkspaceScreen(
                             activeTab = activeTab,
                             onSelectTab = handleSelectTab,
                             onNewChat = viewModel::openNewChatModal,
-                            modifier = Modifier.align(Alignment.BottomCenter)
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .zIndex(3f)
                         )
                     }
 
@@ -1206,52 +1258,7 @@ fun MorganWorkspaceScreen(
             modifier = Modifier.zIndex(2.5f)
         )
 
-        // Slim (26.dp) non-blocking connectivity status pill — shown ONLY when offline or reconnecting
-        val isDeviceOnline by com.example.data.NetworkMonitor.isOnline.collectAsStateWithLifecycle()
-        val isDeviceReconnecting by com.example.data.NetworkMonitor.isReconnecting.collectAsStateWithLifecycle()
-        AnimatedVisibility(
-            visible = !isDeviceOnline || isDeviceReconnecting,
-            enter = fadeIn(tween(180)) + expandVertically(tween(180)),
-            exit = fadeOut(tween(220)) + shrinkVertically(tween(220)),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .zIndex(10f)
-                .statusBarsPadding()
-                .padding(top = 6.dp)
-        ) {
-            val pillBg = if (!isDeviceOnline) Color(0xE6281F1B) else Color(0xE61A2A22)
-            val pillContent = if (!isDeviceOnline) Color(0xFFFFD8A8) else Color(0xFF9CE8C0)
-            Surface(
-                shape = CircleShape,
-                color = pillBg,
-                shadowElevation = 4.dp,
-                modifier = Modifier
-                    .height(26.dp)
-                    .testTag("network_status_pill")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = if (!isDeviceOnline) Icons.Rounded.CloudOff else Icons.Rounded.Sync,
-                        contentDescription = null,
-                        tint = pillContent,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = if (!isDeviceOnline) "Offline • Using saved data" else "Connecting...",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp
-                        ),
-                        color = pillContent,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
+        // Connectivity/sync banners intentionally omitted so background sync stays completely silent.
 
         val activeLudoStatus = ludoBoardState.meta?.status
         val inActiveLudoMatch = ludoBoardState.activeRoomCode != null &&
@@ -1796,7 +1803,6 @@ fun MorganWorkspaceScreen(
                         onCreated = {
                             isCreateGroupOpen = false
                             activeTab = WorkspaceNavTab.GROUPS
-                            viewModel.selectChatFilter(ChatHubFilter.GROUPS)
                         },
                         onError = onError
                     )
@@ -1914,14 +1920,23 @@ fun MorganWorkspaceScreen(
                 initialValue = com.example.data.UserPresenceInfo()
             )
 
-            val resolvedContact = observedProfile ?: cachedProfile ?: UserProfile(
-                id = uidToShow,
-                uid = uidToShow,
-                username = fallbackSummary?.username.orEmpty(),
-                displayName = fallbackSummary?.displayName?.ifBlank { fallbackSummary.username.ifBlank { "Morgan User" } }
-                    ?: "Morgan User",
-                photoURL = fallbackSummary?.photoURL.orEmpty()
-            )
+            val baseContact = observedProfile ?: cachedProfile
+            val resolvedContact = if (baseContact != null) {
+                baseContact.copy(
+                    photoURL = baseContact.photoURL.trim().ifBlank { fallbackSummary?.photoURL?.trim().orEmpty() },
+                    displayName = baseContact.displayName.ifBlank { fallbackSummary?.displayName.orEmpty() },
+                    username = baseContact.username.ifBlank { fallbackSummary?.username.orEmpty() }
+                )
+            } else {
+                UserProfile(
+                    id = uidToShow,
+                    uid = uidToShow,
+                    username = fallbackSummary?.username.orEmpty(),
+                    displayName = fallbackSummary?.displayName?.ifBlank { fallbackSummary.username.ifBlank { "Morgan User" } }
+                        ?: "Morgan User",
+                    photoURL = fallbackSummary?.photoURL.orEmpty()
+                )
+            }
             val isBlockedByMe = uidToShow.isNotBlank() && uidToShow in currentUser?.blockedUids.orEmpty()
             val isBlockedByThem = uidToShow.isNotBlank() && (
                 viewModel.currentUserId in resolvedContact.blockedUids ||

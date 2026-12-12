@@ -149,6 +149,29 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
                     } else if (isTest) {
                         PushDiagnosticsStore.recordDoubleTickResult(appCtx, "OK (Self-test alert shown)")
                     }
+
+                    // Step 3: Silently persist incoming message preview into local offline snapshot
+                    // so the next cold start paints the new message on Frame 0 with zero syncing pills.
+                    if (!isTest && chatId.isNotBlank()) {
+                        runCatching {
+                            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                OfflineSnapshotStore.upsertIncomingMessageSnapshot(
+                                    context = appCtx,
+                                    uid = myUid,
+                                    chatId = chatId,
+                                    messageId = messageId,
+                                    senderId = senderId,
+                                    senderName = senderName,
+                                    senderPhotoUrl = senderPhotoUrl,
+                                    isGroup = isGroup,
+                                    groupName = groupName,
+                                    previewText = displayPreview,
+                                    mediaType = mediaType,
+                                    timestampMs = now
+                                )
+                            }
+                        }
+                    }
                 }
 
                 "game_invite" -> {

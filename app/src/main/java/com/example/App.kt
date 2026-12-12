@@ -56,15 +56,7 @@ class App : Application(), ImageLoaderFactory {
         // Defer all disk, prefs, channel, network, and Stage-1 fast index hydration off Main thread
         val appCtx = applicationContext
         appScope.launch {
-            runCatching { NetworkMonitor.init(appCtx) }
-            runCatching { AppNotificationManager.init(appCtx) }
-            runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true }
-            runCatching { LudoBoardThemePrefs.init(appCtx) }
-            // Lightweight haptics + context binding ONLY (ZERO SoundPool decode or Agora .so load!)
-            runCatching { FeedbackManager.initHapticsOnly(appCtx) }
-            runCatching { VoiceCallManager.init(appCtx) }
-
-            // Stage-1 ultra-fast chats_index.json hydration only (a few KB) so Home paints immediately
+            // Stage-1 ultra-fast chats_index.json hydration FIRST (a few KB) so Home paints immediately
             runCatching {
                 val savedUid = readCachedSessionUid(appCtx)
                     ?: PushDiagnosticsStore.getSavedUid(appCtx)
@@ -73,6 +65,14 @@ class App : Application(), ImageLoaderFactory {
                     AppPreloader.hydrateFastChatIndexAsync(appCtx, savedUid)
                 }
             }
+
+            runCatching { NetworkMonitor.init(appCtx) }
+            runCatching { AppNotificationManager.init(appCtx) }
+            runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true }
+            runCatching { LudoBoardThemePrefs.init(appCtx) }
+            // Lightweight haptics + context binding ONLY (ZERO SoundPool decode or Agora .so load!)
+            runCatching { FeedbackManager.initHapticsOnly(appCtx) }
+            runCatching { VoiceCallManager.init(appCtx) }
 
             // Observe offline -> online transitions to run a lightweight catch-up undelivered double-tick sweep
             var wasOffline = !NetworkMonitor.isOnline.value

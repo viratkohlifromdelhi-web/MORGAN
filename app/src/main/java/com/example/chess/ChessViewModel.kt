@@ -25,8 +25,16 @@ class ChessViewModel(
 
     private var roomObserverJob: Job? = null
     private var openRoomsJob: Job? = null
+    private var realtimeConnected = false
+    private val recordedMatchKeys = HashSet<String>()
 
-    init {
+    /**
+     * Lazily connects RTDB open-rooms listener strictly when Games Hub opens or a room is joined,
+     * avoiding unnecessary Firebase RTDB startup during cold launch.
+     */
+    fun ensureRealtimeConnected() {
+        if (realtimeConnected && openRoomsJob?.isActive == true) return
+        realtimeConnected = true
         startObservingOpenRooms()
     }
 
@@ -62,6 +70,7 @@ class ChessViewModel(
     }
 
     fun createRoom(user: UserProfile?) {
+        ensureRealtimeConnected()
         val state = _lobbyState.value
         if (state.isBusy) return
         viewModelScope.launch {
@@ -90,6 +99,7 @@ class ChessViewModel(
     }
 
     fun joinRoom(rawCode: String, user: UserProfile?) {
+        ensureRealtimeConnected()
         val code = rawCode.trim().uppercase()
         if (code.length < 4) {
             _lobbyState.update { it.copy(errorMessage = "Enter a valid 6-character room code.") }
@@ -147,6 +157,14 @@ class ChessViewModel(
                             isLoadingRoom = false,
                             roomMissingConfirmed = false
                         )
+                    }
+                    if (room.game.phaseEnum == ChessRoomStatus.FINISHED && room.players.containsKey(currentUserId)) {
+                        val matchKey = "${room.meta.roomCode}_${room.meta.createdAt}_${room.game.moveSeq}"
+                        if (recordedMatchKeys.add(matchKey)) {
+                            viewModelScope.launch {
+                                ChessStatsRepository.recordCompletedMatch(room, currentUserId)
+                            }
+                        }
                     }
                 }
             }

@@ -111,6 +111,7 @@ import androidx.core.content.ContextCompat
 import com.example.data.AppNotificationManager
 import com.example.data.AppPreloader
 import com.example.data.BackgroundDeliveryWorker
+import com.example.data.MorganBackgroundSyncWorker
 import com.example.data.MorganLiveSyncService
 import com.example.data.NotificationWatcher
 import com.example.data.PermissionHelper
@@ -450,6 +451,7 @@ fun MorganAppRoot(
                                         App.clearCachedSessionUid(context.applicationContext)
                                         MorganLiveSyncService.stop(context.applicationContext, clearSavedUser = true)
                                         BackgroundDeliveryWorker.cancelPeriodicFallback(context.applicationContext)
+                                        MorganBackgroundSyncWorker.cancelPeriodicSync(context.applicationContext)
                                         NotificationWatcher.stop(
                                             clearPersistedWatermarks = true,
                                             context = context.applicationContext
@@ -534,6 +536,7 @@ fun MorganAppRoot(
                                                 MorganLiveSyncService.start(appCtx, uid)
                                                 PushDispatcher.syncFcmToken(appCtx, uid, initialName)
                                                 BackgroundDeliveryWorker.schedulePeriodicFallback(appCtx)
+                                                MorganBackgroundSyncWorker.schedulePeriodicSync(appCtx)
                                                 AppPreloader.startPreload(appCtx, uid)
 
                                                 // Auto-heal Super Admin role document in Firestore so rules checking role == 'super_admin' always pass

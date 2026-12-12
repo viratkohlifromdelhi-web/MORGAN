@@ -203,7 +203,7 @@ fun KeepAliveTabHost(
     modifier: Modifier = Modifier,
     prewarmDelayMs: Long = 350L,
     perTabStaggerMs: Long = 90L,
-    slideDistance: Dp = 28.dp,
+    slideDistance: Dp = 16.dp,
     content: @Composable (tabIndex: Int) -> Unit
 ) {
     val safeSelected = selectedIndex.coerceIn(0, (tabCount - 1).coerceAtLeast(0))

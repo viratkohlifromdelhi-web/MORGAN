@@ -311,34 +311,24 @@ fun LudoLobbyScreen(
                 3 -> "Dots & Boxes"
                 else -> "Ludo Arena"
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     text = hubHeaderTitle,
                     style = MaterialTheme.typography.titleLarge.copy(
                         fontFamily = DisplayFontFamily,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 24.sp
+                        fontSize = 23.sp
                     ),
                     color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = "Real-time multiplayer rooms",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Surface(
-                shape = CircleShape,
-                color = colors.secondaryContainer
-            ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -348,8 +338,13 @@ fun LudoLobbyScreen(
                     )
                     Text(
                         text = stringResource(R.string.ludo_live_badge),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.secondary
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp
+                        ),
+                        color = colors.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -367,7 +362,7 @@ fun LudoLobbyScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = if (isWideLobby) 920.dp else 560.dp)
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                    .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 // Unified 4-Way Games Hub Segmented Pill: Ludo | Snakes | Chess | Dots

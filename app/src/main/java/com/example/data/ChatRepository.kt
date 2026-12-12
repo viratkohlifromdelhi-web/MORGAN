@@ -2837,6 +2837,52 @@ class ChatRepository(
                     lastRecordedMatchId = rawStats?.get("lastRecordedMatchId")?.toString().orEmpty()
                 )
             },
+            chessStats = run {
+                val rawChess = get("chessStats") as? Map<*, *>
+                if (rawChess == null) {
+                    ChessProfileStats()
+                } else {
+                    val rawRecent = rawChess["recentMatches"] as? List<*>
+                    val recent = rawRecent?.mapNotNull { item ->
+                        val m = item as? Map<*, *> ?: return@mapNotNull null
+                        ChessMatchSummary(
+                            matchId = m["matchId"]?.toString().orEmpty(),
+                            opponentUid = m["opponentUid"]?.toString().orEmpty(),
+                            opponentName = m["opponentName"]?.toString().orEmpty(),
+                            result = m["result"]?.toString().orEmpty().ifBlank { "DRAW" },
+                            reason = m["reason"]?.toString().orEmpty(),
+                            mySide = m["mySide"]?.toString().orEmpty().ifBlank { "WHITE" },
+                            timeControl = m["timeControl"]?.toString().orEmpty().ifBlank { "5 min" },
+                            accuracyPercent = (m["accuracyPercent"] as? Number)?.toInt() ?: 0,
+                            brilliantMoves = (m["brilliantMoves"] as? Number)?.toInt() ?: 0,
+                            greatMoves = (m["greatMoves"] as? Number)?.toInt() ?: 0,
+                            bestMoves = (m["bestMoves"] as? Number)?.toInt() ?: 0,
+                            eloDelta = (m["eloDelta"] as? Number)?.toInt() ?: 0,
+                            eloAfter = (m["eloAfter"] as? Number)?.toInt() ?: 1000,
+                            moveCount = (m["moveCount"] as? Number)?.toInt() ?: 0,
+                            playedAtMs = (m["playedAtMs"] as? Number)?.toLong() ?: 0L
+                        )
+                    }.orEmpty().take(10)
+                    val gamesPlayed = (rawChess["gamesPlayed"] as? Number)?.toInt() ?: 0
+                    val totalAcc = (rawChess["totalAccuracySum"] as? Number)?.toInt() ?: 0
+                    val avgAcc = (rawChess["avgAccuracyPercent"] as? Number)?.toInt()
+                        ?: if (gamesPlayed > 0) (totalAcc / gamesPlayed).coerceIn(0, 100) else 0
+                    ChessProfileStats(
+                        eloRating = ((rawChess["eloRating"] as? Number)?.toInt() ?: 1000).coerceAtLeast(100),
+                        gamesPlayed = gamesPlayed,
+                        wins = (rawChess["wins"] as? Number)?.toInt() ?: 0,
+                        draws = (rawChess["draws"] as? Number)?.toInt() ?: 0,
+                        losses = (rawChess["losses"] as? Number)?.toInt() ?: 0,
+                        avgAccuracyPercent = avgAcc.coerceIn(0, 100),
+                        totalAccuracySum = totalAcc.coerceAtLeast(0),
+                        brilliantMoves = (rawChess["brilliantMoves"] as? Number)?.toInt() ?: 0,
+                        greatMoves = (rawChess["greatMoves"] as? Number)?.toInt() ?: 0,
+                        bestMoves = (rawChess["bestMoves"] as? Number)?.toInt() ?: 0,
+                        lastRecordedMatchId = rawChess["lastRecordedMatchId"]?.toString().orEmpty(),
+                        recentMatches = recent
+                    )
+                }
+            },
             role = safeString("role"),
             isAdmin = safeBoolean("isAdmin"),
             isSuperAdmin = safeBoolean("isSuperAdmin"),

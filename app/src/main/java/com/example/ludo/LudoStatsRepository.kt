@@ -17,7 +17,11 @@ data class LudoRivalryRecord(
     val cutsByUid: Map<String, Int> = emptyMap(),
     val totalMatches: Int = 0,
     val lastMatchId: String = "",
-    val lastPlayedAt: Long = 0L
+    val lastPlayedAt: Long = 0L,
+    val chessWinsByUid: Map<String, Int> = emptyMap(),
+    val chessDraws: Int = 0,
+    val chessTotalMatches: Int = 0,
+    val lastChessMatchId: String = ""
 )
 
 /**
@@ -148,6 +152,10 @@ object LudoStatsRepository {
                     val existingTotal = (snap.getLong("totalMatches") ?: 0L).toInt()
                     val existingLastMatchId = snap.getString("lastMatchId").orEmpty()
                     val existingLastPlayed = snap.getLong("lastPlayedAt") ?: 0L
+                    val existingChessWins = parseIntMap(snap.get("chessWinsByUid"))
+                    val existingChessDraws = (snap.getLong("chessDraws") ?: 0L).toInt()
+                    val existingChessTotal = (snap.getLong("chessTotalMatches") ?: 0L).toInt()
+                    val existingLastChessMatchId = snap.getString("lastChessMatchId").orEmpty()
 
                     if (existingLastMatchId == cleanMatchId) {
                         return@runTransaction LudoRivalryRecord(
@@ -157,7 +165,11 @@ object LudoStatsRepository {
                             cutsByUid = existingCuts,
                             totalMatches = existingTotal,
                             lastMatchId = existingLastMatchId,
-                            lastPlayedAt = existingLastPlayed
+                            lastPlayedAt = existingLastPlayed,
+                            chessWinsByUid = existingChessWins,
+                            chessDraws = existingChessDraws,
+                            chessTotalMatches = existingChessTotal,
+                            lastChessMatchId = existingLastChessMatchId
                         )
                     }
 
@@ -197,7 +209,11 @@ object LudoStatsRepository {
                         cutsByUid = nextCuts,
                         totalMatches = nextTotal,
                         lastMatchId = cleanMatchId,
-                        lastPlayedAt = nowMs
+                        lastPlayedAt = nowMs,
+                        chessWinsByUid = existingChessWins,
+                        chessDraws = existingChessDraws,
+                        chessTotalMatches = existingChessTotal,
+                        lastChessMatchId = existingLastChessMatchId
                     )
                 }.await()
             }
@@ -231,7 +247,11 @@ object LudoStatsRepository {
                 cutsByUid = parseIntMap(snap.get("cutsByUid")),
                 totalMatches = (snap.getLong("totalMatches") ?: 0L).toInt(),
                 lastMatchId = snap.getString("lastMatchId").orEmpty(),
-                lastPlayedAt = snap.getLong("lastPlayedAt") ?: 0L
+                lastPlayedAt = snap.getLong("lastPlayedAt") ?: 0L,
+                chessWinsByUid = parseIntMap(snap.get("chessWinsByUid")),
+                chessDraws = (snap.getLong("chessDraws") ?: 0L).toInt(),
+                chessTotalMatches = (snap.getLong("chessTotalMatches") ?: 0L).toInt(),
+                lastChessMatchId = snap.getString("lastChessMatchId").orEmpty()
             ).also { com.example.data.AppPreloader.updateCachedRivalry(it) }
         }.onFailure { err ->
             Log.w(TAG, "fetchRivalry skipped: ${err.message}")

@@ -63,6 +63,49 @@ data class LudoProfileStats(
         get() = if (gamesPlayed <= 0) 0 else ((gamesWon * 100f) / gamesPlayed.toFloat()).toInt().coerceIn(0, 100)
 }
 
+@Keep
+@IgnoreExtraProperties
+@Immutable
+data class ChessMatchSummary(
+    val matchId: String = "",
+    val opponentUid: String = "",
+    val opponentName: String = "",
+    val result: String = "DRAW", // "WIN", "LOSS", "DRAW"
+    val reason: String = "",
+    val mySide: String = "WHITE",
+    val timeControl: String = "5 min",
+    val accuracyPercent: Int = 0,
+    val brilliantMoves: Int = 0,
+    val greatMoves: Int = 0,
+    val bestMoves: Int = 0,
+    val eloDelta: Int = 0,
+    val eloAfter: Int = 1000,
+    val moveCount: Int = 0,
+    val playedAtMs: Long = 0L
+)
+
+@Keep
+@IgnoreExtraProperties
+@Immutable
+data class ChessProfileStats(
+    val eloRating: Int = 1000,
+    val gamesPlayed: Int = 0,
+    val wins: Int = 0,
+    val draws: Int = 0,
+    val losses: Int = 0,
+    val avgAccuracyPercent: Int = 0,
+    val totalAccuracySum: Int = 0,
+    val brilliantMoves: Int = 0,
+    val greatMoves: Int = 0,
+    val bestMoves: Int = 0,
+    val lastRecordedMatchId: String = "",
+    val recentMatches: List<ChessMatchSummary> = emptyList()
+) {
+    @get:Exclude
+    val winPercent: Int
+        get() = if (gamesPlayed <= 0) 0 else ((wins * 100f) / gamesPlayed.toFloat()).toInt().coerceIn(0, 100)
+}
+
 @Immutable
 @Keep
 @IgnoreExtraProperties
@@ -98,6 +141,7 @@ data class UserProfile(
     val ludoMatchesPlayed: Int = 0,
     val ludoWins: Int = 0,
     val ludoStats: LudoProfileStats = LudoProfileStats(),
+    val chessStats: ChessProfileStats = ChessProfileStats(),
     val role: String = "",
     @get:PropertyName("isAdmin")
     @PropertyName("isAdmin")
@@ -126,6 +170,10 @@ data class UserProfile(
             gamesPlayed = maxOf(ludoStats.gamesPlayed, ludoMatchesPlayed),
             gamesWon = maxOf(ludoStats.gamesWon, ludoWins)
         )
+
+    @get:Exclude
+    val effectiveChessStats: ChessProfileStats
+        get() = if (chessStats.eloRating <= 0) chessStats.copy(eloRating = 1000) else chessStats
 }
 
 @Immutable
