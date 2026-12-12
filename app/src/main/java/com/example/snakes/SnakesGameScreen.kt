@@ -716,7 +716,8 @@ fun SnakesGameScreen(
                                 startSq = roll.walkEndPos,
                                 endSq = roll.finalPos,
                                 t = t,
-                                boardSizePx = boardF
+                                boardSizePx = boardF,
+                                theme = effectiveTheme
                             )
                             // Blend smoothly into the final diagonal slot over the last 30% of the climb
                             val slotBlend = ((t - 0.70f) / 0.30f).coerceIn(0f, 1f)
@@ -788,13 +789,15 @@ fun SnakesGameScreen(
                                 headSq = roll.walkEndPos,
                                 tailSq = roll.finalPos,
                                 t = t,
-                                boardSizePx = boardF
+                                boardSizePx = boardF,
+                                theme = effectiveTheme
                             )
                             val normal = SnakesBoardGeometry.evaluateSnakeNormal(
                                 headSq = roll.walkEndPos,
                                 tailSq = roll.finalPos,
                                 t = t,
-                                boardSizePx = boardF
+                                boardSizePx = boardF,
+                                theme = effectiveTheme
                             )
                             val slotBlend = ((t - 0.72f) / 0.28f).coerceIn(0f, 1f)
                             val envelope = sin(t * PI).toFloat()
@@ -1057,8 +1060,12 @@ fun SnakesGameScreen(
                     color = effectiveTheme.swatchPrimary,
                     shadowElevation = 10.dp,
                     border = BorderStroke(
-                        width = 1.6.dp,
-                        color = effectiveTheme.swatchAccent.copy(alpha = 0.55f)
+                        width = if (effectiveTheme == SnakesBoardTheme.CLASSIC_MINT) 2.dp else 1.6.dp,
+                        color = if (effectiveTheme == SnakesBoardTheme.CLASSIC_MINT) {
+                            Color(0xFF1A2126)
+                        } else {
+                            effectiveTheme.swatchAccent.copy(alpha = 0.65f)
+                        }
                     ),
                     modifier = Modifier
                         .size(boardDim)
@@ -1114,7 +1121,13 @@ fun SnakesGameScreen(
                             for (i in 0 until 6) {
                                 val t = (trail.progress - i * 0.065f).coerceIn(0f, 1f)
                                 if (t > 0.02f) {
-                                    val pt = SnakesBoardGeometry.evaluateLadderPoint(trail.startSq, trail.endSq, t, bSize)
+                                    val pt = SnakesBoardGeometry.evaluateLadderPoint(
+                                        startSq = trail.startSq,
+                                        endSq = trail.endSq,
+                                        t = t,
+                                        boardSizePx = bSize,
+                                        theme = effectiveTheme
+                                    )
                                     val jitterX = sin((i * 1.9 + trail.progress * 12.0)).toFloat() * cell * 0.16f
                                     val sparkAlpha = ((1f - i * 0.15f) * (1f - trail.progress * 0.3f)).coerceIn(0.15f, 0.95f)
                                     drawCircle(
@@ -1750,11 +1763,27 @@ private fun SnakesTopAppBar(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(CircleShape)
+                                        .size(16.dp)
+                                        .clip(RoundedCornerShape(4.dp))
                                         .background(theme.swatchPrimary)
-                                        .border(1.5.dp, theme.swatchAccent, CircleShape)
-                                )
+                                        .border(
+                                            width = 1.4.dp,
+                                            color = if (theme == SnakesBoardTheme.CLASSIC_MINT) {
+                                                Color(0xFF1A2126)
+                                            } else {
+                                                theme.swatchAccent
+                                            },
+                                            shape = RoundedCornerShape(4.dp)
+                                        )
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.5f)
+                                            .fillMaxHeight()
+                                            .align(Alignment.CenterEnd)
+                                            .background(theme.swatchSecondary)
+                                    )
+                                }
                                 Text(
                                     text = theme.label,
                                     fontWeight = if (theme == selectedTheme) FontWeight.ExtraBold else FontWeight.Normal

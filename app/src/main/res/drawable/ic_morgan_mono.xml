@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Clean monochrome silhouette of the sculpted M monogram -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M29.7,75.8 L29.7,38.1 C29.7,34.2 34.1,31.9 37.3,34.2 C38.0,34.7 38.6,35.4 39.2,36.2 L54.0,54.8 L68.8,36.2 C70.1,34.4 71.7,33.4 73.5,33.3 C76.2,33.2 78.3,35.3 78.3,38.1 L78.3,71.2 C78.3,74.6 75.5,77.4 72.1,77.4 L69.0,77.4 C65.6,77.4 62.8,74.6 62.8,71.2 L62.8,56.2 L56.8,63.2 C55.3,64.9 52.7,64.9 51.2,63.2 L45.2,55.8 L45.2,71.2 C45.2,74.6 42.4,77.4 39.0,77.4 L31.4,77.4 C30.4,77.4 29.7,76.7 29.7,75.8 Z" />
+
+    <!-- Matching monochrome 4-point spark -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M78.2,22.0 C78.6,27.0 80.5,28.9 85.5,29.3 C80.5,29.7 78.6,31.6 78.2,36.6 C77.8,31.6 75.9,29.7 70.9,29.3 C75.9,28.9 77.8,27.0 78.2,22.0 Z" />
+</vector>

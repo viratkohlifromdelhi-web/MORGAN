@@ -105,12 +105,17 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -166,8 +171,37 @@ fun FloatingPillComposer(
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val sendLaunchBounce = remember { Animatable(1f) }
+    val inputFocusRequester = remember { FocusRequester() }
+    var textFieldValue by remember {
+        mutableStateOf(TextFieldValue(text = composerText, selection = TextRange(composerText.length)))
+    }
+    if (textFieldValue.text != composerText) {
+        val clampedCursor = if (editingTarget != null) {
+            composerText.length
+        } else {
+            textFieldValue.selection.end.coerceIn(0, composerText.length)
+        }
+        textFieldValue = TextFieldValue(text = composerText, selection = TextRange(clampedCursor))
+    }
+    LaunchedEffect(editingTarget?.id) {
+        if (editingTarget != null) {
+            textFieldValue = TextFieldValue(
+                text = editingTarget.text,
+                selection = TextRange(editingTarget.text.length)
+            )
+            runCatching { inputFocusRequester.requestFocus() }
+        }
+    }
+    val canConfirmEdit = editingTarget == null || (
+        composerText.trim().isNotEmpty() &&
+            composerText.trim() != editingTarget.text.trim()
+        )
     val dispatchSend = {
-        if (composerText.isNotBlank() && editingTarget == null) {
+        if (editingTarget != null) {
+            if (canConfirmEdit) {
+                onSendMessage()
+            }
+        } else if (composerText.isNotBlank()) {
             // Instant 0ms haptic + crisp send pop right on finger tap while keeping keyboard open
             FeedbackManager.playMessageSent()
             scope.launch {
@@ -176,8 +210,8 @@ fun FloatingPillComposer(
                 sendLaunchBounce.animateTo(1.06f, tween(70))
                 sendLaunchBounce.animateTo(1.0f, tween(60))
             }
+            onSendMessage()
         }
-        onSendMessage()
     }
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
@@ -594,22 +628,31 @@ fun FloatingPillComposer(
                                     )
                                 }
                                 BasicTextField(
-                                    value = composerText,
-                                    onValueChange = onComposerTextChanged,
+                                    value = textFieldValue,
+                                    onValueChange = { updated ->
+                                        textFieldValue = updated
+                                        if (updated.text != composerText) {
+                                            onComposerTextChanged(updated.text)
+                                        }
+                                    },
                                     textStyle = inputStyle.copy(color = colors.textPrimary),
                                     cursorBrush = SolidColor(colors.primary),
                                     maxLines = 5,
                                     keyboardOptions = KeyboardOptions(
                                         capitalization = KeyboardCapitalization.Sentences,
-                                        imeAction = ImeAction.Send
+                                        imeAction = if (editingTarget != null) ImeAction.Done else ImeAction.Send
                                     ),
                                     keyboardActions = KeyboardActions(
                                         onSend = {
                                             if (composerText.isNotBlank()) dispatchSend()
+                                        },
+                                        onDone = {
+                                            if (canConfirmEdit && composerText.isNotBlank()) dispatchSend()
                                         }
                                     ),
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .focusRequester(inputFocusRequester)
                                         .onPreviewKeyEvent { event ->
                                             if (
                                                 event.type == KeyEventType.KeyDown &&
@@ -752,58 +795,62 @@ fun FloatingPillComposer(
                             }
                         }
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .scale(fabScale * sendLaunchBounce.value)
-                            .clip(CircleShape)
-                            .background(fabBg)
-                            .clickable(
-                                enabled = !isUploading,
-                                interactionSource = interactionSource,
-                                indication = null
-                            ) {
-                                when {
-                                    isRecordingVoice -> {
-                                        FeedbackManager.playMessageSent()
-                                        onSendVoiceRecording()
-                                    }
-                                    composerText.isNotBlank() -> dispatchSend()
-                                    else -> onStartVoiceTap()
+                val fabEnabled = !isUploading && (editingTarget == null || canConfirmEdit)
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .scale(fabScale * sendLaunchBounce.value)
+                        .alpha(if (editingTarget != null && !canConfirmEdit) 0.42f else 1f)
+                        .clip(CircleShape)
+                        .background(fabBg)
+                        .clickable(
+                            enabled = fabEnabled,
+                            interactionSource = interactionSource,
+                            indication = null
+                        ) {
+                            when {
+                                isRecordingVoice -> {
+                                    FeedbackManager.playMessageSent()
+                                    onSendVoiceRecording()
                                 }
+                                editingTarget != null -> dispatchSend()
+                                composerText.isNotBlank() -> dispatchSend()
+                                else -> onStartVoiceTap()
                             }
-                            .testTag(
-                                when {
-                                    isRecordingVoice -> "voice_send_button"
-                                    composerText.isNotBlank() -> "send_message_button"
-                                    else -> "voice_record_button"
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AnimatedContent(
-                            targetState = when {
-                                editingTarget != null && composerText.isNotBlank() -> 2
-                                showSendAction -> 1
-                                else -> 0
-                            },
-                            transitionSpec = {
-                                (scaleIn(
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium
-                                    )
-                                ) + fadeIn()).togetherWith(scaleOut() + fadeOut())
-                            },
-                            label = "mic_send_morph"
-                        ) { mode ->
-                            when (mode) {
-                                2 -> Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Save edit",
-                                    tint = fabTint,
-                                    modifier = Modifier.size(21.dp)
+                        }
+                        .testTag(
+                            when {
+                                isRecordingVoice -> "voice_send_button"
+                                editingTarget != null -> "confirm_edit_button"
+                                composerText.isNotBlank() -> "send_message_button"
+                                else -> "voice_record_button"
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AnimatedContent(
+                        targetState = when {
+                            editingTarget != null -> 2
+                            showSendAction -> 1
+                            else -> 0
+                        },
+                        transitionSpec = {
+                            (scaleIn(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium
                                 )
+                            ) + fadeIn()).togetherWith(scaleOut() + fadeOut())
+                        },
+                        label = "mic_send_morph"
+                    ) { mode ->
+                        when (mode) {
+                            2 -> Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Save edit",
+                                tint = fabTint,
+                                modifier = Modifier.size(21.dp)
+                            )
                                 1 -> Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Send,
                                     contentDescription = if (isRecordingVoice) {

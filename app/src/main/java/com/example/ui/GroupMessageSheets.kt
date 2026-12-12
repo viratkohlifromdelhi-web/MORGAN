@@ -1,6 +1,8 @@
 package com.example.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -16,12 +19,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Forward
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
@@ -48,22 +53,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.ChatMessage
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.FeedbackManager
+import com.example.data.MessageDeliveryStatus
+import com.example.data.MessageType
 import com.example.data.PollData
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.MorganTonalTextField
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.MorganOverlayColors
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.MorganThemeDefaults
 import com.example.ui.theme.withTabularDigits
 import kotlin.math.roundToInt
 
@@ -72,13 +89,17 @@ private data class ReceiptRowItem(
     val displayName: String,
     val username: String,
     val photoUrl: String,
-    val timestampMs: Long
-)
+    val readTsMs: Long = 0L,
+    val deliveredTsMs: Long = 0L
+) {
+    val primaryTsMs: Long get() = if (readTsMs > 0L) readTsMs else deliveredTsMs
+}
 
 /**
- * WhatsApp-grade "Message Info" ("Who Read" / "Delivered to" / "Remaining") bottom sheet.
- * Cross-checks per-message `readBy` / `deliveredTo` maps and room-level cursors so exact timestamps
- * and delivery status are always accurate for both direct messages and group chats.
+ * Editorial frosted obsidian-slate "Message Info" bottom sheet:
+ * - Mini chat-stage preview card showing the real styled bubble (no "You" label) + live ticks.
+ * - Dedicated 1-on-1 DM Receipt Timeline Card (Recipient row + Read -> Delivered -> Sent milestones).
+ * - Compact Group Chat layout with 3-chip summary bar (Read · N, Delivered · M, Waiting · K).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,28 +109,42 @@ fun MessageInfoSheet(
     currentUserId: String,
     onDismiss: () -> Unit
 ) {
-    val colors = MorganTheme.colors
+    val chatColors = MorganThemeDefaults.chatColors
+    val overlay = MorganThemeDefaults.overlayColors
+    val isOwn = message.senderId == currentUserId
+
     val otherUids = remember(chat.participantIds, message.senderId) {
         chat.participantIds
             .distinct()
             .filter { it.isNotBlank() && it != message.senderId }
     }
 
-    val (readItems, deliveredItems, remainingItems) = remember(
+    val sentTimestampMs = remember(message.serverTimestampMs, message.createdAt) {
+        message.serverTimestampMs.takeIf { it > 0L } ?: (message.createdAt?.toDate()?.time ?: 0L)
+    }
+
+    val receiptStatus = remember(message, chat.readCursors, chat.deliveryCursors, chat.participantIds, currentUserId) {
+        if (isOwn && !message.isSystemMessage) {
+            chat.resolveOutgoingTickState(msg = message, myUid = currentUserId)
+        } else {
+            MessageDeliveryStatus.SENT
+        }
+    }
+
+    val allRecipients = remember(
         otherUids,
         message.readBy,
         message.deliveredTo,
+        message.deliveredAt,
+        message.readAt,
+        message.status,
         message.serverTimestampMs,
         chat.readCursors,
         chat.deliveryCursors,
         chat.participantInfo
     ) {
         val msgTs = message.serverTimestampMs
-        val readList = mutableListOf<ReceiptRowItem>()
-        val deliveredList = mutableListOf<ReceiptRowItem>()
-        val remainingList = mutableListOf<ReceiptRowItem>()
-
-        otherUids.forEach { uid ->
+        otherUids.map { uid ->
             val info = chat.participantInfo[uid]
             val name = info?.displayName?.takeIf { it.isNotBlank() }
                 ?: info?.username?.takeIf { it.isNotBlank() }
@@ -123,45 +158,68 @@ fun MessageInfoSheet(
             } else {
                 0L
             }
-            val effectiveReadTs = when {
-                directReadTs > 0L -> directReadTs
-                cursorReadTs > 0L -> cursorReadTs
-                else -> 0L
-            }
-
-            if (effectiveReadTs > 0L) {
-                readList += ReceiptRowItem(uid, name, username, photoUrl, effectiveReadTs)
+            val legacyReadTs = if (!chat.isGroup && (message.status.equals("read", ignoreCase = true) || message.status.equals("seen", ignoreCase = true))) {
+                message.readAt ?: 0L
             } else {
-                val directDelTs = message.deliveredTo[uid] ?: 0L
-                val cursorDelTs = if (msgTs > 0L && (chat.deliveryCursors[uid] ?: 0L) >= msgTs) {
-                    chat.deliveryCursors[uid] ?: 0L
-                } else {
-                    0L
-                }
-                val effectiveDelTs = when {
-                    directDelTs > 0L -> directDelTs
-                    cursorDelTs > 0L -> cursorDelTs
-                    else -> 0L
-                }
-                if (effectiveDelTs > 0L) {
-                    deliveredList += ReceiptRowItem(uid, name, username, photoUrl, effectiveDelTs)
-                } else {
-                    remainingList += ReceiptRowItem(uid, name, username, photoUrl, 0L)
-                }
+                0L
             }
+            val effectiveReadTs = listOf(directReadTs, cursorReadTs, legacyReadTs).firstOrNull { it > 0L } ?: 0L
+
+            val directDelTs = message.deliveredTo[uid] ?: 0L
+            val cursorDelTs = if (msgTs > 0L && (chat.deliveryCursors[uid] ?: 0L) >= msgTs) {
+                chat.deliveryCursors[uid] ?: 0L
+            } else {
+                0L
+            }
+            val legacyDelTs = if (!chat.isGroup && (message.status.equals("delivered", ignoreCase = true) || effectiveReadTs > 0L)) {
+                message.deliveredAt ?: 0L
+            } else {
+                0L
+            }
+            val effectiveDelTs = listOf(directDelTs, cursorDelTs, legacyDelTs, effectiveReadTs).firstOrNull { it > 0L } ?: 0L
+
+            ReceiptRowItem(
+                uid = uid,
+                displayName = name,
+                username = username,
+                photoUrl = photoUrl,
+                readTsMs = effectiveReadTs,
+                deliveredTsMs = effectiveDelTs
+            )
         }
-        Triple(
-            readList.sortedByDescending { it.timestampMs },
-            deliveredList.sortedByDescending { it.timestampMs },
-            remainingList.sortedBy { it.displayName.lowercase() }
-        )
+    }
+
+    val readItems = remember(allRecipients) {
+        allRecipients.filter { it.readTsMs > 0L }.sortedByDescending { it.readTsMs }
+    }
+    val deliveredItems = remember(allRecipients) {
+        allRecipients.filter { it.readTsMs == 0L && it.deliveredTsMs > 0L }.sortedByDescending { it.deliveredTsMs }
+    }
+    val waitingItems = remember(allRecipients) {
+        allRecipients.filter { it.readTsMs == 0L && it.deliveredTsMs == 0L }.sortedBy { it.displayName.lowercase() }
     }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        containerColor = overlay.sheetBase,
+        scrimColor = overlay.scrim,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(overlay.textSecondary.copy(alpha = 0.35f))
+                )
+            }
+        }
     ) {
         Column(
             modifier = Modifier
@@ -171,6 +229,7 @@ fun MessageInfoSheet(
                 .padding(bottom = 22.dp)
                 .testTag("message_info_sheet")
         ) {
+            // 1. Editorial Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -179,94 +238,236 @@ fun MessageInfoSheet(
                     Text(
                         text = "Message Info",
                         style = MaterialTheme.typography.titleLarge.copy(
-                            fontFamily = DisplayFontFamily,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.2).sp
                         ),
-                        color = colors.textPrimary
+                        color = overlay.textPrimary
                     )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val sentFormatted = ChatSchemaConstants.formatReceiptTimestamp(sentTimestampMs)
                     Text(
-                        text = "Sent ${ChatSchemaConstants.formatReceiptTimestamp(message.serverTimestampMs.takeIf { it > 0L } ?: (message.createdAt?.toDate()?.time ?: 0L))}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary
+                        text = if (sentFormatted.isNotBlank()) "Sent $sentFormatted" else "Sent just now",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp).withTabularDigits(),
+                        color = overlay.textSecondary
                     )
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = colors.textSecondary)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Compact message preview
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surfaceElevated,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(overlay.pillSurface)
+                        .clickable {
+                            FeedbackManager.playUiTap()
+                            onDismiss()
+                        }
+                        .testTag("message_info_close_button"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = if (message.senderId == currentUserId) "You" else message.senderName.ifBlank { "Member" },
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.primary
-                    )
-                    Text(
-                        text = message.previewSnippet(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textPrimary,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close",
+                        tint = overlay.textPrimary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            // 2. Mini Chat-Stage Preview Card
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = overlay.stageRecessed,
+                border = BorderStroke(1.dp, overlay.hairline),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                // Read by section
-                item(key = "section_read") {
-                    ReceiptSectionCard(
-                        title = "Read by (${readItems.size})",
-                        icon = Icons.Rounded.DoneAll,
-                        iconTint = Color(0xFFFFD87D),
-                        emptyText = "No one has read this message yet.",
-                        items = readItems
-                    )
-                }
-
-                // Delivered to section
-                item(key = "section_delivered") {
-                    ReceiptSectionCard(
-                        title = "Delivered to (${deliveredItems.size})",
-                        icon = Icons.Rounded.DoneAll,
-                        iconTint = colors.textSecondary,
-                        emptyText = if (readItems.size == otherUids.size && otherUids.isNotEmpty()) {
-                            "Everyone has already read this message."
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    contentAlignment = if (isOwn) Alignment.CenterEnd else Alignment.CenterStart
+                ) {
+                    val bubbleShape = RoundedCornerShape(20.dp)
+                    val bubbleTextColor = if (isOwn) chatColors.onOutgoingBubble else chatColors.onIncomingBubble
+                    val bubbleTimeColor = if (isOwn) chatColors.outgoingTimestamp else chatColors.incomingTimestamp
+                    val mediaThumb = remember(message.id, message.mediaItems, message.mediaUrls, message.mediaUrl) {
+                        if (message.messageType == MessageType.IMAGE || message.messageType == MessageType.VIDEO) {
+                            message.resolvedMediaItems().firstOrNull()?.let { it.thumbnailUrl.ifBlank { it.url } }
                         } else {
-                            "No pending delivered receipts."
-                        },
-                        items = deliveredItems
+                            null
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .widthIn(min = 68.dp, max = 270.dp)
+                            .defaultMinSize(minHeight = 38.dp)
+                            .clip(bubbleShape)
+                            .then(
+                                if (isOwn) {
+                                    Modifier.background(chatColors.outgoingBubbleBrush, shape = bubbleShape)
+                                } else {
+                                    Modifier
+                                        .background(chatColors.incomingBubble, shape = bubbleShape)
+                                        .border(0.75.dp, overlay.hairline, bubbleShape)
+                                }
+                            )
+                            .padding(horizontal = 14.dp, vertical = 9.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = if (isOwn) Alignment.End else Alignment.Start,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (!mediaThumb.isNullOrBlank() && !message.isDeletedEffective) {
+                                AsyncImage(
+                                    model = mediaThumb,
+                                    contentDescription = "Media preview",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(width = 148.dp, height = 98.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                )
+                            }
+                            val snippet = message.previewSnippet()
+                            val inlineStamp = mediaThumb.isNullOrBlank() && snippet.length <= 24 && !snippet.contains('\n')
+                            if (inlineStamp) {
+                                Row(
+                                    verticalAlignment = Alignment.Bottom,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = snippet,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = chatColors.bubbleFontFamily,
+                                            fontSize = 15.sp,
+                                            lineHeight = 20.sp
+                                        ),
+                                        color = bubbleTextColor,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    InfoStageMetaStamp(
+                                        message = message,
+                                        isOwn = isOwn,
+                                        receiptStatus = receiptStatus,
+                                        timeColor = bubbleTimeColor
+                                    )
+                                }
+                            } else {
+                                if (snippet.isNotBlank() && (mediaThumb.isNullOrBlank() || message.text.isNotBlank())) {
+                                    Text(
+                                        text = snippet,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = chatColors.bubbleFontFamily,
+                                            fontSize = 14.5.sp,
+                                            lineHeight = 20.sp
+                                        ),
+                                        color = bubbleTextColor,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                InfoStageMetaStamp(
+                                    message = message,
+                                    isOwn = isOwn,
+                                    receiptStatus = receiptStatus,
+                                    timeColor = bubbleTimeColor,
+                                    modifier = Modifier.align(Alignment.End)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            if (!chat.isGroup) {
+                // 3A. Dedicated 1-on-1 DM Receipt Timeline Card (Zero empty group boxes!)
+                val recipient = allRecipients.firstOrNull()
+                DirectMessageReceiptTimelineCard(
+                    recipient = recipient,
+                    message = message,
+                    sentTimestampMs = sentTimestampMs,
+                    receiptStatus = receiptStatus,
+                    overlay = overlay
+                )
+            } else {
+                // 3B. Polished Group Chat 3-Chip Summary Bar + Grouped Member Cards
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GroupReceiptSummaryChip(
+                        label = "Read · ${readItems.size}",
+                        highlighted = readItems.isNotEmpty(),
+                        accent = overlay.accent,
+                        overlay = overlay,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GroupReceiptSummaryChip(
+                        label = "Delivered · ${deliveredItems.size}",
+                        highlighted = false,
+                        accent = overlay.textPrimary,
+                        overlay = overlay,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GroupReceiptSummaryChip(
+                        label = "Waiting · ${waitingItems.size}",
+                        highlighted = false,
+                        accent = overlay.textSecondary,
+                        overlay = overlay,
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
-                // Remaining section
-                if (remainingItems.isNotEmpty()) {
-                    item(key = "section_remaining") {
-                        ReceiptSectionCard(
-                            title = "Remaining (${remainingItems.size})",
-                            icon = Icons.Rounded.Schedule,
-                            iconTint = colors.textSecondary.copy(alpha = 0.72f),
-                            emptyText = "",
-                            items = remainingItems,
-                            fallbackTimeLabel = "Not delivered yet"
-                        )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (readItems.isNotEmpty()) {
+                        item(key = "group_section_read") {
+                            GroupReceiptSectionCard(
+                                title = "Read by",
+                                count = readItems.size,
+                                icon = Icons.Rounded.DoneAll,
+                                iconTint = overlay.accent,
+                                items = readItems,
+                                overlay = overlay
+                            )
+                        }
+                    }
+
+                    if (deliveredItems.isNotEmpty()) {
+                        item(key = "group_section_delivered") {
+                            GroupReceiptSectionCard(
+                                title = "Delivered to",
+                                count = deliveredItems.size,
+                                icon = Icons.Rounded.DoneAll,
+                                iconTint = overlay.textSecondary,
+                                items = deliveredItems,
+                                overlay = overlay
+                            )
+                        }
+                    }
+
+                    if (waitingItems.isNotEmpty()) {
+                        item(key = "group_section_waiting") {
+                            GroupReceiptSectionCard(
+                                title = "Waiting",
+                                count = waitingItems.size,
+                                icon = Icons.Rounded.Schedule,
+                                iconTint = overlay.textSecondary.copy(alpha = 0.72f),
+                                items = waitingItems,
+                                fallbackTimeLabel = "Not delivered yet",
+                                overlay = overlay
+                            )
+                        }
                     }
                 }
             }
@@ -275,18 +476,332 @@ fun MessageInfoSheet(
 }
 
 @Composable
-private fun ReceiptSectionCard(
+private fun InfoStageMetaStamp(
+    message: ChatMessage,
+    isOwn: Boolean,
+    receiptStatus: MessageDeliveryStatus,
+    timeColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val chatColors = MorganThemeDefaults.chatColors
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        if (message.isEditedEffective && !message.isDeletedEffective) {
+            Text(
+                text = stringResource(R.string.chats_edited_tag),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 9.5.sp,
+                    fontStyle = FontStyle.Italic
+                ),
+                color = timeColor.copy(alpha = 0.85f)
+            )
+        }
+        Text(
+            text = ChatSchemaConstants.formatMessageTime(message.createdAt),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp).withTabularDigits(),
+            color = timeColor.copy(alpha = 0.82f),
+            maxLines = 1
+        )
+        if (isOwn && !message.isDeletedEffective) {
+            val (icon, tint) = when (receiptStatus) {
+                MessageDeliveryStatus.SEEN -> Icons.Rounded.DoneAll to chatColors.outgoingReadTick
+                MessageDeliveryStatus.DELIVERED -> Icons.Rounded.DoneAll to timeColor.copy(alpha = 0.90f)
+                else -> Icons.Rounded.Done to timeColor.copy(alpha = 0.78f)
+            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(13.5.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DirectMessageReceiptTimelineCard(
+    recipient: ReceiptRowItem?,
+    message: ChatMessage,
+    sentTimestampMs: Long,
+    receiptStatus: MessageDeliveryStatus,
+    overlay: MorganOverlayColors
+) {
+    val isRead = (recipient?.readTsMs ?: 0L) > 0L || receiptStatus == MessageDeliveryStatus.SEEN
+    val isDelivered = isRead || (recipient?.deliveredTsMs ?: 0L) > 0L || receiptStatus == MessageDeliveryStatus.DELIVERED
+    val statusBadgeText = when {
+        isRead -> "Seen"
+        isDelivered -> "Delivered"
+        else -> "Sent"
+    }
+    val statusBadgeColor = when {
+        isRead -> overlay.accent
+        isDelivered -> overlay.textPrimary
+        else -> overlay.textSecondary
+    }
+    val editedTs = message.editedAt ?: 0L
+    val showEditedStep = message.isEditedEffective && editedTs > 0L
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = overlay.elevated,
+        border = BorderStroke(1.dp, overlay.hairline),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("dm_receipt_timeline_card")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Top Recipient Row
+            if (recipient != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    MorganSquircleAvatar(
+                        name = recipient.displayName,
+                        photoUrl = recipient.photoUrl,
+                        size = 36.dp,
+                        seed = recipient.uid
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = recipient.displayName,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = overlay.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (recipient.username.isNotBlank()) {
+                            Text(
+                                text = "@${recipient.username}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                color = overlay.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isRead) overlay.accent.copy(alpha = 0.16f) else overlay.pillSurface
+                    ) {
+                        Text(
+                            text = statusBadgeText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = statusBadgeColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = overlay.insetDivider,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+
+            // 3-Step (or 4-Step if Edited) Vertical Milestone Timeline
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                val readTimeStr = recipient?.readTsMs?.takeIf { it > 0L }?.let {
+                    ChatSchemaConstants.formatReceiptTimestamp(it)
+                }
+                val deliveredTimeStr = recipient?.deliveredTsMs?.takeIf { it > 0L }?.let {
+                    ChatSchemaConstants.formatReceiptTimestamp(it)
+                }
+                val sentTimeStr = ChatSchemaConstants.formatReceiptTimestamp(sentTimestampMs)
+                    .ifBlank { ChatSchemaConstants.formatMessageTime(message.createdAt) }
+
+                TimelineMilestoneRow(
+                    title = "Read",
+                    timestamp = if (isRead) (readTimeStr ?: "Seen") else "Not read yet",
+                    icon = Icons.Rounded.DoneAll,
+                    completed = isRead,
+                    accent = overlay.accent,
+                    railColorBelow = if (isRead) overlay.accent else overlay.railPending,
+                    showRailBelow = true,
+                    overlay = overlay
+                )
+
+                TimelineMilestoneRow(
+                    title = "Delivered",
+                    timestamp = if (isDelivered) (deliveredTimeStr ?: "Delivered") else "Pending delivery",
+                    icon = Icons.Rounded.DoneAll,
+                    completed = isDelivered,
+                    accent = if (isRead) overlay.accent else overlay.textPrimary,
+                    railColorBelow = if (isDelivered) overlay.accent.copy(alpha = 0.72f) else overlay.railPending,
+                    showRailBelow = true,
+                    overlay = overlay
+                )
+
+                TimelineMilestoneRow(
+                    title = "Sent",
+                    timestamp = sentTimeStr.ifBlank { "Sent" },
+                    icon = Icons.Rounded.Done,
+                    completed = true,
+                    accent = overlay.accent,
+                    railColorBelow = overlay.railPending,
+                    showRailBelow = showEditedStep,
+                    overlay = overlay
+                )
+
+                if (showEditedStep) {
+                    TimelineMilestoneRow(
+                        title = "Edited",
+                        timestamp = ChatSchemaConstants.formatReceiptTimestamp(editedTs).ifBlank { "Edited" },
+                        icon = Icons.Outlined.Edit,
+                        completed = true,
+                        accent = overlay.accent,
+                        railColorBelow = Color.Transparent,
+                        showRailBelow = false,
+                        overlay = overlay
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimelineMilestoneRow(
     title: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    timestamp: String,
+    icon: ImageVector,
+    completed: Boolean,
+    accent: Color,
+    railColorBelow: Color,
+    showRailBelow: Boolean,
+    overlay: MorganOverlayColors
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.width(26.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(if (completed) accent.copy(alpha = 0.16f) else overlay.pillSurface),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (completed) accent else overlay.textSecondary.copy(alpha = 0.55f),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            if (showRailBelow) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .height(22.dp)
+                        .background(railColorBelow)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    fontWeight = if (completed) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (completed) overlay.textPrimary else overlay.textSecondary
+            )
+            Text(
+                text = timestamp,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Normal
+                ).withTabularDigits(),
+                color = if (completed) overlay.textSecondary else overlay.textSecondary.copy(alpha = 0.65f),
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun GroupReceiptSummaryChip(
+    label: String,
+    highlighted: Boolean,
+    accent: Color,
+    overlay: MorganOverlayColors,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (highlighted) accent.copy(alpha = 0.14f) else overlay.elevated,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (highlighted) accent.copy(alpha = 0.32f) else overlay.hairline
+        ),
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                ).withTabularDigits(),
+                color = if (highlighted) accent else overlay.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun GroupReceiptSectionCard(
+    title: String,
+    count: Int,
+    icon: ImageVector,
     iconTint: Color,
-    emptyText: String,
     items: List<ReceiptRowItem>,
+    overlay: MorganOverlayColors,
     fallbackTimeLabel: String = ""
 ) {
-    val colors = MorganTheme.colors
-    MorganTonalCard(
-        modifier = Modifier.fillMaxWidth(),
-        containerColor = colors.surfaceElevated
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = overlay.elevated,
+        border = BorderStroke(1.dp, overlay.hairline),
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
@@ -307,64 +822,69 @@ private fun ReceiptSectionCard(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary
+                    text = "$title · $count",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ).withTabularDigits(),
+                    color = overlay.textPrimary
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            if (items.isEmpty()) {
-                if (emptyText.isNotBlank()) {
-                    Text(
-                        text = emptyText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+            items.forEachIndexed { idx, row ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MorganSquircleAvatar(
+                        name = row.displayName,
+                        photoUrl = row.photoUrl,
+                        size = 36.dp,
+                        seed = row.uid
                     )
-                }
-            } else {
-                items.forEachIndexed { idx, row ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        MorganSquircleAvatar(
-                            name = row.displayName,
-                            photoUrl = row.photoUrl,
-                            size = 36.dp,
-                            seed = row.uid
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = row.displayName,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = overlay.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Column(modifier = Modifier.weight(1f)) {
+                        if (row.username.isNotBlank()) {
                             Text(
-                                text = row.displayName,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.textPrimary,
+                                text = "@${row.username}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = overlay.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val tsText = ChatSchemaConstants.formatReceiptTimestamp(row.timestampMs)
-                                .ifBlank { fallbackTimeLabel }
-                            if (tsText.isNotBlank()) {
-                                Text(
-                                    text = tsText,
-                                    style = MaterialTheme.typography.labelSmall.withTabularDigits(),
-                                    color = colors.textSecondary
-                                )
-                            }
                         }
                     }
-                    if (idx < items.lastIndex) {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = colors.hairline,
-                            modifier = Modifier.padding(start = 60.dp, end = 14.dp)
+                    val tsText = ChatSchemaConstants.formatReceiptTimestamp(row.primaryTsMs)
+                        .ifBlank { fallbackTimeLabel }
+                    if (tsText.isNotBlank()) {
+                        Text(
+                            text = tsText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp).withTabularDigits(),
+                            color = overlay.textSecondary,
+                            maxLines = 1
                         )
                     }
+                }
+                if (idx < items.lastIndex) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = overlay.insetDivider,
+                        modifier = Modifier.padding(start = 60.dp, end = 14.dp)
+                    )
                 }
             }
         }

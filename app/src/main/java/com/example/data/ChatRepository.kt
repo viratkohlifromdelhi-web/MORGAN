@@ -2513,17 +2513,25 @@ class ChatRepository(
                 .document(messageId)
 
             val batch = db.batch()
+            val nowMs = System.currentTimeMillis()
             batch.update(
                 messageRef,
                 mapOf(
                     "text" to trimmed,
                     "edited" to true,
-                    "editedAt" to System.currentTimeMillis()
+                    "isEdited" to true,
+                    "editedAt" to nowMs
                 )
             )
             if (isLatestMessage) {
                 val chatRef = db.collection("chats").document(chatId)
-                batch.update(chatRef, mapOf("lastMessageText" to trimmed))
+                batch.update(
+                    chatRef,
+                    mapOf(
+                        "lastMessageText" to trimmed,
+                        "lastMessage" to trimmed
+                    )
+                )
             }
             batch.commit().await()
             Result.success(Unit)
@@ -2864,8 +2872,9 @@ class ChatRepository(
             durationSec = safeNullableLong("durationSec"),
             poll = pollData,
             reactions = reactions,
-            edited = safeBoolean("edited"),
-            editedAt = safeNullableLong("editedAt"),
+            edited = safeBoolean("edited") || safeBoolean("isEdited"),
+            editedAt = safeNullableLong("editedAt")
+                ?: safeTimestamp("editedAt", DocumentSnapshot.ServerTimestampBehavior.NONE)?.toDate()?.time,
             createdAt = safeTimestamp("createdAt", behavior),
             replyTo = replyPreview,
             deleted = safeBoolean("deleted"),

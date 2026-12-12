@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -473,20 +475,39 @@ fun SnakesLobbySection(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                // Mini 2x2 board preview swatch
+                                // Mini 2x2 checkerboard preview swatch
                                 Box(
                                     modifier = Modifier
                                         .size(40.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(theme.swatchPrimary)
-                                        .border(1.5.dp, theme.swatchAccent, RoundedCornerShape(10.dp)),
+                                        .border(
+                                            width = 1.6.dp,
+                                            color = if (theme == SnakesBoardTheme.CLASSIC_MINT) {
+                                                Color(0xFF1A2126)
+                                            } else {
+                                                theme.swatchAccent
+                                            },
+                                            shape = RoundedCornerShape(10.dp)
+                                        ),
                                     contentAlignment = Alignment.Center
                                 ) {
+                                    Column(modifier = Modifier.fillMaxSize()) {
+                                        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                            Box(modifier = Modifier.weight(1f).fillMaxHeight().background(theme.swatchSecondary))
+                                            Box(modifier = Modifier.weight(1f).fillMaxHeight().background(theme.swatchPrimary))
+                                        }
+                                        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                            Box(modifier = Modifier.weight(1f).fillMaxHeight().background(theme.swatchPrimary))
+                                            Box(modifier = Modifier.weight(1f).fillMaxHeight().background(theme.swatchSecondary))
+                                        }
+                                    }
                                     Box(
                                         modifier = Modifier
-                                            .size(18.dp)
+                                            .size(12.dp)
                                             .clip(CircleShape)
                                             .background(theme.swatchAccent)
+                                            .border(1.dp, Color(0x991A2126), CircleShape)
                                     )
                                 }
                                 Column(modifier = Modifier.weight(1f)) {

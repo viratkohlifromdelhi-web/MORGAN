@@ -62,7 +62,7 @@ object FeedbackManager {
     private const val KEY_SOUND_ENABLED = "sound_enabled"
     private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
     private const val SAMPLE_RATE = 48_000
-    private const val CACHE_DIR_NAME = "sfx_v6"
+    private const val CACHE_DIR_NAME = "sfx_v7"
 
     private enum class Sfx(
         val rawResName: String,
@@ -86,8 +86,8 @@ object FeedbackManager {
         INVALID_ACTION("sfx_invalid_tap", "sfx_invalid_tap.wav", 0.72f),
         TURN_ALERT("sfx_turn_alert", "sfx_turn_alert.wav", 0.78f),
         UI_TAP("sfx_ui_tap", "sfx_ui_tap.wav", 0.42f),
-        MSG_SENT("sfx_msg_sent", "sfx_msg_sent.wav", 0.62f),
-        MSG_RECEIVED("sfx_msg_received", "sfx_msg_received.wav", 0.58f),
+        MSG_SENT("sfx_msg_sent", "sfx_msg_sent.wav", 0.48f, preferProcedural = true),
+        MSG_RECEIVED("sfx_msg_received", "sfx_msg_received.wav", 0.42f, preferProcedural = true),
         LADDER_CLIMB("sfx_ladder_climb", "sfx_ladder_climb.wav", 0.94f),
         SNAKE_SLIDE("sfx_snake_slide", "sfx_snake_slide.wav", 0.94f),
         CHESS_MOVE("sfx_chess_move", "sfx_chess_move.wav", 0.92f),
@@ -958,12 +958,12 @@ object FeedbackManager {
         val now = SystemClock.elapsedRealtime()
         if (now - lastMsgSentAtMs < 110L) return
         lastMsgSentAtMs = now
-        // Fire hardware-instant tactile tick FIRST before audio IPC so finger feels 0ms response
+        // Crisp, feather-light tactile tick paired with airy micro-pop
         vibratePrimitiveOrOneShot(
             primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
-            primitiveScale = 0.62f,
-            fallbackDurationMs = 8L,
-            fallbackAmplitude = 115
+            primitiveScale = 0.55f,
+            fallbackDurationMs = 10L,
+            fallbackAmplitude = 65
         )
         playSound(Sfx.MSG_SENT, priority = 2)
     }
@@ -1662,54 +1662,49 @@ object FeedbackManager {
     }
 
     /**
-     * Zero-lag-feel crisp upward glass-tick pop when sending a message (~46ms).
-     * Instant 0.5ms onset transient guarantees the ear locks onto t=0ms with zero perceived delay.
+     * Feather-light airy UI micro-pop/tick when sending a message (~38ms).
+     * Zero bass below 700 Hz: smooth upward sine chirp (1150 Hz -> 1920 Hz over 26ms)
+     * plus delicate 2800 Hz air shimmer (0.15x), 2ms soft-attack, tau = 9ms decay, peak 0.28f.
      */
     private fun synthMessageSent(): FloatArray {
-        val totalSamples = (SAMPLE_RATE * 0.048f).toInt()
+        val totalSamples = (SAMPLE_RATE * 0.038f).toInt()
         val buf = FloatArray(totalSamples)
         var phase = 0.0
         for (i in 0 until totalSamples) {
             val t = i.toFloat() / SAMPLE_RATE
-            val attack = min(1f, t / 0.0005f)
-            val env = exp(-t * 68f) * attack
-            // Crisp 1.4ms tactile click at t=0 for immediate transient definition
-            val clickEnv = exp(-t * 1400f) * attack
-            val click = sin(2.0 * PI * 2450.0 * t).toFloat() * clickEnv * 0.28f
-            val freq = 740f + 440f * (1f - exp(-t * 85f))
+            val attack = min(1f, t / 0.002f)
+            val env = exp(-t / 0.009f) * attack
+            val sweepFrac = (t / 0.026f).coerceIn(0f, 1f)
+            val freq = 1150f + (1920f - 1150f) * sweepFrac
             phase += 2.0 * PI * freq / SAMPLE_RATE
-            val body = (sin(phase).toFloat() * 0.84f + sin(phase * 2.0).toFloat() * 0.16f) * env
-            buf[i] = body + click
+            val fundamental = sin(phase).toFloat()
+            val shimmer = sin(2.0 * PI * 2800.0 * t).toFloat() * 0.15f * exp(-t / 0.006f)
+            buf[i] = (fundamental + shimmer) * env
         }
-        return normalize(buf, peak = 0.78f)
+        return normalize(buf, peak = 0.28f)
     }
 
     /**
-     * Zero-lag-feel warm two-note crystalline ping when receiving a live message (~58ms).
-     * Instant 0.5ms onset on F5 (698 Hz) + delicate A5 (880 Hz) bloom at 20ms.
+     * Gentle companion airy micro-pip when receiving a live message (~32ms).
+     * Smooth downward high-frequency sine glide (1450 Hz -> 1180 Hz) with 2ms soft-attack
+     * and zero harsh low-end thud (peak 0.22f).
      */
     private fun synthMessageReceived(): FloatArray {
-        val totalSamples = (SAMPLE_RATE * 0.060f).toInt()
+        val totalSamples = (SAMPLE_RATE * 0.032f).toInt()
         val buf = FloatArray(totalSamples)
+        var phase = 0.0
         for (i in 0 until totalSamples) {
             val t = i.toFloat() / SAMPLE_RATE
-            // Immediate first note (F5) with instant 0.5ms transient
-            val a1 = min(1f, t / 0.0005f)
-            val e1 = exp(-t * 72f) * a1
-            val n1 = (sin(2.0 * PI * 698.46 * t).toFloat() * 0.82f +
-                sin(2.0 * PI * 1396.91 * t).toFloat() * 0.18f * exp(-t * 120f)) * e1
-            // Crisp harmonic bloom (A5) at +18ms
-            var n2 = 0f
-            val t2 = t - 0.018f
-            if (t2 >= 0f) {
-                val a2 = min(1f, t2 / 0.0006f)
-                val e2 = exp(-t2 * 64f) * a2
-                n2 = (sin(2.0 * PI * 880.0 * t2).toFloat() * 0.86f +
-                    sin(2.0 * PI * 1760.0 * t2).toFloat() * 0.14f) * e2 * 0.78f
-            }
-            buf[i] = n1 * 0.85f + n2
+            val attack = min(1f, t / 0.002f)
+            val env = exp(-t / 0.0085f) * attack
+            val sweepFrac = (t / 0.024f).coerceIn(0f, 1f)
+            val freq = 1450f - (1450f - 1180f) * sweepFrac
+            phase += 2.0 * PI * freq / SAMPLE_RATE
+            val fundamental = sin(phase).toFloat()
+            val shimmer = sin(2.0 * PI * 2350.0 * t).toFloat() * 0.12f * exp(-t / 0.0055f)
+            buf[i] = (fundamental + shimmer) * env
         }
-        return normalize(buf, peak = 0.74f)
+        return normalize(buf, peak = 0.22f)
     }
 
     /**

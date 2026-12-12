@@ -1003,12 +1003,7 @@ class ChatWorkspaceViewModel(
     }
 
     fun startEditing(message: ChatMessage) {
-        if (!message.canBeEditedBy(currentUserId)) {
-            if (message.senderId == currentUserId && message.messageType == MessageType.TEXT && !message.isDeletedEffective) {
-                _snackbarEvents.tryEmit("Messages can only be edited within 15 minutes of sending.")
-            }
-            return
-        }
+        if (!message.canBeEditedBy(currentUserId)) return
         _replyTarget.value = null
         _editingTarget.value = message
         _composerText.value = message.text
@@ -1159,6 +1154,11 @@ class ChatWorkspaceViewModel(
 
         val editing = _editingTarget.value
         if (editing != null) {
+            if (text == editing.text.trim()) {
+                _editingTarget.value = null
+                _composerText.value = ""
+                return
+            }
             val isLatest = activeMessagesState.value.messages.lastOrNull { !it.isSendingLocal && !it.isFailedLocal }?.id == editing.id
             _editingTarget.value = null
             _composerText.value = ""
@@ -1170,6 +1170,7 @@ class ChatWorkspaceViewModel(
                     newText = text,
                     isLatestMessage = isLatest
                 ).onSuccess {
+                    FeedbackManager.playUiTap()
                     ActivityLogger.log(
                         eventType = ActivityLogEvent.MESSAGE_EDITED,
                         screen = "Conversation",

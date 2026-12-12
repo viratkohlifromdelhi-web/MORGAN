@@ -9,8 +9,6 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -52,22 +50,12 @@
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
         <service
-            android:name=".data.MorganLiveSyncService"
-            android:exported="false"
-            android:foregroundServiceType="remoteMessaging"
-            android:stopWithTask="false" />
-
-        <service
             android:name=".data.MorganSyncWatchdogJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <receiver
             android:name=".data.NotificationActionReceiver"
-            android:exported="false" />
-
-        <receiver
-            android:name=".data.MorganSyncRestartReceiver"
             android:exported="false" />
 
         <receiver

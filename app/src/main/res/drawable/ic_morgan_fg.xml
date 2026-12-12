@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft offset drop shadow beneath the geometric M monogram (within 66x66 safe zone) -->
+    <path
+        android:fillAlpha="0.42"
+        android:fillColor="#FF050404"
+        android:pathData="M31.5,79.5 L31.5,37.5 C31.5,33.2 35.1,30.5 39.2,32.2 L55.5,48.6 L71.8,32.2 C75.9,30.5 79.5,33.2 79.5,37.5 L79.5,74.5 C79.5,78.1 76.6,81.0 73.0,81.0 L67.8,81.0 C64.2,81.0 61.3,78.1 61.3,74.5 L61.3,58.6 L55.5,64.4 L49.7,58.6 L49.7,74.5 C49.7,78.1 46.8,81.0 43.2,81.0 L33.0,81.0 C32.0,81.0 31.5,80.4 31.5,79.5 Z" />
+
+    <!-- Back / Right Sculpted Ribbon Pillar in Warm Cream Ivory (#FFF7EC -> #EFE0CB) -->
+    <path android:pathData="M54.0,55.2 L70.2,34.4 C72.3,31.7 76.5,32.0 77.7,35.1 C78.1,36.0 78.3,37.0 78.3,38.1 L78.3,71.2 C78.3,74.6 75.5,77.4 72.1,77.4 L69.0,77.4 C65.6,77.4 62.8,74.6 62.8,71.2 L62.8,56.2 L56.8,63.2 C55.4,64.8 53.0,64.8 51.6,63.2 L48.2,59.4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="78"
+                android:endY="77"
+                android:startX="52"
+                android:startY="32"
+                android:type="linear">
+                <item
+                    android:color="#FFFFF9F0"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFF3E5D2"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Front / Left Sculpted Chat-Ribbon M Fold in Terracotta Coral (#F37C4E -> #D94E2B) -->
+    <path android:pathData="M29.7,75.8 L29.7,38.1 C29.7,34.2 34.1,31.9 37.3,34.2 C38.0,34.7 38.6,35.4 39.2,36.2 L54.0,54.8 L60.2,47.2 L62.8,50.5 L62.8,56.2 L56.8,63.2 C55.3,64.9 52.7,64.9 51.2,63.2 L45.2,55.8 L45.2,71.2 C45.2,74.6 42.4,77.4 39.0,77.4 L31.4,77.4 C30.4,77.4 29.7,76.7 29.7,75.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="62"
+                android:endY="77"
+                android:startX="30"
+                android:startY="33"
+                android:type="linear">
+                <item
+                    android:color="#FFF47F52"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFE06338"
+                    android:offset="0.55" />
+                <item
+                    android:color="#FFCE4825"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp bevel highlight edge along the front diagonal ribbon fold -->
+    <path
+        android:fillAlpha="0.28"
+        android:fillColor="#FFFFF7EC"
+        android:pathData="M34.0,34.8 C35.5,33.9 37.4,34.4 38.6,35.9 L54.0,55.0 L52.5,56.8 L36.8,37.4 C36.0,36.4 34.9,35.7 34.0,34.8 Z" />
+
+    <!-- Subtle inner shadow wedge where the front Terracotta ribbon overlaps the Ivory pillar -->
+    <path
+        android:fillAlpha="0.26"
+        android:fillColor="#FF120B09"
+        android:pathData="M54.0,54.8 L62.8,44.2 L62.8,51.2 L54.8,60.6 Z" />
+
+    <!-- Electric Mint 4-Point Spark (#82F896) perched top-right of the monogram -->
+    <path
+        android:fillColor="#FF82F896"
+        android:pathData="M78.2,22.0 C78.6,27.0 80.5,28.9 85.5,29.3 C80.5,29.7 78.6,31.6 78.2,36.6 C77.8,31.6 75.9,29.7 70.9,29.3 C75.9,28.9 77.8,27.0 78.2,22.0 Z" />
+
+    <!-- Luminous Warm Cream spark core glint -->
+    <path
+        android:fillColor="#FFFFFBF2"
+        android:pathData="M78.2,26.6 C78.4,28.3 79.2,29.1 80.9,29.3 C79.2,29.5 78.4,30.3 78.2,32.0 C78.0,30.3 77.2,29.5 75.5,29.3 C77.2,29.1 78.0,28.3 78.2,26.6 Z" />
+</vector>

@@ -227,7 +227,9 @@ object SnakesRulesEngine {
             }
             if (victim != null) {
                 val rawNudge = (finalPos - 2).coerceAtLeast(1)
-                val resolvedNudge = preset.ladders[rawNudge] ?: preset.snakes[rawNudge] ?: rawNudge
+                val resolvedNudge = preset.ladders[rawNudge]?.takeIf { it < 100 }
+                    ?: preset.snakes[rawNudge]
+                    ?: rawNudge
                 currentPositions[victim.uid] = resolvedNudge
                 bumpedVictimUid = victim.uid
                 bumpedToPos = resolvedNudge

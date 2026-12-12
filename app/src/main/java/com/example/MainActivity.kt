@@ -524,10 +524,11 @@ fun MorganAppRoot(
                                             AppPreloader.hydrateFromDiskSync(context.applicationContext, uid)
                                         }
 
-                                        // Start background real-time notifications, always-on closed-app live sync,
-                                        // and background Firestore reconciliation without blocking frame 1.
+                                        // Start real-time foreground watchers, FCM push token sync, and non-FGS
+                                        // WorkManager closed-app delivery reconciliation without blocking frame 1.
                                         LaunchedEffect(uid) {
                                             val appCtx = context.applicationContext
+                                            AppNotificationManager.cancelLiveSyncNotification(appCtx)
                                             NotificationWatcher.start(appCtx, uid)
                                             MorganLiveSyncService.start(appCtx, uid)
                                             PushDispatcher.syncFcmToken(appCtx, uid)

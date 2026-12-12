@@ -169,6 +169,76 @@ data class MorganChatColors(
         get() = Brush.linearGradient(outgoingBubbleGradient)
 }
 
+/**
+ * High-contrast frosted obsidian-slate / warm-parchment overlay tokens dedicated to
+ * Spotlight Message Context Menus and Message Info Bottom Sheets so overlays always
+ * float crisply above the chat wallpaper instead of blending into mid-teal chrome.
+ */
+@Immutable
+data class MorganOverlayColors(
+    val scrim: Color,
+    val base: Color,
+    val sheetBase: Color,
+    val elevated: Color,
+    val stageRecessed: Color,
+    val hairline: Color,
+    val insetDivider: Color,
+    val pillSurface: Color,
+    val accent: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val railPending: Color,
+    val destructive: Color
+)
+
+val MidnightCarnivalOverlayColors = MorganOverlayColors(
+    scrim = Color(0xB8060E14),
+    base = Color(0xF5111A24),
+    sheetBase = Color(0xFF111A24),
+    elevated = Color(0xFF182533),
+    stageRecessed = Color(0xFF0B131C),
+    hairline = Color(0x1CFFFFFF),
+    insetDivider = Color(0x12FFFFFF),
+    pillSurface = Color(0x14FFFFFF),
+    accent = Color(0xFF82F896),
+    textPrimary = Color(0xFFF4F8FB),
+    textSecondary = Color(0xFF8CA4B8),
+    railPending = Color(0xFF28384A),
+    destructive = Color(0xFFFF646E)
+)
+
+val EspressoDarkOverlayColors = MorganOverlayColors(
+    scrim = Color(0xB80B0908),
+    base = Color(0xF51C1917),
+    sheetBase = Color(0xFF1C1917),
+    elevated = Color(0xFF26221F),
+    stageRecessed = Color(0xFF13110F),
+    hairline = Color(0x1AFFFFFF),
+    insetDivider = Color(0x12FFFFFF),
+    pillSurface = Color(0x14FFFFFF),
+    accent = Color(0xFFE06D44),
+    textPrimary = Color(0xFFF5F0E6),
+    textSecondary = Color(0xFFA89F95),
+    railPending = Color(0xFF3A342E),
+    destructive = Color(0xFFFF646E)
+)
+
+val OatLightOverlayColors = MorganOverlayColors(
+    scrim = Color(0x701A1612),
+    base = Color(0xFAFCF9F4),
+    sheetBase = Color(0xFFFCF9F4),
+    elevated = Color(0xFFF2ECE2),
+    stageRecessed = Color(0xFFEBE4D8),
+    hairline = Color(0x14000000),
+    insetDivider = Color(0x10000000),
+    pillSurface = Color(0x0E000000),
+    accent = Color(0xFFD65A31),
+    textPrimary = Color(0xFF191C1A),
+    textSecondary = Color(0xFF6B665E),
+    railPending = Color(0xFFD4CCC0),
+    destructive = Color(0xFFD93848)
+)
+
 private fun buildEspressoDarkColorScheme(): ColorScheme = darkColorScheme(
     primary = EspressoPrimary,
     onPrimary = EspressoOnPrimary,
@@ -413,6 +483,16 @@ object MorganThemeDefaults {
 
     val chatColors: MorganChatColors
         @Composable get() = LocalMorganChatColors.current
+
+    val overlayColors: MorganOverlayColors
+        @Composable get() {
+            val chat = LocalMorganChatColors.current
+            return when {
+                chat.isMidnightCarnival -> MidnightCarnivalOverlayColors
+                chat.isNoirDark -> EspressoDarkOverlayColors
+                else -> OatLightOverlayColors
+            }
+        }
 }
 
 /**

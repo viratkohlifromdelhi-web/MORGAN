@@ -39,34 +39,42 @@ enum class SnakesBoardTheme(
     val swatchSecondary: Color,
     val swatchAccent: Color
 ) {
-    CLASSIC_HERITAGE(
-        wire = "CLASSIC_HERITAGE",
-        label = "Classic Heritage",
-        subtitle = "Warm Parchment • Balanced 7L / 7S",
-        swatchPrimary = Color(0xFFF6ECD9),
-        swatchSecondary = Color(0xFFE7D3B0),
-        swatchAccent = Color(0xFF1F9D6B)
+    CLASSIC_MINT(
+        wire = "CLASSIC_MINT",
+        label = "Classic Mint",
+        subtitle = "Mint & Teal • Iconic 8L / 8S",
+        swatchPrimary = Color(0xFFDAF2DF),
+        swatchSecondary = Color(0xFF469BA4),
+        swatchAccent = Color(0xFFF2B73B)
     ),
     ESPRESSO_ROYAL(
         wire = "ESPRESSO_ROYAL",
         label = "Espresso Royal",
-        subtitle = "Walnut & Brass • Clean 7L / 7S",
-        swatchPrimary = Color(0xFF281F1B),
-        swatchSecondary = Color(0xFF3A2D26),
-        swatchAccent = Color(0xFFE6B655)
+        subtitle = "Walnut & Brass • Disjoint 7L / 6S",
+        swatchPrimary = Color(0xFF211711),
+        swatchSecondary = Color(0xFF34261D),
+        swatchAccent = Color(0xFFDFB45F)
+    ),
+    CLASSIC_HERITAGE(
+        wire = "CLASSIC_HERITAGE",
+        label = "Classic Heritage",
+        subtitle = "Warm Parchment • Disjoint 7L / 6S",
+        swatchPrimary = Color(0xFFF4EBDC),
+        swatchSecondary = Color(0xFFE3D0B4),
+        swatchAccent = Color(0xFFC98A2E)
     ),
     VIPERS_DEN(
         wire = "VIPERS_DEN",
         label = "Viper's Den",
-        subtitle = "Obsidian & Jade • High-Stakes 6L / 8S",
-        swatchPrimary = Color(0xFF141C1B),
-        swatchSecondary = Color(0xFF1F2D2B),
+        subtitle = "Velvet Emerald • High-Stakes 6L / 7S",
+        swatchPrimary = Color(0xFF0E1F19),
+        swatchSecondary = Color(0xFF173027),
         swatchAccent = Color(0xFF34D399)
     );
 
     companion object {
         fun fromWire(raw: String?): SnakesBoardTheme =
-            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) } ?: ESPRESSO_ROYAL
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) } ?: CLASSIC_MINT
     }
 }
 
@@ -149,51 +157,74 @@ data class SnakesBoardPreset(
 )
 
 /**
- * Verified collision-free, visually untangled 10×10 board presets.
- * Zero overlapping endpoints, zero chain loops, zero links on square 1 or 100.
+ * Curated 10×10 board presets:
+ * - [classicMint]: Classic Mint & Teal iconic 8-ladder / 8-snake layout including instant-win 79 → 100.
+ * - [espressoRoyal], [classicHeritage], [vipersDen]: Disjoint, zero-crossing corridors with unique endpoints.
  */
 object SnakesBoardPresets {
-    val classicHeritage = SnakesBoardPreset(
-        theme = SnakesBoardTheme.CLASSIC_HERITAGE,
+    val classicMint = SnakesBoardPreset(
+        theme = SnakesBoardTheme.CLASSIC_MINT,
         ladders = linkedMapOf(
-            4 to 25,
-            13 to 46,
-            21 to 39,
-            33 to 49,
-            42 to 63,
-            62 to 81,
-            74 to 92
+            8 to 27,
+            18 to 24,
+            25 to 54,
+            28 to 51,
+            56 to 64,
+            68 to 88,
+            76 to 97,
+            79 to 100
         ),
         snakes = linkedMapOf(
-            27 to 5,
-            43 to 18,
-            54 to 31,
-            66 to 45,
-            76 to 58,
-            89 to 53,
-            98 to 79
+            98 to 77,
+            95 to 75,
+            92 to 69,
+            87 to 37,
+            67 to 30,
+            63 to 19,
+            60 to 17,
+            16 to 7
         )
     )
 
     val espressoRoyal = SnakesBoardPreset(
         theme = SnakesBoardTheme.ESPRESSO_ROYAL,
         ladders = linkedMapOf(
-            3 to 22,
-            8 to 26,
-            20 to 42,
-            28 to 55,
-            50 to 69,
-            63 to 81,
+            4 to 25,
+            9 to 31,
+            21 to 42,
+            33 to 52,
+            45 to 66,
+            61 to 82,
             71 to 92
         ),
         snakes = linkedMapOf(
-            17 to 7,
-            37 to 16,
-            54 to 34,
-            62 to 19,
-            74 to 53,
-            88 to 67,
-            97 to 78
+            38 to 3,
+            35 to 7,
+            72 to 51,
+            87 to 54,
+            95 to 76,
+            97 to 58
+        )
+    )
+
+    val classicHeritage = SnakesBoardPreset(
+        theme = SnakesBoardTheme.CLASSIC_HERITAGE,
+        ladders = linkedMapOf(
+            3 to 22,
+            8 to 26,
+            20 to 41,
+            28 to 53,
+            46 to 67,
+            62 to 81,
+            70 to 91
+        ),
+        snakes = linkedMapOf(
+            37 to 5,
+            48 to 12,
+            64 to 44,
+            74 to 55,
+            89 to 50,
+            98 to 78
         )
     )
 
@@ -202,26 +233,26 @@ object SnakesBoardPresets {
         ladders = linkedMapOf(
             2 to 23,
             10 to 32,
-            24 to 57,
-            36 to 65,
-            51 to 72,
-            68 to 89
+            26 to 47,
+            42 to 63,
+            52 to 71,
+            65 to 86
         ),
         snakes = linkedMapOf(
-            29 to 9,
-            45 to 15,
-            56 to 26,
-            63 to 18,
-            76 to 44,
-            85 to 52,
-            94 to 73,
-            99 to 61
+            39 to 4,
+            34 to 7,
+            58 to 21,
+            75 to 45,
+            82 to 61,
+            93 to 73,
+            99 to 78
         )
     )
 
     fun forTheme(theme: SnakesBoardTheme): SnakesBoardPreset = when (theme) {
-        SnakesBoardTheme.CLASSIC_HERITAGE -> classicHeritage
+        SnakesBoardTheme.CLASSIC_MINT -> classicMint
         SnakesBoardTheme.ESPRESSO_ROYAL -> espressoRoyal
+        SnakesBoardTheme.CLASSIC_HERITAGE -> classicHeritage
         SnakesBoardTheme.VIPERS_DEN -> vipersDen
     }
 }
@@ -307,7 +338,7 @@ data class SnakesRoomMeta(
     val hostUid: String = "",
     val maxPlayers: Int = 4,
     val mode: SnakesMode = SnakesMode.CLASSIC,
-    val boardTheme: SnakesBoardTheme = SnakesBoardTheme.ESPRESSO_ROYAL,
+    val boardTheme: SnakesBoardTheme = SnakesBoardTheme.CLASSIC_MINT,
     val status: SnakesRoomStatus = SnakesRoomStatus.WAITING,
     val createdAt: Long = 0L,
     val lastActivityAt: Long = 0L,
@@ -371,7 +402,7 @@ data class SnakesDiceEngineConfig(
 data class SnakesLobbyUiState(
     val selectedMaxPlayers: Int = 4,
     val selectedMode: SnakesMode = SnakesMode.CLASSIC,
-    val selectedTheme: SnakesBoardTheme = SnakesBoardTheme.ESPRESSO_ROYAL,
+    val selectedTheme: SnakesBoardTheme = SnakesBoardTheme.CLASSIC_MINT,
     val joinCodeInput: String = "",
     val isBusy: Boolean = false,
     val errorMessage: String? = null,
@@ -392,7 +423,7 @@ data class SnakesUiState(
     val localThemeOverride: SnakesBoardTheme? = null
 ) {
     val effectiveTheme: SnakesBoardTheme
-        get() = localThemeOverride ?: room?.meta?.boardTheme ?: SnakesBoardTheme.ESPRESSO_ROYAL
+        get() = localThemeOverride ?: room?.meta?.boardTheme ?: SnakesBoardTheme.CLASSIC_MINT
 }
 
 /**
@@ -400,9 +431,9 @@ data class SnakesUiState(
  */
 object SnakesBoardThemePrefs {
     private const val PREFS_NAME = "morgan_snakes_prefs"
-    private const val KEY_THEME = "snakes_board_theme"
+    private const val KEY_THEME = "snakes_board_theme_v2"
 
-    private val _selectedTheme = MutableStateFlow(SnakesBoardTheme.ESPRESSO_ROYAL)
+    private val _selectedTheme = MutableStateFlow(SnakesBoardTheme.CLASSIC_MINT)
     val selectedTheme: StateFlow<SnakesBoardTheme> = _selectedTheme.asStateFlow()
 
     @Volatile

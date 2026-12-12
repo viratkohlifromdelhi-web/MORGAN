@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -30,47 +31,53 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private data class SnakesBoardPalette(
+private data class EditorialBoardPalette(
+    val isDark: Boolean,
     val tileA: Color,
     val tileB: Color,
-    val tileAccentStart: Color,
-    val tileAccentCrown: Color,
-    val gridHairline: Color,
+    val tileTopSheen: Color,
+    val gridSeam: Color,
     val numberColor: Color,
+    val numberHaloColor: Color,
     val numberOnAccent: Color,
     val chevronColor: Color,
-    val ladderShadow: Color,
-    val ladderRailDark: Color,
-    val ladderRailMid: Color,
-    val ladderRailHighlight: Color,
-    val ladderRungColor: Color,
+    val startPillBg: Color,
+    val startPillBorder: Color,
+    val startPillText: Color,
+    val crownGlowBright: Color,
     val crownGoldBright: Color,
     val crownGoldDeep: Color,
-    val frameOuter: Color,
-    val frameInnerBorder: Color
+    val frameOuterTop: Color,
+    val frameOuterBottom: Color,
+    val frameBrassHairline: Color
 )
 
-private data class SnakeJewelPalette(
+private data class EditorialSnakePalette(
     val bodyLight: Color,
+    val bodyMid: Color,
     val bodyDark: Color,
     val outlineColor: Color,
     val dorsalPattern: Color,
-    val specularTint: Color,
     val eyeIris: Color
 )
 
+private data class ClassicMintSnakeStyle(
+    val bodyColor: Color,
+    val patternColor: Color,
+    val bellyColor: Color,
+    val facesLeft: Boolean,
+    val useStripes: Boolean
+)
+
 /**
- * Shared board geometry & cubic Bézier curve math used by BOTH the static offscreen board renderer
- * and the live animated pawn path evaluator so climbing pawns stay locked on ladder rails and
- * sliding pawns glide down the exact cubic Bézier S-curve spine of each serpent.
+ * Shared board geometry & curve math used by BOTH the static offscreen board renderer
+ * and the live animated pawn path evaluator:
+ * - [SnakesBoardTheme.CLASSIC_MINT]: exact Catmull-Rom splines matching the 8 classic illustrated serpents.
+ * - Editorial themes ([SnakesBoardTheme.ESPRESSO_ROYAL], [SnakesBoardTheme.CLASSIC_HERITAGE],
+ *   [SnakesBoardTheme.VIPERS_DEN]): 64-point double-S sinusoidal serpent spines anchored cleanly clear of
+ *   top-left tile numerals.
  */
 object SnakesBoardGeometry {
-    private data class CubicSnakeCurve(
-        val p0: Offset,
-        val p1: Offset,
-        val p2: Offset,
-        val p3: Offset
-    )
 
     /** Exact center pixel coordinate of square `1..100` inside a square canvas of `boardSizePx`. */
     fun squareCenterPx(square: Int, boardSizePx: Float): Offset {
@@ -90,7 +97,6 @@ object SnakesBoardGeometry {
     fun pawnSlotLayout(index: Int, count: Int, cellSizePx: Float): Pair<Offset, Float> = when {
         count <= 1 -> Offset.Zero to 1.0f
         count == 2 -> {
-            // Diagonal corners: bottom-left & top-right (never covers top-left tile number!)
             val slot = if (index == 0) {
                 Offset(-cellSizePx * 0.21f, cellSizePx * 0.17f)
             } else {
@@ -117,114 +123,258 @@ object SnakesBoardGeometry {
         }
     }
 
+    /**
+     * Exact ladder rail endpoints for rendering and climb animation.
+     */
+    internal fun ladderEndpointsPx(
+        startSq: Int,
+        endSq: Int,
+        boardSizePx: Float,
+        theme: SnakesBoardTheme
+    ): Pair<Offset, Offset> {
+        val cell = boardSizePx / 10f
+        val a = squareCenterPx(startSq, boardSizePx)
+        val b = squareCenterPx(endSq, boardSizePx)
+        return if (theme == SnakesBoardTheme.CLASSIC_MINT) {
+            // Keep ladder 79 -> 100 clear of the Golden Trophy Cup in the upper half of Square 100
+            val startPt = if (startSq == 79 && endSq == 100) {
+                Offset(a.x - cell * 0.08f, a.y + cell * 0.14f)
+            } else {
+                a
+            }
+            val endPt = if (endSq == 100) {
+                Offset(b.x + cell * 0.42f, b.y + cell * 0.34f)
+            } else {
+                b
+            }
+            startPt to endPt
+        } else {
+            // Offset slightly toward bottom-center on start square so top-left tile numerals stay unobstructed
+            Offset(a.x, a.y + cell * 0.12f) to Offset(b.x, b.y + cell * 0.04f)
+        }
+    }
+
     /** Exact point along ladder centerline from `startSq` (`t = 0f`) to `endSq` (`t = 1f`). */
     fun evaluateLadderPoint(
         startSq: Int,
         endSq: Int,
         t: Float,
-        boardSizePx: Float
+        boardSizePx: Float,
+        theme: SnakesBoardTheme = SnakesBoardTheme.CLASSIC_MINT
     ): Offset {
         val clampedT = t.coerceIn(0f, 1f)
-        val a = squareCenterPx(startSq, boardSizePx)
-        val b = squareCenterPx(endSq, boardSizePx)
+        val (a, b) = ladderEndpointsPx(startSq, endSq, boardSizePx, theme)
         return Offset(
             x = a.x + (b.x - a.x) * clampedT,
             y = a.y + (b.y - a.y) * clampedT
         )
     }
 
-    private fun buildCubicCurve(headSq: Int, tailSq: Int, boardSizePx: Float): CubicSnakeCurve {
-        val head = squareCenterPx(headSq, boardSizePx)
+    /**
+     * Dedicated bottom-left `(col, row)` waypoints in `0..10` grid coordinates for the 8 iconic
+     * snakes of [SnakesBoardTheme.CLASSIC_MINT].
+     */
+    internal fun classicMintSnakeWaypoints(headSq: Int): List<Pair<Float, Float>>? = when (headSq) {
+        98 -> listOf(
+            2.10f to 9.20f,
+            2.85f to 9.22f,
+            3.32f to 8.62f,
+            3.02f to 8.12f,
+            3.15f to 7.35f
+        )
+        95 -> listOf(
+            5.18f to 9.20f,
+            5.05f to 8.65f,
+            5.28f to 8.08f,
+            5.00f to 7.55f,
+            5.18f to 7.20f
+        )
+        92 -> listOf(
+            7.92f to 9.20f,
+            8.28f to 8.70f,
+            7.80f to 8.00f,
+            8.00f to 7.40f,
+            7.82f to 6.85f,
+            8.25f to 6.80f
+        )
+        87 -> listOf(
+            6.15f to 8.15f,
+            5.72f to 7.70f,
+            5.95f to 6.72f,
+            5.68f to 6.02f,
+            5.85f to 5.32f,
+            5.00f to 4.92f,
+            4.85f to 4.20f,
+            4.02f to 3.92f,
+            3.85f to 3.25f
+        )
+        67 -> listOf(
+            6.80f to 6.20f,
+            6.95f to 5.52f,
+            7.10f to 4.82f,
+            6.85f to 4.10f,
+            7.05f to 3.30f,
+            7.82f to 3.15f,
+            8.65f to 3.00f,
+            9.65f to 2.95f
+        )
+        63 -> listOf(
+            2.75f to 6.15f,
+            3.05f to 5.42f,
+            2.95f to 4.70f,
+            3.08f to 4.18f,
+            2.22f to 3.80f,
+            2.06f to 2.82f,
+            1.92f to 1.75f
+        )
+        60 -> listOf(
+            1.12f to 5.20f,
+            0.95f to 4.70f,
+            1.16f to 4.10f,
+            0.96f to 3.50f,
+            1.12f to 2.70f,
+            1.38f to 2.15f,
+            2.32f to 2.05f,
+            3.55f to 1.98f
+        )
+        16 -> listOf(
+            4.85f to 1.85f,
+            5.10f to 1.32f,
+            5.52f to 1.10f,
+            6.02f to 0.92f,
+            6.55f to 1.05f
+        )
+        else -> null
+    }
+
+    private fun evaluateCatmullRom(points: List<Offset>, t: Float): Offset {
+        if (points.size < 2) return points.firstOrNull() ?: Offset.Zero
+        val n = points.size
+        val clamped = t.coerceIn(0f, 1f)
+        val scaled = clamped * (n - 1)
+        val seg = scaled.toInt().coerceIn(0, n - 2)
+        val u = scaled - seg
+        val u2 = u * u
+        val u3 = u2 * u
+
+        val p0 = points[(seg - 1).coerceAtLeast(0)]
+        val p1 = points[seg]
+        val p2 = points[seg + 1]
+        val p3 = points[(seg + 2).coerceAtMost(n - 1)]
+
+        val x = 0.5f * (
+            (2f * p1.x) +
+                (-p0.x + p2.x) * u +
+                (2f * p0.x - 5f * p1.x + 4f * p2.x - p3.x) * u2 +
+                (-p0.x + 3f * p1.x - 3f * p2.x + p3.x) * u3
+            )
+        val y = 0.5f * (
+            (2f * p1.y) +
+                (-p0.y + p2.y) * u +
+                (2f * p0.y - 5f * p1.y + 4f * p2.y - p3.y) * u2 +
+                (-p0.y + 3f * p1.y - 3f * p2.y + p3.y) * u3
+            )
+        return Offset(x, y)
+    }
+
+    private fun evaluateEditorialDoubleSPoint(
+        headSq: Int,
+        tailSq: Int,
+        t: Float,
+        boardSizePx: Float
+    ): Offset {
+        val u = t.coerceIn(0f, 1f)
+        val cell = boardSizePx / 10f
+        val rawHead = squareCenterPx(headSq, boardSizePx)
+        // Anchor head slightly below-right of tile center so top-left tile number stays 100% clear
+        val head = Offset(rawHead.x + cell * 0.08f, rawHead.y + cell * 0.10f)
         val tail = squareCenterPx(tailSq, boardSizePx)
+
         val dx = tail.x - head.x
         val dy = tail.y - head.y
         val length = hypot(dx, dy).coerceAtLeast(1f)
-
-        // Unit perpendicular vector
         val nx = -dy / length
         val ny = dx / length
 
-        val cell = boardSizePx / 10f
-        val sign = if ((headSq + tailSq) % 2 == 0) 1f else -1f
-        // Graceful S-curve amplitude scaled to segment length so serpents never tangle across lanes
-        val amp = (cell * 0.85f).coerceAtMost(length * 0.28f).coerceAtLeast(cell * 0.42f)
+        val lengthCells = length / cell
+        val waves = if (lengthCells >= 3.2f) 1.85f else 1.35f
+        val chirality = if ((headSq + tailSq) % 2 == 0) 1f else -1f
 
-        val cp1 = Offset(
-            x = head.x + dx * 0.30f + nx * amp * sign,
-            y = head.y + dy * 0.30f + ny * amp * sign
+        val envelope = sin(u * PI).coerceAtLeast(0.0).pow(0.75).toFloat()
+        val sway = (cell * 0.46f) * envelope * sin(u * PI * 2.0 * waves).toFloat() * chirality
+
+        return Offset(
+            x = head.x + dx * u + nx * sway,
+            y = head.y + dy * u + ny * sway
         )
-        val cp2 = Offset(
-            x = head.x + dx * 0.72f - nx * amp * sign * 0.92f,
-            y = head.y + dy * 0.72f - ny * amp * sign * 0.92f
-        )
-        return CubicSnakeCurve(p0 = head, p1 = cp1, p2 = cp2, p3 = tail)
     }
 
     /**
-     * Exact cubic Bézier S-curve point for serpent `(headSq -> tailSq)`.
-     * `t = 0f` is the serpent's head center, `t = 1f` is the pointed whip tail tip.
+     * Exact serpent spine point for `(headSq -> tailSq)` under the active [theme].
+     * `t = 0f` is the serpent's head, `t = 1f` is the pointed whip tail tip.
      */
     fun evaluateSnakePoint(
         headSq: Int,
         tailSq: Int,
         t: Float,
-        boardSizePx: Float
+        boardSizePx: Float,
+        theme: SnakesBoardTheme = SnakesBoardTheme.CLASSIC_MINT
     ): Offset {
-        val u = t.coerceIn(0f, 1f)
-        val inv = 1f - u
-        val c = buildCubicCurve(headSq, tailSq, boardSizePx)
-        val b0 = inv * inv * inv
-        val b1 = 3f * inv * inv * u
-        val b2 = 3f * inv * u * u
-        val b3 = u * u * u
-        return Offset(
-            x = b0 * c.p0.x + b1 * c.p1.x + b2 * c.p2.x + b3 * c.p3.x,
-            y = b0 * c.p0.y + b1 * c.p1.y + b2 * c.p2.y + b3 * c.p3.y
-        )
+        if (theme == SnakesBoardTheme.CLASSIC_MINT) {
+            val waypoints = classicMintSnakeWaypoints(headSq)
+            if (waypoints != null) {
+                val cell = boardSizePx / 10f
+                val pxPoints = waypoints.map { (col, rowFromBottom) ->
+                    Offset(col * cell, (10f - rowFromBottom) * cell)
+                }
+                return evaluateCatmullRom(pxPoints, t)
+            }
+        }
+        return evaluateEditorialDoubleSPoint(headSq, tailSq, t, boardSizePx)
     }
 
     /**
-     * Unit normal vector perpendicular to the serpent's cubic Bézier tangent at parameter `t`.
+     * Unit normal vector perpendicular to the serpent spine tangent at parameter `t`.
      */
     fun evaluateSnakeNormal(
         headSq: Int,
         tailSq: Int,
         t: Float,
-        boardSizePx: Float
+        boardSizePx: Float,
+        theme: SnakesBoardTheme = SnakesBoardTheme.CLASSIC_MINT
     ): Offset {
-        val u = t.coerceIn(0f, 1f)
-        val inv = 1f - u
-        val c = buildCubicCurve(headSq, tailSq, boardSizePx)
-        val tx = 3f * inv * inv * (c.p1.x - c.p0.x) +
-            6f * inv * u * (c.p2.x - c.p1.x) +
-            3f * u * u * (c.p3.x - c.p2.x)
-        val ty = 3f * inv * inv * (c.p1.y - c.p0.y) +
-            6f * inv * u * (c.p2.y - c.p1.y) +
-            3f * u * u * (c.p3.y - c.p2.y)
+        val eps = 0.008f
+        val t0 = (t - eps).coerceIn(0f, 1f)
+        val t1 = (t + eps).coerceIn(0f, 1f)
+        val p0 = evaluateSnakePoint(headSq, tailSq, t0, boardSizePx, theme)
+        val p1 = evaluateSnakePoint(headSq, tailSq, t1, boardSizePx, theme)
+        val tx = p1.x - p0.x
+        val ty = p1.y - p0.y
         val len = hypot(tx, ty).coerceAtLeast(1e-4f)
         return Offset(-ty / len, tx / len)
     }
 
     /**
-     * Samples `samples + 1` points along the shared cubic Bézier serpent spine.
+     * Samples `samples + 1` points along the shared serpent spine for the given [theme].
      */
     fun buildSnakeCurvePoints(
         headSq: Int,
         tailSq: Int,
         boardSizePx: Float,
-        samples: Int = 48
+        theme: SnakesBoardTheme = SnakesBoardTheme.CLASSIC_MINT,
+        samples: Int = 64
     ): List<Offset> {
-        val safeSamples = samples.coerceAtLeast(12)
+        val safeSamples = samples.coerceAtLeast(16)
         return List(safeSamples + 1) { i ->
-            evaluateSnakePoint(headSq, tailSq, i.toFloat() / safeSamples.toFloat(), boardSizePx)
+            evaluateSnakePoint(headSq, tailSq, i.toFloat() / safeSamples.toFloat(), boardSizePx, theme)
         }
     }
 }
 
 /**
  * Supersampled 2.5D sculpted royal pawn cache keyed strictly to [SnakesSeat] so every player's
- * board pawn matches their exact seat color (`RUBY`, `SAPPHIRE`, `AMBER`, `EMERALD`) with zero
- * Ludo seat-color mismatches.
+ * board pawn matches their exact seat color (`RUBY`, `SAPPHIRE`, `AMBER`, `EMERALD`) with crisp
+ * pedestal contrast on both bright mint/parchment and dark walnut/emerald boards.
  */
 object SnakesPawnSpriteCache {
     private val cache = ConcurrentHashMap<SnakesSeat, ImageBitmap>()
@@ -255,18 +405,18 @@ object SnakesPawnSpriteCache {
             val cx = w * 0.50f
             val baseY = h * 0.855f
 
-            // 1. Soft elliptical grounded contact shadow
+            // 1. Soft elliptical grounded contact shadow (strong contrast on Mint & Teal tiles)
             drawOval(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0x6E000000), Color(0x28000000), Color.Transparent),
+                    colors = listOf(Color(0x88000000), Color(0x36000000), Color.Transparent),
                     center = Offset(cx, baseY + 12f),
-                    radius = w * 0.36f
+                    radius = w * 0.37f
                 ),
-                topLeft = Offset(cx - w * 0.36f, baseY - 10f),
-                size = Size(w * 0.72f, 44f)
+                topLeft = Offset(cx - w * 0.37f, baseY - 10f),
+                size = Size(w * 0.74f, 46f)
             )
 
-            // 2. Lower metallic gold plinth ring (creates crisp separation on both dark & light boards)
+            // 2. Lower metallic gold plinth ring with crisp charcoal rim
             drawOval(
                 brush = Brush.horizontalGradient(
                     colors = listOf(rimGoldDeep, rimGold, Color(0xFFFFF2C6), rimGoldDeep),
@@ -277,10 +427,10 @@ object SnakesPawnSpriteCache {
                 size = Size(w * 0.60f, 38f)
             )
             drawOval(
-                color = Color(0x66000000),
+                color = Color(0xAA12161A),
                 topLeft = Offset(cx - w * 0.30f, baseY - 22f),
                 size = Size(w * 0.60f, 38f),
-                style = Stroke(width = 3f)
+                style = Stroke(width = 4.2f)
             )
 
             // 3. Sculpted colored pedestal disc
@@ -294,7 +444,7 @@ object SnakesPawnSpriteCache {
                 size = Size(w * 0.54f, 34f)
             )
 
-            // 4. Tapered hourglass royal pawn stem (smoothly narrows to neck collar)
+            // 4. Tapered hourglass royal pawn stem
             val neckY = h * 0.44f
             val stemPath = Path().apply {
                 moveTo(cx - w * 0.22f, baseY - 14f)
@@ -328,8 +478,8 @@ object SnakesPawnSpriteCache {
             )
             drawPath(
                 path = stemPath,
-                color = Color(0x55120C09),
-                style = Stroke(width = 3f, join = StrokeJoin.Round)
+                color = Color(0x88120C09),
+                style = Stroke(width = 3.6f, join = StrokeJoin.Round)
             )
 
             // Specular highlight ribbon along left contour of stem
@@ -339,7 +489,7 @@ object SnakesPawnSpriteCache {
             }
             drawPath(
                 path = sheenPath,
-                color = Color.White.copy(alpha = 0.36f),
+                color = Color.White.copy(alpha = 0.38f),
                 style = Stroke(width = 7f, cap = StrokeCap.Round)
             )
 
@@ -354,10 +504,10 @@ object SnakesPawnSpriteCache {
                 size = Size(w * 0.29f, 22f)
             )
             drawOval(
-                color = Color(0x55221408),
+                color = Color(0x771A120A),
                 topLeft = Offset(cx - w * 0.145f, neckY - 10f),
                 size = Size(w * 0.29f, 22f),
-                style = Stroke(width = 2.4f)
+                style = Stroke(width = 2.8f)
             )
 
             // 6. Sculpted spherical jewel crown head
@@ -378,21 +528,25 @@ object SnakesPawnSpriteCache {
                 radius = headRadius,
                 center = headCenter
             )
-            // Subtle warm rim stroke around crown head
             drawCircle(
-                color = rimGold.copy(alpha = 0.55f),
+                color = Color(0x8012161A),
                 radius = headRadius,
                 center = headCenter,
-                style = Stroke(width = 3.2f)
+                style = Stroke(width = 3.8f)
             )
-            // Crisp jewel-core specular glint
+            drawCircle(
+                color = rimGold.copy(alpha = 0.55f),
+                radius = headRadius - 2.2f,
+                center = headCenter,
+                style = Stroke(width = 2.0f)
+            )
             drawOval(
-                color = Color.White.copy(alpha = 0.72f),
+                color = Color.White.copy(alpha = 0.74f),
                 topLeft = Offset(headCenter.x - headRadius * 0.56f, headCenter.y - headRadius * 0.62f),
                 size = Size(headRadius * 0.44f, headRadius * 0.28f)
             )
             drawCircle(
-                color = Color.White.copy(alpha = 0.45f),
+                color = Color.White.copy(alpha = 0.48f),
                 radius = headRadius * 0.10f,
                 center = Offset(headCenter.x - headRadius * 0.12f, headCenter.y - headRadius * 0.28f)
             )
@@ -402,127 +556,193 @@ object SnakesPawnSpriteCache {
 }
 
 /**
- * Offscreen `ImageBitmap` board cache keyed by `(boardSizePx, theme)` so the 10×10 grid,
- * tabular numbers, wayfinding chevrons, Crown 100 emblem, chamfered wooden/brass ladders,
- * and sculpted tapered serpents render ONCE per layout/theme change — guaranteeing locked 60fps animation.
+ * Offscreen `ImageBitmap` board cache keyed by `(boardSizePx, theme)` so all 4 curated board themes
+ * render ONCE per layout/theme change — guaranteeing locked 60fps gameplay animation.
  */
 object SnakesBoardCache {
     private data class CacheKey(val sizePx: Int, val theme: SnakesBoardTheme)
 
     private val cache = ConcurrentHashMap<CacheKey, ImageBitmap>()
 
+    private val CLASSIC_MINT_LIGHT = Color(0xFFDAF2DF)
+    private val CLASSIC_MINT_TEAL = Color(0xFF469BA4)
+    private val CLASSIC_MINT_INK = Color(0xFF1A2126)
+    private val CLASSIC_MINT_NUM = Color(0xFF11161A)
+
     fun getOrRender(sizePx: Int, theme: SnakesBoardTheme): ImageBitmap {
         val safeSize = sizePx.coerceIn(240, 1800)
         val key = CacheKey(safeSize, theme)
         return cache.getOrPut(key) {
-            if (cache.size > 6) {
+            if (cache.size > 8) {
                 cache.clear()
             }
             renderStaticBoard(safeSize, theme)
         }
     }
 
-    private fun paletteFor(theme: SnakesBoardTheme): SnakesBoardPalette = when (theme) {
-        SnakesBoardTheme.CLASSIC_HERITAGE -> SnakesBoardPalette(
-            tileA = Color(0xFFF7EEDB),
-            tileB = Color(0xFFEAD7B7),
-            tileAccentStart = Color(0xFFD5EEDB),
-            tileAccentCrown = Color(0xFFFFE7A0),
-            gridHairline = Color(0x285B4326),
-            numberColor = Color(0xFF4F3B24),
-            numberOnAccent = Color(0xFF2B2114),
-            chevronColor = Color(0x456E5233),
-            ladderShadow = Color(0x3D2A1908),
-            ladderRailDark = Color(0xFF6B3F1D),
-            ladderRailMid = Color(0xFFA96A34),
-            ladderRailHighlight = Color(0xFFE4B06E),
-            ladderRungColor = Color(0xFFC78446),
+    private fun editorialPaletteFor(theme: SnakesBoardTheme): EditorialBoardPalette = when (theme) {
+        SnakesBoardTheme.ESPRESSO_ROYAL -> EditorialBoardPalette(
+            isDark = true,
+            tileA = Color(0xFF34261D),
+            tileB = Color(0xFF211711),
+            tileTopSheen = Color(0x0DFFE6C4),
+            gridSeam = Color(0xFF4E3B2D),
+            numberColor = Color(0xFFF5EBD8),
+            numberHaloColor = Color(0xB8000000),
+            numberOnAccent = Color(0xFFFFEDC2),
+            chevronColor = Color(0x3DF5EBD8),
+            startPillBg = Color(0xFF264733),
+            startPillBorder = Color(0x4D9EE0B5),
+            startPillText = Color(0xFF9EE0B5),
+            crownGlowBright = Color(0x44E8BA5A),
+            crownGoldBright = Color(0xFFFFE184),
+            crownGoldDeep = Color(0xFFC58A24),
+            frameOuterTop = Color(0xFF4C3322),
+            frameOuterBottom = Color(0xFF2A1A10),
+            frameBrassHairline = Color(0xFFDFB45F)
+        )
+        SnakesBoardTheme.CLASSIC_HERITAGE -> EditorialBoardPalette(
+            isDark = false,
+            tileA = Color(0xFFF4EBDC),
+            tileB = Color(0xFFE3D0B4),
+            tileTopSheen = Color(0x18FFFFFF),
+            gridSeam = Color(0x55755737),
+            numberColor = Color(0xFF3B2A1E),
+            numberHaloColor = Color(0xC0FAF3E6),
+            numberOnAccent = Color(0xFF2A1C10),
+            chevronColor = Color(0x3D3B2A1E),
+            startPillBg = Color(0xFF2E593D),
+            startPillBorder = Color(0x669EE0B5),
+            startPillText = Color(0xFFE9F8EE),
+            crownGlowBright = Color(0x52E8BA5A),
             crownGoldBright = Color(0xFFFFD864),
-            crownGoldDeep = Color(0xFFC58A16),
-            frameOuter = Color(0xFF5A371E),
-            frameInnerBorder = Color(0x66D6A65B)
+            crownGoldDeep = Color(0xFFB87B16),
+            frameOuterTop = Color(0xFF5D3A21),
+            frameOuterBottom = Color(0xFF351F10),
+            frameBrassHairline = Color(0xFFDFB45F)
         )
-        SnakesBoardTheme.ESPRESSO_ROYAL -> SnakesBoardPalette(
-            tileA = Color(0xFF281F1A),
-            tileB = Color(0xFF342822),
-            tileAccentStart = Color(0xFF23372C),
-            tileAccentCrown = Color(0xFF4A371A),
-            gridHairline = Color(0x28E6C386),
-            numberColor = Color(0xFFCDB9A3),
-            numberOnAccent = Color(0xFFFFE5A0),
-            chevronColor = Color(0x48E6C386),
-            ladderShadow = Color(0x66070504),
-            ladderRailDark = Color(0xFF7D5521),
-            ladderRailMid = Color(0xFFD6A44E),
-            ladderRailHighlight = Color(0xFFFFE7A8),
-            ladderRungColor = Color(0xFFE7BA64),
+        else -> EditorialBoardPalette(
+            isDark = true,
+            tileA = Color(0xFF173027),
+            tileB = Color(0xFF0E1F19),
+            tileTopSheen = Color(0x0DA8FFE0),
+            gridSeam = Color(0xFF335C4B),
+            numberColor = Color(0xFFEBF7F1),
+            numberHaloColor = Color(0xC0000000),
+            numberOnAccent = Color(0xFFFFEBA8),
+            chevronColor = Color(0x3DA8FFE0),
+            startPillBg = Color(0xFF264733),
+            startPillBorder = Color(0x559EE0B5),
+            startPillText = Color(0xFF9EE0B5),
+            crownGlowBright = Color(0x44E8BA5A),
             crownGoldBright = Color(0xFFFFE07A),
-            crownGoldDeep = Color(0xFFB57B1B),
-            frameOuter = Color(0xFF1A1411),
-            frameInnerBorder = Color(0x70E6B655)
-        )
-        SnakesBoardTheme.VIPERS_DEN -> SnakesBoardPalette(
-            tileA = Color(0xFF131C1B),
-            tileB = Color(0xFF1B2826),
-            tileAccentStart = Color(0xFF18362B),
-            tileAccentCrown = Color(0xFF3E3118),
-            gridHairline = Color(0x2856D8A4),
-            numberColor = Color(0xFF9AC2B5),
-            numberOnAccent = Color(0xFFFFE599),
-            chevronColor = Color(0x4A34D399),
-            ladderShadow = Color(0x70040908),
-            ladderRailDark = Color(0xFF36534D),
-            ladderRailMid = Color(0xFF73B59F),
-            ladderRailHighlight = Color(0xFFC9F7E4),
-            ladderRungColor = Color(0xFF9CDAC3),
-            crownGoldBright = Color(0xFFFFDF73),
             crownGoldDeep = Color(0xFFC4861C),
-            frameOuter = Color(0xFF0C1211),
-            frameInnerBorder = Color(0x6634D399)
+            frameOuterTop = Color(0xFF1F3D31),
+            frameOuterBottom = Color(0xFF0B1914),
+            frameBrassHairline = Color(0xFFDFB45F)
         )
     }
 
     /**
-     * Sophisticated jewel & earth serpent gradients (zero neon worms, zero white polka dots).
+     * Four rich editorial jewel palettes for the sinuous double-S serpents.
      */
-    private fun snakePalettes(): List<SnakeJewelPalette> = listOf(
-        // 1. Deep Forest Emerald
-        SnakeJewelPalette(
-            bodyLight = Color(0xFF1F7A54),
-            bodyDark = Color(0xFF0F3D2A),
-            outlineColor = Color(0xFF082418),
-            dorsalPattern = Color(0xFF9AE6C2),
-            specularTint = Color(0xFFC8F7DF),
+    private fun editorialSnakePalettes(): List<EditorialSnakePalette> = listOf(
+        // 1. Deep Emerald Jade
+        EditorialSnakePalette(
+            bodyLight = Color(0xFF269C68),
+            bodyMid = Color(0xFF1B7750),
+            bodyDark = Color(0xFF12583B),
+            outlineColor = Color(0xFF120C08),
+            dorsalPattern = Color(0xFFBDF5DB),
             eyeIris = Color(0xFFF6C654)
         ),
         // 2. Burnished Crimson
-        SnakeJewelPalette(
-            bodyLight = Color(0xFFB8383B),
-            bodyDark = Color(0xFF63181A),
-            outlineColor = Color(0xFF3C0C0E),
-            dorsalPattern = Color(0xFFF2B89B),
-            specularTint = Color(0xFFFFD8C8),
-            eyeIris = Color(0xFFFFDA6B)
+        EditorialSnakePalette(
+            bodyLight = Color(0xFFD44545),
+            bodyMid = Color(0xFFA62B2E),
+            bodyDark = Color(0xFF731B1F),
+            outlineColor = Color(0xFF120C08),
+            dorsalPattern = Color(0xFFFFD0B8),
+            eyeIris = Color(0xFFFFD966)
         ),
-        // 3. Warm Ochre Gold
-        SnakeJewelPalette(
-            bodyLight = Color(0xFFC98A2E),
-            bodyDark = Color(0xFF6E460F),
-            outlineColor = Color(0xFF3E2606),
-            dorsalPattern = Color(0xFFFBE4AE),
-            specularTint = Color(0xFFFFF1CE),
-            eyeIris = Color(0xFFFFE27A)
+        // 3. Antique Amber-Gold
+        EditorialSnakePalette(
+            bodyLight = Color(0xFFDDA03A),
+            bodyMid = Color(0xFFAE7322),
+            bodyDark = Color(0xFF7A4B12),
+            outlineColor = Color(0xFF120C08),
+            dorsalPattern = Color(0xFFFFECC2),
+            eyeIris = Color(0xFFFFE580)
         ),
-        // 4. Royal Indigo-Teal
-        SnakeJewelPalette(
-            bodyLight = Color(0xFF2B6B7F),
-            bodyDark = Color(0xFF143642),
-            outlineColor = Color(0xFF0A1E26),
-            dorsalPattern = Color(0xFFA2D6E6),
-            specularTint = Color(0xFFD6F1FA),
+        // 4. Royal Sapphire-Teal
+        EditorialSnakePalette(
+            bodyLight = Color(0xFF2A8FA8),
+            bodyMid = Color(0xFF1D6B82),
+            bodyDark = Color(0xFF12485B),
+            outlineColor = Color(0xFF120C08),
+            dorsalPattern = Color(0xFFC2ECF7),
             eyeIris = Color(0xFFF6C654)
         )
     )
+
+    private fun classicMintSnakeStyleFor(headSq: Int): ClassicMintSnakeStyle = when (headSq) {
+        98 -> ClassicMintSnakeStyle(
+            bodyColor = Color(0xFFF5C731),
+            patternColor = Color(0xFF7AA83B),
+            bellyColor = Color(0xFFFDE88A),
+            facesLeft = true,
+            useStripes = false
+        )
+        95 -> ClassicMintSnakeStyle(
+            bodyColor = Color(0xFFF46471),
+            patternColor = Color(0xFFF9A49A),
+            bellyColor = Color(0xFFFFD0CA),
+            facesLeft = false,
+            useStripes = true
+        )
+        92 -> ClassicMintSnakeStyle(
+            bodyColor = Color(0xFF86C846),
+            patternColor = Color(0xFF4B8B2D),
+            bellyColor = Color(0xFFC2E88A),
+            facesLeft = true,
+            useStripes = true
+        )
+        87 -> ClassicMintSnakeStyle(
+            bodyColor = Color(0xFF4CC6EE),
+            patternColor = Color(0xFFF4CA4B),
+            bellyColor = Color(0xFFAEE8FA),
+            facesLeft = false,
+            useStripes = false
+        )
+        67 -> ClassicMintSnakeStyle(
+            bodyColor = Color(0xFFE9594D),
+            patternColor = Color(0xFFF8B1A5),
+            bellyColor = Color(0xFFFCAFA3),
+            facesLeft = true,
+            useStripes = false
+        )
+        63 -> ClassicMintSnakeStyle(
+            bodyColor = Color(0xFFA844C7),
+            patternColor = Color(0xFFDE8CE8),
+            bellyColor = Color(0xFFE6B6F2),
+            facesLeft = true,
+            useStripes = false
+        )
+        60 -> ClassicMintSnakeStyle(
+            bodyColor = Color(0xFFF26829),
+            patternColor = Color(0xFFF9CE3C),
+            bellyColor = Color(0xFFFFB76B),
+            facesLeft = false,
+            useStripes = false
+        )
+        else -> ClassicMintSnakeStyle(
+            bodyColor = Color(0xFFF5C731),
+            patternColor = Color(0xFFE95496),
+            bellyColor = Color(0xFFFDE88A),
+            facesLeft = true,
+            useStripes = true
+        )
+    }
 
     private fun renderStaticBoard(sizePx: Int, theme: SnakesBoardTheme): ImageBitmap {
         val bitmap = ImageBitmap(
@@ -532,9 +752,6 @@ object SnakesBoardCache {
         )
         val canvas = ComposeCanvas(bitmap)
         val drawScope = CanvasDrawScope()
-        val palette = paletteFor(theme)
-        val preset = SnakesBoardPresets.forTheme(theme)
-        val palettes = snakePalettes()
 
         drawScope.draw(
             density = Density(1f, 1f),
@@ -542,300 +759,356 @@ object SnakesBoardCache {
             canvas = canvas,
             size = Size(sizePx.toFloat(), sizePx.toFloat())
         ) {
-            val boardF = sizePx.toFloat()
-            val cell = boardF / 10f
-
-            // 1. 10x10 Checkerboard Grid + Special Start/Crown Tiles + Wayfinding Chevrons
-            drawCheckerboardAndNumbers(boardF, cell, palette)
-
-            // 2. Chamfered Wooden / Champagne-Gold Ladders (drawn beneath serpents)
-            preset.ladders.forEach { (startSq, endSq) ->
-                drawIllustratedLadder(startSq, endSq, boardF, cell, palette)
+            if (theme == SnakesBoardTheme.CLASSIC_MINT) {
+                renderClassicMintBoard(sizePx.toFloat())
+            } else {
+                renderEditorialTabletopBoard(sizePx.toFloat(), theme)
             }
-
-            // 3. Sculpted Tapered Cubic-Bézier Serpents
-            preset.snakes.entries.forEachIndexed { idx, (headSq, tailSq) ->
-                val sp = palettes[idx % palettes.size]
-                drawSculptedSerpent(headSq, tailSq, boardF, cell, sp)
-            }
-
-            // 4. Subtle Perimeter Highlight Bevel
-            drawRect(
-                color = palette.frameInnerBorder,
-                topLeft = Offset(1.5f, 1.5f),
-                size = Size(boardF - 3f, boardF - 3f),
-                style = Stroke(width = 3f)
-            )
         }
         return bitmap
     }
 
-    private fun DrawScope.drawCheckerboardAndNumbers(
-        boardF: Float,
-        cell: Float,
-        palette: SnakesBoardPalette
-    ) {
-        val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = (cell * 0.245f).coerceIn(11f, 33f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            fontFeatureSettings = "tnum"
-        }
-        val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = (cell * 0.16f).coerceIn(8f, 21f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
-            letterSpacing = 0.08f
+    // ============================================================================================
+    // THEME 4 (DEFAULT): CLASSIC MINT & TEAL — SCALABLE VECTOR BOARD
+    // ============================================================================================
+
+    private fun DrawScope.renderClassicMintBoard(boardF: Float) {
+        val cell = boardF / 10f
+        val preset = SnakesBoardPresets.classicMint
+
+        // 1. Flat Mint-Cream (#DAF2DF) & Ocean Teal (#469BA4) checkerboard + centered bold black numerals + Sq 100 Trophy
+        drawClassicMintGridAndNumerals(cell)
+
+        // 2. 8 Comic-Outlined White/Silver Ladders (drawn beneath serpents so 60->17 & 67->30 cross cleanly OVER ladders)
+        preset.ladders.forEach { (startSq, endSq) ->
+            drawClassicMintLadder(startSq, endSq, boardF, cell)
         }
 
+        // 3. 8 Illustrated Comic-Outlined Snakes using exact Catmull-Rom waypoints
+        preset.snakes.forEach { (headSq, tailSq) ->
+            drawClassicMintSnake(
+                headSq = headSq,
+                tailSq = tailSq,
+                boardF = boardF,
+                cell = cell,
+                style = classicMintSnakeStyleFor(headSq)
+            )
+        }
+
+        // 4. Bold dark charcoal outer frame (#1A2126)
+        val frameW = (cell * 0.135f).coerceIn(3.5f, 8.5f)
+        drawRect(
+            color = CLASSIC_MINT_INK,
+            topLeft = Offset(frameW * 0.5f, frameW * 0.5f),
+            size = Size(boardF - frameW, boardF - frameW),
+            style = Stroke(width = frameW)
+        )
+    }
+
+    private fun DrawScope.drawClassicMintGridAndNumerals(cell: Float) {
+        val centerNumPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = (cell * 0.36f).coerceIn(13f, 52f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+            color = CLASSIC_MINT_NUM.toArgb()
+            fontFeatureSettings = "tnum"
+        }
+        val num100Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = (cell * 0.275f).coerceIn(11f, 40f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+            color = CLASSIC_MINT_NUM.toArgb()
+            fontFeatureSettings = "tnum"
+        }
+
+        val fm = centerNumPaint.fontMetrics
+        val textCenterOffsetY = -(fm.ascent + fm.descent) * 0.5f
+
         for (row in 0 until 10) {
+            val rowFromBottom = 9 - row
             for (col in 0 until 10) {
                 val sq = gridCellToSquare(row, col)
                 val left = col * cell
                 val top = row * cell
-                val isEven = (row + col) % 2 == 0
-                val baseFill = when (sq) {
-                    1 -> palette.tileAccentStart
-                    100 -> palette.tileAccentCrown
-                    else -> if (isEven) palette.tileA else palette.tileB
-                }
+                // Sq 1 (rowFromBottom=0, col=0) is Mint-Cream; Sq 100 (rowFromBottom=9, col=0) is Ocean Teal
+                val isMint = (rowFromBottom + col) % 2 == 0
+                val tileColor = if (isMint) CLASSIC_MINT_LIGHT else CLASSIC_MINT_TEAL
 
                 drawRect(
-                    color = baseFill,
+                    color = tileColor,
                     topLeft = Offset(left, top),
-                    size = Size(cell, cell)
+                    size = Size(cell + 0.5f, cell + 0.5f)
                 )
 
-                // Soft inner tile grid border
-                drawRect(
-                    color = palette.gridHairline,
-                    topLeft = Offset(left, top),
-                    size = Size(cell, cell),
-                    style = Stroke(width = (cell * 0.018f).coerceAtLeast(1f))
-                )
-
-                // Square 100: Keep "100" crisp top-left and place refined golden crown cleanly underneath
                 if (sq == 100) {
-                    val cx = left + cell * 0.56f
-                    val cy = top + cell * 0.67f
-                    val glowR = cell * 0.29f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                palette.crownGoldBright.copy(alpha = 0.42f),
-                                palette.crownGoldDeep.copy(alpha = 0.10f),
-                                Color.Transparent
-                            ),
-                            center = Offset(cx, cy),
-                            radius = glowR
-                        ),
-                        radius = glowR,
-                        center = Offset(cx, cy)
-                    )
-                    val cw = cell * 0.36f
-                    val ch = cell * 0.24f
-                    val crownPath = Path().apply {
-                        moveTo(cx - cw * 0.5f, cy + ch * 0.46f)
-                        lineTo(cx - cw * 0.55f, cy - ch * 0.28f)
-                        lineTo(cx - cw * 0.20f, cy + ch * 0.06f)
-                        lineTo(cx, cy - ch * 0.52f)
-                        lineTo(cx + cw * 0.20f, cy + ch * 0.06f)
-                        lineTo(cx + cw * 0.55f, cy - ch * 0.28f)
-                        lineTo(cx + cw * 0.5f, cy + ch * 0.46f)
-                        close()
-                    }
-                    drawPath(
-                        path = crownPath,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(palette.crownGoldBright, palette.crownGoldDeep),
-                            startY = cy - ch * 0.55f,
-                            endY = cy + ch * 0.5f
-                        )
-                    )
-                    drawPath(
-                        path = crownPath,
-                        color = Color(0x88FFFFFF),
-                        style = Stroke(width = (cell * 0.022f).coerceAtLeast(1f), join = StrokeJoin.Round)
-                    )
-                }
-
-                // Square 1: Subtle START pill indicator
-                if (sq == 1) {
-                    val badgeW = cell * 0.72f
-                    val badgeH = cell * 0.25f
-                    val bx = left + (cell - badgeW) / 2f
-                    val by = top + cell * 0.65f
-                    drawRoundRect(
-                        color = Color(0xFF1F9D6B).copy(alpha = 0.26f),
-                        topLeft = Offset(bx, by),
-                        size = Size(badgeW, badgeH),
-                        cornerRadius = CornerRadius(badgeH / 2f, badgeH / 2f)
-                    )
-                    tagPaint.color = palette.numberOnAccent.toArgb()
+                    drawClassicMintTrophy(left, top, cell)
                     drawContext.canvas.nativeCanvas.drawText(
-                        "START",
-                        left + cell * 0.5f,
-                        by + badgeH * 0.74f,
-                        tagPaint
+                        "100",
+                        left + cell * 0.50f,
+                        top + cell * 0.90f,
+                        num100Paint
                     )
-                }
-
-                // Subtle Wayfinding Chevrons on row-turn squares (10, 20, 30...90 -> upward turn)
-                if (sq % 10 == 0 && sq in 10..90) {
-                    val cx = left + cell * 0.78f
-                    val cy = top + cell * 0.24f
-                    val r = cell * 0.085f
-                    val chev = Path().apply {
-                        moveTo(cx - r, cy + r * 0.45f)
-                        lineTo(cx, cy - r * 0.55f)
-                        lineTo(cx + r, cy + r * 0.45f)
-                    }
-                    drawPath(
-                        path = chev,
-                        color = palette.chevronColor,
-                        style = Stroke(width = (cell * 0.034f).coerceAtLeast(1.3f), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                } else if (sq in 2..99 && sq % 10 == 5) {
-                    val rowFromBottom = (sq - 1) / 10
-                    val dir = if (rowFromBottom % 2 == 0) 1f else -1f
-                    val cx = left + cell * 0.80f
-                    val cy = top + cell * 0.22f
-                    val r = cell * 0.072f
-                    val chev = Path().apply {
-                        moveTo(cx - r * dir * 0.4f, cy - r * 0.7f)
-                        lineTo(cx + r * dir * 0.5f, cy)
-                        lineTo(cx - r * dir * 0.4f, cy + r * 0.7f)
-                    }
-                    drawPath(
-                        path = chev,
-                        color = palette.chevronColor,
-                        style = Stroke(width = (cell * 0.028f).coerceAtLeast(1.1f), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                }
-
-                // Crisp Top-Left Tabular Square Number (never obscured on Square 100)
-                numPaint.color = if (sq == 1 || sq == 100) {
-                    palette.numberOnAccent.toArgb()
                 } else {
-                    palette.numberColor.toArgb()
+                    drawContext.canvas.nativeCanvas.drawText(
+                        sq.toString(),
+                        left + cell * 0.50f,
+                        top + cell * 0.50f + textCenterOffsetY,
+                        centerNumPaint
+                    )
                 }
-                drawContext.canvas.nativeCanvas.drawText(
-                    sq.toString(),
-                    left + cell * 0.10f,
-                    top + cell * 0.285f,
-                    numPaint
-                )
             }
         }
     }
 
-    private fun DrawScope.drawIllustratedLadder(
+    private fun DrawScope.drawClassicMintTrophy(left: Float, top: Float, cell: Float) {
+        val cx = left + cell * 0.50f
+        val inkW = (cell * 0.042f).coerceIn(1.3f, 3.0f)
+        val goldBright = Color(0xFFF2B73B)
+        val goldShade = Color(0xFFD98D26)
+        val goldSpec = Color(0xFFFFE58F)
+        val baseBrown = Color(0xFF8B5125)
+        val baseBrownDark = Color(0xFF633616)
+
+        val cupTopY = top + cell * 0.10f
+        val cupBotY = top + cell * 0.45f
+        val cupTopHalf = cell * 0.21f
+        val cupMidHalf = cell * 0.165f
+        val stemBotY = top + cell * 0.55f
+        val pedBotY = top + cell * 0.64f
+
+        // Curved left & right side handles
+        val handleL = Path().apply {
+            moveTo(cx - cupTopHalf * 0.90f, cupTopY + cell * 0.05f)
+            cubicTo(
+                cx - cell * 0.34f, cupTopY + cell * 0.04f,
+                cx - cell * 0.33f, cupBotY - cell * 0.05f,
+                cx - cupMidHalf * 0.65f, cupBotY - cell * 0.04f
+            )
+        }
+        val handleR = Path().apply {
+            moveTo(cx + cupTopHalf * 0.90f, cupTopY + cell * 0.05f)
+            cubicTo(
+                cx + cell * 0.34f, cupTopY + cell * 0.04f,
+                cx + cell * 0.33f, cupBotY - cell * 0.05f,
+                cx + cupMidHalf * 0.65f, cupBotY - cell * 0.04f
+            )
+        }
+        listOf(handleL, handleR).forEach { hPath ->
+            drawPath(hPath, CLASSIC_MINT_INK, style = Stroke(width = inkW * 2.15f, cap = StrokeCap.Round))
+            drawPath(hPath, goldBright, style = Stroke(width = inkW * 1.05f, cap = StrokeCap.Round))
+        }
+
+        // Stem & trapezoidal pedestal
+        val stemRectW = cell * 0.095f
+        drawRect(
+            color = goldShade,
+            topLeft = Offset(cx - stemRectW * 0.5f, cupBotY - cell * 0.02f),
+            size = Size(stemRectW, stemBotY - cupBotY + cell * 0.04f)
+        )
+        drawRect(
+            color = CLASSIC_MINT_INK,
+            topLeft = Offset(cx - stemRectW * 0.5f, cupBotY - cell * 0.02f),
+            size = Size(stemRectW, stemBotY - cupBotY + cell * 0.04f),
+            style = Stroke(width = inkW)
+        )
+
+        val pedPath = Path().apply {
+            moveTo(cx - cell * 0.14f, stemBotY)
+            lineTo(cx + cell * 0.14f, stemBotY)
+            lineTo(cx + cell * 0.18f, pedBotY)
+            lineTo(cx - cell * 0.18f, pedBotY)
+            close()
+        }
+        drawPath(
+            path = pedPath,
+            brush = Brush.horizontalGradient(
+                colors = listOf(baseBrown, baseBrownDark),
+                startX = cx - cell * 0.18f,
+                endX = cx + cell * 0.18f
+            )
+        )
+        drawPath(pedPath, CLASSIC_MINT_INK, style = Stroke(width = inkW, join = StrokeJoin.Round))
+
+        // Main goblet cup body
+        val cupPath = Path().apply {
+            moveTo(cx - cupTopHalf, cupTopY)
+            lineTo(cx + cupTopHalf, cupTopY)
+            cubicTo(
+                cx + cupTopHalf * 0.96f, cupBotY - cell * 0.05f,
+                cx + cupMidHalf * 0.55f, cupBotY,
+                cx, cupBotY
+            )
+            cubicTo(
+                cx - cupMidHalf * 0.55f, cupBotY,
+                cx - cupTopHalf * 0.96f, cupBotY - cell * 0.05f,
+                cx - cupTopHalf, cupTopY
+            )
+            close()
+        }
+        drawPath(
+            path = cupPath,
+            brush = Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0.00f to goldBright,
+                    0.48f to goldBright,
+                    0.56f to goldShade,
+                    1.00f to goldShade
+                ),
+                startX = cx - cupTopHalf,
+                endX = cx + cupTopHalf
+            )
+        )
+        // Left specular glint inside cup
+        clipPath(cupPath) {
+            drawLine(
+                color = goldSpec.copy(alpha = 0.85f),
+                start = Offset(cx - cupTopHalf * 0.52f, cupTopY + cell * 0.05f),
+                end = Offset(cx - cupTopHalf * 0.36f, cupBotY - cell * 0.08f),
+                strokeWidth = (cell * 0.05f).coerceAtLeast(1.6f),
+                cap = StrokeCap.Round
+            )
+        }
+        drawPath(cupPath, CLASSIC_MINT_INK, style = Stroke(width = inkW, join = StrokeJoin.Round))
+
+        // Two crisp white 4-point comic sparkles flanking the trophy
+        drawSparkleStar(Offset(cx - cell * 0.29f, top + cell * 0.12f), cell * 0.062f)
+        drawSparkleStar(Offset(cx + cell * 0.30f, top + cell * 0.44f), cell * 0.070f)
+    }
+
+    private fun DrawScope.drawSparkleStar(center: Offset, r: Float) {
+        val inner = r * 0.26f
+        val star = Path().apply {
+            moveTo(center.x, center.y - r)
+            lineTo(center.x + inner, center.y - inner)
+            lineTo(center.x + r, center.y)
+            lineTo(center.x + inner, center.y + inner)
+            lineTo(center.x, center.y + r)
+            lineTo(center.x - inner, center.y + inner)
+            lineTo(center.x - r, center.y)
+            lineTo(center.x - inner, center.y - inner)
+            close()
+        }
+        drawPath(star, Color.White)
+    }
+
+    private fun DrawScope.drawClassicMintLadder(
         startSq: Int,
         endSq: Int,
         boardF: Float,
-        cell: Float,
-        palette: SnakesBoardPalette
+        cell: Float
     ) {
-        val start = SnakesBoardGeometry.squareCenterPx(startSq, boardF)
-        val end = SnakesBoardGeometry.squareCenterPx(endSq, boardF)
-        val dx = end.x - start.x
-        val dy = end.y - start.y
+        val (rawA, rawB) = SnakesBoardGeometry.ladderEndpointsPx(
+            startSq = startSq,
+            endSq = endSq,
+            boardSizePx = boardF,
+            theme = SnakesBoardTheme.CLASSIC_MINT
+        )
+        val dx = rawB.x - rawA.x
+        val dy = rawB.y - rawA.y
         val length = hypot(dx, dy).coerceAtLeast(1f)
         val ux = dx / length
         val uy = dy / length
         val nx = -uy
         val ny = ux
 
-        // Inset ends slightly so tile numbers stay readable
-        val trim = cell * 0.14f
-        val p0 = Offset(start.x + ux * trim, start.y + uy * trim)
-        val p1 = Offset(end.x - ux * trim, end.y - uy * trim)
-        val usableLen = (length - trim * 2f).coerceAtLeast(cell * 0.4f)
+        val trimStart = if (startSq == 79 && endSq == 100) cell * 0.04f else cell * 0.08f
+        val trimEnd = if (endSq == 100) cell * 0.02f else cell * 0.08f
+        val p0 = Offset(rawA.x + ux * trimStart, rawA.y + uy * trimStart)
+        val p1 = Offset(rawB.x - ux * trimEnd, rawB.y - uy * trimEnd)
+        val usableLen = (length - trimStart - trimEnd).coerceAtLeast(cell * 0.45f)
 
-        val railHalfGap = cell * 0.19f
-        val railWidth = (cell * 0.082f).coerceAtLeast(2.8f)
-        val rungWidth = (cell * 0.064f).coerceAtLeast(2.2f)
-        val shadowOffset = Offset(cell * 0.045f, cell * 0.065f)
+        val railHalfGap = cell * 0.165f
+        val railW = (cell * 0.082f).coerceAtLeast(3.0f)
+        val rungW = (cell * 0.068f).coerceAtLeast(2.4f)
+        val inkW = (cell * 0.045f).coerceIn(1.5f, 3.2f)
 
         val l0 = Offset(p0.x + nx * railHalfGap, p0.y + ny * railHalfGap)
         val l1 = Offset(p1.x + nx * railHalfGap, p1.y + ny * railHalfGap)
         val r0 = Offset(p0.x - nx * railHalfGap, p0.y - ny * railHalfGap)
         val r1 = Offset(p1.x - nx * railHalfGap, p1.y - ny * railHalfGap)
 
-        val rungCount = (usableLen / (cell * 0.42f)).roundToInt().coerceIn(3, 14)
+        val whiteRail = Color(0xFFF4F8F9)
+        val coolGreyShade = Color(0xFFC2D4DA)
+        val rungCount = (usableLen / (cell * 0.24f)).roundToInt().coerceIn(3, 18)
 
-        // 1. Offset Drop Shadows (rungs + rails)
-        for (i in 1..rungCount) {
-            val f = i.toFloat() / (rungCount + 1).toFloat()
-            val a = Offset(l0.x + (l1.x - l0.x) * f + shadowOffset.x, l0.y + (l1.y - l0.y) * f + shadowOffset.y)
-            val b = Offset(r0.x + (r1.x - r0.x) * f + shadowOffset.x, r0.y + (r1.y - r0.y) * f + shadowOffset.y)
-            drawLine(palette.ladderShadow, a, b, strokeWidth = rungWidth * 1.15f, cap = StrokeCap.Round)
-        }
-        drawLine(palette.ladderShadow, l0 + shadowOffset, l1 + shadowOffset, strokeWidth = railWidth * 1.18f, cap = StrokeCap.Round)
-        drawLine(palette.ladderShadow, r0 + shadowOffset, r1 + shadowOffset, strokeWidth = railWidth * 1.18f, cap = StrokeCap.Round)
+        // Subtle grounded drop shadow
+        val sh = Offset(cell * 0.032f, cell * 0.042f)
+        drawLine(Color(0x2B000000), l0 + sh, l1 + sh, strokeWidth = railW + inkW * 1.4f, cap = StrokeCap.Butt)
+        drawLine(Color(0x2B000000), r0 + sh, r1 + sh, strokeWidth = railW + inkW * 1.4f, cap = StrokeCap.Butt)
 
-        // 2. Chamfered Cross-Rungs
+        // 1. Tightly spaced comic-outlined rungs
         for (i in 1..rungCount) {
             val f = i.toFloat() / (rungCount + 1).toFloat()
             val a = Offset(l0.x + (l1.x - l0.x) * f, l0.y + (l1.y - l0.y) * f)
             val b = Offset(r0.x + (r1.x - r0.x) * f, r0.y + (r1.y - r0.y) * f)
-            drawLine(palette.ladderRailDark, a, b, strokeWidth = rungWidth * 1.18f, cap = StrokeCap.Round)
-            drawLine(palette.ladderRungColor, a, b, strokeWidth = rungWidth * 0.74f, cap = StrokeCap.Round)
-        }
-
-        // 3. Two-Tone Chamfered Wood / Champagne-Gold Parallel Rails
-        listOf(l0 to l1, r0 to r1).forEach { (a, b) ->
-            drawLine(palette.ladderRailDark, a, b, strokeWidth = railWidth * 1.20f, cap = StrokeCap.Round)
-            drawLine(palette.ladderRailMid, a, b, strokeWidth = railWidth * 0.84f, cap = StrokeCap.Round)
+            drawLine(CLASSIC_MINT_INK, a, b, strokeWidth = rungW + inkW * 1.6f, cap = StrokeCap.Butt)
+            drawLine(whiteRail, a, b, strokeWidth = rungW, cap = StrokeCap.Butt)
             drawLine(
-                color = palette.ladderRailHighlight.copy(alpha = 0.78f),
-                start = Offset(a.x - nx * railWidth * 0.14f, a.y - ny * railWidth * 0.14f),
-                end = Offset(b.x - nx * railWidth * 0.14f, b.y - ny * railWidth * 0.14f),
-                strokeWidth = railWidth * 0.30f,
-                cap = StrokeCap.Round
+                color = coolGreyShade,
+                start = Offset(a.x - ux * rungW * 0.24f, a.y - uy * rungW * 0.24f),
+                end = Offset(b.x - ux * rungW * 0.24f, b.y - uy * rungW * 0.24f),
+                strokeWidth = rungW * 0.34f,
+                cap = StrokeCap.Butt
             )
         }
 
-        // 4. Crisp brass rivets where rungs join rails
-        val pegR = (railWidth * 0.22f).coerceAtLeast(1.1f)
-        for (i in 1..rungCount) {
-            val f = i.toFloat() / (rungCount + 1).toFloat()
-            val a = Offset(l0.x + (l1.x - l0.x) * f, l0.y + (l1.y - l0.y) * f)
-            val b = Offset(r0.x + (r1.x - r0.x) * f, r0.y + (r1.y - r0.y) * f)
-            drawCircle(palette.ladderRailHighlight.copy(alpha = 0.88f), radius = pegR, center = a)
-            drawCircle(palette.ladderRailHighlight.copy(alpha = 0.88f), radius = pegR, center = b)
+        // 2. Parallel comic-outlined white/silver rails
+        listOf(l0 to l1, r0 to r1).forEach { (a, b) ->
+            drawLine(CLASSIC_MINT_INK, a, b, strokeWidth = railW + inkW * 1.6f, cap = StrokeCap.Square)
+            drawLine(whiteRail, a, b, strokeWidth = railW, cap = StrokeCap.Butt)
+            drawLine(
+                color = coolGreyShade,
+                start = Offset(a.x - nx * railW * 0.24f, a.y - ny * railW * 0.24f),
+                end = Offset(b.x - nx * railW * 0.24f, b.y - ny * railW * 0.24f),
+                strokeWidth = railW * 0.38f,
+                cap = StrokeCap.Butt
+            )
         }
     }
 
-    /**
-     * Renders an editorial, board-game-grade tapered serpent from a single closed filled polygon Path
-     * built by sampling 48 points along the shared cubic Bézier spine with left/right normal offsets:
-     * slender neck (`0.13*cell`) -> fuller mid-body (`0.21*cell`) -> pointed whip tail (`0.03*cell`).
-     */
-    private fun DrawScope.drawSculptedSerpent(
+    private fun DrawScope.drawClassicMintSnake(
         headSq: Int,
         tailSq: Int,
         boardF: Float,
         cell: Float,
-        sp: SnakeJewelPalette
+        style: ClassicMintSnakeStyle
     ) {
-        val sampleCount = 48
-        val pts = SnakesBoardGeometry.buildSnakeCurvePoints(headSq, tailSq, boardF, sampleCount)
+        val sampleCount = 64
+        val pts = SnakesBoardGeometry.buildSnakeCurvePoints(
+            headSq = headSq,
+            tailSq = tailSq,
+            boardSizePx = boardF,
+            theme = SnakesBoardTheme.CLASSIC_MINT,
+            samples = sampleCount
+        )
         val normals = List(sampleCount + 1) { i ->
-            SnakesBoardGeometry.evaluateSnakeNormal(headSq, tailSq, i.toFloat() / sampleCount.toFloat(), boardF)
+            SnakesBoardGeometry.evaluateSnakeNormal(
+                headSq = headSq,
+                tailSq = tailSq,
+                t = i.toFloat() / sampleCount.toFloat(),
+                boardSizePx = boardF,
+                theme = SnakesBoardTheme.CLASSIC_MINT
+            )
         }
 
         fun halfWidthAt(t: Float): Float {
-            // Smooth profile: neck 0.13*cell -> fuller mid-body 0.21*cell around t=0.28 -> pointed tail 0.03*cell
-            val neckW = cell * 0.13f
-            val midW = cell * 0.21f
-            val tailW = cell * 0.03f
-            return if (t <= 0.26f) {
-                val k = sin((t / 0.26f) * (PI / 2.0)).toFloat()
-                neckW + (midW - neckW) * k
-            } else {
-                val u = ((t - 0.26f) / 0.74f).coerceIn(0f, 1f)
-                val taper = (1f - u).pow(1.28f)
-                tailW + (midW - tailW) * taper
+            val neckW = cell * 0.155f
+            val bodyW = cell * 0.192f
+            val tailW = cell * 0.025f
+            return when {
+                t < 0.10f -> {
+                    val k = t / 0.10f
+                    neckW + (bodyW - neckW) * sin(k * PI * 0.5).toFloat()
+                }
+                t <= 0.62f -> {
+                    val k = (t - 0.10f) / 0.52f
+                    bodyW - (bodyW - cell * 0.155f) * k
+                }
+                else -> {
+                    val u = ((t - 0.62f) / 0.38f).coerceIn(0f, 1f)
+                    val taper = (1f - u).pow(1.22f)
+                    tailW + (cell * 0.155f - tailW) * taper
+                }
             }
         }
 
@@ -848,14 +1121,638 @@ object SnakesBoardCache {
             Offset(pts[i].x - normals[i].x * w, pts[i].y - normals[i].y * w)
         }
 
-        val shadowShift = Offset(cell * 0.055f, cell * 0.075f)
+        fun buildBodyPath(shift: Offset = Offset.Zero): Path = Path().apply {
+            moveTo(leftEdge[0].x + shift.x, leftEdge[0].y + shift.y)
+            for (i in 1..sampleCount) {
+                lineTo(leftEdge[i].x + shift.x, leftEdge[i].y + shift.y)
+            }
+            lineTo(pts[sampleCount].x + shift.x, pts[sampleCount].y + shift.y)
+            for (i in sampleCount downTo 0) {
+                lineTo(rightEdge[i].x + shift.x, rightEdge[i].y + shift.y)
+            }
+            close()
+        }
+
+        val inkW = (cell * 0.052f).coerceIn(1.7f, 3.6f)
+        val shadowPath = buildBodyPath(Offset(cell * 0.035f, cell * 0.05f))
+        val bodyPath = buildBodyPath()
+
+        // 1. Subtle soft contact shadow
+        drawPath(shadowPath, Color(0x2E000000))
+
+        // 2. Vibrant solid base fill + clipped pale belly ribbon + clipped dorsal spots/wavy stripes
+        drawPath(bodyPath, style.bodyColor)
+
+        clipPath(bodyPath) {
+            // Pale highlight ribbon along belly/edge
+            val bellyRibbon = Path().apply {
+                for (i in 0..sampleCount) {
+                    val w = halfWidthAt(i.toFloat() / sampleCount.toFloat())
+                    val bx = pts[i].x + normals[i].x * (w * 0.62f)
+                    val by = pts[i].y + normals[i].y * (w * 0.62f)
+                    if (i == 0) moveTo(bx, by) else lineTo(bx, by)
+                }
+            }
+            drawPath(
+                path = bellyRibbon,
+                color = style.bellyColor.copy(alpha = 0.72f),
+                style = Stroke(width = cell * 0.12f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+
+            // Dorsal spots or wavy side bands cleanly clipped inside the body polygon
+            val step = if (style.useStripes) 5 else 6
+            var sideToggle = 1f
+            for (i in 4 until sampleCount - 4 step step) {
+                val t = i.toFloat() / sampleCount.toFloat()
+                val w = halfWidthAt(t)
+                val p = pts[i]
+                val n = normals[i]
+                if (style.useStripes) {
+                    val prev = pts[(i - 2).coerceAtLeast(0)]
+                    val next = pts[(i + 2).coerceAtMost(sampleCount)]
+                    val band = Path().apply {
+                        moveTo(prev.x + n.x * w * 1.15f, prev.y + n.y * w * 1.15f)
+                        quadraticTo(
+                            p.x - n.x * w * 0.15f * sideToggle,
+                            p.y - n.y * w * 0.15f * sideToggle,
+                            next.x - n.x * w * 1.15f,
+                            next.y - n.y * w * 1.15f
+                        )
+                    }
+                    drawPath(
+                        path = band,
+                        color = style.patternColor,
+                        style = Stroke(width = (w * 0.85f).coerceAtLeast(2.2f), cap = StrokeCap.Round)
+                    )
+                } else {
+                    val spotCenter = Offset(
+                        p.x - n.x * w * 0.28f * sideToggle,
+                        p.y - n.y * w * 0.28f * sideToggle
+                    )
+                    drawCircle(
+                        color = style.patternColor,
+                        radius = (w * 0.76f).coerceAtLeast(2.0f),
+                        center = spotCenter
+                    )
+                }
+                sideToggle = -sideToggle
+            }
+        }
+
+        // 3. Crisp uniform dark charcoal comic outline
+        drawPath(
+            path = bodyPath,
+            color = CLASSIC_MINT_INK,
+            style = Stroke(width = inkW, join = StrokeJoin.Round, cap = StrokeCap.Round)
+        )
+
+        // 4. Rounded Cartoon Comic Snake Head (facing left or right matching reference)
+        drawClassicMintSnakeHead(
+            headPos = pts[0],
+            cell = cell,
+            inkW = inkW,
+            style = style
+        )
+    }
+
+    private fun DrawScope.drawClassicMintSnakeHead(
+        headPos: Offset,
+        cell: Float,
+        inkW: Float,
+        style: ClassicMintSnakeStyle
+    ) {
+        val dir = if (style.facesLeft) -1f else 1f
+        val headRx = cell * 0.275f
+        val headRy = cell * 0.215f
+        val hc = Offset(headPos.x + dir * cell * 0.04f, headPos.y - cell * 0.02f)
+
+        // Crimson forked tongue flicking cleanly from the snout
+        val tongueStart = Offset(hc.x + dir * headRx * 0.78f, hc.y + headRy * 0.38f)
+        val tongueMid = Offset(hc.x + dir * headRx * 1.16f, hc.y + headRy * 0.82f)
+        val forkA = Offset(tongueMid.x + dir * cell * 0.06f, tongueMid.y + cell * 0.08f)
+        val forkB = Offset(tongueMid.x - dir * cell * 0.04f, tongueMid.y + cell * 0.10f)
+        val tongueColor = Color(0xFFE53935)
+        val tongueStroke = (cell * 0.048f).coerceAtLeast(1.8f)
+
+        drawLine(CLASSIC_MINT_INK, tongueStart, tongueMid, strokeWidth = tongueStroke + inkW * 0.8f, cap = StrokeCap.Round)
+        drawLine(CLASSIC_MINT_INK, tongueMid, forkA, strokeWidth = tongueStroke * 0.85f + inkW * 0.6f, cap = StrokeCap.Round)
+        drawLine(CLASSIC_MINT_INK, tongueMid, forkB, strokeWidth = tongueStroke * 0.85f + inkW * 0.6f, cap = StrokeCap.Round)
+        drawLine(tongueColor, tongueStart, tongueMid, strokeWidth = tongueStroke, cap = StrokeCap.Round)
+        drawLine(tongueColor, tongueMid, forkA, strokeWidth = tongueStroke * 0.8f, cap = StrokeCap.Round)
+        drawLine(tongueColor, tongueMid, forkB, strokeWidth = tongueStroke * 0.8f, cap = StrokeCap.Round)
+
+        // Rounded sculpted cartoon head silhouette
+        val headPath = Path().apply {
+            moveTo(hc.x - dir * headRx * 0.85f, hc.y - headRy * 0.45f)
+            cubicTo(
+                hc.x - dir * headRx * 0.15f, hc.y - headRy * 1.20f,
+                hc.x + dir * headRx * 1.05f, hc.y - headRy * 0.90f,
+                hc.x + dir * headRx, hc.y + headRy * 0.08f
+            )
+            cubicTo(
+                hc.x + dir * headRx * 0.96f, hc.y + headRy * 0.96f,
+                hc.x - dir * headRx * 0.35f, hc.y + headRy * 1.05f,
+                hc.x - dir * headRx * 0.85f, hc.y + headRy * 0.42f
+            )
+            cubicTo(
+                hc.x - dir * headRx * 1.05f, hc.y + headRy * 0.12f,
+                hc.x - dir * headRx * 1.02f, hc.y - headRy * 0.22f,
+                hc.x - dir * headRx * 0.85f, hc.y - headRy * 0.45f
+            )
+            close()
+        }
+
+        drawPath(headPath, style.bodyColor)
+        clipPath(headPath) {
+            // Soft pale cheek/snout highlight
+            drawOval(
+                color = style.bellyColor.copy(alpha = 0.55f),
+                topLeft = Offset(hc.x - headRx * 0.55f, hc.y + headRy * 0.08f),
+                size = Size(headRx * 1.15f, headRy * 0.95f)
+            )
+        }
+        drawPath(headPath, CLASSIC_MINT_INK, style = Stroke(width = inkW, join = StrokeJoin.Round))
+
+        // Cute subtle mouth smile line
+        val smilePath = Path().apply {
+            moveTo(hc.x + dir * headRx * 0.86f, hc.y + headRy * 0.28f)
+            quadraticTo(
+                hc.x + dir * headRx * 0.48f, hc.y + headRy * 0.56f,
+                hc.x + dir * headRx * 0.12f, hc.y + headRy * 0.36f
+            )
+        }
+        drawPath(
+            path = smilePath,
+            color = CLASSIC_MINT_INK,
+            style = Stroke(width = inkW * 0.72f, cap = StrokeCap.Round)
+        )
+
+        // Two bright white comic oval eyes + glossy black pupils
+        val eyeRx = cell * 0.072f
+        val eyeRy = cell * 0.088f
+        val frontEye = Offset(hc.x + dir * headRx * 0.42f, hc.y - headRy * 0.38f)
+        val backEye = Offset(hc.x - dir * headRx * 0.08f, hc.y - headRy * 0.44f)
+        listOf(backEye, frontEye).forEach { eye ->
+            drawOval(
+                color = Color.White,
+                topLeft = Offset(eye.x - eyeRx, eye.y - eyeRy),
+                size = Size(eyeRx * 2f, eyeRy * 2f)
+            )
+            drawOval(
+                color = CLASSIC_MINT_INK,
+                topLeft = Offset(eye.x - eyeRx, eye.y - eyeRy),
+                size = Size(eyeRx * 2f, eyeRy * 2f),
+                style = Stroke(width = inkW * 0.78f)
+            )
+            val pupilCenter = Offset(eye.x + dir * eyeRx * 0.26f, eye.y + eyeRy * 0.08f)
+            drawCircle(
+                color = CLASSIC_MINT_INK,
+                radius = eyeRx * 0.54f,
+                center = pupilCenter
+            )
+            drawCircle(
+                color = Color.White,
+                radius = eyeRx * 0.20f,
+                center = Offset(pupilCenter.x - dir * eyeRx * 0.15f, pupilCenter.y - eyeRy * 0.20f)
+            )
+        }
+
+        // Tiny nostril dots near snout tip
+        val nostrilR = (cell * 0.017f).coerceAtLeast(1.0f)
+        drawCircle(CLASSIC_MINT_INK, nostrilR, Offset(hc.x + dir * headRx * 0.68f, hc.y + headRy * 0.02f))
+        drawCircle(CLASSIC_MINT_INK, nostrilR, Offset(hc.x + dir * headRx * 0.54f, hc.y + headRy * 0.06f))
+    }
+
+    // ============================================================================================
+    // THEMES 1–3: EDITORIAL LUXURY TABLETOP (ESPRESSO ROYAL, CLASSIC HERITAGE, VIPER'S DEN)
+    // ============================================================================================
+
+    private fun DrawScope.renderEditorialTabletopBoard(boardF: Float, theme: SnakesBoardTheme) {
+        val cell = boardF / 10f
+        val palette = editorialPaletteFor(theme)
+        val preset = SnakesBoardPresets.forTheme(theme)
+        val snakePalettes = editorialSnakePalettes()
+
+        // 1. Luxury checkerboard + floor glows (ladder starts & snake heads) + harmonized START / 100 emblems + subtle row-end turn hints ONLY
+        drawEditorialGridSurface(
+            cell = cell,
+            palette = palette,
+            ladderStarts = preset.ladders.keys,
+            snakeHeads = preset.snakes.keys
+        )
+
+        // 2. Handcrafted warm mahogany/teak-to-honey-oak wooden ladders with brushed brass rivets
+        preset.ladders.forEach { (startSq, endSq) ->
+            drawEditorialWoodenLadder(startSq, endSq, boardF, cell)
+        }
+
+        // 3. Sinuous 64-point double-S sculpted jewel serpents with viper heads
+        preset.snakes.entries.forEachIndexed { idx, (headSq, tailSq) ->
+            drawEditorialDoubleSSnake(
+                headSq = headSq,
+                tailSq = tailSq,
+                boardF = boardF,
+                cell = cell,
+                theme = theme,
+                sp = snakePalettes[idx % snakePalettes.size]
+            )
+        }
+
+        // 4. TOP LAYER: Crisp tabular tile numbers rendered LAST with subtle halo so 1..100 are 100% legible!
+        drawEditorialTopLayerNumbers(cell = cell, palette = palette)
+
+        // 5. Layered Mahogany/Walnut outer bezel + brushed-brass hairline + subtle inner vignette shadow
+        drawEditorialOuterBezel(boardF = boardF, cell = cell, palette = palette)
+    }
+
+    private fun DrawScope.drawEditorialGridSurface(
+        cell: Float,
+        palette: EditorialBoardPalette,
+        ladderStarts: Set<Int>,
+        snakeHeads: Set<Int>
+    ) {
+        val seamStroke = (cell * 0.022f).coerceIn(0.8f, 1.8f)
+        val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = (cell * 0.16f).coerceIn(8f, 22f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+            letterSpacing = 0.09f
+        }
+
+        for (row in 0 until 10) {
+            for (col in 0 until 10) {
+                val sq = gridCellToSquare(row, col)
+                val left = col * cell
+                val top = row * cell
+                val isEven = (row + col) % 2 == 0
+                val baseFill = if (isEven) palette.tileA else palette.tileB
+
+                drawRect(
+                    color = baseFill,
+                    topLeft = Offset(left, top),
+                    size = Size(cell, cell)
+                )
+
+                // Subtle top-edge warm sheen on each tile for tactile wood/stone depth
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(palette.tileTopSheen, Color.Transparent),
+                        startY = top,
+                        endY = top + cell * 0.32f
+                    ),
+                    topLeft = Offset(left, top),
+                    size = Size(cell, cell * 0.32f)
+                )
+
+                // Subtle floor glow on Ladder start squares + tiny bottom-right climb pip
+                if (sq in ladderStarts) {
+                    val glowCenter = Offset(left + cell * 0.50f, top + cell * 0.54f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0x2E60C98D), Color(0x1460C98D), Color.Transparent),
+                            center = glowCenter,
+                            radius = cell * 0.52f
+                        ),
+                        radius = cell * 0.52f,
+                        center = glowCenter
+                    )
+                    // Tiny bottom-right up-right climb pip
+                    val px = left + cell * 0.80f
+                    val py = top + cell * 0.80f
+                    val r = cell * 0.068f
+                    val pip = Path().apply {
+                        moveTo(px - r, py + r)
+                        lineTo(px + r, py - r)
+                        moveTo(px - r * 0.15f, py - r)
+                        lineTo(px + r, py - r)
+                        lineTo(px + r, py + r * 0.15f)
+                    }
+                    drawPath(
+                        path = pip,
+                        color = Color(0x8860C98D),
+                        style = Stroke(width = (cell * 0.032f).coerceAtLeast(1.2f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
+
+                // Subtle crimson-amber danger vignette on Snake head squares
+                if (sq in snakeHeads) {
+                    val glowCenter = Offset(left + cell * 0.54f, top + cell * 0.54f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0x32E04F54), Color(0x12E04F54), Color.Transparent),
+                            center = glowCenter,
+                            radius = cell * 0.54f
+                        ),
+                        radius = cell * 0.54f,
+                        center = glowCenter
+                    )
+                }
+
+                // Fine recessed tile seam
+                drawRect(
+                    color = palette.gridSeam,
+                    topLeft = Offset(left, top),
+                    size = Size(cell, cell),
+                    style = Stroke(width = seamStroke)
+                )
+
+                // Square 1: Harmonized olive-sage START pill tucked cleanly at bottom edge
+                if (sq == 1) {
+                    val badgeW = cell * 0.74f
+                    val badgeH = cell * 0.26f
+                    val bx = left + (cell - badgeW) * 0.5f
+                    val by = top + cell * 0.67f
+                    drawRoundRect(
+                        color = palette.startPillBg,
+                        topLeft = Offset(bx, by),
+                        size = Size(badgeW, badgeH),
+                        cornerRadius = CornerRadius(badgeH * 0.5f, badgeH * 0.5f)
+                    )
+                    drawRoundRect(
+                        color = palette.startPillBorder,
+                        topLeft = Offset(bx, by),
+                        size = Size(badgeW, badgeH),
+                        cornerRadius = CornerRadius(badgeH * 0.5f, badgeH * 0.5f),
+                        style = Stroke(width = (cell * 0.025f).coerceAtLeast(1.0f))
+                    )
+                    tagPaint.color = palette.startPillText.toArgb()
+                    drawContext.canvas.nativeCanvas.drawText(
+                        "START",
+                        left + cell * 0.50f,
+                        by + badgeH * 0.74f,
+                        tagPaint
+                    )
+                }
+
+                // Square 100: Champagne-gold radial sunburst + jeweled vector crown in lower 60%
+                if (sq == 100) {
+                    drawEditorialCrownSanctuary(left, top, cell, palette)
+                }
+
+                // Ultra-subtle low-opacity upward chevron tucked ONLY in bottom-right of row-end turn tiles (10..90)
+                if (sq % 10 == 0 && sq in 10..90) {
+                    val cx = left + cell * 0.80f
+                    val cy = top + cell * 0.80f
+                    val r = cell * 0.075f
+                    val chev = Path().apply {
+                        moveTo(cx - r, cy + r * 0.42f)
+                        lineTo(cx, cy - r * 0.50f)
+                        lineTo(cx + r, cy + r * 0.42f)
+                    }
+                    drawPath(
+                        path = chev,
+                        color = palette.chevronColor,
+                        style = Stroke(
+                            width = (cell * 0.032f).coerceAtLeast(1.2f),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun DrawScope.drawEditorialCrownSanctuary(
+        left: Float,
+        top: Float,
+        cell: Float,
+        palette: EditorialBoardPalette
+    ) {
+        val cx = left + cell * 0.54f
+        val cy = top + cell * 0.67f
+        val glowR = cell * 0.42f
+
+        // Warm champagne radial glow
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(palette.crownGlowBright, palette.crownGoldDeep.copy(alpha = 0.12f), Color.Transparent),
+                center = Offset(cx, cy),
+                radius = glowR
+            ),
+            radius = glowR,
+            center = Offset(cx, cy)
+        )
+
+        // Geometric sunburst rays behind crown
+        val rayInner = cell * 0.16f
+        val rayOuter = cell * 0.30f
+        for (i in 0 until 8) {
+            val angle = i * (PI / 4.0)
+            val cosA = cos(angle).toFloat()
+            val sinA = sin(angle).toFloat()
+            drawLine(
+                color = palette.crownGoldBright.copy(alpha = 0.24f),
+                start = Offset(cx + cosA * rayInner, cy + sinA * rayInner),
+                end = Offset(cx + cosA * rayOuter, cy + sinA * rayOuter),
+                strokeWidth = (cell * 0.022f).coerceAtLeast(1.0f),
+                cap = StrokeCap.Round
+            )
+        }
+
+        // Crisp vector crown with jewel tips
+        val cw = cell * 0.40f
+        val ch = cell * 0.25f
+        val leftTip = Offset(cx - cw * 0.52f, cy - ch * 0.26f)
+        val midTip = Offset(cx, cy - ch * 0.54f)
+        val rightTip = Offset(cx + cw * 0.52f, cy - ch * 0.26f)
+        val crownPath = Path().apply {
+            moveTo(cx - cw * 0.44f, cy + ch * 0.48f)
+            lineTo(leftTip.x, leftTip.y)
+            lineTo(cx - cw * 0.20f, cy + ch * 0.08f)
+            lineTo(midTip.x, midTip.y)
+            lineTo(cx + cw * 0.20f, cy + ch * 0.08f)
+            lineTo(rightTip.x, rightTip.y)
+            lineTo(cx + cw * 0.44f, cy + ch * 0.48f)
+            close()
+        }
+        drawPath(
+            path = crownPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(palette.crownGoldBright, palette.crownGoldDeep),
+                startY = cy - ch * 0.56f,
+                endY = cy + ch * 0.52f
+            )
+        )
+        drawPath(
+            path = crownPath,
+            color = Color(0x99FFF7D6),
+            style = Stroke(width = (cell * 0.024f).coerceAtLeast(1.0f), join = StrokeJoin.Round)
+        )
+        // Crown base band + jewel tips
+        val gemR = (cell * 0.030f).coerceAtLeast(1.4f)
+        drawCircle(Color(0xFFFFF7D6), gemR, leftTip)
+        drawCircle(Color(0xFFFFF7D6), gemR * 1.15f, midTip)
+        drawCircle(Color(0xFFFFF7D6), gemR, rightTip)
+    }
+
+    /**
+     * Handcrafted warm mahogany/teak-to-honey-oak wooden ladders with brushed brass rivets
+     * and rounded tips trimmed cleanly inside their start/end squares.
+     */
+    private fun DrawScope.drawEditorialWoodenLadder(
+        startSq: Int,
+        endSq: Int,
+        boardF: Float,
+        cell: Float
+    ) {
+        val (start, end) = SnakesBoardGeometry.ladderEndpointsPx(
+            startSq = startSq,
+            endSq = endSq,
+            boardSizePx = boardF,
+            theme = SnakesBoardTheme.ESPRESSO_ROYAL
+        )
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val length = hypot(dx, dy).coerceAtLeast(1f)
+        val ux = dx / length
+        val uy = dy / length
+        val nx = -uy
+        val ny = ux
+
+        // Cleanly inset ends inside their start/end squares so rails never poke into adjacent tiles
+        val inset = cell * 0.14f
+        val p0 = Offset(start.x + ux * inset, start.y + uy * inset)
+        val p1 = Offset(end.x - ux * inset, end.y - uy * inset)
+        val usableLen = (length - inset * 2f).coerceAtLeast(cell * 0.42f)
+
+        val railHalfGap = cell * 0.17f
+        val railStroke = (cell * 0.085f).coerceAtLeast(3.0f)
+        val rungStroke = (cell * 0.068f).coerceAtLeast(2.3f)
+        val shadowOffset = Offset(cell * 0.068f, cell * 0.092f)
+
+        val l0 = Offset(p0.x + nx * railHalfGap, p0.y + ny * railHalfGap)
+        val l1 = Offset(p1.x + nx * railHalfGap, p1.y + ny * railHalfGap)
+        val r0 = Offset(p0.x - nx * railHalfGap, p0.y - ny * railHalfGap)
+        val r1 = Offset(p1.x - nx * railHalfGap, p1.y - ny * railHalfGap)
+
+        val rungCount = (usableLen / (cell * 0.44f)).roundToInt().coerceIn(3, 12)
+        val shadowColor = Color(0x66000000)
+        val darkWoodContour = Color(0xFF3E200B)
+        val teakDark = Color(0xFF8A501E)
+        val honeyOak = Color(0xFFD99B43)
+        val warmGoldEdge = Color(0xFFF2C974)
+        val brassRivet = Color(0xFFFFF0C2)
+
+        // 1. Soft offset cast shadow
+        for (i in 1..rungCount) {
+            val f = i.toFloat() / (rungCount + 1).toFloat()
+            val a = Offset(l0.x + (l1.x - l0.x) * f + shadowOffset.x, l0.y + (l1.y - l0.y) * f + shadowOffset.y)
+            val b = Offset(r0.x + (r1.x - r0.x) * f + shadowOffset.x, r0.y + (r1.y - r0.y) * f + shadowOffset.y)
+            drawLine(shadowColor, a, b, strokeWidth = rungStroke * 1.18f, cap = StrokeCap.Round)
+        }
+        drawLine(shadowColor, l0 + shadowOffset, l1 + shadowOffset, strokeWidth = railStroke * 1.18f, cap = StrokeCap.Round)
+        drawLine(shadowColor, r0 + shadowOffset, r1 + shadowOffset, strokeWidth = railStroke * 1.18f, cap = StrokeCap.Round)
+
+        // 2. Sculpted wooden cross-rungs
+        for (i in 1..rungCount) {
+            val f = i.toFloat() / (rungCount + 1).toFloat()
+            val a = Offset(l0.x + (l1.x - l0.x) * f, l0.y + (l1.y - l0.y) * f)
+            val b = Offset(r0.x + (r1.x - r0.x) * f, r0.y + (r1.y - r0.y) * f)
+            drawLine(darkWoodContour, a, b, strokeWidth = rungStroke * 1.25f, cap = StrokeCap.Round)
+            drawLine(
+                brush = Brush.linearGradient(colors = listOf(teakDark, honeyOak, warmGoldEdge), start = a, end = b),
+                start = a,
+                end = b,
+                strokeWidth = rungStroke * 0.80f,
+                cap = StrokeCap.Round
+            )
+        }
+
+        // 3. Sculpted warm teak-to-honey-oak parallel rails with specular inner highlight
+        listOf(l0 to l1, r0 to r1).forEach { (a, b) ->
+            drawLine(darkWoodContour, a, b, strokeWidth = railStroke * 1.24f, cap = StrokeCap.Round)
+            drawLine(
+                brush = Brush.linearGradient(colors = listOf(teakDark, honeyOak, warmGoldEdge), start = a, end = b),
+                start = a,
+                end = b,
+                strokeWidth = railStroke * 0.86f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = Color(0x88FFF4D2),
+                start = Offset(a.x - nx * railStroke * 0.14f, a.y - ny * railStroke * 0.14f),
+                end = Offset(b.x - nx * railStroke * 0.14f, b.y - ny * railStroke * 0.14f),
+                strokeWidth = railStroke * 0.24f,
+                cap = StrokeCap.Round
+            )
+        }
+
+        // 4. Brushed-brass joint rivets where rungs meet rails
+        val rivetR = (cell * 0.042f).coerceIn(1.5f, 3.4f)
+        for (i in 1..rungCount) {
+            val f = i.toFloat() / (rungCount + 1).toFloat()
+            val a = Offset(l0.x + (l1.x - l0.x) * f, l0.y + (l1.y - l0.y) * f)
+            val b = Offset(r0.x + (r1.x - r0.x) * f, r0.y + (r1.y - r0.y) * f)
+            drawCircle(darkWoodContour, radius = rivetR * 1.28f, center = a)
+            drawCircle(brassRivet, radius = rivetR, center = a)
+            drawCircle(darkWoodContour, radius = rivetR * 1.28f, center = b)
+            drawCircle(brassRivet, radius = rivetR, center = b)
+        }
+    }
+
+    /**
+     * Sinuous 64-point double-S sculpted serpent with slender natural taper, clipped dorsal
+     * diamond scales, thin specular ridge, and sleek angled viper head.
+     */
+    private fun DrawScope.drawEditorialDoubleSSnake(
+        headSq: Int,
+        tailSq: Int,
+        boardF: Float,
+        cell: Float,
+        theme: SnakesBoardTheme,
+        sp: EditorialSnakePalette
+    ) {
+        val sampleCount = 64
+        val pts = SnakesBoardGeometry.buildSnakeCurvePoints(headSq, tailSq, boardF, theme, sampleCount)
+        val normals = List(sampleCount + 1) { i ->
+            SnakesBoardGeometry.evaluateSnakeNormal(
+                headSq = headSq,
+                tailSq = tailSq,
+                t = i.toFloat() / sampleCount.toFloat(),
+                boardSizePx = boardF,
+                theme = theme
+            )
+        }
+
+        fun halfWidthAt(t: Float): Float {
+            val neckW = cell * 0.095f
+            val midW = cell * 0.162f
+            val tailW = cell * 0.022f
+            return when {
+                t <= 0.10f -> {
+                    val k = sin((t / 0.10f) * PI * 0.5).toFloat()
+                    neckW + (cell * 0.155f - neckW) * k
+                }
+                t <= 0.60f -> {
+                    val k = (t - 0.10f) / 0.50f
+                    val swell = sin(k * PI).toFloat() * (cell * 0.010f)
+                    cell * 0.155f + swell - (cell * 0.012f) * k
+                }
+                else -> {
+                    val u = ((t - 0.60f) / 0.40f).coerceIn(0f, 1f)
+                    val taper = (1f - u).pow(1.30f)
+                    tailW + (cell * 0.143f - tailW) * taper
+                }
+            }
+        }
+
+        val leftEdge = Array(sampleCount + 1) { i ->
+            val w = halfWidthAt(i.toFloat() / sampleCount.toFloat())
+            Offset(pts[i].x + normals[i].x * w, pts[i].y + normals[i].y * w)
+        }
+        val rightEdge = Array(sampleCount + 1) { i ->
+            val w = halfWidthAt(i.toFloat() / sampleCount.toFloat())
+            Offset(pts[i].x - normals[i].x * w, pts[i].y - normals[i].y * w)
+        }
+
+        val shadowShift = Offset(cell * 0.068f, cell * 0.092f)
 
         fun buildRibbonPath(shift: Offset = Offset.Zero): Path = Path().apply {
             moveTo(leftEdge[0].x + shift.x, leftEdge[0].y + shift.y)
             for (i in 1..sampleCount) {
                 lineTo(leftEdge[i].x + shift.x, leftEdge[i].y + shift.y)
             }
-            // Pointed whip tail tip
             lineTo(pts[sampleCount].x + shift.x, pts[sampleCount].y + shift.y)
             for (i in sampleCount downTo 0) {
                 lineTo(rightEdge[i].x + shift.x, rightEdge[i].y + shift.y)
@@ -866,131 +1763,123 @@ object SnakesBoardCache {
         val shadowPath = buildRibbonPath(shadowShift)
         val bodyPath = buildRibbonPath()
 
-        // 1. Soft offset floor shadow
-        drawPath(path = shadowPath, color = Color(0x4A000000))
+        // 1. Soft offset cast shadow
+        drawPath(path = shadowPath, color = Color(0x61000000))
 
-        // 2. Crisp filled tapered serpent ribbon with rich jewel/earth gradient
+        // 2. Rich 3-stop jewel gradient fill
         drawPath(
             path = bodyPath,
             brush = Brush.linearGradient(
-                colors = listOf(sp.bodyLight, sp.bodyDark),
+                colors = listOf(sp.bodyLight, sp.bodyMid, sp.bodyDark),
                 start = pts.first(),
                 end = pts.last()
             )
         )
 
-        // 3. Subtle low-contrast translucent dorsal diamond/chevron bands (NO polka dots!)
-        for (i in 4 until sampleCount - 5 step 4) {
-            val t = i.toFloat() / sampleCount.toFloat()
-            val w = halfWidthAt(t)
-            val p = pts[i]
-            val pNext = pts[(i + 1).coerceAtMost(sampleCount)]
-            val pPrev = pts[(i - 1).coerceAtLeast(0)]
-            val vx = pNext.x - pPrev.x
-            val vy = pNext.y - pPrev.y
-            val vLen = hypot(vx, vy).coerceAtLeast(1f)
-            val ux = vx / vLen
-            val uy = vy / vLen
-            val nx = normals[i].x
-            val ny = normals[i].y
+        // 3. Clipped low-contrast dorsal diamond scales + glossy top specular ridge
+        clipPath(bodyPath) {
+            for (i in 4 until sampleCount - 6 step 4) {
+                val t = i.toFloat() / sampleCount.toFloat()
+                val w = halfWidthAt(t)
+                val p = pts[i]
+                val pNext = pts[(i + 1).coerceAtMost(sampleCount)]
+                val pPrev = pts[(i - 1).coerceAtLeast(0)]
+                val vx = pNext.x - pPrev.x
+                val vy = pNext.y - pPrev.y
+                val vLen = hypot(vx, vy).coerceAtLeast(1f)
+                val ux = vx / vLen
+                val uy = vy / vLen
+                val nx = normals[i].x
+                val ny = normals[i].y
 
-            val halfLen = w * 0.72f
-            val halfSpan = w * 0.62f
-            val diamond = Path().apply {
-                moveTo(p.x - ux * halfLen, p.y - uy * halfLen)
-                lineTo(p.x + nx * halfSpan, p.y + ny * halfSpan)
-                lineTo(p.x + ux * halfLen, p.y + uy * halfLen)
-                lineTo(p.x - nx * halfSpan, p.y - ny * halfSpan)
-                close()
+                val halfLen = w * 0.80f
+                val halfSpan = w * 0.56f
+                val diamond = Path().apply {
+                    moveTo(p.x - ux * halfLen, p.y - uy * halfLen)
+                    lineTo(p.x + nx * halfSpan, p.y + ny * halfSpan)
+                    lineTo(p.x + ux * halfLen, p.y + uy * halfLen)
+                    lineTo(p.x - nx * halfSpan, p.y - ny * halfSpan)
+                    close()
+                }
+                drawPath(path = diamond, color = sp.dorsalPattern.copy(alpha = 0.22f))
+            }
+
+            val sheenPath = Path().apply {
+                for (i in 1 until sampleCount - 3) {
+                    val w = halfWidthAt(i.toFloat() / sampleCount.toFloat())
+                    val sx = pts[i].x + normals[i].x * (w * 0.36f)
+                    val sy = pts[i].y + normals[i].y * (w * 0.36f)
+                    if (i == 1) moveTo(sx, sy) else lineTo(sx, sy)
+                }
             }
             drawPath(
-                path = diamond,
-                color = sp.dorsalPattern.copy(alpha = 0.22f)
+                path = sheenPath,
+                color = Color(0x38FFFFFF),
+                style = Stroke(width = (cell * 0.036f).coerceAtLeast(1.2f), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         }
 
-        // 4. Clean single top-edge specular sheen line along upper body spine
-        val sheenPath = Path().apply {
-            for (i in 1 until sampleCount - 2) {
-                val w = halfWidthAt(i.toFloat() / sampleCount.toFloat())
-                val sx = pts[i].x + normals[i].x * (w * 0.34f)
-                val sy = pts[i].y + normals[i].y * (w * 0.34f)
-                if (i == 1) moveTo(sx, sy) else lineTo(sx, sy)
-            }
-        }
-        drawPath(
-            path = sheenPath,
-            color = sp.specularTint.copy(alpha = 0.26f),
-            style = Stroke(width = (cell * 0.042f).coerceAtLeast(1.3f), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-
-        // 5. Refined dark contour hairline around the ribbon
+        // 4. Crisp dark contour rim around serpent ribbon
         drawPath(
             path = bodyPath,
-            color = sp.outlineColor.copy(alpha = 0.85f),
+            color = sp.outlineColor.copy(alpha = 0.88f),
             style = Stroke(width = (cell * 0.028f).coerceAtLeast(1.1f), join = StrokeJoin.Round)
         )
 
-        // 6. Sculpted Tapered Diamond Serpent Head rotated along entry tangent
+        // 5. Sleek elongated arrowhead/viper head (0.44*cell × 0.30*cell) aligned to spine neck
         val headCenter = pts[0]
-        val neckPoint = pts[2]
+        val neckPoint = pts[3]
         val forwardAngle = atan2(headCenter.y - neckPoint.y, headCenter.x - neckPoint.x)
         val fx = cos(forwardAngle)
         val fy = sin(forwardAngle)
         val rx = -fy
         val ry = fx
 
-        val headLen = cell * 0.27f
-        val headWidth = cell * 0.205f
+        val headHalfLen = cell * 0.22f
+        val headHalfW = cell * 0.15f
 
-        // Delicate crimson forked tongue flicking forward from snout
-        val tongueBase = Offset(headCenter.x + fx * headLen * 0.92f, headCenter.y + fy * headLen * 0.92f)
-        val tongueMid = Offset(headCenter.x + fx * headLen * 1.46f, headCenter.y + fy * headLen * 1.46f)
-        val forkLen = headLen * 0.38f
-        val forkSpread = headWidth * 0.34f
-        val forkL = Offset(
-            tongueMid.x + fx * forkLen + rx * forkSpread,
-            tongueMid.y + fy * forkLen + ry * forkSpread
-        )
-        val forkR = Offset(
-            tongueMid.x + fx * forkLen - rx * forkSpread,
-            tongueMid.y + fy * forkLen - ry * forkSpread
-        )
-        val tongueStroke = (cell * 0.026f).coerceAtLeast(1.0f)
-        val tongueColor = Color(0xFFD93848)
+        // Delicate miniature crimson forked tongue (0.16*cell)
+        val tongueBase = Offset(headCenter.x + fx * headHalfLen * 0.94f, headCenter.y + fy * headHalfLen * 0.94f)
+        val tongueMid = Offset(headCenter.x + fx * (headHalfLen + cell * 0.10f), headCenter.y + fy * (headHalfLen + cell * 0.10f))
+        val forkLen = cell * 0.06f
+        val forkSpread = cell * 0.045f
+        val forkL = Offset(tongueMid.x + fx * forkLen + rx * forkSpread, tongueMid.y + fy * forkLen + ry * forkSpread)
+        val forkR = Offset(tongueMid.x + fx * forkLen - rx * forkSpread, tongueMid.y + fy * forkLen - ry * forkSpread)
+        val tongueStroke = (cell * 0.024f).coerceAtLeast(1.0f)
+        val tongueColor = Color(0xFFE03E4E)
         drawLine(tongueColor, tongueBase, tongueMid, strokeWidth = tongueStroke, cap = StrokeCap.Round)
         drawLine(tongueColor, tongueMid, forkL, strokeWidth = tongueStroke * 0.82f, cap = StrokeCap.Round)
         drawLine(tongueColor, tongueMid, forkR, strokeWidth = tongueStroke * 0.82f, cap = StrokeCap.Round)
 
-        fun buildHeadPath(shift: Offset = Offset.Zero): Path {
+        fun buildViperHeadPath(shift: Offset = Offset.Zero): Path {
             val hc = headCenter + shift
-            val snout = Offset(hc.x + fx * headLen, hc.y + fy * headLen)
-            val templeL = Offset(hc.x - fx * headLen * 0.08f + rx * headWidth, hc.y - fy * headLen * 0.08f + ry * headWidth)
-            val templeR = Offset(hc.x - fx * headLen * 0.08f - rx * headWidth, hc.y - fy * headLen * 0.08f - ry * headWidth)
-            val neckBack = Offset(hc.x - fx * headLen * 0.72f, hc.y - fy * headLen * 0.72f)
+            val snout = Offset(hc.x + fx * headHalfLen, hc.y + fy * headHalfLen)
+            val jawL = Offset(hc.x - fx * headHalfLen * 0.24f + rx * headHalfW, hc.y - fy * headHalfLen * 0.24f + ry * headHalfW)
+            val jawR = Offset(hc.x - fx * headHalfLen * 0.24f - rx * headHalfW, hc.y - fy * headHalfLen * 0.24f - ry * headHalfW)
+            val neckBack = Offset(hc.x - fx * headHalfLen * 0.95f, hc.y - fy * headHalfLen * 0.95f)
             return Path().apply {
                 moveTo(snout.x, snout.y)
                 quadraticTo(
-                    hc.x + fx * headLen * 0.45f + rx * headWidth * 0.92f,
-                    hc.y + fy * headLen * 0.45f + ry * headWidth * 0.92f,
-                    templeL.x,
-                    templeL.y
+                    hc.x + fx * headHalfLen * 0.32f + rx * headHalfW * 0.96f,
+                    hc.y + fy * headHalfLen * 0.32f + ry * headHalfW * 0.96f,
+                    jawL.x,
+                    jawL.y
                 )
                 quadraticTo(
-                    neckBack.x + rx * headWidth * 0.56f,
-                    neckBack.y + ry * headWidth * 0.56f,
+                    neckBack.x + rx * headHalfW * 0.45f,
+                    neckBack.y + ry * headHalfW * 0.45f,
                     neckBack.x,
                     neckBack.y
                 )
                 quadraticTo(
-                    neckBack.x - rx * headWidth * 0.56f,
-                    neckBack.y - ry * headWidth * 0.56f,
-                    templeR.x,
-                    templeR.y
+                    neckBack.x - rx * headHalfW * 0.45f,
+                    neckBack.y - ry * headHalfW * 0.45f,
+                    jawR.x,
+                    jawR.y
                 )
                 quadraticTo(
-                    hc.x + fx * headLen * 0.45f - rx * headWidth * 0.92f,
-                    hc.y + fy * headLen * 0.45f - ry * headWidth * 0.92f,
+                    hc.x + fx * headHalfLen * 0.32f - rx * headHalfW * 0.96f,
+                    hc.y + fy * headHalfLen * 0.32f - ry * headHalfW * 0.96f,
                     snout.x,
                     snout.y
                 )
@@ -998,52 +1887,137 @@ object SnakesBoardCache {
             }
         }
 
-        // Head floor shadow + rich jewel fill + outline
-        drawPath(path = buildHeadPath(shadowShift), color = Color(0x4A000000))
-        val headPath = buildHeadPath()
+        drawPath(path = buildViperHeadPath(shadowShift), color = Color(0x5A000000))
+        val headPath = buildViperHeadPath()
         drawPath(
             path = headPath,
             brush = Brush.radialGradient(
                 colors = listOf(sp.bodyLight, sp.bodyDark),
-                center = Offset(headCenter.x + fx * headLen * 0.14f, headCenter.y + fy * headLen * 0.14f),
-                radius = headLen * 1.15f
+                center = Offset(headCenter.x + fx * headHalfLen * 0.12f, headCenter.y + fy * headHalfLen * 0.12f),
+                radius = headHalfLen * 1.35f
             )
         )
         drawPath(
             path = headPath,
-            color = sp.outlineColor.copy(alpha = 0.88f),
+            color = sp.outlineColor.copy(alpha = 0.92f),
             style = Stroke(width = (cell * 0.028f).coerceAtLeast(1.1f), join = StrokeJoin.Round)
         )
 
-        // Subtle crown crest sheen on head
-        drawCircle(
-            color = sp.specularTint.copy(alpha = 0.24f),
-            radius = headWidth * 0.36f,
-            center = Offset(headCenter.x + fx * headLen * 0.06f, headCenter.y + fy * headLen * 0.06f)
-        )
-
-        // Gold/amber slit eyes oriented along the diamond head
-        val eyeForward = headLen * 0.22f
-        val eyeSide = headWidth * 0.48f
-        val eyeR = (cell * 0.056f).coerceAtLeast(2.0f)
+        // Angled amber-gold almond viper eyes with fine dark slit pupils
+        val eyeForward = headHalfLen * 0.16f
+        val eyeSide = headHalfW * 0.48f
+        val eyeLen = (cell * 0.064f).coerceAtLeast(2.2f)
+        val eyeWid = (cell * 0.038f).coerceAtLeast(1.5f)
         val eyeL = Offset(headCenter.x + fx * eyeForward + rx * eyeSide, headCenter.y + fy * eyeForward + ry * eyeSide)
-        val eyeRPos = Offset(headCenter.x + fx * eyeForward - rx * eyeSide, headCenter.y + fy * eyeForward - ry * eyeSide)
-        listOf(eyeL, eyeRPos).forEach { eye ->
-            drawCircle(sp.outlineColor, radius = eyeR * 1.22f, center = eye)
-            drawCircle(sp.eyeIris, radius = eyeR, center = eye)
-            // Vertical-style viper slit aligned with forward axis
+        val eyeR = Offset(headCenter.x + fx * eyeForward - rx * eyeSide, headCenter.y + fy * eyeForward - ry * eyeSide)
+
+        listOf(eyeL, eyeR).forEach { eye ->
+            val almond = Path().apply {
+                moveTo(eye.x + fx * eyeLen, eye.y + fy * eyeLen)
+                quadraticTo(eye.x + rx * eyeWid, eye.y + ry * eyeWid, eye.x - fx * eyeLen, eye.y - fy * eyeLen)
+                quadraticTo(eye.x - rx * eyeWid, eye.y - ry * eyeWid, eye.x + fx * eyeLen, eye.y + fy * eyeLen)
+                close()
+            }
+            drawPath(almond, sp.eyeIris)
+            drawPath(almond, sp.outlineColor, style = Stroke(width = (cell * 0.018f).coerceAtLeast(0.8f)))
+            // Fine dark slit pupil
             drawLine(
                 color = Color(0xFF120A06),
-                start = Offset(eye.x - fx * eyeR * 0.62f, eye.y - fy * eyeR * 0.62f),
-                end = Offset(eye.x + fx * eyeR * 0.62f, eye.y + fy * eyeR * 0.62f),
-                strokeWidth = (eyeR * 0.44f).coerceAtLeast(1.0f),
+                start = Offset(eye.x - fx * eyeLen * 0.56f, eye.y - fy * eyeLen * 0.56f),
+                end = Offset(eye.x + fx * eyeLen * 0.56f, eye.y + fy * eyeLen * 0.56f),
+                strokeWidth = (eyeWid * 0.48f).coerceAtLeast(0.9f),
                 cap = StrokeCap.Round
             )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.88f),
-                radius = eyeR * 0.22f,
-                center = Offset(eye.x - eyeR * 0.26f, eye.y - eyeR * 0.26f)
-            )
         }
+    }
+
+    /**
+     * Renders every tile numeral (`1..100`) on the TOP LAYER above ladders & serpents with a
+     * subtle crisp halo so numbers are 100% unobstructed on every square.
+     */
+    private fun DrawScope.drawEditorialTopLayerNumbers(
+        cell: Float,
+        palette: EditorialBoardPalette
+    ) {
+        val textSizePx = (cell * 0.255f).coerceIn(11.5f, 36f)
+        val haloOffset = (cell * 0.022f).coerceIn(0.8f, 2.2f)
+
+        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = textSizePx
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            color = palette.numberHaloColor.toArgb()
+            style = Paint.Style.FILL_AND_STROKE
+            strokeWidth = (cell * 0.055f).coerceIn(1.8f, 4.2f)
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = textSizePx
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+        }
+
+        for (row in 0 until 10) {
+            for (col in 0 until 10) {
+                val sq = gridCellToSquare(row, col)
+                val x = col * cell + cell * 0.11f
+                val y = row * cell + cell * 0.295f
+                val label = sq.toString()
+
+                drawContext.canvas.nativeCanvas.drawText(
+                    label,
+                    x + haloOffset,
+                    y + haloOffset,
+                    haloPaint
+                )
+
+                numPaint.color = if (sq == 1 || sq == 100) {
+                    palette.numberOnAccent.toArgb()
+                } else {
+                    palette.numberColor.toArgb()
+                }
+                drawContext.canvas.nativeCanvas.drawText(label, x, y, numPaint)
+            }
+        }
+    }
+
+    private fun DrawScope.drawEditorialOuterBezel(
+        boardF: Float,
+        cell: Float,
+        palette: EditorialBoardPalette
+    ) {
+        val bezelW = (cell * 0.135f).coerceIn(3.5f, 8.5f)
+        val brassW = (cell * 0.032f).coerceIn(1.1f, 2.4f)
+
+        // Subtle inner board vignette shadow
+        val vigW = cell * 0.16f
+        drawRect(
+            color = Color(0x36000000),
+            topLeft = Offset(bezelW, bezelW),
+            size = Size(boardF - bezelW * 2f, boardF - bezelW * 2f),
+            style = Stroke(width = vigW * 0.45f)
+        )
+
+        // Outer mahogany / walnut / emerald bevel frame
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(palette.frameOuterTop, palette.frameOuterBottom),
+                startY = 0f,
+                endY = boardF
+            ),
+            topLeft = Offset(bezelW * 0.5f, bezelW * 0.5f),
+            size = Size(boardF - bezelW, boardF - bezelW),
+            style = Stroke(width = bezelW)
+        )
+
+        // Inset brushed-brass hairline
+        val brassInset = bezelW + brassW * 0.5f
+        drawRect(
+            color = palette.frameBrassHairline.copy(alpha = 0.88f),
+            topLeft = Offset(brassInset, brassInset),
+            size = Size(boardF - brassInset * 2f, boardF - brassInset * 2f),
+            style = Stroke(width = brassW)
+        )
     }
 }

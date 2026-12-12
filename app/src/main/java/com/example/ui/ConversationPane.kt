@@ -1304,10 +1304,10 @@ fun ConversationPane(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .then(
-                                    if (isChatLocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        Modifier.blur(20.dp)
-                                    } else {
-                                        Modifier
+                                    when {
+                                        isChatLocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> Modifier.blur(20.dp)
+                                        (actionTargetMessage != null || infoTargetMessage != null) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> Modifier.blur(10.dp)
+                                        else -> Modifier
                                     }
                                 )
                         ) {
@@ -1831,16 +1831,33 @@ fun ConversationPane(
             }
         }
 
-        // 5. Blurred Dimmed Long-Press Context Overlay (Floating Emoji Pill Bar + Group Actions)
-        val contextTarget = actionTargetMessage
-        val seenSummaryText = remember(contextTarget, chat.readCursors, chat.participantIds) {
+        // 5. Frosted Obsidian Spotlight Long-Press Overlay (Floating Emoji Capsule + Two-Card Menu)
+        val contextTarget = remember(actionTargetMessage, messages) {
+            actionTargetMessage?.let { target ->
+                messages.firstOrNull { it.id == target.id } ?: target
+            }
+        }
+        val contextReceiptStatus = remember(contextTarget, chat.readCursors, chat.deliveryCursors, chat.participantIds, currentUserId) {
+            if (contextTarget != null && contextTarget.senderId == currentUserId && !contextTarget.isSystemMessage) {
+                chat.resolveOutgoingTickState(msg = contextTarget, myUid = currentUserId)
+            } else {
+                MessageDeliveryStatus.SENT
+            }
+        }
+        val seenSummaryText = remember(contextTarget, contextReceiptStatus, chat.readCursors, chat.participantIds, chat.isGroup) {
             if (contextTarget == null || contextTarget.isDeletedEffective || contextTarget.isSystemMessage) {
                 null
-            } else {
+            } else if (chat.isGroup) {
                 val (seen, total) = chat.seenCountFor(contextTarget)
-                if (chat.isGroup && total > 0) "Seen by $seen of $total"
-                else if (seen > 0) "Read"
-                else null
+                if (total > 0) "Seen $seen/$total" else null
+            } else if (contextTarget.senderId == currentUserId) {
+                when (contextReceiptStatus) {
+                    MessageDeliveryStatus.SEEN -> "Seen"
+                    MessageDeliveryStatus.DELIVERED -> "Delivered"
+                    else -> "Sent"
+                }
+            } else {
+                null
             }
         }
         MessageContextOverlay(
@@ -1854,6 +1871,7 @@ fun ConversationPane(
                 !contextTarget.isDeletedEffective &&
                 !contextTarget.isSystemMessage &&
                 (contextTarget.senderId == currentUserId || chat.isGroupAdmin(currentUserId) || isSuperAdmin),
+            receiptStatus = contextReceiptStatus,
             seenSummary = seenSummaryText,
             onDismiss = { actionTargetMessage = null },
             onReact = { msg, emoji -> onToggleReaction(msg.id, emoji) },
@@ -1876,7 +1894,12 @@ fun ConversationPane(
         )
     }
 
-    infoTargetMessage?.let { msg ->
+    val liveInfoTarget = remember(infoTargetMessage, messages) {
+        infoTargetMessage?.let { target ->
+            messages.firstOrNull { it.id == target.id } ?: target
+        }
+    }
+    liveInfoTarget?.let { msg ->
         MessageInfoSheet(
             message = msg,
             chat = chat,
@@ -2398,10 +2421,12 @@ private fun SwipeableMessageBubbleRow(
                         }
                     }
                 } else {
-                    val bubbleBgModifier = if (isOwnMessage) {
-                        Modifier.background(chatColors.outgoingBubbleBrush, shape = bubbleShape)
-                    } else {
-                        Modifier.background(chatColors.incomingBubble, shape = bubbleShape)
+                    val bubbleBgModifier = when {
+                        isCaptionlessMedia && chatColors.isMidnightCarnival -> Modifier
+                            .background(Color(0xFF0E1A26), shape = bubbleShape)
+                            .border(1.dp, Color(0x28FFFFFF), bubbleShape)
+                        isOwnMessage -> Modifier.background(chatColors.outgoingBubbleBrush, shape = bubbleShape)
+                        else -> Modifier.background(chatColors.incomingBubble, shape = bubbleShape)
                     }
 
                     val highlightBorderModifier = when {
@@ -2458,11 +2483,13 @@ private fun SwipeableMessageBubbleRow(
                                 Column(
                                     modifier = Modifier.padding(
                                         horizontal = when {
+                                            isCaptionlessMedia && chatColors.isMidnightCarnival -> 2.dp
                                             isCompactMediaGrid -> 3.dp
                                             isRichMediaBubble -> 10.dp
                                             else -> 15.dp
                                         },
                                         vertical = when {
+                                            isCaptionlessMedia && chatColors.isMidnightCarnival -> 2.dp
                                             isCompactMediaGrid -> 3.dp
                                             isRichMediaBubble -> 9.dp
                                             else -> 10.dp

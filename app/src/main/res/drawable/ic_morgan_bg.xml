@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Deep Midnight-Espresso editorial gradient backdrop -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="108"
+                android:endY="108"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item
+                    android:color="#FF1E1815"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF141110"
+                    android:offset="0.52" />
+                <item
+                    android:color="#FF0D0B0A"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Warm Terracotta radial glow behind the monogram -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="72"
+                android:centerY="36"
+                android:gradientRadius="62"
+                android:type="radial">
+                <item
+                    android:color="#3CE06D44"
+                    android:offset="0.0" />
+                <item
+                    android:color="#1AE06D44"
+                    android:offset="0.48" />
+                <item
+                    android:color="#00E06D44"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle Mint ambient kiss in lower-left for multi-tone street depth -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="28"
+                android:centerY="84"
+                android:gradientRadius="44"
+                android:type="radial">
+                <item
+                    android:color="#1A82F896"
+                    android:offset="0.0" />
+                <item
+                    android:color="#0082F896"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Faint diagonal architectural sheen lines -->
+    <path
+        android:pathData="M-12,36 L36,-12 M-12,72 L72,-12 M-12,108 L108,-12 M24,108 L108,24 M60,108 L108,60"
+        android:strokeAlpha="0.055"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="0.7" />
+</vector>

@@ -571,10 +571,9 @@ data class ChatMessage(
     }
 
     fun canBeEditedBy(uid: String, nowMs: Long = System.currentTimeMillis()): Boolean {
-        if (isDeletedEffective || isSystemMessage || isSendingLocal || isFailedLocal) return false
-        if (senderId != uid || messageType != MessageType.TEXT) return false
-        val sentAt = serverTimestampMs.takeIf { it > 0L } ?: createdAt?.toDate()?.time ?: return true
-        return (nowMs - sentAt) <= ChatSchemaConstants.EDIT_WINDOW_MS
+        if (uid.isBlank() || isDeletedEffective || isSystemMessage || isSendingLocal || isFailedLocal) return false
+        if (senderId != uid) return false
+        return messageType == MessageType.TEXT || (messageType in setOf(MessageType.IMAGE, MessageType.VIDEO) && text.isNotBlank())
     }
 
     fun deletedDisplayText(): String {
