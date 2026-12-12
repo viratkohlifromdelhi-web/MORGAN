@@ -212,6 +212,19 @@ fun ChatListPane(
         pageCount = { 4 }
     )
 
+    // Cold-start protection: Frame 0 composes ONLY Page 0 (All), then flips beyondViewportPageCount -> 3
+    // right after Frame 1 + main-thread idle so Unread/Groups/Voice Live are warm with zero launch penalty.
+    var pagerOffscreenLimit by remember { mutableIntStateOf(if (selectedFilterIndex == 0) 0 else 3) }
+    if (selectedFilterIndex != 0 && pagerOffscreenLimit < 3) {
+        pagerOffscreenLimit = 3
+    }
+    LaunchedEffect(Unit) {
+        if (pagerOffscreenLimit < 3) {
+            awaitFirstFrameAndIdle()
+            pagerOffscreenLimit = 3
+        }
+    }
+
     // Sync external filter updates (e.g., tapping bottom Groups/Chats tab) into HorizontalPager
     LaunchedEffect(selectedFilterIndex) {
         if (filterPagerState.currentPage != selectedFilterIndex && !filterPagerState.isScrollInProgress) {
@@ -563,11 +576,11 @@ fun ChatListPane(
                             )
                         } else {
                             // Keep-Alive 4-Page HorizontalPager (All | Unread | Groups | Voice Live):
-                            // beyondViewportPageCount = 3 keeps all 4 filter lists warm in memory
-                            // with independent LazyListStates and 1:1 drawBehind pill tracking.
+                            // Frame 0 starts at offscreen = 0 for fast cold start, then flips to 3 after idle
+                            // so all 4 filter lists stay warm in memory with independent LazyListStates.
                             HorizontalPager(
                                 state = filterPagerState,
-                                beyondViewportPageCount = 3,
+                                beyondViewportPageCount = pagerOffscreenLimit,
                                 key = { it },
                                 modifier = Modifier.fillMaxSize()
                             ) { pageIndex ->

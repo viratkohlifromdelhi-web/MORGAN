@@ -166,8 +166,10 @@ fun AdminPanelScreen(
     // Global manual refresh trigger for all live listeners
     var refreshNonce by remember { mutableIntStateOf(0) }
 
-    // Tab 1: Users Data state (real-time stream + per-user safe credentials lookup)
-    var adminUsers by remember { mutableStateOf<List<UserProfile>>(emptyList()) }
+    // Tab 1: Users Data state (seeded immediately from RAM OfflineSnapshotStore/AppPreloader so Frame 0 has zero spinner)
+    var adminUsers by remember {
+        mutableStateOf(com.example.data.AppPreloader.usersById.value.values.toList())
+    }
     var credentialsByUid by remember { mutableStateOf<Map<String, AdminUserCredentialsRecord>>(emptyMap()) }
     var credentialsError by remember { mutableStateOf<String?>(null) }
     var usersCursor by remember { mutableStateOf<DocumentSnapshot?>(null) }
@@ -180,8 +182,10 @@ fun AdminPanelScreen(
     var isLoadingInspection by remember { mutableStateOf(false) }
     var togglingWorldUid by remember { mutableStateOf<String?>(null) }
 
-    // Tab 2: All Chats Inspector state
-    var allChats by remember { mutableStateOf<List<ChatRoom>>(emptyList()) }
+    // Tab 2: All Chats Inspector state (seeded from RAM snapshot)
+    var allChats by remember {
+        mutableStateOf(com.example.data.AppPreloader.cachedChats.value)
+    }
     var chatsCursor by remember { mutableStateOf<DocumentSnapshot?>(null) }
     var chatsHasMore by remember { mutableStateOf(true) }
     var isLoadingChats by remember { mutableStateOf(false) }
@@ -675,7 +679,8 @@ fun AdminPanelScreen(
         }
     }
 
-    BackHandler(enabled = true) {
+    val isOverlayActive = com.example.ui.LocalWarmOverlayActive.current
+    BackHandler(enabled = isOverlayActive) {
         if (gateMode == PinGateMode.CHANGE_PIN) {
             gateMode = PinGateMode.NONE
         } else {

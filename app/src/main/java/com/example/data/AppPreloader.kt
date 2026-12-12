@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.os.Process
 import android.util.Log
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -52,8 +53,11 @@ object AppPreloader {
 
     @Volatile
     private var activeUid: String? = null
+    @Volatile
+    private var stage2HydratedUid: String? = null
     private var preloadJob: Job? = null
     private var hydrateJob: Job? = null
+    private var stage2HydrateJob: Job? = null
     private var chatsPersistJob: Job? = null
     private var messagesPersistJob: Job? = null
     private var usersPersistJob: Job? = null
@@ -88,11 +92,11 @@ object AppPreloader {
     val isLiveSyncing: StateFlow<Boolean> = _isLiveSyncing.asStateFlow()
 
     /**
-     * Non-blocking cold-start hydration launched off the Main thread (e.g. from `App.onCreate()`
-     * or `MorganAppRoot`). Restores profile, chats, top-15 recent chat messages, World directory
-     * users, and rivalries in parallel on [Dispatchers.IO].
+     * Stage 1 (Instant cold start): reads ONLY the tiny `chats_index.json` + `profile.json`
+     * on [Dispatchers.IO] so Home Messages populates within ~50-100ms without parsing message
+     * histories, World directory, rivalries, or opening Coil's 250 MB disk cache.
      */
-    fun hydrateFromDiskAsync(context: Context, uid: String) {
+    fun hydrateFastChatIndexAsync(context: Context, uid: String) {
         val cleanUid = uid.trim()
         if (cleanUid.isBlank()) return
         val appCtx = context.applicationContext
@@ -102,46 +106,116 @@ object AppPreloader {
 
         hydrateJob?.cancel()
         hydrateJob = scope.launch {
-            val bundle = OfflineSnapshotStore.loadUserBundle(appCtx, cleanUid)
+            val stage1 = OfflineSnapshotStore.loadStage1FastIndex(appCtx, cleanUid)
             if (activeUid != cleanUid) return@launch
 
-            bundle.profile?.let { prof ->
+            stage1.profile?.let { prof ->
                 if (_cachedCurrentUserProfile.value == null) {
                     _cachedCurrentUserProfile.value = prof
                 }
             }
-            if (bundle.chats.isNotEmpty() && _cachedChats.value.isEmpty()) {
-                _cachedChats.value = bundle.chats
+            if (stage1.chats.isNotEmpty() && _cachedChats.value.isEmpty()) {
+                _cachedChats.value = stage1.chats
             }
-            if (bundle.messagesByChatId.isNotEmpty()) {
+            _isInitialCacheReady.value = true
+        }
+    }
+
+    /**
+     * Stage 2 (Deferred strictly AFTER Frame 1 + main-thread idle):
+     * Hydrates top-20 chat messages (`cachedMessagesByChatId`), `usersById` full profiles,
+     * and `cachedRivalries` at low background priority, then gently warms Coil avatars &
+     * 540px chat media thumbnails.
+     */
+    fun hydrateDeferredDataAsync(context: Context, uid: String) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        if (stage2HydratedUid == cleanUid && stage2HydrateJob?.isActive == true) return
+        if (stage2HydratedUid == cleanUid && _cachedMessagesByChatId.value.isNotEmpty()) return
+        activeUid = cleanUid
+        stage2HydratedUid = cleanUid
+
+        stage2HydrateJob?.cancel()
+        stage2HydrateJob = scope.launch {
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+            val stage2 = OfflineSnapshotStore.loadStage2DeferredBundle(appCtx, cleanUid)
+            if (activeUid != cleanUid) return@launch
+
+            if (stage2.messagesByChatId.isNotEmpty()) {
                 _cachedMessagesByChatId.update { existing ->
-                    val merged = LinkedHashMap(bundle.messagesByChatId)
+                    val merged = LinkedHashMap(stage2.messagesByChatId)
                     existing.forEach { (k, v) -> if (v.isNotEmpty()) merged[k] = v }
                     merged
                 }
             }
-            if (bundle.usersById.isNotEmpty()) {
+            if (stage2.usersById.isNotEmpty()) {
                 _usersById.update { existing ->
-                    val merged = LinkedHashMap(bundle.usersById)
+                    val merged = LinkedHashMap(stage2.usersById)
                     merged.putAll(existing)
                     merged
                 }
             }
-            if (bundle.rivalries.isNotEmpty()) {
+            if (stage2.rivalries.isNotEmpty()) {
                 _cachedRivalries.update { existing ->
-                    val merged = LinkedHashMap(bundle.rivalries)
+                    val merged = LinkedHashMap(stage2.rivalries)
                     merged.putAll(existing)
                     merged
                 }
             }
-            _isInitialCacheReady.value = true
 
-            // Immediately warm current profile + top-20 chat/group + top-15 World avatars into Coil memory cache
+            // Gently warm top-20 chat/group + top-15 World avatars & top-10 540px media thumbnails post-idle
             warmTopChatAvatars(
                 appCtx = appCtx,
                 topChats = _cachedChats.value.take(20),
                 worldUsers = _usersById.value.values.take(15)
             )
+            warmTopChatMediaThumbnails(
+                appCtx = appCtx,
+                topChats = _cachedChats.value.take(10),
+                messagesByChat = _cachedMessagesByChatId.value
+            )
+        }
+    }
+
+    /**
+     * Backward-compatible alias that runs Stage-1 fast index hydration only so cold start stays fast.
+     */
+    fun hydrateFromDiskAsync(context: Context, uid: String) {
+        hydrateFastChatIndexAsync(context, uid)
+    }
+
+    private fun warmTopChatMediaThumbnails(
+        appCtx: Context,
+        topChats: List<ChatRoom>,
+        messagesByChat: Map<String, List<ChatMessage>>
+    ) {
+        if (topChats.isEmpty() || messagesByChat.isEmpty()) return
+        val imageLoader = MorganGifImageLoader.get(appCtx)
+        val urls = LinkedHashSet<String>()
+        topChats.forEach { room ->
+            val msgs = messagesByChat[room.id] ?: return@forEach
+            val latestMedia = msgs.asReversed().firstOrNull { msg ->
+                !msg.deleted && (msg.messageType == MessageType.IMAGE || msg.messageType == MessageType.VIDEO)
+            } ?: return@forEach
+            val thumb = when (latestMedia.messageType) {
+                MessageType.IMAGE -> latestMedia.mediaUrl?.takeIf { it.startsWith("http") }
+                MessageType.VIDEO -> latestMedia.mediaThumbnailUrl.takeIf { it.startsWith("http") }
+                    ?: latestMedia.thumbnailUrl?.takeIf { it.startsWith("http") }
+                else -> null
+            }
+            if (!thumb.isNullOrBlank()) urls.add(thumb)
+        }
+        urls.take(10).forEach { url ->
+            runCatching {
+                val req = MorganImageRequests.buildChatThumbnailRequest(
+                    context = appCtx,
+                    url = url,
+                    maxPx = 540
+                )
+                imageLoader.enqueue(req)
+            }
         }
     }
 
@@ -294,10 +368,10 @@ object AppPreloader {
         _preloadProgress.value = 0.12f
         _isLiveSyncing.value = NetworkMonitor.isOnline.value
 
-        hydrateFromDiskAsync(appCtx, cleanUid)
-        AssetVaultManager.ensureVaultReady(appCtx)
+        hydrateFastChatIndexAsync(appCtx, cleanUid)
 
         preloadJob = scope.launch {
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
             runCatching { FirebaseProvider.keepSyncedUserInvites(cleanUid, true) }
             val firestore = FirebaseProvider.getFirestore(appCtx).getOrNull()
             val auth = FirebaseProvider.getAuth(appCtx).getOrNull()
@@ -477,6 +551,9 @@ object AppPreloader {
         preloadJob = null
         hydrateJob?.cancel()
         hydrateJob = null
+        stage2HydrateJob?.cancel()
+        stage2HydrateJob = null
+        stage2HydratedUid = null
         chatsPersistJob?.cancel()
         chatsPersistJob = null
         messagesPersistJob?.cancel()

@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.os.Process
 import android.util.Log
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -37,8 +38,9 @@ import kotlinx.coroutines.withContext
  *
  * Tracks `asset_vault_version = BuildConfig.VERSION_CODE` in SharedPreferences and manages
  * persistent pre-baked assets in `context.filesDir/asset_vault/` so heavy game boards, piece
- * sprites, 48 kHz audio banks, chat wallpaper, and sticker packs are prepared ONCE and never
- * re-downloaded or synchronously computed on the UI thread.
+ * sprites, 48 kHz audio banks, chat wallpaper, and sticker packs are prepared ONCE on a
+ * low-priority background thread (`Process.THREAD_PRIORITY_BACKGROUND`) strictly AFTER Frame 1
+ * settles — never competing with cold start.
  */
 object AssetVaultManager {
     private const val TAG = "AssetVaultManager"
@@ -58,30 +60,36 @@ object AssetVaultManager {
         }
 
     /**
-     * Kicks off low-priority, non-blocking background warm-up once per app process:
+     * Kicks off low-priority (`THREAD_PRIORITY_BACKGROUND`), non-blocking background warm-up once
+     * per app process:
      * 1. Records/upgrades `asset_vault_version = BuildConfig.VERSION_CODE`
-     * 2. Ensures persistent `sfx_vault/sfx_v7` + `SoundPool` handles are ready
+     * 2. Lazily loads `SoundPool` 48 kHz SFX banks via [FeedbackManager.ensureSoundPoolLoadedAsync]
      * 3. Decodes Midnight Carnival chat wallpaper off-main-thread
-     * 4. Pre-bakes Ludo, Snakes & Ladders, and Chess sprites & default board on Dispatchers.Default
+     * 4. Pre-bakes all 4 games (Ludo, Chess both orientations + 12 Neo sprites, Snakes & Ladders,
+     *    Dots & Boxes) on a low-priority background thread so it never steals CPU from UI frames
      * 5. Install-once pre-fetches any remote sticker/reaction URLs into the permanent 250 MB Coil cache
-     * 6. Lazily warms chess engine & Ludo fairness guard classes to prevent first-move JIT hiccups
+     *
+     * Pass `immediate = true` when invoked after the post-idle orchestrator delay or when the user
+     * enters Games Hub early.
      */
-    fun ensureVaultReady(context: Context) {
+    fun ensureVaultReady(context: Context, immediate: Boolean = false) {
         if (warmUpStarted) return
         synchronized(this) {
             if (warmUpStarted) return
             warmUpStarted = true
         }
         val appCtx = context.applicationContext
+        val initialDelayMs = if (immediate) 0L else 1_600L
 
-        // Priority 0 (immediate IO): Persistent 48 kHz audio vault + Midnight Carnival wallpaper
+        // Priority 0 (low-priority background IO): Vault housekeeping + SoundPool + Midnight Carnival wallpaper
         scope.launch(Dispatchers.IO) {
+            if (initialDelayMs > 0L) delay(initialDelayMs)
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
             val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val savedVersion = prefs.getInt(KEY_VAULT_VERSION, -1)
             val vaultDir = vaultDirectory(appCtx)
             if (savedVersion != BuildConfig.VERSION_CODE) {
                 runCatching {
-                    // Clean up any stale versioned scratch files while keeping permanent media/sfx intact
                     vaultDir.listFiles()?.forEach { child ->
                         if (child.name.endsWith(".tmp")) child.delete()
                     }
@@ -89,30 +97,28 @@ object AssetVaultManager {
                 }
             }
 
-            runCatching { FeedbackManager.init(appCtx) }
             runCatching { ChatWallpaperCache.warmUp(appCtx) }
+            runCatching { FeedbackManager.ensureSoundPoolLoadedAsync(appCtx) }
         }
 
-        // Priority 1 (idle Default after initial frame settles): Game sprites, default board & engine JIT warm-up
+        // Priority 1 (low-priority background CPU): Pre-bake all 4 games' boards, sprites & engines
         scope.launch(Dispatchers.Default) {
-            delay(650L)
+            if (initialDelayMs > 0L) delay(initialDelayMs)
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+            val dm = appCtx.resources.displayMetrics
+            val boardPx = (minOf(dm.widthPixels, dm.heightPixels) - (24 * dm.density).toInt())
+                .coerceIn(512, 1080)
+
+            // 1. Ludo: pre-bake 4-seat sculpted pawn sprites & warm board geometry/fairness guard
             runCatching {
                 for (seat in 0..3) {
                     ClassicArenaPawnSpriteCache.getSprite(seat)
                 }
+                com.example.ludo.LudoEngine.OUTER_LOOP.size
+                LudoUniversalFairnessGuard::class.java
             }.onFailure { Log.d(TAG, "Ludo sprite warm-up skipped: ${it.message}") }
 
-            runCatching {
-                SnakesSeat.entries.forEach { seat ->
-                    SnakesPawnSpriteCache.getSprite(seat)
-                }
-                // Warm default Classic Mint board at crisp standard width
-                val dm = appCtx.resources.displayMetrics
-                val boardPx = (minOf(dm.widthPixels, dm.heightPixels) - (24 * dm.density).toInt())
-                    .coerceIn(512, 1080)
-                SnakesBoardCache.getOrRender(boardPx, SnakesBoardTheme.CLASSIC_MINT)
-            }.onFailure { Log.d(TAG, "Snakes board warm-up skipped: ${it.message}") }
-
+            // 2. Chess: pre-bake all 12 Neo piece sprites (board + captured sizes) & Tournament Green board (both sides)
             runCatching {
                 ChessSide.entries.forEach { side ->
                     ChessPieceType.entries.forEach { pieceType ->
@@ -120,22 +126,30 @@ object AssetVaultManager {
                         ChessPieceSpriteCache.getSprite(pieceType, side, 96)
                     }
                 }
-                val dm = appCtx.resources.displayMetrics
-                val chessBoardPx = (minOf(dm.widthPixels, dm.heightPixels) - (24 * dm.density).toInt())
-                    .coerceIn(512, 1080)
-                ChessBoardCache.getOrCreate(chessBoardPx, ChessBoardTheme.TOURNAMENT_GREEN, isFlipped = false)
-            }.onFailure { Log.d(TAG, "Chess sprite warm-up skipped: ${it.message}") }
-
-            // Touch game rules helpers lazily off main thread so first move has zero class-init hitch
-            runCatching {
+                ChessBoardCache.getOrCreate(boardPx, ChessBoardTheme.TOURNAMENT_GREEN, isFlipped = false)
+                ChessBoardCache.getOrCreate(boardPx, ChessBoardTheme.TOURNAMENT_GREEN, isFlipped = true)
                 ChessEngineHelper.INITIAL_FEN
-                LudoUniversalFairnessGuard::class.java
-            }
+            }.onFailure { Log.d(TAG, "Chess sprite/board warm-up skipped: ${it.message}") }
+
+            // 3. Snakes & Ladders: pre-bake 4-seat pawns & Classic Mint static board ImageBitmap
+            runCatching {
+                SnakesSeat.entries.forEach { seat ->
+                    SnakesPawnSpriteCache.getSprite(seat)
+                }
+                SnakesBoardCache.getOrRender(boardPx, SnakesBoardTheme.CLASSIC_MINT)
+            }.onFailure { Log.d(TAG, "Snakes board warm-up skipped: ${it.message}") }
+
+            // 4. Dots & Boxes: warm board theme & grid metadata off main thread
+            runCatching {
+                com.example.dots.DotsBoardTheme.entries
+                com.example.dots.DotsGridSize.entries
+            }.onFailure { Log.d(TAG, "Dots warm-up skipped: ${it.message}") }
         }
 
         // Priority 2 (install-once remote sticker/GIF prefetch into 250 MB Coil cache, concurrency capped at 3)
         scope.launch(Dispatchers.IO) {
-            delay(1_200L)
+            delay(initialDelayMs + 1_200L)
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
             prefetchBuiltInStickersOnce(appCtx)
         }
     }

@@ -58,10 +58,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import com.example.data.AccentPalette
 import com.example.data.ActivityLogEvent
 import com.example.data.ActivityLogger
@@ -193,10 +195,14 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        runCatching { ActivityLogger.bind(this) }
-        runCatching { AppAuditLogger.bind(this) }
-        runCatching { AppNotificationManager.init(this) }
+        // Fast intent deep-link extraction only (in-memory); defer logger & channel setup off Main thread.
         runCatching { extractDeepLink(intent) }
+        val appCtx = applicationContext
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { ActivityLogger.bind(appCtx) }
+            runCatching { AppAuditLogger.bind(appCtx) }
+            runCatching { AppNotificationManager.init(appCtx) }
+        }
 
         // 2. Guard edge-to-edge / window inset setup cleanly for MIUI Android 11-13 devices.
         runCatching { enableEdgeToEdge() }
@@ -438,13 +444,18 @@ fun MorganAppRoot(
                             val user = currentUser
                             if (user == null) {
                                 LaunchedEffect(Unit) {
-                                    MorganLiveSyncService.stop(context.applicationContext, clearSavedUser = true)
-                                    BackgroundDeliveryWorker.cancelPeriodicFallback(context.applicationContext)
-                                    NotificationWatcher.stop(
-                                        clearPersistedWatermarks = true,
-                                        context = context.applicationContext
-                                    )
-                                    AppPreloader.clearOnSignOut(context.applicationContext)
+                                    withFrameNanos { }
+                                    runCatching { (context as? ComponentActivity)?.reportFullyDrawn() }
+                                    launch(Dispatchers.IO) {
+                                        App.clearCachedSessionUid(context.applicationContext)
+                                        MorganLiveSyncService.stop(context.applicationContext, clearSavedUser = true)
+                                        BackgroundDeliveryWorker.cancelPeriodicFallback(context.applicationContext)
+                                        NotificationWatcher.stop(
+                                            clearPersistedWatermarks = true,
+                                            context = context.applicationContext
+                                        )
+                                        AppPreloader.clearOnSignOut(context.applicationContext)
+                                    }
                                 }
                                 AuthScreen(
                                     themeMode = themeSettings.themeMode,
@@ -495,31 +506,36 @@ fun MorganAppRoot(
                                             }
                                         }
 
-                                        // Kick off non-blocking offline snapshot hydration, real-time watchers,
-                                        // FCM token sync, and WorkManager closed-app delivery reconciliation
-                                        // with ZERO synchronous disk I/O on Dispatchers.Main.
+                                        // Stage-1 instant fast index hydration immediately on IO;
+                                        // wait for Frame 1 + main-thread idle before firing heavy background
+                                        // watchers, FCM sync, WorkManager, Stage-2 preload, and startup permissions.
                                         LaunchedEffect(uid) {
                                             val appCtx = context.applicationContext
                                             val initialName = user.displayName.orEmpty().ifBlank {
                                                 user.email?.substringBefore("@").orEmpty()
                                             }
-                                            PushDiagnosticsStore.saveCurrentUser(appCtx, uid, initialName)
-                                            AppPreloader.hydrateFromDiskAsync(appCtx, uid)
-                                            AppNotificationManager.cancelLiveSyncNotification(appCtx)
-                                            NotificationWatcher.start(appCtx, uid)
-                                            MorganLiveSyncService.start(appCtx, uid)
-                                            PushDispatcher.syncFcmToken(appCtx, uid, initialName)
-                                            BackgroundDeliveryWorker.schedulePeriodicFallback(appCtx)
-                                            AppPreloader.startPreload(appCtx, uid)
-
-                                            launch {
-                                                delay(450L)
-                                                if (PermissionHelper.shouldAutoShowStartupPermissions(appCtx)) {
-                                                    showStartupPermissionsSheet = true
-                                                }
+                                            // Stage 1: tiny chats_index.json on IO immediately
+                                            AppPreloader.hydrateFastChatIndexAsync(appCtx, uid)
+                                            launch(Dispatchers.IO) {
+                                                App.saveCachedSessionUid(appCtx, uid)
+                                                PushDiagnosticsStore.saveCurrentUser(appCtx, uid, initialName)
                                             }
 
+                                            // Dismiss Android splash right after Frame 1 draws
+                                            withFrameNanos { }
+                                            runCatching { (context as? ComponentActivity)?.reportFullyDrawn() }
+
+                                            // Gate all secondary watchers & sync work strictly AFTER Frame 1 settles
+                                            com.example.ui.awaitFirstFrameAndIdle()
+
                                             launch(Dispatchers.IO) {
+                                                AppNotificationManager.cancelLiveSyncNotification(appCtx)
+                                                NotificationWatcher.start(appCtx, uid)
+                                                MorganLiveSyncService.start(appCtx, uid)
+                                                PushDispatcher.syncFcmToken(appCtx, uid, initialName)
+                                                BackgroundDeliveryWorker.schedulePeriodicFallback(appCtx)
+                                                AppPreloader.startPreload(appCtx, uid)
+
                                                 // Auto-heal Super Admin role document in Firestore so rules checking role == 'super_admin' always pass
                                                 val emailLower = user.email?.trim()?.lowercase().orEmpty()
                                                 val isAdityaAuth = com.example.admin.SuperAdminIdentity.isPrimarySuperAdminAuth(user) ||
@@ -551,6 +567,13 @@ fun MorganAppRoot(
                                                     lastScreen = "Workspace",
                                                     dbOverride = firestore
                                                 )
+                                            }
+
+                                            launch {
+                                                delay(650L)
+                                                if (PermissionHelper.shouldAutoShowStartupPermissions(appCtx)) {
+                                                    showStartupPermissionsSheet = true
+                                                }
                                             }
                                         }
 

@@ -201,7 +201,8 @@ fun KeepAliveTabHost(
     selectedIndex: Int,
     tabCount: Int,
     modifier: Modifier = Modifier,
-    prewarmDelayMs: Long = 180L,
+    prewarmDelayMs: Long = 350L,
+    perTabStaggerMs: Long = 90L,
     slideDistance: Dp = 28.dp,
     content: @Composable (tabIndex: Int) -> Unit
 ) {
@@ -214,6 +215,7 @@ fun KeepAliveTabHost(
     var previousSelected by remember { mutableIntStateOf(safeSelected) }
     var transitionDirection by remember { mutableIntStateOf(1) }
 
+    // On-demand override: tapping any tab before idle pre-warm completes mounts it immediately
     if (safeSelected in mountedTabs.indices && !mountedTabs[safeSelected]) {
         mountedTabs[safeSelected] = true
     }
@@ -222,15 +224,16 @@ fun KeepAliveTabHost(
         previousSelected = safeSelected
     }
 
-    // Staggered post-Frame-1 background pre-mount so remaining tabs are already warm in RAM
-    LaunchedEffect(tabCount) {
-        withFrameNanos { }
+    // Gentle post-first-frame-idle staggered pre-mount (350ms after idle, 90ms between tabs)
+    LaunchedEffect(tabCount, prewarmDelayMs) {
+        com.example.ui.awaitFirstFrameAndIdle()
         delay(prewarmDelayMs)
         for (idx in 0 until tabCount) {
             if (idx in mountedTabs.indices && !mountedTabs[idx]) {
                 mountedTabs[idx] = true
-                // Yield a frame between heavy tab mounts so Chats stays locked at 60-120fps
+                // Yield frame + gentle 90ms breathing room so there is never a single CPU spike
                 withFrameNanos { }
+                delay(perTabStaggerMs)
             }
         }
     }

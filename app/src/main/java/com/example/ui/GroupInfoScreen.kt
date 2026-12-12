@@ -153,7 +153,7 @@ fun GroupInfoScreen(
     var confirmExitGroup by remember { mutableStateOf(false) }
     var confirmDeleteGroup by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = true) {
+    BackHandler(enabled = LocalWarmOverlayActive.current) {
         onBack()
     }
 

@@ -94,8 +94,15 @@ object VoiceCallManager {
     private val _state = MutableStateFlow(VoiceCallUiState())
     val state: StateFlow<VoiceCallUiState> = _state.asStateFlow()
 
+    /**
+     * Cold-start safe context binding ONLY.
+     * NEVER calls `RtcEngine.create(...)` or loads Agora `.so` native libraries at startup —
+     * `RtcEngine` is created strictly on-demand inside [joinChannel] when the user taps live voice.
+     */
     fun init(context: Context) {
-        appContext = context.applicationContext
+        if (appContext == null) {
+            appContext = context.applicationContext
+        }
     }
 
     fun sanitizeChannelId(raw: String): String {

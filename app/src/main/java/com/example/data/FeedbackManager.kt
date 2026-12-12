@@ -114,7 +114,8 @@ object FeedbackManager {
         STING_POP("sfx_sting_pop", "sfx_sting_pop.ogg", 0.96f)
     }
 
-    private val initialized = AtomicBoolean(false)
+    private val hapticsInitialized = AtomicBoolean(false)
+    private val soundPoolInitStarted = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val audioExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread({
@@ -177,10 +178,14 @@ object FeedbackManager {
     private val _hapticsEnabled = MutableStateFlow(true)
     val hapticsEnabled: StateFlow<Boolean> = _hapticsEnabled.asStateFlow()
 
-    fun init(context: Context) {
-        if (!initialized.compareAndSet(false, true)) return
+    /**
+     * Ultra-lightweight startup init: prepares prefs & Vibrator haptics ONLY with zero SoundPool
+     * creation or 48 kHz WAV decoding so cold start never pays audio initialization overhead.
+     */
+    fun initHapticsOnly(context: Context) {
         val app = context.applicationContext
         appContext = app
+        if (!hapticsInitialized.compareAndSet(false, true)) return
 
         val sp = runCatching {
             app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -190,38 +195,53 @@ object FeedbackManager {
             _soundEnabled.value = sp.getBoolean(KEY_SOUND_ENABLED, true)
             _hapticsEnabled.value = sp.getBoolean(KEY_HAPTICS_ENABLED, true)
         }
-
         vibrator = resolveVibrator(app)
+    }
 
-        val pool = runCatching {
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_GAME)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            SoundPool.Builder()
-                .setMaxStreams(12)
-                .setAudioAttributes(attrs)
-                .build()
-        }.onFailure { err ->
-            Log.w(TAG, "SoundPool unavailable on this device", err)
-        }.getOrNull()
+    /**
+     * Lazily initializes `SoundPool` and loads 48 kHz SFX banks on a low-priority background IO
+     * thread (`THREAD_PRIORITY_BACKGROUND`) — called either post-idle by [AssetVaultManager] or
+     * on-demand the first time audio playback is requested.
+     */
+    fun ensureSoundPoolLoadedAsync(context: Context? = appContext) {
+        val app = context?.applicationContext ?: appContext ?: return
+        initHapticsOnly(app)
+        if (!soundPoolInitStarted.compareAndSet(false, true)) return
 
-        soundPool = pool
-        pool?.setOnLoadCompleteListener { _, sampleId, status ->
-            if (status == 0) {
-                loadedIds[sampleId] = true
+        scope.launch {
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+            val pool = runCatching {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                SoundPool.Builder()
+                    .setMaxStreams(12)
+                    .setAudioAttributes(attrs)
+                    .build()
+            }.onFailure { err ->
+                Log.w(TAG, "SoundPool unavailable on this device", err)
+            }.getOrNull()
+
+            soundPool = pool
+            pool?.setOnLoadCompleteListener { _, sampleId, status ->
+                if (status == 0) {
+                    loadedIds[sampleId] = true
+                }
             }
-        }
-
-        if (pool != null) {
-            scope.launch {
+            if (pool != null) {
                 prepareAndLoadAllSounds(app, pool)
             }
         }
     }
 
+    fun init(context: Context) {
+        initHapticsOnly(context)
+        ensureSoundPoolLoadedAsync(context)
+    }
+
     fun get(context: Context): FeedbackManager {
-        init(context)
+        initHapticsOnly(context)
         return this
     }
 
@@ -938,7 +958,11 @@ object FeedbackManager {
         if (!_soundEnabled.value) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastAudioWarmUpAtMs < 4_000L) return
-        val pool = soundPool ?: return
+        val pool = soundPool
+        if (pool == null) {
+            ensureSoundPoolLoadedAsync()
+            return
+        }
         val id = soundIds[Sfx.SILENT_WARMUP] ?: soundIds[Sfx.UI_TAP] ?: soundIds[Sfx.MSG_SENT] ?: return
         if (loadedIds[id] != true) return
         lastAudioWarmUpAtMs = now
@@ -1001,7 +1025,11 @@ object FeedbackManager {
         priority: Int = 1
     ) {
         if (!_soundEnabled.value) return
-        val pool = soundPool ?: return
+        val pool = soundPool
+        if (pool == null) {
+            ensureSoundPoolLoadedAsync()
+            return
+        }
         val id = soundIds[sfx] ?: return
         if (loadedIds[id] != true) return
         val effectiveVolume = (

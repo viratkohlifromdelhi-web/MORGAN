@@ -197,14 +197,16 @@ fun ContactProfileScreen(
         mutableStateOf(com.example.data.AppPreloader.cachedRivalries.value[pairId])
     }
 
-    LaunchedEffect(currentUserId, contact.uid) {
-        if (contact.uid.isNotBlank() && contact.uid != currentUserId) {
+    val isOverlayActive = LocalWarmOverlayActive.current
+
+    LaunchedEffect(isOverlayActive, currentUserId, contact.uid) {
+        if (isOverlayActive && contact.uid.isNotBlank() && contact.uid != currentUserId) {
             rivalryRecord = LudoStatsRepository.fetchRivalry(currentUserId, contact.uid)
         }
     }
 
-    LaunchedEffect(chat?.id) {
-        if (chat != null) {
+    LaunchedEffect(isOverlayActive, chat?.id) {
+        if (isOverlayActive && chat != null) {
             isLoadingMedia = true
             mediaMessages = runCatching { onLoadSharedMedia() }.getOrDefault(emptyList())
             isLoadingMedia = false
@@ -219,7 +221,7 @@ fun ContactProfileScreen(
         }
     }
 
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = isOverlayActive, onBack = onBack)
 
     val joinedLabel = remember(contact.createdAt) {
         val ts = contact.createdAt

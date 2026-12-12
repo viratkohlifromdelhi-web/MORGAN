@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +82,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -123,6 +125,7 @@ import com.example.ui.theme.MorganChatWindowTheme
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 private enum class WorkspacePaneKey {
@@ -130,6 +133,8 @@ private enum class WorkspacePaneKey {
     WORLD,
     PROFILE
 }
+
+private val WARM_PLACEHOLDER_CHAT_ROOM = ChatRoom(id = "__warm_chat_shell__")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -277,12 +282,51 @@ fun MorganWorkspaceScreen(
             snakesUiState.room?.meta?.status == com.example.snakes.SnakesRoomStatus.FINISHED
         )
 
-    LaunchedEffect(context) {
-        com.example.snakes.SnakesBoardThemePrefs.init(context.applicationContext)
-        com.example.chess.ChessBoardThemePrefs.init(context.applicationContext)
-        com.example.dots.DotsBoardThemePrefs.init(context.applicationContext)
-        delay(320L)
-        viewModel.refreshOfflineCacheSize(context)
+    // Post-first-frame-idle staggered orchestrator:
+    //  - Idle + 0ms:    Game board theme prefs (IO)
+    //  - Idle + 750ms:  Stage-2 disk hydration (messages/users/rivalries/Coil thumbnails) + chat wallpaper
+    //  - Idle + 1400ms: Offline storage size scan (IO)
+    //  - Idle + 1600ms: Low-priority 4-game board/sprite baking + 48 kHz SoundPool bank
+    LaunchedEffect(context, viewModel.currentUserId) {
+        val appCtx = context.applicationContext
+        awaitFirstFrameAndIdle()
+
+        launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.snakes.SnakesBoardThemePrefs.init(appCtx)
+            com.example.chess.ChessBoardThemePrefs.init(appCtx)
+            com.example.dots.DotsBoardThemePrefs.init(appCtx)
+        }
+
+        delay(MorganOverlayPrewarmDelays.CHAT_SHELL_MS)
+        com.example.data.AppPreloader.hydrateDeferredDataAsync(appCtx, viewModel.currentUserId)
+        launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.example.ui.components.ChatWallpaperCache.warmUp(appCtx) }
+        }
+
+        delay(650L) // Idle + 1400ms
+        viewModel.refreshOfflineCacheSize(appCtx)
+
+        delay(200L) // Idle + 1600ms
+        com.example.data.AssetVaultManager.ensureVaultReady(appCtx, immediate = true)
+    }
+
+    // On-demand override: if user taps a chat or Games Hub BEFORE the idle schedule finishes,
+    // immediately warm Stage-2 data, wallpaper, SoundPool, and game assets with zero wait.
+    LaunchedEffect(selectedChatId) {
+        if (selectedChatId != null) {
+            val appCtx = context.applicationContext
+            com.example.data.AppPreloader.hydrateDeferredDataAsync(appCtx, viewModel.currentUserId)
+            launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { com.example.ui.components.ChatWallpaperCache.warmUp(appCtx) }
+            }
+        }
+    }
+    LaunchedEffect(isLudoOverlayOpen, isLocalLudoActive) {
+        if (isLudoOverlayOpen || isLocalLudoActive) {
+            val appCtx = context.applicationContext
+            com.example.data.AssetVaultManager.ensureVaultReady(appCtx, immediate = true)
+            com.example.data.FeedbackManager.ensureSoundPoolLoadedAsync(appCtx)
+        }
     }
 
     LaunchedEffect(activeTab) {
@@ -614,6 +658,24 @@ fun MorganWorkspaceScreen(
 
     val allChats = (chatsState as? UiState.Success)?.data.orEmpty()
 
+    // Unified GPU-only parallax & dimming progress across all keep-alive slide-over overlays.
+    var chatOverlayProgress by remember { mutableFloatStateOf(0f) }
+    var gamesHubOverlayProgress by remember { mutableFloatStateOf(0f) }
+    var activeGameOverlayProgress by remember { mutableFloatStateOf(0f) }
+    var localLudoOverlayProgress by remember { mutableFloatStateOf(0f) }
+    var adminOverlayProgress by remember { mutableFloatStateOf(0f) }
+    var groupInfoOverlayProgress by remember { mutableFloatStateOf(0f) }
+    var contactProfileOverlayProgress by remember { mutableFloatStateOf(0f) }
+    val maxNonChatOverlayProgress = maxOf(
+        gamesHubOverlayProgress,
+        activeGameOverlayProgress,
+        localLudoOverlayProgress,
+        adminOverlayProgress,
+        groupInfoOverlayProgress,
+        contactProfileOverlayProgress
+    )
+    val maxRootOverlayProgress = maxOf(chatOverlayProgress, maxNonChatOverlayProgress)
+
     Box(modifier = modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isMediumOrExpanded = maxWidth >= 600.dp
@@ -853,19 +915,13 @@ fun MorganWorkspaceScreen(
                     }
                 }
             } else {
-                // Single-pane mobile layout with state-preserving directional tab transitions
-                // and iOS/Telegram-style GPU-accelerated parallax push-pop chat navigation.
+                // Single-pane mobile layout with keep-alive pre-mounted root tabs,
+                // reusable warm ConversationPane shell, and GPU-only parallax slide transitions.
                 val selectedRoom = activeChat
                 var lastRenderedRoom by remember { mutableStateOf(selectedRoom) }
                 if (selectedRoom != null) {
                     lastRenderedRoom = selectedRoom
                 }
-                val tabStateHolder = rememberSaveableStateHolder()
-                val chatPushProgress by animateFloatAsState(
-                    targetValue = if (selectedRoom != null) 1f else 0f,
-                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 520f),
-                    label = "chat_parallax_progress"
-                )
 
                 BackHandler(enabled = selectedRoom != null || activeTab != WorkspaceNavTab.CHATS) {
                     if (selectedRoom != null) {
@@ -878,7 +934,7 @@ fun MorganWorkspaceScreen(
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     // Underlying Home Tabs Shell — kept mounted so scroll positions stay intact
-                    // and shifts -18% with a subtle 20% dark scrim as ConversationPane slides over.
+                    // and shifts -12% purely on the GPU as any slide-over overlay glides in.
                     val workspacePaneKey = when (activeTab) {
                         WorkspaceNavTab.CHATS, WorkspaceNavTab.GROUPS -> WorkspacePaneKey.MESSAGES
                         WorkspaceNavTab.WORLD -> WorkspacePaneKey.WORLD
@@ -888,17 +944,17 @@ fun MorganWorkspaceScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                translationX = -size.width * 0.18f * chatPushProgress
+                                translationX = -size.width * 0.12f * maxRootOverlayProgress
                             }
                     ) {
                         // Keep-Alive Pre-Mounted Root Tab Engine:
-                        // Frame 0 mounts Messages (with 4-page HorizontalPager for All/Unread/Groups/Voice Live),
-                        // then quietly pre-mounts World & Profile after 180ms in RAM.
-                        // Switching tabs runs strictly in GPU graphicsLayer with touch gating on inactive tabs.
+                        // Frame 0 mounts ONLY Messages (All list), then after Frame 1 + Idle + 350ms
+                        // gently staggers World & Profile 90ms apart in RAM.
                         KeepAliveTabHost(
                             selectedIndex = workspacePaneKey.ordinal,
                             tabCount = WorkspacePaneKey.entries.size,
-                            prewarmDelayMs = 180L,
+                            prewarmDelayMs = MorganOverlayPrewarmDelays.ROOT_TABS_IDLE_DELAY_MS,
+                            perTabStaggerMs = MorganOverlayPrewarmDelays.ROOT_TAB_PER_MOUNT_STAGGER_MS,
                             modifier = Modifier.fillMaxSize()
                         ) { paneIndex ->
                             when (WorkspacePaneKey.entries[paneIndex]) {
@@ -1004,35 +1060,30 @@ fun MorganWorkspaceScreen(
                         )
                     }
 
-                    // Subtle 20% dark parallax scrim over Home list while Chat slides in
-                    if (chatPushProgress > 0.005f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { alpha = 0.20f * chatPushProgress }
-                                .background(Color.Black)
-                        )
-                    }
+                    // Subtle 28% dark GPU parallax scrim over Home list while Chat slides in
+                    ParallaxOverlayScrim(
+                        progress = chatOverlayProgress,
+                        maxAlpha = 0.28f,
+                        modifier = Modifier.zIndex(1.5f)
+                    )
 
-                    // Smooth hardware-accelerated ConversationPane push/pop overlay
-                    AnimatedVisibility(
-                        visible = selectedRoom != null,
-                        enter = slideInHorizontally(
-                            animationSpec = MorganMotion.SnappyPanelSpring,
-                            initialOffsetX = { fullWidth -> fullWidth }
-                        ),
-                        exit = slideOutHorizontally(
-                            animationSpec = MorganMotion.SnappyPanelSpring,
-                            targetOffsetX = { fullWidth -> fullWidth }
-                        ),
+                    // Single Reusable Keep-Alive ConversationPane Shell:
+                    // Pre-mounted at +320ms after cold start with Midnight Carnival wallpaper warm in RAM.
+                    // Swapping chats updates activeChatId into this warm shell with zero screen inflation.
+                    WarmOverlaySlot(
+                        isOpen = selectedRoom != null,
+                        prewarmDelayMs = MorganOverlayPrewarmDelays.CHAT_SHELL_MS,
+                        slideFraction = 1.0f,
+                        scaleFrom = 0.985f,
+                        zIndex = 2f,
+                        onProgressChanged = { chatOverlayProgress = it },
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        val roomToShow = selectedRoom ?: lastRenderedRoom
-                        if (roomToShow != null) {
-                            MorganChatWindowTheme(
-                                chatTheme = themeSettings.chatTheme,
-                                updateSystemBars = selectedRoom != null
-                            ) {
+                        val roomToShow = selectedRoom ?: lastRenderedRoom ?: allChats.firstOrNull() ?: WARM_PLACEHOLDER_CHAT_ROOM
+                        MorganChatWindowTheme(
+                            chatTheme = themeSettings.chatTheme,
+                            updateSystemBars = selectedRoom != null
+                        ) {
                                 val dmOtherUidCompact = if (!roomToShow.isGroup && !roomToShow.isDemoChat) {
                                     roomToShow.participantIds.firstOrNull { it != viewModel.currentUserId }.orEmpty()
                                 } else {
@@ -1123,12 +1174,18 @@ fun MorganWorkspaceScreen(
                                     precomputedMessageItems = uiMessageItems,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                            }
                         }
                     }
                 }
             }
         }
+
+        // GPU-only dimming scrim beneath secondary full-screen overlays (Games Hub, Games, Admin, Profiles)
+        ParallaxOverlayScrim(
+            progress = maxNonChatOverlayProgress,
+            maxAlpha = 0.28f,
+            modifier = Modifier.zIndex(2.5f)
+        )
 
         // Slim (26.dp) non-blocking connectivity status pill — shown ONLY when offline or reconnecting
         val isDeviceOnline by com.example.data.NetworkMonitor.isOnline.collectAsStateWithLifecycle()
@@ -1139,6 +1196,7 @@ fun MorganWorkspaceScreen(
             exit = fadeOut(tween(220)) + shrinkVertically(tween(220)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .zIndex(10f)
                 .statusBarsPadding()
                 .padding(top = 6.dp)
         ) {
@@ -1176,22 +1234,173 @@ fun MorganWorkspaceScreen(
             }
         }
 
-        // Multiplayer Game Hub & Arena Overlay — smooth scaleIn(0.96f) + fadeIn(190ms)
-        AnimatedVisibility(
-            visible = isLudoOverlayOpen,
-            enter = scaleIn(initialScale = 0.96f, animationSpec = tween(190, easing = FastOutSlowInEasing)) +
-                fadeIn(animationSpec = tween(190, easing = FastOutSlowInEasing)),
-            exit = scaleOut(targetScale = 0.96f, animationSpec = tween(150, easing = FastOutSlowInEasing)) +
-                fadeOut(animationSpec = tween(150, easing = FastOutSlowInEasing)),
+        val activeLudoStatus = ludoBoardState.meta?.status
+        val inActiveLudoMatch = ludoBoardState.activeRoomCode != null &&
+            (ludoBoardState.isMatchEntered || activeLudoStatus == LudoRoomStatus.PLAYING || activeLudoStatus == LudoRoomStatus.FINISHED)
+        val hasActiveOnlineGame = chessUiState.activeRoomCode != null ||
+            dotsUiState.activeRoomCode != null ||
+            inActiveLudoMatch ||
+            isSnakesBoardActive
+
+        // Pre-Mounted Keep-Alive Games Hub (LudoLobbyScreen — staggered at +320ms, GPU slide-over)
+        WarmOverlaySlot(
+            isOpen = isLudoOverlayOpen && !hasActiveOnlineGame,
+            prewarmDelayMs = MorganOverlayPrewarmDelays.GAMES_HUB_MS,
+            slideFraction = 0.28f,
+            scaleFrom = 0.97f,
+            zIndex = 3f,
+            onProgressChanged = { gamesHubOverlayProgress = it },
             modifier = Modifier.fillMaxSize()
         ) {
-            BackHandler(enabled = true) {
+            BackHandler(enabled = LocalWarmOverlayActive.current) {
                 isLudoOverlayOpen = false
             }
-            val activeStatus = ludoBoardState.meta?.status
-            val inActiveMatch = ludoBoardState.activeRoomCode != null &&
-                (ludoBoardState.isMatchEntered || activeStatus == LudoRoomStatus.PLAYING || activeStatus == LudoRoomStatus.FINISHED)
+            val ludoTopChampions by ludoViewModel.topChampions.collectAsStateWithLifecycle()
+            val ludoWaitingChat by ludoViewModel.chatMessages.collectAsStateWithLifecycle()
+            val ludoRivalryText by ludoViewModel.activeRivalryText.collectAsStateWithLifecycle()
+            LudoLobbyScreen(
+                currentUser = currentUser,
+                currentUserId = viewModel.currentUserId,
+                lobbyState = ludoLobbyState,
+                boardState = ludoBoardState,
+                availableChats = allChats,
+                topChampions = ludoTopChampions,
+                rivalryBadgeText = ludoRivalryText,
+                selectedGameHub = selectedGameHub,
+                onSelectGameHub = { hub ->
+                    selectedGameHub = hub
+                    if (hub == 1) snakesViewModel.ensureDiceEngineListening()
+                },
+                snakesLobbyState = snakesLobbyState,
+                snakesUiState = snakesUiState,
+                onSnakesSelectMaxPlayers = snakesViewModel::selectMaxPlayers,
+                onSnakesSelectMode = snakesViewModel::selectMode,
+                onSnakesSelectTheme = snakesViewModel::selectTheme,
+                onSnakesJoinCodeChanged = snakesViewModel::updateJoinCode,
+                onSnakesCreateRoom = {
+                    val profile = currentUser
+                    snakesViewModel.createOnlineRoom(
+                        username = profile?.username.orEmpty(),
+                        displayName = profile?.displayName.orEmpty(),
+                        photoUrl = profile?.photoURL.orEmpty()
+                    )
+                },
+                onSnakesJoinRoom = {
+                    val profile = currentUser
+                    snakesViewModel.joinOnlineRoom(
+                        rawCode = snakesLobbyState.joinCodeInput,
+                        username = profile?.username.orEmpty(),
+                        displayName = profile?.displayName.orEmpty(),
+                        photoUrl = profile?.photoURL.orEmpty()
+                    )
+                },
+                onSnakesStartSoloVsBot = {
+                    val profile = currentUser
+                    snakesViewModel.startSoloVsBot(
+                        username = profile?.username.orEmpty(),
+                        displayName = profile?.displayName.orEmpty(),
+                        photoUrl = profile?.photoURL.orEmpty()
+                    )
+                },
+                onSnakesStartMatch = {
+                    snakesViewModel.startOnlineMatch(currentUser?.username.orEmpty())
+                },
+                onSnakesLeaveRoom = {
+                    snakesViewModel.leaveRoom(currentUser?.username.orEmpty())
+                },
+                onSnakesSendInviteToChat = { chatId, roomCode ->
+                    val normalized = roomCode.trim().uppercase()
+                    viewModel.sendSnakesInviteToChat(chatId, normalized)
+                    val targetChat = allChats.firstOrNull { it.id == chatId }
+                    if (targetChat != null) {
+                        snakesViewModel.sendInvites(
+                            targetUids = targetChat.participantIds,
+                            fromName = currentUserDisplayName.ifBlank { "Friend" }
+                        )
+                    }
+                },
+                onSnakesSendChatMessage = snakesViewModel::sendChatMessage,
+                ludoWaitingChatMessages = ludoWaitingChat,
+                onLudoSendWaitingChat = { text, stickerId ->
+                    val payload = if (stickerId.isNotBlank()) stickerId else text
+                    if (payload.isNotBlank()) {
+                        ludoViewModel.sendInGameChat(payload, isQuickEmoji = false)
+                    }
+                },
+                chessLobbyState = chessLobbyState,
+                onChessSelectTimeControl = chessViewModel::selectTimeControl,
+                onChessSelectTheme = chessViewModel::selectTheme,
+                onChessSelectPreferredSide = chessViewModel::selectPreferredSide,
+                onChessJoinCodeChanged = chessViewModel::onJoinCodeChanged,
+                onChessCreateRoom = { chessViewModel.createRoom(currentUser) },
+                onChessJoinRoom = { code -> chessViewModel.joinRoom(code, currentUser) },
+                onChessDismissError = chessViewModel::clearError,
+                dotsLobbyState = dotsLobbyState,
+                onDotsSelectGridSize = dotsViewModel::selectGridSize,
+                onDotsSelectMaxPlayers = dotsViewModel::selectMaxPlayers,
+                onDotsSelectTheme = dotsViewModel::selectTheme,
+                onDotsJoinCodeChanged = dotsViewModel::onJoinCodeChanged,
+                onDotsCreateRoom = { dotsViewModel.createRoom(currentUser) },
+                onDotsJoinRoom = { code -> dotsViewModel.joinRoom(code, currentUser) },
+                onDotsDismissError = dotsViewModel::clearError,
+                onBack = { isLudoOverlayOpen = false },
+                onSelectMaxPlayers = ludoViewModel::selectMaxPlayers,
+                onSelectGameMode = ludoViewModel::selectGameMode,
+                onToggleCustomDiceForAll = ludoViewModel::setAllowCustomDiceForAll,
+                onJoinCodeChanged = ludoViewModel::updateJoinCode,
+                onCreateRoom = {
+                    val profile = currentUser
+                    ludoViewModel.createRoom(
+                        username = profile?.username.orEmpty(),
+                        displayName = profile?.displayName.orEmpty(),
+                        photoUrl = profile?.photoURL.orEmpty()
+                    )
+                },
+                onJoinRoom = {
+                    val profile = currentUser
+                    ludoViewModel.joinRoom(
+                        rawCode = ludoLobbyState.joinCodeInput,
+                        username = profile?.username.orEmpty(),
+                        displayName = profile?.displayName.orEmpty(),
+                        photoUrl = profile?.photoURL.orEmpty()
+                    )
+                },
+                onStartMatch = ludoViewModel::startMatch,
+                onLeaveRoom = ludoViewModel::leaveRoom,
+                onSendInviteToChat = { chatId, roomCode ->
+                    val normalized = roomCode.trim().uppercase()
+                    viewModel.sendLudoInviteToChat(chatId, normalized)
+                    val targetChat = allChats.firstOrNull { it.id == chatId }
+                    if (targetChat != null) {
+                        ludoViewModel.sendDirectLudoInvites(
+                            targetUids = targetChat.participantIds,
+                            roomCode = normalized,
+                            fromName = currentUserDisplayName.ifBlank { "Friend" }
+                        )
+                    }
+                },
+                onCopyCodeFeedback = {
+                    viewModel.emitSnackbar(ludoCodeCopiedMsg)
+                },
+                onOpenSoloTestSetup = { showSoloLudoSetupSheet = true },
+                onRetryRoom = ludoViewModel::retryActiveRoom,
+                onBackToLobby = ludoViewModel::dismissRoomErrorToLobby,
+                onDismissDebugBanner = ludoViewModel::dismissDebugBanner,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
+        // Dedicated GPU-only Active Live Game Container (Chess / Dots / Ludo / Snakes)
+        // Assets are pre-baked in AssetVaultManager; game engine cleanly disposes when match exits.
+        WarmGameOverlaySlot(
+            isOpen = isLudoOverlayOpen && hasActiveOnlineGame,
+            zIndex = 4f,
+            onProgressChanged = { activeGameOverlayProgress = it },
+            modifier = Modifier.fillMaxSize()
+        ) {
+            BackHandler(enabled = LocalWarmOverlayActive.current) {
+                isLudoOverlayOpen = false
+            }
             if (chessUiState.activeRoomCode != null) {
                 com.example.chess.ChessGameScreen(
                     uiState = chessUiState,
@@ -1281,7 +1490,7 @@ fun MorganWorkspaceScreen(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
-            } else if (inActiveMatch) {
+            } else if (inActiveLudoMatch) {
                 val ludoRivalryText by ludoViewModel.activeRivalryText.collectAsStateWithLifecycle()
                 LudoGameScreen(
                     currentUserId = viewModel.currentUserId,
@@ -1364,153 +1573,17 @@ fun MorganWorkspaceScreen(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
-            } else {
-                val ludoTopChampions by ludoViewModel.topChampions.collectAsStateWithLifecycle()
-                val ludoWaitingChat by ludoViewModel.chatMessages.collectAsStateWithLifecycle()
-                val ludoRivalryText by ludoViewModel.activeRivalryText.collectAsStateWithLifecycle()
-                LudoLobbyScreen(
-                    currentUser = currentUser,
-                    currentUserId = viewModel.currentUserId,
-                    lobbyState = ludoLobbyState,
-                    boardState = ludoBoardState,
-                    availableChats = allChats,
-                    topChampions = ludoTopChampions,
-                    rivalryBadgeText = ludoRivalryText,
-                    selectedGameHub = selectedGameHub,
-                    onSelectGameHub = { hub ->
-                        selectedGameHub = hub
-                        if (hub == 1) snakesViewModel.ensureDiceEngineListening()
-                    },
-                    snakesLobbyState = snakesLobbyState,
-                    snakesUiState = snakesUiState,
-                    onSnakesSelectMaxPlayers = snakesViewModel::selectMaxPlayers,
-                    onSnakesSelectMode = snakesViewModel::selectMode,
-                    onSnakesSelectTheme = snakesViewModel::selectTheme,
-                    onSnakesJoinCodeChanged = snakesViewModel::updateJoinCode,
-                    onSnakesCreateRoom = {
-                        val profile = currentUser
-                        snakesViewModel.createOnlineRoom(
-                            username = profile?.username.orEmpty(),
-                            displayName = profile?.displayName.orEmpty(),
-                            photoUrl = profile?.photoURL.orEmpty()
-                        )
-                    },
-                    onSnakesJoinRoom = {
-                        val profile = currentUser
-                        snakesViewModel.joinOnlineRoom(
-                            rawCode = snakesLobbyState.joinCodeInput,
-                            username = profile?.username.orEmpty(),
-                            displayName = profile?.displayName.orEmpty(),
-                            photoUrl = profile?.photoURL.orEmpty()
-                        )
-                    },
-                    onSnakesStartSoloVsBot = {
-                        val profile = currentUser
-                        snakesViewModel.startSoloVsBot(
-                            username = profile?.username.orEmpty(),
-                            displayName = profile?.displayName.orEmpty(),
-                            photoUrl = profile?.photoURL.orEmpty()
-                        )
-                    },
-                    onSnakesStartMatch = {
-                        snakesViewModel.startOnlineMatch(currentUser?.username.orEmpty())
-                    },
-                    onSnakesLeaveRoom = {
-                        snakesViewModel.leaveRoom(currentUser?.username.orEmpty())
-                    },
-                    onSnakesSendInviteToChat = { chatId, roomCode ->
-                        val normalized = roomCode.trim().uppercase()
-                        viewModel.sendSnakesInviteToChat(chatId, normalized)
-                        val targetChat = allChats.firstOrNull { it.id == chatId }
-                        if (targetChat != null) {
-                            snakesViewModel.sendInvites(
-                                targetUids = targetChat.participantIds,
-                                fromName = currentUserDisplayName.ifBlank { "Friend" }
-                            )
-                        }
-                    },
-                    onSnakesSendChatMessage = snakesViewModel::sendChatMessage,
-                    ludoWaitingChatMessages = ludoWaitingChat,
-                    onLudoSendWaitingChat = { text, stickerId ->
-                        val payload = if (stickerId.isNotBlank()) stickerId else text
-                        if (payload.isNotBlank()) {
-                            ludoViewModel.sendInGameChat(payload, isQuickEmoji = false)
-                        }
-                    },
-                    chessLobbyState = chessLobbyState,
-                    onChessSelectTimeControl = chessViewModel::selectTimeControl,
-                    onChessSelectTheme = chessViewModel::selectTheme,
-                    onChessSelectPreferredSide = chessViewModel::selectPreferredSide,
-                    onChessJoinCodeChanged = chessViewModel::onJoinCodeChanged,
-                    onChessCreateRoom = { chessViewModel.createRoom(currentUser) },
-                    onChessJoinRoom = { code -> chessViewModel.joinRoom(code, currentUser) },
-                    onChessDismissError = chessViewModel::clearError,
-                    dotsLobbyState = dotsLobbyState,
-                    onDotsSelectGridSize = dotsViewModel::selectGridSize,
-                    onDotsSelectMaxPlayers = dotsViewModel::selectMaxPlayers,
-                    onDotsSelectTheme = dotsViewModel::selectTheme,
-                    onDotsJoinCodeChanged = dotsViewModel::onJoinCodeChanged,
-                    onDotsCreateRoom = { dotsViewModel.createRoom(currentUser) },
-                    onDotsJoinRoom = { code -> dotsViewModel.joinRoom(code, currentUser) },
-                    onDotsDismissError = dotsViewModel::clearError,
-                    onBack = { isLudoOverlayOpen = false },
-                    onSelectMaxPlayers = ludoViewModel::selectMaxPlayers,
-                    onSelectGameMode = ludoViewModel::selectGameMode,
-                    onToggleCustomDiceForAll = ludoViewModel::setAllowCustomDiceForAll,
-                    onJoinCodeChanged = ludoViewModel::updateJoinCode,
-                    onCreateRoom = {
-                        val profile = currentUser
-                        ludoViewModel.createRoom(
-                            username = profile?.username.orEmpty(),
-                            displayName = profile?.displayName.orEmpty(),
-                            photoUrl = profile?.photoURL.orEmpty()
-                        )
-                    },
-                    onJoinRoom = {
-                        val profile = currentUser
-                        ludoViewModel.joinRoom(
-                            rawCode = ludoLobbyState.joinCodeInput,
-                            username = profile?.username.orEmpty(),
-                            displayName = profile?.displayName.orEmpty(),
-                            photoUrl = profile?.photoURL.orEmpty()
-                        )
-                    },
-                    onStartMatch = ludoViewModel::startMatch,
-                    onLeaveRoom = ludoViewModel::leaveRoom,
-                    onSendInviteToChat = { chatId, roomCode ->
-                        val normalized = roomCode.trim().uppercase()
-                        viewModel.sendLudoInviteToChat(chatId, normalized)
-                        val targetChat = allChats.firstOrNull { it.id == chatId }
-                        if (targetChat != null) {
-                            ludoViewModel.sendDirectLudoInvites(
-                                targetUids = targetChat.participantIds,
-                                roomCode = normalized,
-                                fromName = currentUserDisplayName.ifBlank { "Friend" }
-                            )
-                        }
-                    },
-                    onCopyCodeFeedback = {
-                        viewModel.emitSnackbar(ludoCodeCopiedMsg)
-                    },
-                    onOpenSoloTestSetup = { showSoloLudoSetupSheet = true },
-                    onRetryRoom = ludoViewModel::retryActiveRoom,
-                    onBackToLobby = ludoViewModel::dismissRoomErrorToLobby,
-                    onDismissDebugBanner = ludoViewModel::dismissDebugBanner,
-                    modifier = Modifier.fillMaxSize()
-                )
             }
         }
 
         // Instant Solo / Sandbox Local Ludo Arena (100% in-memory, ZERO Firebase writes)
-        AnimatedVisibility(
-            visible = isLocalLudoActive,
-            enter = scaleIn(initialScale = 0.96f, animationSpec = tween(190, easing = FastOutSlowInEasing)) +
-                fadeIn(animationSpec = tween(190, easing = FastOutSlowInEasing)),
-            exit = scaleOut(targetScale = 0.96f, animationSpec = tween(150, easing = FastOutSlowInEasing)) +
-                fadeOut(animationSpec = tween(150, easing = FastOutSlowInEasing)),
+        WarmGameOverlaySlot(
+            isOpen = isLocalLudoActive,
+            zIndex = 5f,
+            onProgressChanged = { localLudoOverlayProgress = it },
             modifier = Modifier.fillMaxSize()
         ) {
-            BackHandler(enabled = true) {
+            BackHandler(enabled = LocalWarmOverlayActive.current) {
                 localLudoController.stopMatch()
             }
             LudoGameScreen(
@@ -1577,17 +1650,15 @@ fun MorganWorkspaceScreen(
             )
         }
 
-        // Strict Super Admin Command Center Overlay (spring push/pop)
-        AnimatedVisibility(
-            visible = isAdminPanelOpen && isCurrentUserAdmin,
-            enter = slideInHorizontally(
-                animationSpec = MorganMotion.GentlePanelPushSpring,
-                initialOffsetX = { fullWidth -> fullWidth / 3 }
-            ) + fadeIn(tween(180)),
-            exit = slideOutHorizontally(
-                animationSpec = MorganMotion.GentlePanelPushSpring,
-                targetOffsetX = { fullWidth -> fullWidth / 3 }
-            ) + fadeOut(tween(140)),
+        // Strict Super Admin Command Center Overlay (Pre-mounted at +500ms ONLY for verified Super Admins)
+        WarmOverlaySlot(
+            isOpen = isAdminPanelOpen && isCurrentUserAdmin,
+            prewarmDelayMs = MorganOverlayPrewarmDelays.ADMIN_PANEL_MS,
+            shouldPrewarm = isCurrentUserAdmin,
+            slideFraction = 0.28f,
+            scaleFrom = 0.97f,
+            zIndex = 6f,
+            onProgressChanged = { adminOverlayProgress = it },
             modifier = Modifier.fillMaxSize()
         ) {
             AdminPanelScreen(
@@ -1685,7 +1756,9 @@ fun MorganWorkspaceScreen(
                 animationSpec = MorganMotion.GentlePanelPushSpring,
                 targetOffsetX = { fullWidth -> fullWidth / 3 }
             ) + fadeOut(tween(140)),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(6.5f)
         ) {
             CreateGroupScreen(
                 currentUserId = viewModel.currentUserId,
@@ -1713,25 +1786,22 @@ fun MorganWorkspaceScreen(
             )
         }
 
-        // Group Info & Admin Controls Full-Screen Push Overlay
+        // Group Info & Admin Controls Full-Screen Keep-Alive Push Overlay
         val activeGroupForInfo = activeChat
         var lastGroupForInfo by remember { mutableStateOf(activeGroupForInfo?.takeIf { it.isGroup }) }
         if (activeGroupForInfo != null && activeGroupForInfo.isGroup) {
             lastGroupForInfo = activeGroupForInfo
         }
-        AnimatedVisibility(
-            visible = isGroupInfoOpen && activeGroupForInfo != null && activeGroupForInfo.isGroup,
-            enter = slideInHorizontally(
-                animationSpec = MorganMotion.GentlePanelPushSpring,
-                initialOffsetX = { fullWidth -> fullWidth / 3 }
-            ) + fadeIn(tween(180)),
-            exit = slideOutHorizontally(
-                animationSpec = MorganMotion.GentlePanelPushSpring,
-                targetOffsetX = { fullWidth -> fullWidth / 3 }
-            ) + fadeOut(tween(140)),
+        WarmOverlaySlot(
+            isOpen = isGroupInfoOpen && activeGroupForInfo != null && activeGroupForInfo.isGroup,
+            prewarmDelayMs = null,
+            slideFraction = 0.28f,
+            scaleFrom = 0.97f,
+            zIndex = 7f,
+            onProgressChanged = { groupInfoOverlayProgress = it },
             modifier = Modifier.fillMaxSize()
         ) {
-            val groupChat = activeGroupForInfo?.takeIf { it.isGroup } ?: lastGroupForInfo ?: return@AnimatedVisibility
+            val groupChat = activeGroupForInfo?.takeIf { it.isGroup } ?: lastGroupForInfo ?: return@WarmOverlaySlot
             GroupInfoScreen(
                 chat = groupChat,
                 currentUserId = viewModel.currentUserId,
@@ -1788,35 +1858,44 @@ fun MorganWorkspaceScreen(
             )
         }
 
-        // Contact Profile Full-Screen Push Overlay (1-on-1 DM header tap or "View Profile")
+        // Single Reusable Keep-Alive Contact Profile Shell (pre-mounted at +500ms, RAM-seeded Frame 0)
         val targetProfileUid = contactProfileUid
         var lastContactProfileUid by remember { mutableStateOf(targetProfileUid) }
         if (targetProfileUid != null) {
             lastContactProfileUid = targetProfileUid
         }
-        AnimatedVisibility(
-            visible = targetProfileUid != null,
-            enter = slideInHorizontally(
-                animationSpec = MorganMotion.GentlePanelPushSpring,
-                initialOffsetX = { fullWidth -> fullWidth / 3 }
-            ) + fadeIn(tween(180)),
-            exit = slideOutHorizontally(
-                animationSpec = MorganMotion.GentlePanelPushSpring,
-                targetOffsetX = { fullWidth -> fullWidth / 3 }
-            ) + fadeOut(tween(140)),
+        WarmOverlaySlot(
+            isOpen = targetProfileUid != null,
+            prewarmDelayMs = MorganOverlayPrewarmDelays.CONTACT_PROFILE_MS,
+            slideFraction = 0.28f,
+            scaleFrom = 0.97f,
+            zIndex = 8f,
+            onProgressChanged = { contactProfileOverlayProgress = it },
             modifier = Modifier.fillMaxSize()
         ) {
-            val uidToShow = targetProfileUid ?: lastContactProfileUid ?: return@AnimatedVisibility
-            val chatForContact = activeChat?.takeIf { !it.isGroup && uidToShow in it.participantIds }
+            val uidToShow = targetProfileUid ?: lastContactProfileUid.orEmpty()
+            val chatForContact = remember(activeChat, uidToShow) {
+                if (uidToShow.isBlank()) null else activeChat?.takeIf { !it.isGroup && uidToShow in it.participantIds }
+            }
             val fallbackSummary = chatForContact?.participantInfo?.get(uidToShow)
-            val contactProfileFlow = remember(uidToShow) { viewModel.observeContactProfile(uidToShow) }
-            val contactPresenceFlow = remember(uidToShow) { viewModel.observeContactPresence(uidToShow) }
-            val observedProfile by contactProfileFlow.collectAsStateWithLifecycle(initialValue = null)
+            val preloadedUsersById by com.example.data.AppPreloader.usersById.collectAsStateWithLifecycle()
+            val cachedProfile = if (uidToShow.isBlank()) null else preloadedUsersById[uidToShow]
+            val contactProfileFlow = remember(uidToShow) {
+                if (uidToShow.isBlank()) flowOf(null) else viewModel.observeContactProfile(uidToShow)
+            }
+            val contactPresenceFlow = remember(uidToShow) {
+                if (uidToShow.isBlank()) {
+                    flowOf(com.example.data.UserPresenceInfo())
+                } else {
+                    viewModel.observeContactPresence(uidToShow)
+                }
+            }
+            val observedProfile by contactProfileFlow.collectAsStateWithLifecycle(initialValue = cachedProfile)
             val observedPresence by contactPresenceFlow.collectAsStateWithLifecycle(
                 initialValue = com.example.data.UserPresenceInfo()
             )
 
-            val resolvedContact = observedProfile ?: UserProfile(
+            val resolvedContact = observedProfile ?: cachedProfile ?: UserProfile(
                 id = uidToShow,
                 uid = uidToShow,
                 username = fallbackSummary?.username.orEmpty(),
@@ -1824,9 +1903,11 @@ fun MorganWorkspaceScreen(
                     ?: "Morgan User",
                 photoURL = fallbackSummary?.photoURL.orEmpty()
             )
-            val isBlockedByMe = uidToShow in currentUser?.blockedUids.orEmpty()
-            val isBlockedByThem = viewModel.currentUserId in resolvedContact.blockedUids ||
-                uidToShow in currentUser?.blockedBy.orEmpty()
+            val isBlockedByMe = uidToShow.isNotBlank() && uidToShow in currentUser?.blockedUids.orEmpty()
+            val isBlockedByThem = uidToShow.isNotBlank() && (
+                viewModel.currentUserId in resolvedContact.blockedUids ||
+                    uidToShow in currentUser?.blockedBy.orEmpty()
+                )
 
             ContactProfileScreen(
                 contact = resolvedContact,
@@ -1906,6 +1987,7 @@ fun MorganWorkspaceScreen(
                 onDismiss = viewModel::dismissErrorBanner,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .zIndex(11f)
                     .statusBarsPadding()
                     .widthIn(max = 560.dp)
                     .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -2000,6 +2082,7 @@ fun MorganWorkspaceScreen(
             },
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .zIndex(12f)
                 .statusBarsPadding()
                 .widthIn(max = 560.dp)
                 .padding(horizontal = 14.dp, vertical = 8.dp)
@@ -2009,6 +2092,7 @@ fun MorganWorkspaceScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .zIndex(13f)
                 .navigationBarsPadding()
                 .padding(bottom = if (isLudoOverlayOpen) 118.dp else if (activeChat == null) 88.dp else 14.dp)
         )

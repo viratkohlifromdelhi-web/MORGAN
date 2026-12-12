@@ -289,29 +289,48 @@ fun ConversationPane(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val chatColors = MorganThemeDefaults.chatColors
-    val listState = rememberLazyListState()
+    val isOverlayActive = LocalWarmOverlayActive.current
+    val scrollStatesByChatId = remember {
+        object : LinkedHashMap<String, androidx.compose.foundation.lazy.LazyListState>(24, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, androidx.compose.foundation.lazy.LazyListState>?
+            ): Boolean = size > 20
+        }
+    }
+    val listState = remember(chat.id) {
+        scrollStatesByChatId.getOrPut(chat.id) {
+            androidx.compose.foundation.lazy.LazyListState(0, 0)
+        }
+    }
     val clipboardManager = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
 
-    DisposableEffect(lifecycleOwner, chat.id) {
-        onLifecycleResumedChanged(
-            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-        )
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> onLifecycleResumedChanged(true)
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                    onLifecycleResumedChanged(false)
-                    onClearTypingOnLeave()
-                }
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
+    DisposableEffect(lifecycleOwner, chat.id, isOverlayActive) {
+        val isRealChat = chat.id.isNotBlank() && !chat.id.startsWith("__warm_")
+        if (!isOverlayActive || !isRealChat) {
             onLifecycleResumedChanged(false)
-            onClearTypingOnLeave()
+            if (isRealChat) onClearTypingOnLeave()
+            onDispose { }
+        } else {
+            onLifecycleResumedChanged(
+                lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            )
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> onLifecycleResumedChanged(true)
+                    Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                        onLifecycleResumedChanged(false)
+                        onClearTypingOnLeave()
+                    }
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                onLifecycleResumedChanged(false)
+                onClearTypingOnLeave()
+            }
         }
     }
 

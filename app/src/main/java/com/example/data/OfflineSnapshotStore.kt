@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.os.Process
 import android.util.Log
 import com.example.ludo.LudoRivalryRecord
 import com.google.firebase.Timestamp
@@ -36,6 +37,17 @@ object OfflineSnapshotStore {
 
     private val ioLock = Any()
 
+    data class FastStage1Snapshot(
+        val profile: UserProfile?,
+        val chats: List<ChatRoom>
+    )
+
+    data class DeferredStage2Snapshot(
+        val messagesByChatId: Map<String, List<ChatMessage>>,
+        val usersById: Map<String, UserProfile>,
+        val rivalries: Map<String, LudoRivalryRecord>
+    )
+
     data class HydratedUserBundle(
         val profile: UserProfile?,
         val chats: List<ChatRoom>,
@@ -56,7 +68,14 @@ object OfflineSnapshotStore {
     private fun profileFile(context: Context, uid: String): File =
         File(rootDir(context), "profile_${safeKey(uid)}.json")
 
-    private fun chatsFile(context: Context, uid: String): File =
+    /**
+     * Stage-1 ultra-fast index file (just a few KB) storing lightweight chat list summaries
+     * so Home Messages renders within ~50-100ms of launch without parsing message bodies.
+     */
+    private fun chatsIndexFile(context: Context, uid: String): File =
+        File(rootDir(context), "chats_index_${safeKey(uid)}.json")
+
+    private fun legacyChatsFile(context: Context, uid: String): File =
         File(rootDir(context), "chats_${safeKey(uid)}.json")
 
     private fun messagesFile(context: Context, uid: String): File =
@@ -95,23 +114,55 @@ object OfflineSnapshotStore {
         runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
     }
 
+    /**
+     * Stage 1 (Instant cold start): reads ONLY the tiny `chats_index.json` + `profile.json`
+     * on [Dispatchers.IO] without touching message histories, full user directory, or rivalries.
+     */
+    suspend fun loadStage1FastIndex(context: Context, uid: String): FastStage1Snapshot = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) {
+            return@withContext FastStage1Snapshot(null, emptyList())
+        }
+        val appCtx = context.applicationContext
+        val profile = readProfile(appCtx, cleanUid)
+        val chats = readChats(appCtx, cleanUid)
+        FastStage1Snapshot(profile = profile, chats = chats)
+    }
+
+    /**
+     * Stage 2 (Deferred post-Frame-1): reads heavier message pools, World user directory,
+     * and rivalries at low background thread priority so Frame 1 never stutters.
+     */
+    suspend fun loadStage2DeferredBundle(context: Context, uid: String): DeferredStage2Snapshot = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) {
+            return@withContext DeferredStage2Snapshot(emptyMap(), emptyMap(), emptyMap())
+        }
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+        val appCtx = context.applicationContext
+        val messages = readMessagesMap(appCtx, cleanUid)
+        val users = readUsersDirectory(appCtx)
+        val rivalries = readRivalries(appCtx, cleanUid)
+        DeferredStage2Snapshot(
+            messagesByChatId = messages,
+            usersById = users,
+            rivalries = rivalries
+        )
+    }
+
     suspend fun loadUserBundle(context: Context, uid: String): HydratedUserBundle = withContext(Dispatchers.IO) {
         val cleanUid = uid.trim()
         if (cleanUid.isBlank()) {
             return@withContext HydratedUserBundle(null, emptyList(), emptyMap(), emptyMap(), emptyMap())
         }
-        val appCtx = context.applicationContext
-        val profile = readProfile(appCtx, cleanUid)
-        val chats = readChats(appCtx, cleanUid)
-        val messages = readMessagesMap(appCtx, cleanUid)
-        val users = readUsersDirectory(appCtx)
-        val rivalries = readRivalries(appCtx, cleanUid)
+        val stage1 = loadStage1FastIndex(context, cleanUid)
+        val stage2 = loadStage2DeferredBundle(context, cleanUid)
         HydratedUserBundle(
-            profile = profile,
-            chats = chats,
-            messagesByChatId = messages,
-            usersById = users,
-            rivalries = rivalries
+            profile = stage1.profile,
+            chats = stage1.chats,
+            messagesByChatId = stage2.messagesByChatId,
+            usersById = stage2.usersById,
+            rivalries = stage2.rivalries
         )
     }
 
@@ -131,7 +182,7 @@ object OfflineSnapshotStore {
             rooms.sortedByDescending { it.lastMessageTimestampMs }
                 .take(MAX_CHATS)
                 .forEach { arr.put(encodeChatRoom(it)) }
-            atomicWriteText(chatsFile(context, cleanUid), arr.toString())
+            atomicWriteText(chatsIndexFile(context, cleanUid), arr.toString())
         }.onFailure { Log.w(TAG, "saveChats failed: ${it.message}") }
     }
 
@@ -201,7 +252,7 @@ object OfflineSnapshotStore {
             val remainingChats = readChats(context, cleanUid).filterNot { it.id == cleanChatId }
             val chatsArr = JSONArray()
             remainingChats.forEach { chatsArr.put(encodeChatRoom(it)) }
-            atomicWriteText(chatsFile(context, cleanUid), chatsArr.toString())
+            atomicWriteText(chatsIndexFile(context, cleanUid), chatsArr.toString())
 
             val msgMap = readMessagesMap(context, cleanUid).toMutableMap()
             if (msgMap.remove(cleanChatId) != null) {
@@ -226,7 +277,8 @@ object OfflineSnapshotStore {
         synchronized(ioLock) {
             listOf(
                 profileFile(context, cleanUid),
-                chatsFile(context, cleanUid),
+                chatsIndexFile(context, cleanUid),
+                legacyChatsFile(context, cleanUid),
                 messagesFile(context, cleanUid),
                 rivalriesFile(context, cleanUid)
             ).forEach { f ->
@@ -256,7 +308,8 @@ object OfflineSnapshotStore {
     }.getOrNull()
 
     private fun readChats(context: Context, uid: String): List<ChatRoom> = runCatching {
-        val raw = safeReadText(chatsFile(context, uid))?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val raw = (safeReadText(chatsIndexFile(context, uid)) ?: safeReadText(legacyChatsFile(context, uid)))
+            ?.takeIf { it.isNotBlank() } ?: return emptyList()
         val arr = JSONArray(raw)
         val out = ArrayList<ChatRoom>(arr.length())
         for (i in 0 until arr.length()) {

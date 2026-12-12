@@ -59,12 +59,6 @@ object MorganGifImageLoader {
         return synchronized(this) {
             cachedLoader?.let { return@synchronized it }
             val appCtx = context.applicationContext
-            // Clean up legacy cacheDir folder once we migrate to permanent filesDir vault
-            runCatching {
-                val legacy = File(appCtx.cacheDir, LEGACY_CACHE_DIR_NAME)
-                if (legacy.exists()) legacy.deleteRecursively()
-            }
-            val persistentDir = cacheDirectory(appCtx).apply { if (!exists()) mkdirs() }
             ImageLoader.Builder(appCtx)
                 .memoryCache {
                     MemoryCache.Builder(appCtx)
@@ -72,6 +66,12 @@ object MorganGifImageLoader {
                         .build()
                 }
                 .diskCache {
+                    // Invoked lazily by Coil on Dispatchers.IO when the first image hits disk — never on Main thread.
+                    runCatching {
+                        val legacy = File(appCtx.cacheDir, LEGACY_CACHE_DIR_NAME)
+                        if (legacy.exists()) legacy.deleteRecursively()
+                    }
+                    val persistentDir = cacheDirectory(appCtx).apply { if (!exists()) mkdirs() }
                     DiskCache.Builder()
                         .directory(persistentDir)
                         .maxSizeBytes(DISK_CACHE_MAX_BYTES)

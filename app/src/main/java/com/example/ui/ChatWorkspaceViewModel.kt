@@ -805,13 +805,52 @@ class ChatWorkspaceViewModel(
         )
 
     /**
-     * Off-main-thread pre-computed reversed UiMessageItems for the active conversation.
+     * RAM-hydrated multi-chat UI message pool for the top 20 most recent DMs & Groups.
+     * Pre-computes formatted timestamps, cluster shapes, album groups, and sender colors
+     * strictly on [Dispatchers.Default] right after startup so tapping ANY chat renders on Frame 0.
+     */
+    val preloadedMessagesByChatId: StateFlow<Map<String, List<UiMessageItem>>> = combine(
+        chatsState,
+        com.example.data.AppPreloader.cachedMessagesByChatId
+    ) { state, cachedByChat ->
+        val rooms = (state as? UiState.Success)?.data ?: com.example.data.AppPreloader.cachedChats.value
+        if (rooms.isEmpty() || cachedByChat.isEmpty()) return@combine emptyMap()
+        val result = LinkedHashMap<String, List<UiMessageItem>>(20)
+        rooms.take(20).forEach { room ->
+            val raw = cachedByChat[room.id]
+            if (!raw.isNullOrEmpty()) {
+                val visible = raw.takeLast(40).filterNot { currentUserId in it.deletedForUids }
+                if (visible.isNotEmpty()) {
+                    result[room.id] = UiDisplayModelMapper.buildReversedUiMessageItems(
+                        messages = visible,
+                        chat = room,
+                        currentUserId = currentUserId
+                    )
+                }
+            }
+        }
+        result
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyMap()
+        )
+
+    /**
+     * Off-main-thread pre-computed reversed UiMessageItems for the active conversation,
+     * falling back instantaneously to [preloadedMessagesByChatId] on Frame 0 before live Firestore settles.
      */
     val uiMessageItems: StateFlow<List<UiMessageItem>> = combine(
         activeChat,
-        activeMessagesState
-    ) { chat, msgState ->
-        if (chat == null || msgState.messages.isEmpty()) return@combine emptyList()
+        activeMessagesState,
+        preloadedMessagesByChatId
+    ) { chat, msgState, preloadedPool ->
+        if (chat == null) return@combine emptyList()
+        if (msgState.messages.isEmpty()) {
+            return@combine preloadedPool[chat.id].orEmpty()
+        }
         UiDisplayModelMapper.buildReversedUiMessageItems(
             messages = msgState.messages,
             chat = chat,
@@ -821,7 +860,7 @@ class ChatWorkspaceViewModel(
         .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = emptyList()
         )
 
@@ -854,7 +893,7 @@ class ChatWorkspaceViewModel(
             }
         }
         viewModelScope.launch {
-            delay(240L)
+            delay(1_150L)
             if (!worldLoadedOnce) {
                 refreshWorldUsers()
             }

@@ -2,6 +2,7 @@ package com.example
 
 import android.app.ActivityManager
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import android.os.Process
 import android.util.Log
@@ -10,7 +11,6 @@ import coil.ImageLoaderFactory
 import com.example.data.AppLifecycleTracker
 import com.example.data.AppNotificationManager
 import com.example.data.AppPreloader
-import com.example.data.AssetVaultManager
 import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
 import com.example.data.MorganLiveSyncService
@@ -29,16 +29,15 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 /**
- * Cold-start safe Application entry point.
+ * Ultra-thin, cold-start optimized Application entry point (< 30 ms on Main thread).
  *
- * Guarantees that even when Android wakes a completely killed process solely for FCM
- * (`MainActivity` never runs):
- * - Firebase + named Firestore DB (`ai-studio-android-morgan-37aecb25-386b-481c-959f-ce91c61aed81`)
- *   are initialized cleanly via [FirebaseProvider.ensureInitialized].
- * - All high-importance NotificationChannels (`morgan_chat_alerts_v2`, `morgan_ludo_requests`)
- *   exist BEFORE `MorganFirebaseMessagingService` posts any alert.
- * - [AppLifecycleTracker] observes [androidx.lifecycle.ProcessLifecycleOwner] accurately.
- * - Offline -> Online recovery triggers a lightweight catch-up undelivered double-tick sweep.
+ * - Keeps ONLY instant essentials on the Main thread: crash handler, `FirebaseProvider.ensureInitialized`,
+ *   `PushDispatcher.bindContext`, and `AppLifecycleTracker.init`.
+ * - Coil `ImageLoaderFactory` is strictly lazy (`newImageLoader()` only runs on first image request).
+ * - Moves NotificationChannels, NetworkMonitor, FCM auto-init, theme prefs, lightweight haptics,
+ *   and Stage-1 fast `chats_index.json` hydration off the main thread onto [Dispatchers.IO].
+ * - Heavy native/audio/game SDKs (Agora `RtcEngine`, 48 kHz `SoundPool`, 4-game board baking,
+ *   Stage-2 message/directory hydration) are NEVER run in `onCreate()`.
  */
 class App : Application(), ImageLoaderFactory {
 
@@ -48,52 +47,51 @@ class App : Application(), ImageLoaderFactory {
         super.onCreate()
         if (isCrashProcess()) return
 
+        // Ultra-thin Main-thread essentials only (< 30 ms)
         installCrashHandler()
         runCatching { FirebaseProvider.ensureInitialized(this) }
         runCatching { PushDispatcher.bindContext(this) }
-        runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true }
         runCatching { AppLifecycleTracker.init() }
-        runCatching { NetworkMonitor.init(this) }
-        runCatching { AppNotificationManager.init(this) }
-        runCatching { LudoBoardThemePrefs.init(this) }
 
-        // Observe offline -> online transitions to run a lightweight catch-up undelivered double-tick sweep
+        // Defer all disk, prefs, channel, network, and Stage-1 fast index hydration off Main thread
+        val appCtx = applicationContext
         appScope.launch {
+            runCatching { NetworkMonitor.init(appCtx) }
+            runCatching { AppNotificationManager.init(appCtx) }
+            runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true }
+            runCatching { LudoBoardThemePrefs.init(appCtx) }
+            // Lightweight haptics + context binding ONLY (ZERO SoundPool decode or Agora .so load!)
+            runCatching { FeedbackManager.initHapticsOnly(appCtx) }
+            runCatching { VoiceCallManager.init(appCtx) }
+
+            // Stage-1 ultra-fast chats_index.json hydration only (a few KB) so Home paints immediately
+            runCatching {
+                val savedUid = readCachedSessionUid(appCtx)
+                    ?: PushDiagnosticsStore.getSavedUid(appCtx)
+                    ?: MorganLiveSyncService.getSavedUid(appCtx)
+                if (!savedUid.isNullOrBlank()) {
+                    AppPreloader.hydrateFastChatIndexAsync(appCtx, savedUid)
+                }
+            }
+
+            // Observe offline -> online transitions to run a lightweight catch-up undelivered double-tick sweep
             var wasOffline = !NetworkMonitor.isOnline.value
             NetworkMonitor.isOnline
                 .drop(1)
                 .collect { online ->
                     if (online && wasOffline) {
-                        val uid = FirebaseProvider.getAuth(applicationContext).getOrNull()?.currentUser?.uid
-                            ?: PushDiagnosticsStore.getSavedUid(applicationContext)
-                            ?: MorganLiveSyncService.getSavedUid(applicationContext)
+                        val uid = FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser?.uid
+                            ?: readCachedSessionUid(appCtx)
+                            ?: PushDiagnosticsStore.getSavedUid(appCtx)
+                            ?: MorganLiveSyncService.getSavedUid(appCtx)
                         if (!uid.isNullOrBlank()) {
                             runCatching {
-                                NotificationWatcher.runOneShotBackgroundSweep(applicationContext, uid)
+                                NotificationWatcher.runOneShotBackgroundSweep(appCtx, uid)
                             }
                         }
                     }
                     wasOffline = !online
                 }
-        }
-
-        // Kick off non-blocking IO cold-start hydration & asset vault warm-up BEFORE Activity frame 0
-        Thread {
-            val appCtx = applicationContext
-            runCatching {
-                val savedUid = PushDiagnosticsStore.getSavedUid(appCtx)
-                    ?: MorganLiveSyncService.getSavedUid(appCtx)
-                if (!savedUid.isNullOrBlank()) {
-                    AppPreloader.hydrateFromDiskAsync(appCtx, savedUid)
-                }
-            }
-            runCatching { AssetVaultManager.ensureVaultReady(appCtx) }
-            runCatching { FeedbackManager.init(appCtx) }
-            runCatching { VoiceCallManager.init(appCtx) }
-        }.apply {
-            name = "morgan-bg-warmup"
-            isDaemon = true
-            start()
         }
     }
 
@@ -129,5 +127,38 @@ class App : Application(), ImageLoaderFactory {
 
     companion object {
         private const val TAG = "MorganApp"
+        private const val SESSION_PREFS_NAME = "morgan_fast_session_v1"
+        private const val KEY_HAS_ACTIVE_SESSION = "has_active_session"
+        private const val KEY_LAST_SIGNED_IN_UID = "last_signed_in_uid"
+
+        fun saveCachedSessionUid(context: Context, uid: String) {
+            val clean = uid.trim()
+            if (clean.isBlank()) return
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(SESSION_PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_HAS_ACTIVE_SESSION, true)
+                    .putString(KEY_LAST_SIGNED_IN_UID, clean)
+                    .apply()
+            }
+        }
+
+        fun clearCachedSessionUid(context: Context) {
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(SESSION_PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_HAS_ACTIVE_SESSION, false)
+                    .remove(KEY_LAST_SIGNED_IN_UID)
+                    .apply()
+            }
+        }
+
+        fun readCachedSessionUid(context: Context): String? = runCatching {
+            val sp = context.applicationContext.getSharedPreferences(SESSION_PREFS_NAME, MODE_PRIVATE)
+            if (!sp.getBoolean(KEY_HAS_ACTIVE_SESSION, false)) return null
+            sp.getString(KEY_LAST_SIGNED_IN_UID, null)?.trim()?.takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 }
