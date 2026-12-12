@@ -233,6 +233,7 @@ fun ConversationPane(
     onPickVideoUri: (Uri) -> Unit,
     onPickDocumentUri: (Uri) -> Unit,
     onCancelUpload: () -> Unit,
+    onRetryUpload: () -> Unit = {},
     onSendVoiceNote: (File, Int) -> Unit,
     onOpenPollModal: () -> Unit,
     onOpenDoodleModal: () -> Unit,
@@ -1270,7 +1271,7 @@ fun ConversationPane(
                         }
                     }
 
-                    messages.isEmpty() && !uploadState.isUploading && typingMembers.isEmpty() -> {
+                    messages.isEmpty() && !uploadState.isUploading && uploadState.failedError.isNullOrBlank() && typingMembers.isEmpty() -> {
                         Column(
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -1321,14 +1322,16 @@ fun ConversationPane(
                                 }
                             }
 
-                            // Blurry Media Preview Bubble while uploading
-                            if (uploadState.isUploading) {
+                            // Blurry Media Preview Bubble while uploading OR inline Retry upload pill on failure
+                            if (uploadState.isUploading || !uploadState.failedError.isNullOrBlank()) {
                                 item(key = "uploading_media_preview", contentType = "uploading_media") {
                                     UploadingMediaBubble(
                                         previewUri = uploadState.previewUri,
                                         progress = uploadState.progress,
                                         statusLabel = uploadState.statusLabel,
                                         onCancel = onCancelUpload,
+                                        failedError = uploadState.failedError,
+                                        onRetry = if (uploadState.canRetry) onRetryUpload else null,
                                         modifier = Modifier.padding(top = 10.dp)
                                     )
                                 }

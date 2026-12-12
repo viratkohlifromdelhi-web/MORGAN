@@ -645,7 +645,11 @@ private fun ActiveFriendsRail(
             contentPadding = PaddingValues(horizontal = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            items(chats, key = { "rail_${it.id}" }) { chat ->
+            items(
+                items = chats,
+                key = { "rail_${it.id}" },
+                contentType = { "active_friend_rail" }
+            ) { chat ->
                 val fullName = chat.displayTitle(currentUserId)
                 val firstName = fullName.substringBefore(" ").ifBlank { fullName }
                 val photoUrl = chat.displayPhotoUrl(currentUserId)

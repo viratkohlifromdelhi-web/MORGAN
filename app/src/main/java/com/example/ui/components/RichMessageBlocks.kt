@@ -487,16 +487,20 @@ fun AudioMessageBlock(
         }
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "voice_pulse")
-    val livePulse by pulseTransition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(380, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_scale"
-    )
+    val livePulse = if (isPlaying) {
+        val pulseTransition = rememberInfiniteTransition(label = "voice_pulse")
+        pulseTransition.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 1.15f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(380, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse_scale"
+        ).value
+    } else {
+        1f
+    }
 
     Row(
         modifier = Modifier

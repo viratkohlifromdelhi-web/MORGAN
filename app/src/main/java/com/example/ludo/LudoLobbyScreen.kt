@@ -1237,7 +1237,7 @@ fun LudoLobbyScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.height(280.dp)
                     ) {
-                        items(availableChats, key = { it.id }) { room ->
+                        items(availableChats, key = { it.id }, contentType = { "snakes_invite_chat" }) { room ->
                             val title = room.displayTitle(currentUserId)
                             val avatar = room.displayPhotoUrl(currentUserId)
                             Surface(
@@ -1332,7 +1332,7 @@ fun LudoLobbyScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.height(280.dp)
                     ) {
-                        items(availableChats, key = { it.id }) { room ->
+                        items(availableChats, key = { it.id }, contentType = { "ludo_invite_chat" }) { room ->
                             val title = room.displayTitle(currentUserId)
                             val avatar = room.displayPhotoUrl(currentUserId)
                             Surface(

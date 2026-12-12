@@ -17,6 +17,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.firestoreSettings
@@ -2019,15 +2020,15 @@ class ChatRepository(
                 .document(chatId)
                 .collection("messages")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(ChatSchemaConstants.MESSAGE_PAGE_SIZE)
-                .snapshots()
+                .limit(ChatSchemaConstants.INITIAL_MESSAGE_PAGE_SIZE)
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
                     val docs = snapshot.documents
                     val chronological = docs.mapNotNull { doc -> runCatching { doc.toChatMessage() }.getOrNull() }.reversed()
                     MessageWindowSnapshot(
                         messages = chronological,
                         oldestSnapshot = docs.lastOrNull(),
-                        mightHaveMore = docs.size >= ChatSchemaConstants.MESSAGE_PAGE_SIZE.toInt()
+                        mightHaveMore = docs.size >= ChatSchemaConstants.INITIAL_MESSAGE_PAGE_SIZE.toInt()
                     )
                 }
                 .catch { error ->
@@ -2854,6 +2855,14 @@ class ChatRepository(
             DocumentSnapshot.ServerTimestampBehavior.NONE
         )?.toDate()?.time ?: 0L
 
+        val hasPendingLocalWrite = runCatching { metadata.hasPendingWrites() }.getOrDefault(false)
+        val resolvedDeliveryStatus = when {
+            hasPendingLocalWrite -> MessageDeliveryStatus.SENDING
+            status.equals("read", ignoreCase = true) || status.equals("seen", ignoreCase = true) -> MessageDeliveryStatus.SEEN
+            status.equals("delivered", ignoreCase = true) -> MessageDeliveryStatus.DELIVERED
+            else -> MessageDeliveryStatus.SENT
+        }
+
         return ChatMessage(
             id = id,
             senderId = safeString("senderId"),
@@ -2888,7 +2897,8 @@ class ChatRepository(
             readAt = readAt,
             deliveredTo = deliveredTo,
             readBy = readBy,
-            isPendingLocal = false,
+            isPendingLocal = hasPendingLocalWrite,
+            deliveryStatus = resolvedDeliveryStatus,
             serverTimestampMs = exactServerTsMs
         )
     }

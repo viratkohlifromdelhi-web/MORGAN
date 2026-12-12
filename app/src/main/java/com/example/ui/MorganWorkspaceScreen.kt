@@ -1,34 +1,67 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -456,13 +489,24 @@ fun MorganWorkspaceScreen(
         onSelectChatTheme(chatTheme)
     }
 
+    var lastNavActionMs by remember { mutableLongStateOf(0L) }
+    val handleSelectChatDebounced: (String?) -> Unit = { targetChatId ->
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (targetChatId == null || now - lastNavActionMs >= 180L || selectedChatId != targetChatId) {
+            lastNavActionMs = now
+            viewModel.selectChat(targetChatId)
+        }
+    }
+
     val handleSelectTab: (WorkspaceNavTab) -> Unit = { tab ->
-        activeTab = tab
-        when (tab) {
-            WorkspaceNavTab.CHATS -> chatHubFilter = ChatHubFilter.ALL
-            WorkspaceNavTab.WORLD -> Unit
-            WorkspaceNavTab.GROUPS -> chatHubFilter = ChatHubFilter.GROUPS
-            WorkspaceNavTab.PROFILE -> Unit
+        if (tab != activeTab) {
+            activeTab = tab
+            when (tab) {
+                WorkspaceNavTab.CHATS -> chatHubFilter = ChatHubFilter.ALL
+                WorkspaceNavTab.WORLD -> Unit
+                WorkspaceNavTab.GROUPS -> chatHubFilter = ChatHubFilter.GROUPS
+                WorkspaceNavTab.PROFILE -> Unit
+            }
         }
     }
 
@@ -471,7 +515,7 @@ fun MorganWorkspaceScreen(
         com.example.data.NotificationWatcher.stop(clearPersistedWatermarks = true, context = context)
         com.example.data.MorganLiveSyncService.stop(context, clearSavedUser = true)
         com.example.data.AppNotificationManager.cancelAll()
-        com.example.data.AppPreloader.clearOnSignOut()
+        com.example.data.AppPreloader.clearOnSignOut(context)
         localLudoController.stopMatch()
         isLudoOverlayOpen = false
         isAdminPanelOpen = false
@@ -672,6 +716,7 @@ fun MorganWorkspaceScreen(
                                         onPickVideoUri = { uri -> viewModel.sendVideoUri(context, uri) },
                                         onPickDocumentUri = { uri -> viewModel.sendDocumentUri(context, uri) },
                                         onCancelUpload = viewModel::cancelUpload,
+                                        onRetryUpload = { viewModel.retryLastFailedMediaUpload(context) },
                                         onSendVoiceNote = viewModel::sendVoiceNoteFile,
                                         onOpenPollModal = viewModel::openPollModal,
                                         onOpenDoodleModal = viewModel::openDoodleModal,
@@ -712,172 +757,151 @@ fun MorganWorkspaceScreen(
                     }
                 }
             } else {
-                // Single-pane mobile layout with system BackHandler
+                // Single-pane mobile layout with state-preserving directional tab transitions
+                // and iOS/Telegram-style GPU-accelerated parallax push-pop chat navigation.
                 val selectedRoom = activeChat
+                var lastRenderedRoom by remember { mutableStateOf(selectedRoom) }
+                if (selectedRoom != null) {
+                    lastRenderedRoom = selectedRoom
+                }
+                val tabStateHolder = rememberSaveableStateHolder()
+                val chatPushProgress by animateFloatAsState(
+                    targetValue = if (selectedRoom != null) 1f else 0f,
+                    animationSpec = spring(dampingRatio = 0.90f, stiffness = 480f),
+                    label = "chat_parallax_progress"
+                )
+
                 BackHandler(enabled = selectedRoom != null || activeTab != WorkspaceNavTab.CHATS) {
                     if (selectedRoom != null) {
-                        viewModel.selectChat(null)
+                        handleSelectChatDebounced(null)
                     } else {
                         activeTab = WorkspaceNavTab.CHATS
                         chatHubFilter = ChatHubFilter.ALL
                     }
                 }
 
-                if (selectedRoom != null) {
-                    MorganChatWindowTheme(
-                        chatTheme = themeSettings.chatTheme,
-                        updateSystemBars = true
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Underlying Home Tabs Shell — kept mounted so scroll positions stay intact
+                    // and shifts -22% with a subtle 24% dark scrim as ConversationPane slides over.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationX = -size.width * 0.22f * chatPushProgress
+                            }
                     ) {
-                        ConversationPane(
-                            chat = selectedRoom,
-                            currentUserId = viewModel.currentUserId,
-                            messagesState = messagesState,
-                            uploadState = uploadState,
-                            composerText = composerText,
-                            replyTarget = replyTarget,
-                            editingTarget = editingTarget,
-                            chatTheme = themeSettings.chatTheme,
-                            onSelectChatTheme = handleSelectChatTheme,
-                            recentlySentMessageIds = recentlySentMessageIds,
-                            showBackButton = true,
-                            onBack = { viewModel.selectChat(null) },
-                            onComposerTextChanged = viewModel::updateComposerText,
-                            onSendMessage = viewModel::sendMessage,
-                            onLoadOlderMessages = viewModel::loadOlderMessages,
-                            onStartReply = viewModel::startReply,
-                            onCancelReply = viewModel::cancelReply,
-                            onStartEditing = viewModel::startEditing,
-                            onCancelEditing = viewModel::cancelEditing,
-                            onDeleteMessage = viewModel::deleteMessage,
-                            onToggleReaction = viewModel::toggleReaction,
-                            onPinMessage = viewModel::pinMessage,
-                            onUnpinMessage = viewModel::unpinMessage,
-                            onCopyMessage = { viewModel.emitSnackbar(copiedFeedback) },
-                            onCopyCode = { viewModel.emitSnackbar(codeCopiedFeedback) },
-                            onTogglePollVote = viewModel::togglePollVote,
-                            onPickPhotoUris = { uris -> viewModel.sendPhotoUris(context, uris) },
-                            onPickVideoUri = { uri -> viewModel.sendVideoUri(context, uri) },
-                            onPickDocumentUri = { uri -> viewModel.sendDocumentUri(context, uri) },
-                            onCancelUpload = viewModel::cancelUpload,
-                            onSendVoiceNote = viewModel::sendVoiceNoteFile,
-                            onOpenPollModal = viewModel::openPollModal,
-                            onOpenDoodleModal = viewModel::openDoodleModal,
-                            onOpenGifPicker = viewModel::openGifPicker,
-                            onOpenPhotoLightbox = { url -> lightboxPhotoUrl = url },
-                            onOpenVideoPlayer = { url -> activeVideoUrl = url },
-                            onShowSnackbar = viewModel::emitSnackbar,
-                            onJoinLudoInvite = handleJoinLudoInvite,
-                            dmPresence = activeDmPresence,
-                            typingMembers = activeChatTypingMembers,
-                            onLifecycleResumedChanged = viewModel::setChatScreenResumed,
-                            onClearTypingOnLeave = { viewModel.clearTypingStatus(selectedRoom.id) },
-                            onRetryFailedMessage = viewModel::retryFailedMessage,
-                            onInviteToLudo = handleInviteActiveChatToLudo,
-                            currentUserDisplayName = currentUserDisplayName,
-                            isSuperAdmin = isCurrentUserAdmin,
-                            allChats = allChats,
-                            onOpenGroupInfo = {
-                                viewModel.ensureDirectoryUsersLoaded()
-                                isGroupInfoOpen = true
+                        AnimatedContent(
+                            targetState = activeTab,
+                            transitionSpec = {
+                                val fromIdx = initialState.ordinal
+                                val toIdx = targetState.ordinal
+                                val dir = if (toIdx >= fromIdx) 1 else -1
+                                (slideInHorizontally(
+                                    animationSpec = tween(180, easing = FastOutSlowInEasing)
+                                ) { width -> (dir * width) / 14 } + fadeIn(
+                                    animationSpec = tween(180, easing = FastOutSlowInEasing)
+                                )).togetherWith(
+                                    slideOutHorizontally(
+                                        animationSpec = tween(140, easing = FastOutSlowInEasing)
+                                    ) { width -> (-dir * width) / 14 } + fadeOut(
+                                        animationSpec = tween(140, easing = FastOutSlowInEasing)
+                                    )
+                                )
                             },
-                            onDeleteMessageForMe = viewModel::deleteMessageForMe,
-                            onForwardMessage = viewModel::forwardMessage,
-                            onSendMediaBatch = { drafts, caption -> viewModel.sendMediaBatch(context, drafts, caption) },
-                            openSearchTrigger = chatSearchTrigger,
-                            startVoiceTrigger = chatVoiceTrigger,
+                            label = "workspace_bottom_tabs",
                             modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                } else {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        when (activeTab) {
-                            WorkspaceNavTab.WORLD -> {
-                                WorldScreen(
-                                    currentUserId = viewModel.currentUserId,
-                                    state = worldState,
-                                    onlineUserIds = onlineUserIds,
-                                    onScreenVisible = viewModel::onWorldTabOpened,
-                                    onRefresh = viewModel::refreshWorldUsers,
-                                    onLoadMore = viewModel::loadMoreWorldUsers,
-                                    onSearchQueryChange = viewModel::updateWorldSearchQuery,
-                                    onSelectFilter = viewModel::selectWorldFilter,
-                                    onStartChatWithUser = { target ->
-                                        viewModel.startDirectMessageWithUser(target) {
-                                            activeTab = WorkspaceNavTab.CHATS
-                                            chatHubFilter = ChatHubFilter.ALL
-                                        }
-                                    },
-                                    onOpenUserProfile = viewModel::openWorldUserProfile,
-                                    onDismissUserProfile = viewModel::dismissWorldUserProfile,
-                                    onInviteUserToLudo = handleInviteWorldUserToLudo,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
+                        ) { tab ->
+                            tabStateHolder.SaveableStateProvider(key = tab.name) {
+                                when (tab) {
+                                    WorkspaceNavTab.WORLD -> {
+                                        WorldScreen(
+                                            currentUserId = viewModel.currentUserId,
+                                            state = worldState,
+                                            onlineUserIds = onlineUserIds,
+                                            onScreenVisible = viewModel::onWorldTabOpened,
+                                            onRefresh = viewModel::refreshWorldUsers,
+                                            onLoadMore = viewModel::loadMoreWorldUsers,
+                                            onSearchQueryChange = viewModel::updateWorldSearchQuery,
+                                            onSelectFilter = viewModel::selectWorldFilter,
+                                            onStartChatWithUser = { target ->
+                                                viewModel.startDirectMessageWithUser(target) {
+                                                    activeTab = WorkspaceNavTab.CHATS
+                                                    chatHubFilter = ChatHubFilter.ALL
+                                                }
+                                            },
+                                            onOpenUserProfile = viewModel::openWorldUserProfile,
+                                            onDismissUserProfile = viewModel::dismissWorldUserProfile,
+                                            onInviteUserToLudo = handleInviteWorldUserToLudo,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
 
-                            WorkspaceNavTab.PROFILE -> {
-                                MagazineProfileScreen(
-                                    userProfile = currentUser,
-                                    privateDetails = privateDetails,
-                                    recentSessions = recentSessions,
-                                    chats = allChats,
-                                    themeSettings = themeSettings,
-                                    isUploadingAvatar = isUploadingAvatar,
-                                    isVerifyingGmail = isVerifyingGmail,
-                                    onUploadAvatar = { uri -> viewModel.uploadAvatarUri(context, uri) },
-                                    onVerifyGmail = { viewModel.requestGmailVerification() },
-                                    onCheckGmailStatus = viewModel::checkGmailVerificationStatus,
-                                    onEditProfile = viewModel::openProfileModal,
-                                    onSelectThemeMode = handleSelectThemeMode,
-                                    onSelectChatTheme = handleSelectChatTheme,
-                                    onSignOut = handleSignOut,
-                                    isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
-                                    onOpenAdminPanel = handleOpenAdminPanel,
-                                    isSavingAccountSetup = isSavingAccountSetup,
-                                    accountSetupError = accountSetupError,
-                                    onClearAccountSetupError = viewModel::clearAccountSetupError,
-                                    onSaveAccountSetupDetails = viewModel::saveAccountSetupDetails,
-                                    isUpdatingPassword = isUpdatingPassword,
-                                    passwordUpdateError = passwordUpdateError,
-                                    onClearPasswordUpdateError = viewModel::clearPasswordUpdateError,
-                                    onUpdatePassword = viewModel::updateAccountPassword,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
+                                    WorkspaceNavTab.PROFILE -> {
+                                        MagazineProfileScreen(
+                                            userProfile = currentUser,
+                                            privateDetails = privateDetails,
+                                            recentSessions = recentSessions,
+                                            chats = allChats,
+                                            themeSettings = themeSettings,
+                                            isUploadingAvatar = isUploadingAvatar,
+                                            isVerifyingGmail = isVerifyingGmail,
+                                            onUploadAvatar = { uri -> viewModel.uploadAvatarUri(context, uri) },
+                                            onVerifyGmail = { viewModel.requestGmailVerification() },
+                                            onCheckGmailStatus = viewModel::checkGmailVerificationStatus,
+                                            onEditProfile = viewModel::openProfileModal,
+                                            onSelectThemeMode = handleSelectThemeMode,
+                                            onSelectChatTheme = handleSelectChatTheme,
+                                            onSignOut = handleSignOut,
+                                            isAdminModeActive = isCurrentUserAdmin && adminSettings.masterEnabled,
+                                            onOpenAdminPanel = handleOpenAdminPanel,
+                                            isSavingAccountSetup = isSavingAccountSetup,
+                                            accountSetupError = accountSetupError,
+                                            onClearAccountSetupError = viewModel::clearAccountSetupError,
+                                            onSaveAccountSetupDetails = viewModel::saveAccountSetupDetails,
+                                            isUpdatingPassword = isUpdatingPassword,
+                                            passwordUpdateError = passwordUpdateError,
+                                            onClearPasswordUpdateError = viewModel::clearPasswordUpdateError,
+                                            onUpdatePassword = viewModel::updateAccountPassword,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
 
-                            WorkspaceNavTab.CHATS, WorkspaceNavTab.GROUPS -> {
-                                ChatListPane(
-                                    currentUserId = viewModel.currentUserId,
-                                    currentUser = currentUser,
-                                    chatsState = chatsState,
-                                    selectedChatId = selectedChatId,
-                                    themeMode = themeSettings.themeMode,
-                                    activeFilter = chatHubFilter,
-                                    onSelectFilter = { filter ->
-                                        chatHubFilter = filter
-                                        activeTab = if (filter == ChatHubFilter.GROUPS) {
-                                            WorkspaceNavTab.GROUPS
-                                        } else {
-                                            WorkspaceNavTab.CHATS
-                                        }
-                                    },
-                                    onSelectChat = viewModel::selectChat,
-                                    onOpenNewChat = viewModel::openNewChatModal,
-                                    onOpenCreateGroup = {
-                                        viewModel.ensureDirectoryUsersLoaded()
-                                        isCreateGroupOpen = true
-                                    },
-                                    onStartDemoChat = viewModel::openDemoAriaChat,
-                                    onOpenProfile = { activeTab = WorkspaceNavTab.PROFILE },
-                                    onCycleTheme = handleCycleTheme,
-                                    hasOngoingLudoRoom = hasOngoingLudoRoom,
-                                    onOpenLudo = { isLudoOverlayOpen = true },
-                                    onOpenAdminPanel = handleOpenAdminPanel,
-                                    onOpenWorld = { handleSelectTab(WorkspaceNavTab.WORLD) },
-                                    onlineUserIds = onlineUserIds,
-                                    typingByChatId = homeTypingByChatId,
-                                    activeVoiceByChannel = activeVoiceByChannel,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                    WorkspaceNavTab.CHATS, WorkspaceNavTab.GROUPS -> {
+                                        ChatListPane(
+                                            currentUserId = viewModel.currentUserId,
+                                            currentUser = currentUser,
+                                            chatsState = chatsState,
+                                            selectedChatId = selectedChatId,
+                                            themeMode = themeSettings.themeMode,
+                                            activeFilter = if (tab == WorkspaceNavTab.GROUPS) ChatHubFilter.GROUPS else chatHubFilter,
+                                            onSelectFilter = { filter ->
+                                                chatHubFilter = filter
+                                                activeTab = if (filter == ChatHubFilter.GROUPS) {
+                                                    WorkspaceNavTab.GROUPS
+                                                } else {
+                                                    WorkspaceNavTab.CHATS
+                                                }
+                                            },
+                                            onSelectChat = { id -> handleSelectChatDebounced(id) },
+                                            onOpenNewChat = viewModel::openNewChatModal,
+                                            onOpenCreateGroup = {
+                                                viewModel.ensureDirectoryUsersLoaded()
+                                                isCreateGroupOpen = true
+                                            },
+                                            onStartDemoChat = viewModel::openDemoAriaChat,
+                                            onOpenProfile = { activeTab = WorkspaceNavTab.PROFILE },
+                                            onCycleTheme = handleCycleTheme,
+                                            hasOngoingLudoRoom = hasOngoingLudoRoom,
+                                            onOpenLudo = { isLudoOverlayOpen = true },
+                                            onOpenAdminPanel = handleOpenAdminPanel,
+                                            onOpenWorld = { handleSelectTab(WorkspaceNavTab.WORLD) },
+                                            onlineUserIds = onlineUserIds,
+                                            typingByChatId = homeTypingByChatId,
+                                            activeVoiceByChannel = activeVoiceByChannel,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -888,12 +912,158 @@ fun MorganWorkspaceScreen(
                             modifier = Modifier.align(Alignment.BottomCenter)
                         )
                     }
+
+                    // Subtle 24% dark parallax scrim over Home list while Chat slides in
+                    if (chatPushProgress > 0.005f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = 0.24f * chatPushProgress }
+                                .background(Color.Black)
+                        )
+                    }
+
+                    // Smooth hardware-accelerated ConversationPane push/pop overlay
+                    AnimatedVisibility(
+                        visible = selectedRoom != null,
+                        enter = slideInHorizontally(
+                            animationSpec = spring(dampingRatio = 0.90f, stiffness = 480f),
+                            initialOffsetX = { fullWidth -> fullWidth }
+                        ),
+                        exit = slideOutHorizontally(
+                            animationSpec = tween(210, easing = FastOutSlowInEasing),
+                            targetOffsetX = { fullWidth -> fullWidth }
+                        ),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        val roomToShow = selectedRoom ?: lastRenderedRoom
+                        if (roomToShow != null) {
+                            MorganChatWindowTheme(
+                                chatTheme = themeSettings.chatTheme,
+                                updateSystemBars = selectedRoom != null
+                            ) {
+                                ConversationPane(
+                                    chat = roomToShow,
+                                    currentUserId = viewModel.currentUserId,
+                                    messagesState = messagesState,
+                                    uploadState = uploadState,
+                                    composerText = composerText,
+                                    replyTarget = replyTarget,
+                                    editingTarget = editingTarget,
+                                    chatTheme = themeSettings.chatTheme,
+                                    onSelectChatTheme = handleSelectChatTheme,
+                                    recentlySentMessageIds = recentlySentMessageIds,
+                                    showBackButton = true,
+                                    onBack = { handleSelectChatDebounced(null) },
+                                    onComposerTextChanged = viewModel::updateComposerText,
+                                    onSendMessage = viewModel::sendMessage,
+                                    onLoadOlderMessages = viewModel::loadOlderMessages,
+                                    onStartReply = viewModel::startReply,
+                                    onCancelReply = viewModel::cancelReply,
+                                    onStartEditing = viewModel::startEditing,
+                                    onCancelEditing = viewModel::cancelEditing,
+                                    onDeleteMessage = viewModel::deleteMessage,
+                                    onToggleReaction = viewModel::toggleReaction,
+                                    onPinMessage = viewModel::pinMessage,
+                                    onUnpinMessage = viewModel::unpinMessage,
+                                    onCopyMessage = { viewModel.emitSnackbar(copiedFeedback) },
+                                    onCopyCode = { viewModel.emitSnackbar(codeCopiedFeedback) },
+                                    onTogglePollVote = viewModel::togglePollVote,
+                                    onPickPhotoUris = { uris -> viewModel.sendPhotoUris(context, uris) },
+                                    onPickVideoUri = { uri -> viewModel.sendVideoUri(context, uri) },
+                                    onPickDocumentUri = { uri -> viewModel.sendDocumentUri(context, uri) },
+                                    onCancelUpload = viewModel::cancelUpload,
+                                    onRetryUpload = { viewModel.retryLastFailedMediaUpload(context) },
+                                    onSendVoiceNote = viewModel::sendVoiceNoteFile,
+                                    onOpenPollModal = viewModel::openPollModal,
+                                    onOpenDoodleModal = viewModel::openDoodleModal,
+                                    onOpenGifPicker = viewModel::openGifPicker,
+                                    onOpenPhotoLightbox = { url -> lightboxPhotoUrl = url },
+                                    onOpenVideoPlayer = { url -> activeVideoUrl = url },
+                                    onShowSnackbar = viewModel::emitSnackbar,
+                                    onJoinLudoInvite = handleJoinLudoInvite,
+                                    dmPresence = activeDmPresence,
+                                    typingMembers = activeChatTypingMembers,
+                                    onLifecycleResumedChanged = viewModel::setChatScreenResumed,
+                                    onClearTypingOnLeave = { viewModel.clearTypingStatus(roomToShow.id) },
+                                    onRetryFailedMessage = viewModel::retryFailedMessage,
+                                    onInviteToLudo = handleInviteActiveChatToLudo,
+                                    currentUserDisplayName = currentUserDisplayName,
+                                    isSuperAdmin = isCurrentUserAdmin,
+                                    allChats = allChats,
+                                    onOpenGroupInfo = {
+                                        viewModel.ensureDirectoryUsersLoaded()
+                                        isGroupInfoOpen = true
+                                    },
+                                    onDeleteMessageForMe = viewModel::deleteMessageForMe,
+                                    onForwardMessage = viewModel::forwardMessage,
+                                    onSendMediaBatch = { drafts, caption -> viewModel.sendMediaBatch(context, drafts, caption) },
+                                    openSearchTrigger = chatSearchTrigger,
+                                    startVoiceTrigger = chatVoiceTrigger,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Multiplayer Ludo Overlay (Lobby & Game Arena) — preserves Chats Hub state underneath
-        if (isLudoOverlayOpen) {
+        // Slim (26.dp) non-blocking connectivity status pill — shown ONLY when offline or reconnecting
+        val isDeviceOnline by com.example.data.NetworkMonitor.isOnline.collectAsStateWithLifecycle()
+        val isDeviceReconnecting by com.example.data.NetworkMonitor.isReconnecting.collectAsStateWithLifecycle()
+        AnimatedVisibility(
+            visible = !isDeviceOnline || isDeviceReconnecting,
+            enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+            exit = fadeOut(tween(220)) + shrinkVertically(tween(220)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 6.dp)
+        ) {
+            val pillBg = if (!isDeviceOnline) Color(0xE6281F1B) else Color(0xE61A2A22)
+            val pillContent = if (!isDeviceOnline) Color(0xFFFFD8A8) else Color(0xFF9CE8C0)
+            Surface(
+                shape = CircleShape,
+                color = pillBg,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .height(26.dp)
+                    .testTag("network_status_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (!isDeviceOnline) Icons.Rounded.CloudOff else Icons.Rounded.Sync,
+                        contentDescription = null,
+                        tint = pillContent,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (!isDeviceOnline) "Offline • Using saved data" else "Connecting...",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        ),
+                        color = pillContent,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // Multiplayer Game Hub & Arena Overlay — smooth scaleIn(0.96f) + fadeIn(190ms)
+        AnimatedVisibility(
+            visible = isLudoOverlayOpen,
+            enter = scaleIn(initialScale = 0.96f, animationSpec = tween(190, easing = FastOutSlowInEasing)) +
+                fadeIn(animationSpec = tween(190, easing = FastOutSlowInEasing)),
+            exit = scaleOut(targetScale = 0.96f, animationSpec = tween(150, easing = FastOutSlowInEasing)) +
+                fadeOut(animationSpec = tween(150, easing = FastOutSlowInEasing)),
+            modifier = Modifier.fillMaxSize()
+        ) {
             BackHandler(enabled = true) {
                 isLudoOverlayOpen = false
             }
@@ -1211,7 +1381,14 @@ fun MorganWorkspaceScreen(
         }
 
         // Instant Solo / Sandbox Local Ludo Arena (100% in-memory, ZERO Firebase writes)
-        if (isLocalLudoActive) {
+        AnimatedVisibility(
+            visible = isLocalLudoActive,
+            enter = scaleIn(initialScale = 0.96f, animationSpec = tween(190, easing = FastOutSlowInEasing)) +
+                fadeIn(animationSpec = tween(190, easing = FastOutSlowInEasing)),
+            exit = scaleOut(targetScale = 0.96f, animationSpec = tween(150, easing = FastOutSlowInEasing)) +
+                fadeOut(animationSpec = tween(150, easing = FastOutSlowInEasing)),
+            modifier = Modifier.fillMaxSize()
+        ) {
             BackHandler(enabled = true) {
                 localLudoController.stopMatch()
             }

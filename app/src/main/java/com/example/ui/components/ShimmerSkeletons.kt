@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.ui.theme.MorganTheme
@@ -271,18 +272,21 @@ fun UploadingMediaBubble(
     progress: Float,
     statusLabel: String,
     onCancel: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    failedError: String? = null,
+    onRetry: (() -> Unit)? = null
 ) {
     val colors = MorganTheme.colors
+    val isFailed = !failedError.isNullOrBlank()
     Box(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.CenterEnd
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-            color = colors.primary,
+            color = if (isFailed) colors.dangerContainer else colors.primary,
             modifier = Modifier
-                .width(224.dp)
+                .width(232.dp)
                 .testTag("uploading_media_bubble")
         ) {
             Column(modifier = Modifier.padding(8.dp)) {
@@ -321,54 +325,100 @@ fun UploadingMediaBubble(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.38f))
+                            .background(Color.Black.copy(alpha = if (isFailed) 0.56f else 0.38f))
                     )
 
-                    Box(
-                        modifier = Modifier.size(64.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    if (isFailed) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        ) {
+                            if (onRetry != null) {
+                                Surface(
+                                    onClick = onRetry,
+                                    shape = CircleShape,
+                                    color = colors.primary,
+                                    modifier = Modifier.testTag("retry_media_upload_pill")
+                                ) {
+                                    Text(
+                                        text = "Retry upload",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = onCancel,
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.55f),
+                                modifier = Modifier.testTag("dismiss_failed_upload_button")
+                            ) {
+                                Text(
+                                    text = "Dismiss",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier.size(64.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.56f),
+                                modifier = Modifier.fillMaxSize()
+                            ) {}
+                            CircularProgressIndicator(
+                                progress = { progress.coerceIn(0.05f, 1f) },
+                                color = colors.onPrimary,
+                                trackColor = colors.onPrimary.copy(alpha = 0.28f),
+                                strokeWidth = 3.5.dp,
+                                modifier = Modifier.size(56.dp)
+                            )
+                            IconButton(
+                                onClick = onCancel,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("cancel_upload_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Cancel upload",
+                                    tint = colors.onPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
                         Surface(
                             shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.56f),
-                            modifier = Modifier.fillMaxSize()
-                        ) {}
-                        CircularProgressIndicator(
-                            progress = { progress.coerceIn(0.05f, 1f) },
-                            color = colors.onPrimary,
-                            trackColor = colors.onPrimary.copy(alpha = 0.28f),
-                            strokeWidth = 3.5.dp,
-                            modifier = Modifier.size(56.dp)
-                        )
-                        IconButton(
-                            onClick = onCancel,
+                            color = Color.Black.copy(alpha = 0.6f),
                             modifier = Modifier
-                                .size(48.dp)
-                                .testTag("cancel_upload_button")
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Cancel upload",
-                                tint = colors.onPrimary,
-                                modifier = Modifier.size(22.dp)
+                            Text(
+                                text = "${(progress * 100f).roundToInt()}% • $statusLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                             )
                         }
                     }
-
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.6f),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 8.dp)
-                    ) {
-                        Text(
-                            text = "${(progress * 100f).roundToInt()}% • $statusLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onPrimary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                        )
-                    }
+                }
+                if (isFailed) {
+                    Text(
+                        text = failedError ?: "Upload paused — check signal and tap Retry",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
+                    )
                 }
             }
         }

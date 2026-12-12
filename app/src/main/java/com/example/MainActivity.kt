@@ -518,16 +518,12 @@ fun MorganAppRoot(
                                             }
                                         }
 
-                                        // Synchronously hydrate last saved chat snapshot from disk BEFORE
-                                        // ChatWorkspaceViewModel initializes so Messages renders instantly on frame 1.
-                                        remember(uid) {
-                                            AppPreloader.hydrateFromDiskSync(context.applicationContext, uid)
-                                        }
-
-                                        // Start real-time foreground watchers, FCM push token sync, and non-FGS
-                                        // WorkManager closed-app delivery reconciliation without blocking frame 1.
+                                        // Kick off non-blocking offline snapshot hydration, real-time watchers,
+                                        // FCM token sync, and WorkManager closed-app delivery reconciliation
+                                        // with ZERO synchronous disk I/O on Dispatchers.Main.
                                         LaunchedEffect(uid) {
                                             val appCtx = context.applicationContext
+                                            AppPreloader.hydrateFromDiskAsync(appCtx, uid)
                                             AppNotificationManager.cancelLiveSyncNotification(appCtx)
                                             NotificationWatcher.start(appCtx, uid)
                                             MorganLiveSyncService.start(appCtx, uid)

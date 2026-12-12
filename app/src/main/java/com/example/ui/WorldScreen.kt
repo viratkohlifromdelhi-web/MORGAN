@@ -86,6 +86,7 @@ enum class WorldFilter {
     NEWEST
 }
 
+@androidx.compose.runtime.Immutable
 data class WorldDirectoryState(
     val users: List<UserProfile> = emptyList(),
     val remoteSearchUsers: List<UserProfile> = emptyList(),
@@ -441,7 +442,8 @@ fun WorldScreen(
                     ) {
                         items(
                             items = displayedUsers,
-                            key = { user -> "world_${user.uid}" }
+                            key = { user -> "world_${user.uid}" },
+                            contentType = { "world_user_card" }
                         ) { user ->
                             WorldUserCard(
                                 user = user,
@@ -456,7 +458,8 @@ fun WorldScreen(
                         if (state.hasMore && cleanedQuery.isEmpty()) {
                             item(
                                 key = "world_load_more",
-                                span = { GridItemSpan(maxLineSpan) }
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = "world_load_more"
                             ) {
                                 Box(
                                     modifier = Modifier

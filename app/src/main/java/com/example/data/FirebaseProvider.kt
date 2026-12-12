@@ -141,6 +141,9 @@ object FirebaseProvider {
         }
     }
 
+    const val FIRESTORE_CACHE_BYTES = 100L * 1024L * 1024L
+    const val RTDB_CACHE_BYTES = 50L * 1024L * 1024L
+
     fun getFirestore(context: Context? = appContextRef): Result<FirebaseFirestore> = runCatching {
         val ctx = context?.applicationContext ?: appContextRef
             ?: throw IllegalStateException("Application context not bound before Firestore access.")
@@ -158,7 +161,7 @@ object FirebaseProvider {
                         firestore.firestoreSettings = firestoreSettings {
                             setLocalCacheSettings(
                                 persistentCacheSettings {
-                                    setSizeBytes(com.google.firebase.firestore.FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED)
+                                    setSizeBytes(FIRESTORE_CACHE_BYTES)
                                 }
                             )
                         }
@@ -199,6 +202,8 @@ object FirebaseProvider {
             val db = FirebaseDatabase.getInstance(RTDB_URL)
             runCatching { db.setPersistenceEnabled(true) }
                 .onFailure { Log.d(TAG, "RTDB persistence already configured: ${it.message}") }
+            runCatching { db.setPersistenceCacheSizeBytes(RTDB_CACHE_BYTES) }
+                .onFailure { Log.d(TAG, "RTDB cache size already configured: ${it.message}") }
             cachedRealtimeDb = db
             lastRealtimeError = null
             db
@@ -206,6 +211,26 @@ object FirebaseProvider {
     }.onFailure { err ->
         lastRealtimeError = err.localizedMessage ?: "Realtime Database is unavailable."
         Log.e(TAG, "Failed to initialize Firebase Realtime Database", err)
+    }
+
+    /**
+     * Calls keepSynced(true) ONLY on lightweight user-scoped invite & game config references
+     * so game invites & dice engine config resolve instantly even on shaky mobile networks
+     * without downloading global RTDB room subtrees.
+     */
+    fun keepSyncedUserInvites(uid: String, enabled: Boolean = true) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return
+        val db = getRealtimeDatabase().getOrNull() ?: return
+        listOf(
+            "ludoInvites/$cleanUid",
+            "snakesInvites/$cleanUid",
+            "chessInvites/$cleanUid",
+            "dotsInvites/$cleanUid",
+            "config/ludoDiceEngine"
+        ).forEach { path ->
+            runCatching { db.reference.child(path).keepSynced(enabled) }
+        }
     }
 
     private fun readStringResource(context: Context, name: String): String? {

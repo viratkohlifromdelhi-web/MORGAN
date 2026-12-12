@@ -72,12 +72,14 @@ import java.util.UUID
 
 import kotlinx.coroutines.Job
 
+@androidx.compose.runtime.Immutable
 data class PendingMediaDraft(
     val uri: Uri,
     val isVideo: Boolean,
     val durationMs: Long = 0L
 )
 
+@androidx.compose.runtime.Immutable
 data class ActiveMessagesState(
     val isLoading: Boolean = false,
     val messages: List<ChatMessage> = emptyList(),
@@ -87,13 +89,17 @@ data class ActiveMessagesState(
     val isSending: Boolean = false
 )
 
+@androidx.compose.runtime.Immutable
 data class MediaUploadState(
     val isUploading: Boolean = false,
     val progress: Float = 0f,
     val statusLabel: String = "",
-    val previewUri: Uri? = null
+    val previewUri: Uri? = null,
+    val failedError: String? = null,
+    val canRetry: Boolean = false
 )
 
+@androidx.compose.runtime.Immutable
 data class NewChatModalState(
     val isOpen: Boolean = false,
     val selectedTab: Int = 0, // 0 = Direct Message, 1 = New Group
@@ -106,6 +112,7 @@ data class NewChatModalState(
     val isSubmitting: Boolean = false
 )
 
+@androidx.compose.runtime.Immutable
 data class ProfileModalState(
     val isOpen: Boolean = false,
     val displayNameInput: String = "",
@@ -121,6 +128,7 @@ data class ProfileModalState(
     val errorMessage: String? = null
 )
 
+@androidx.compose.runtime.Immutable
 data class GifPickerState(
     val isOpen: Boolean = false,
     val query: String = "",
@@ -151,6 +159,7 @@ class ChatWorkspaceViewModel(
     private val _uploadState = MutableStateFlow(MediaUploadState())
     val uploadState: StateFlow<MediaUploadState> = _uploadState.asStateFlow()
     private var activeUploadJob: Job? = null
+    private var lastFailedMediaBatch: Pair<List<PendingMediaDraft>, String>? = null
 
     private val _olderMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
     private val _pendingMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -274,11 +283,16 @@ class ChatWorkspaceViewModel(
                     emit(null)
                 }
         },
-        _localProfilePatch
-    ) { remote, localPatch ->
+        _localProfilePatch,
+        com.example.data.AppPreloader.cachedCurrentUserProfile
+    ) { remote, localPatch, cachedProfile ->
+        if (remote != null) {
+            com.example.data.AppPreloader.updateCachedProfile(remote)
+        }
+        val base = remote ?: cachedProfile?.takeIf { it.uid == currentUserId || it.id == currentUserId }
         when {
-            remote != null && localPatch != null -> remote.copy(
-                displayName = localPatch.displayName.ifBlank { remote.displayName },
+            base != null && localPatch != null -> base.copy(
+                displayName = localPatch.displayName.ifBlank { base.displayName },
                 contactEmail = localPatch.contactEmail,
                 phoneNumber = localPatch.phoneNumber,
                 dateOfBirth = localPatch.dateOfBirth,
@@ -287,14 +301,16 @@ class ChatWorkspaceViewModel(
                 bio = localPatch.bio,
                 accountSetupCompleted = localPatch.accountSetupCompleted
             )
-            remote != null -> remote
+            base != null -> base
             localPatch != null -> localPatch
             else -> fallbackCurrentUserProfile()
         }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = fallbackCurrentUserProfile()
+        initialValue = com.example.data.AppPreloader.cachedCurrentUserProfile.value
+            ?.takeIf { it.uid == currentUserId || it.id == currentUserId }
+            ?: fallbackCurrentUserProfile()
     )
 
     val privateDetails: StateFlow<UserPrivateDetails?> = repository.observePrivateDetails(currentUserId)
@@ -357,7 +373,7 @@ class ChatWorkspaceViewModel(
             val root = firestoreError ?: error
             Log.w(TAG, "Error observing chats", root)
             val fallback = com.example.data.AppPreloader.cachedChats.value
-            if (fallback.isNotEmpty()) {
+            if (fallback.isNotEmpty() || !com.example.data.NetworkMonitor.isOnline.value) {
                 emit(UiState.Success(fallback))
             } else {
                 emit(UiState.Error(root.localizedMessage ?: "Unable to load conversations"))
@@ -367,7 +383,7 @@ class ChatWorkspaceViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = com.example.data.AppPreloader.cachedChats.value
-                .takeIf { it.isNotEmpty() }
+                .takeIf { it.isNotEmpty() || !com.example.data.NetworkMonitor.isOnline.value }
                 ?.let { UiState.Success(it) }
                 ?: UiState.Loading
         )
@@ -568,6 +584,16 @@ class ChatWorkspaceViewModel(
                 }
             }
         }
+        // Mirror async offline directory snapshot into WorldScreen immediately so World opens with zero spinner
+        viewModelScope.launch {
+            com.example.data.AppPreloader.usersById.collect { cachedMap ->
+                if (cachedMap.isNotEmpty() && _worldState.value.users.isEmpty()) {
+                    _worldState.update { state ->
+                        if (state.users.isEmpty()) state.copy(users = cachedMap.values.toList()) else state
+                    }
+                }
+            }
+        }
         // Step 2 (Delivered): Whenever this device receives an incoming chat update while online,
         // advance deliveryCursors.{currentUserId} (and lastMessageStatus for 1-on-1) even if the chat is not open.
         viewModelScope.launch {
@@ -739,9 +765,19 @@ class ChatWorkspaceViewModel(
 
     fun refreshWorldUsers() {
         if (_worldState.value.isLoadingInitial) return
+        val hasCachedUsers = _worldState.value.users.isNotEmpty()
+        if (!com.example.data.NetworkMonitor.isOnline.value && hasCachedUsers) {
+            _worldState.update { it.copy(isLoadingInitial = false, errorMessage = null) }
+            return
+        }
         worldLastVisible = null
         viewModelScope.launch {
-            _worldState.update { it.copy(isLoadingInitial = true, errorMessage = null) }
+            _worldState.update {
+                it.copy(
+                    isLoadingInitial = it.users.isEmpty(),
+                    errorMessage = null
+                )
+            }
             launch {
                 repository.fetchTotalUsersCount().onSuccess { count ->
                     _worldState.update { it.copy(totalRegisteredCount = count) }
@@ -768,7 +804,12 @@ class ChatWorkspaceViewModel(
                     payload = mapOf("action" to "fetchWorldUsers", "error" to msg),
                     uidOverride = currentUserId
                 )
-                _worldState.update { it.copy(isLoadingInitial = false, errorMessage = msg) }
+                _worldState.update { state ->
+                    state.copy(
+                        isLoadingInitial = false,
+                        errorMessage = if (state.users.isEmpty()) msg else null
+                    )
+                }
             }
         }
     }
@@ -1015,10 +1056,21 @@ class ChatWorkspaceViewModel(
     }
 
     fun cancelUpload() {
+        val wasUploading = _uploadState.value.isUploading
         activeUploadJob?.cancel()
         activeUploadJob = null
+        lastFailedMediaBatch = null
         _uploadState.value = MediaUploadState()
-        _snackbarEvents.tryEmit("Upload cancelled")
+        if (wasUploading) {
+            _snackbarEvents.tryEmit("Upload cancelled")
+        }
+    }
+
+    fun retryLastFailedMediaUpload(context: Context) {
+        val failed = lastFailedMediaBatch ?: return
+        lastFailedMediaBatch = null
+        _uploadState.value = MediaUploadState()
+        sendMediaBatch(context = context, items = failed.first, caption = failed.second)
     }
 
     fun toggleReaction(messageId: String, emoji: String) {
@@ -1162,7 +1214,12 @@ class ChatWorkspaceViewModel(
             val isLatest = activeMessagesState.value.messages.lastOrNull { !it.isSendingLocal && !it.isFailedLocal }?.id == editing.id
             _editingTarget.value = null
             _composerText.value = ""
-            _isSending.value = true
+            val isOnlineNow = com.example.data.NetworkMonitor.isOnline.value
+            if (isOnlineNow) {
+                _isSending.value = true
+            } else {
+                FeedbackManager.playUiTap()
+            }
             viewModelScope.launch {
                 repository.editMessage(
                     chatId = chatId,
@@ -1170,7 +1227,7 @@ class ChatWorkspaceViewModel(
                     newText = text,
                     isLatestMessage = isLatest
                 ).onSuccess {
-                    FeedbackManager.playUiTap()
+                    if (isOnlineNow) FeedbackManager.playUiTap()
                     ActivityLogger.log(
                         eventType = ActivityLogEvent.MESSAGE_EDITED,
                         screen = "Conversation",
@@ -1578,12 +1635,24 @@ class ChatWorkspaceViewModel(
             val uploadError = firstErrorRef.get()
             val cleanUploaded = uploadedItems.filterNotNull()
             if (uploadError != null || cleanUploaded.isEmpty()) {
-                _uploadState.value = MediaUploadState()
                 activeUploadJob = null
-                val msg = if (uploadError != null) {
-                    reportExactError("Media upload failed", uploadError)
+                lastFailedMediaBatch = capped to cleanCaption
+                val friendlyError = if (!com.example.data.NetworkMonitor.isOnline.value) {
+                    "No internet — tap Retry upload once back online"
                 } else {
-                    _snackbarEvents.tryEmit("Couldn't upload selected media.")
+                    uploadError?.localizedMessage?.take(96) ?: "Upload paused — tap Retry upload"
+                }
+                _uploadState.value = MediaUploadState(
+                    isUploading = false,
+                    progress = 0f,
+                    statusLabel = "Upload failed",
+                    previewUri = capped.firstOrNull()?.uri,
+                    failedError = friendlyError,
+                    canRetry = true
+                )
+                val msg = if (uploadError != null) {
+                    DiagnosticErrorFormatter.format(uploadError, "Media upload failed")
+                } else {
                     "Couldn't upload selected media."
                 }
                 ActivityLogger.log(
@@ -1594,6 +1663,7 @@ class ChatWorkspaceViewModel(
                 )
                 return@launch
             }
+            lastFailedMediaBatch = null
 
             _composerText.value = ""
             _replyTarget.value = null

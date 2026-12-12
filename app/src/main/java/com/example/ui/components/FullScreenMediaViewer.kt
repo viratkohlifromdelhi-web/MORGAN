@@ -68,11 +68,19 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.MediaItem
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -324,6 +332,63 @@ private fun ZoomablePhotoPage(
     }
 }
 
+/**
+ * Shared 100 MB bounded Media3 SimpleCache (`cacheDir/video_cache`).
+ * Replaying any watched chat video reads directly from local disk with 0 KB mobile data usage.
+ */
+@OptIn(UnstableApi::class)
+object MorganVideoCache {
+    private const val MAX_VIDEO_CACHE_BYTES = 100L * 1024L * 1024L
+    private const val VIDEO_CACHE_DIR = "video_cache"
+
+    @Volatile
+    private var cacheInstance: SimpleCache? = null
+
+    fun cacheDirectory(context: Context): File =
+        File(context.applicationContext.cacheDir, VIDEO_CACHE_DIR)
+
+    @Synchronized
+    fun getCache(context: Context): SimpleCache {
+        cacheInstance?.let { return it }
+        val appCtx = context.applicationContext
+        val dir = cacheDirectory(appCtx).apply { if (!exists()) mkdirs() }
+        val evictor = LeastRecentlyUsedCacheEvictor(MAX_VIDEO_CACHE_BYTES)
+        val dbProvider = StandaloneDatabaseProvider(appCtx)
+        return SimpleCache(dir, evictor, dbProvider).also { cacheInstance = it }
+    }
+
+    fun buildMediaSourceFactory(context: Context): DefaultMediaSourceFactory {
+        val appCtx = context.applicationContext
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
+        val upstreamFactory = DefaultDataSource.Factory(appCtx, httpFactory)
+        val cacheDataSourceFactory = CacheDataSource.Factory()
+            .setCache(getCache(appCtx))
+            .setUpstreamDataSourceFactory(upstreamFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        return DefaultMediaSourceFactory(cacheDataSourceFactory)
+    }
+
+    fun diskSizeBytes(context: Context): Long = runCatching {
+        val dir = cacheDirectory(context)
+        if (!dir.exists()) 0L else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }.getOrDefault(0L)
+
+    @Synchronized
+    fun clearCache(context: Context) {
+        runCatching {
+            cacheInstance?.release()
+            cacheInstance = null
+        }
+        runCatching {
+            val dir = cacheDirectory(context)
+            if (dir.exists()) dir.deleteRecursively()
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 private fun ExoVideoPage(
@@ -335,7 +400,12 @@ private fun ExoVideoPage(
     var isMuted by remember(videoUrl) { mutableStateOf(false) }
 
     val exoPlayer = remember(videoUrl) {
-        ExoPlayer.Builder(context).build().apply {
+        val mediaSourceFactory = runCatching { MorganVideoCache.buildMediaSourceFactory(context) }.getOrNull()
+        val builder = ExoPlayer.Builder(context)
+        if (mediaSourceFactory != null) {
+            builder.setMediaSourceFactory(mediaSourceFactory)
+        }
+        builder.build().apply {
             setMediaItem(ExoMediaItem.fromUri(videoUrl))
             repeatMode = Player.REPEAT_MODE_ONE
             prepare()

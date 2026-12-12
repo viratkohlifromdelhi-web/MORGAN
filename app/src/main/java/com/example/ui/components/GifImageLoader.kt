@@ -6,29 +6,65 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import coil.ImageLoader
+import coil.decode.DataSource
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import coil.request.ImageResult
+import coil.request.SuccessResult
+import coil.transition.CrossfadeTransition
+import coil.transition.Transition
+import coil.transition.TransitionTarget
+import java.io.File
 
 /**
- * Shared Coil ImageLoader configured with:
- * - 25% of available app RAM for instant memory-cached avatars & photos
- * - 200 MB persistent disk cache (`morgan_img_cache`) with `respectCacheHeaders(false)`
- *   so avatars, chat photos, and GIFs never re-download across restarts or tab switches
+ * Shared Coil ImageLoader configured for an install-once, low-data offline experience:
+ * - 25% of available app RAM for instant 0 ms memory-cached avatars & photos
+ * - 250 MB permanent disk cache in `context.filesDir/morgan_media_cache` (survives OS cache sweeps!)
+ * - `respectCacheHeaders(false)` so immutable Supabase/CDN avatar & media URLs never re-download
+ * - 0 ms instant paint for Memory & Disk hits; crisp 100 ms crossfade ONLY for fresh Network fetches
  * - Native animated GIF decoding (ImageDecoderDecoder on API 28+, GifDecoder on API 26-27)
  */
 object MorganGifImageLoader {
-    private const val DISK_CACHE_MAX_BYTES = 200L * 1024L * 1024L
+    private const val DISK_CACHE_MAX_BYTES = 250L * 1024L * 1024L
+    const val PERSISTENT_CACHE_DIR_NAME = "morgan_media_cache"
+    private const val LEGACY_CACHE_DIR_NAME = "morgan_img_cache"
 
     @Volatile
     private var cachedLoader: ImageLoader? = null
+
+    /**
+     * Paints memory AND disk cache hits instantly (0 ms) with zero fade flash, while keeping a
+     * subtle 100 ms crossfade for fresh network downloads.
+     */
+    private class NetworkOnlyCrossfadeFactory(
+        private val durationMillis: Int = 100
+    ) : Transition.Factory {
+        override fun create(target: TransitionTarget, result: ImageResult): Transition {
+            if (result !is SuccessResult) return Transition.Factory.NONE.create(target, result)
+            return if (result.dataSource == DataSource.NETWORK) {
+                CrossfadeTransition(target, result, durationMillis = durationMillis, preferExactIntrinsicSize = false)
+            } else {
+                Transition.Factory.NONE.create(target, result)
+            }
+        }
+    }
+
+    fun cacheDirectory(context: Context): File =
+        File(context.applicationContext.filesDir, PERSISTENT_CACHE_DIR_NAME)
 
     fun get(context: Context): ImageLoader {
         cachedLoader?.let { return it }
         return synchronized(this) {
             cachedLoader?.let { return@synchronized it }
             val appCtx = context.applicationContext
+            // Clean up legacy cacheDir folder once we migrate to permanent filesDir vault
+            runCatching {
+                val legacy = File(appCtx.cacheDir, LEGACY_CACHE_DIR_NAME)
+                if (legacy.exists()) legacy.deleteRecursively()
+            }
+            val persistentDir = cacheDirectory(appCtx).apply { if (!exists()) mkdirs() }
             ImageLoader.Builder(appCtx)
                 .memoryCache {
                     MemoryCache.Builder(appCtx)
@@ -37,11 +73,12 @@ object MorganGifImageLoader {
                 }
                 .diskCache {
                     DiskCache.Builder()
-                        .directory(appCtx.cacheDir.resolve("morgan_img_cache"))
+                        .directory(persistentDir)
                         .maxSizeBytes(DISK_CACHE_MAX_BYTES)
                         .build()
                 }
                 .respectCacheHeaders(false)
+                .transitionFactory(NetworkOnlyCrossfadeFactory(durationMillis = 100))
                 .components {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         add(ImageDecoderDecoder.Factory())
@@ -49,9 +86,22 @@ object MorganGifImageLoader {
                         add(GifDecoder.Factory())
                     }
                 }
-                .crossfade(150)
                 .build()
                 .also { cachedLoader = it }
+        }
+    }
+
+    fun diskCacheSizeBytes(context: Context): Long = runCatching {
+        val dir = cacheDirectory(context)
+        if (!dir.exists()) 0L else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }.getOrDefault(0L)
+
+    fun clearTempDiskAndMemoryCache(context: Context) {
+        runCatching {
+            cachedLoader?.memoryCache?.clear()
+            cachedLoader?.diskCache?.clear()
+            val legacy = File(context.applicationContext.cacheDir, LEGACY_CACHE_DIR_NAME)
+            if (legacy.exists()) legacy.deleteRecursively()
         }
     }
 }

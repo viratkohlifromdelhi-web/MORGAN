@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Visibility
@@ -74,10 +75,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -922,6 +927,74 @@ fun MagazineProfileScreen(
                         },
                         modifier = Modifier.testTag("profile_background_sync_button")
                     )
+                    InsetHairlineDivider()
+                    val cacheScope = rememberCoroutineScope()
+                    var offlineCacheBytes by remember { mutableLongStateOf(-1L) }
+                    var isClearingCache by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) {
+                        offlineCacheBytes = com.example.data.AssetVaultManager.computeOfflineStorageBytes(context)
+                    }
+                    val formattedCacheLabel = remember(offlineCacheBytes, isClearingCache) {
+                        when {
+                            isClearingCache -> "Clearing temporary media & video cache…"
+                            offlineCacheBytes < 0L -> "Calculating offline media & assets…"
+                            else -> "Offline media & assets: ${com.example.data.ChatSchemaConstants.formatFileSize(offlineCacheBytes)}"
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 13.dp)
+                            .testTag("profile_offline_storage_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SettingsSquircleIcon(
+                            icon = Icons.Rounded.Storage,
+                            tint = colors.accentGold
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Offline Storage & Cache",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = formattedCacheLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Surface(
+                            onClick = {
+                                if (!isClearingCache) {
+                                    FeedbackManager.playUiTap()
+                                    isClearingCache = true
+                                    cacheScope.launch {
+                                        offlineCacheBytes = com.example.data.AssetVaultManager.clearTempCaches(context)
+                                        isClearingCache = false
+                                    }
+                                }
+                            },
+                            enabled = !isClearingCache,
+                            shape = CircleShape,
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(1.dp, colors.hairline),
+                            modifier = Modifier.testTag("profile_clear_temp_cache_button")
+                        ) {
+                            Text(
+                                text = if (isClearingCache) "Clearing…" else "Clear Temp Cache",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
                     InsetHairlineDivider()
                     SettingsActionRow(
                         icon = Icons.Rounded.NetworkCheck,

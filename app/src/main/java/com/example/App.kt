@@ -8,17 +8,23 @@ import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.example.data.AppNotificationManager
+import com.example.data.AppPreloader
+import com.example.data.AssetVaultManager
 import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
+import com.example.data.MorganLiveSyncService
+import com.example.data.NetworkMonitor
 import com.example.data.VoiceCallManager
 import com.example.ludo.LudoBoardThemePrefs
 import com.example.ui.components.MorganGifImageLoader
 
 /**
  * Lightweight Application entry point.
- * Does ZERO heavy work or Firebase calls on startup—only binds context, registers the
- * shared GIF-enabled Coil ImageLoader, warms up SoundPool/VibratorManager feedback on IO,
- * and installs a MIUI-proof UncaughtExceptionHandler.
+ * Does ZERO blocking disk I/O or Firebase network calls on the Main thread:
+ * - Registers [NetworkMonitor] and shared 250 MB permanent Coil [ImageLoaderFactory]
+ * - Kicks off parallel background cold-start snapshot hydration ([AppPreloader.hydrateFromDiskAsync]),
+ *   [AssetVaultManager], [FeedbackManager] 48 kHz audio vault, and [VoiceCallManager] off the UI thread
+ *   so frame 0 renders immediately and cached Chats/Profile/Messages populate in milliseconds.
  */
 class App : Application(), ImageLoaderFactory {
 
@@ -28,13 +34,22 @@ class App : Application(), ImageLoaderFactory {
 
         installCrashHandler()
         runCatching { FirebaseProvider.bindContext(this) }
+        runCatching { NetworkMonitor.init(this) }
         runCatching { AppNotificationManager.init(this) }
         runCatching { LudoBoardThemePrefs.init(this) }
 
-        // Defer audio SoundPool + Agora Voice SDK warm-up off the UI thread so cold launch paints frame 1 instantly
+        // Kick off non-blocking IO cold-start hydration & asset vault warm-up BEFORE Activity frame 0
         Thread {
-            runCatching { FeedbackManager.init(applicationContext) }
-            runCatching { VoiceCallManager.init(applicationContext) }
+            val appCtx = applicationContext
+            runCatching {
+                val savedUid = MorganLiveSyncService.getSavedUid(appCtx)
+                if (!savedUid.isNullOrBlank()) {
+                    AppPreloader.hydrateFromDiskAsync(appCtx, savedUid)
+                }
+            }
+            runCatching { AssetVaultManager.ensureVaultReady(appCtx) }
+            runCatching { FeedbackManager.init(appCtx) }
+            runCatching { VoiceCallManager.init(appCtx) }
         }.apply {
             name = "morgan-bg-warmup"
             isDaemon = true

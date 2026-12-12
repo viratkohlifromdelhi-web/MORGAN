@@ -830,7 +830,7 @@ object FeedbackManager {
                         player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                     }
                 } else {
-                    val file = File(File(ctx.cacheDir, CACHE_DIR_NAME), sfx.fileName)
+                    val file = File(sfxVaultDir(ctx), sfx.fileName)
                     if (!file.exists() || file.length() < 64L) {
                         val dir = file.parentFile
                         if (dir != null && !dir.exists()) dir.mkdirs()
@@ -1112,9 +1112,12 @@ object FeedbackManager {
     // Resource Loader (`res/raw/` first) + Studio 44.1 kHz PCM DSP Synthesizer
     // -------------------------------------------------------------------------
 
+    internal fun sfxVaultDir(context: Context): File =
+        File(File(context.applicationContext.filesDir, "sfx_vault"), CACHE_DIR_NAME)
+
     private fun prepareAndLoadAllSounds(context: Context, pool: SoundPool) {
-        // Clean up legacy procedural SFX caches so sfx_v6 native 48 kHz sounds regenerate cleanly
-        listOf("sfx", "sfx_v2", "sfx_v3", "sfx_v4", "sfx_v5").forEach { legacyDirName ->
+        // Clean up legacy cacheDir procedural SFX folders so persistent filesDir vault holds sfx_v7 once
+        listOf("sfx", "sfx_v2", "sfx_v3", "sfx_v4", "sfx_v5", "sfx_v6", CACHE_DIR_NAME).forEach { legacyDirName ->
             runCatching {
                 val legacyDir = File(context.cacheDir, legacyDirName)
                 if (legacyDir.exists()) {
@@ -1122,7 +1125,7 @@ object FeedbackManager {
                 }
             }
         }
-        val dir = File(context.cacheDir, CACHE_DIR_NAME)
+        val dir = sfxVaultDir(context)
         if (!dir.exists()) {
             dir.mkdirs()
         }

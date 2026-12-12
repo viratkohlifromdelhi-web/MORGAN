@@ -201,6 +201,8 @@ object LudoStatsRepository {
                     )
                 }.await()
             }
+        }.onSuccess { updated ->
+            com.example.data.AppPreloader.updateCachedRivalry(updated)
         }.onFailure { err ->
             Log.w(TAG, "recordHeadToHeadRivalry failed: ${err.message}")
         }
@@ -212,12 +214,16 @@ object LudoStatsRepository {
         if (clean1.isBlank() || clean2.isBlank() || clean1 == clean2) return null
         val sortedUids = listOf(clean1, clean2).sorted()
         val pairId = sortedUids.joinToString("_")
+        val cached = com.example.data.AppPreloader.cachedRivalries.value[pairId]
+        if (!com.example.data.NetworkMonitor.isOnline.value && cached != null) {
+            return cached
+        }
         return runCatching {
             val firestore = FirebaseProvider.getFirestore().getOrThrow()
             val snap = withTimeout(OP_TIMEOUT_MS) {
                 firestore.collection("rivalries").document(pairId).get().await()
             }
-            if (!snap.exists()) return@runCatching null
+            if (!snap.exists()) return@runCatching cached
             LudoRivalryRecord(
                 pairId = pairId,
                 uids = sortedUids,
@@ -226,10 +232,10 @@ object LudoStatsRepository {
                 totalMatches = (snap.getLong("totalMatches") ?: 0L).toInt(),
                 lastMatchId = snap.getString("lastMatchId").orEmpty(),
                 lastPlayedAt = snap.getLong("lastPlayedAt") ?: 0L
-            )
+            ).also { com.example.data.AppPreloader.updateCachedRivalry(it) }
         }.onFailure { err ->
             Log.w(TAG, "fetchRivalry skipped: ${err.message}")
-        }.getOrNull()
+        }.getOrNull() ?: cached
     }
 
     fun formatRivalryBadge(

@@ -295,33 +295,46 @@ private fun MediaGridTile(
     hideVideoBadge: Boolean = false
 ) {
     val context = LocalContext.current
+    val isLocalVideo = item.isVideo && !item.url.startsWith("http", ignoreCase = true)
+    // Low-bandwidth rule: NEVER auto-download full remote .mp4 files in the chat feed.
+    // Only load lightweight JPEG thumbnails (or local URIs); remote videos without a thumbnail
+    // render a sleek dark poster backdrop until the user taps Play.
     val previewUrl = if (item.isVideo) {
-        item.thumbnailUrl.ifBlank { item.url }
+        item.thumbnailUrl.ifBlank { if (isLocalVideo) item.url else "" }
     } else {
         item.url
     }
-    val needsVideoFrameDecode = item.isVideo && item.thumbnailUrl.isBlank()
-    val request = remember(previewUrl, needsVideoFrameDecode) {
-        ImageRequest.Builder(context)
-            .data(previewUrl)
-            .apply {
-                if (needsVideoFrameDecode) decoderFactory(VideoFrameDecoder.Factory())
-            }
-            .crossfade(true)
-            .build()
+    val needsLocalVideoFrameDecode = isLocalVideo && item.thumbnailUrl.isBlank()
+    val request = remember(previewUrl, needsLocalVideoFrameDecode) {
+        if (previewUrl.isBlank()) {
+            null
+        } else {
+            ImageRequest.Builder(context)
+                .data(previewUrl)
+                .apply {
+                    if (needsLocalVideoFrameDecode) decoderFactory(VideoFrameDecoder.Factory())
+                }
+                .build()
+        }
     }
 
     Box(
         modifier = modifier
-            .background(Color(0xFF191513))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF1F1916), Color(0xFF13100E))
+                )
+            )
             .clickable(onClick = onClick)
     ) {
-        AsyncImage(
-            model = request,
-            contentDescription = if (item.isVideo) "Video attachment" else "Photo attachment",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        if (request != null) {
+            AsyncImage(
+                model = request,
+                contentDescription = if (item.isVideo) "Video attachment" else "Photo attachment",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         if (item.isVideo && !hideVideoBadge) {
             Box(

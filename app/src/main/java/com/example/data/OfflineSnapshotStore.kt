@@ -1,0 +1,669 @@
+package com.example.data
+
+import android.content.Context
+import android.util.Log
+import com.example.ludo.LudoRivalryRecord
+import com.google.firebase.Timestamp
+import java.io.File
+import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Atomic, versioned local disk snapshot store in `context.filesDir/offline_snapshots_v1/`.
+ *
+ * Persists compact JSON snapshots of:
+ * - Current [UserProfile] + [LudoProfileStats]
+ * - Sorted recent [ChatRoom] list (up to 40)
+ * - Last 50 [ChatMessage]s of the top 15 most recent chats
+ * - Cached `usersById` directory (World tab, avatars, group names)
+ * - Cached head-to-head [LudoRivalryRecord]s
+ *
+ * Every write writes to a `.tmp` file first and atomically renames (`renameTo`) so a crash or
+ * sudden power-off can never leave a half-written corrupted JSON file on disk.
+ * All file I/O runs strictly on [Dispatchers.IO].
+ */
+object OfflineSnapshotStore {
+    private const val TAG = "OfflineSnapshotStore"
+    private const val ROOT_DIR_NAME = "offline_snapshots_v1"
+    private const val MAX_CHATS = 40
+    private const val MAX_MESSAGE_CHATS = 15
+    private const val MAX_MESSAGES_PER_CHAT = 50
+    private const val MAX_DIRECTORY_USERS = 120
+    private const val MAX_RIVALRIES = 60
+
+    private val ioLock = Any()
+
+    data class HydratedUserBundle(
+        val profile: UserProfile?,
+        val chats: List<ChatRoom>,
+        val messagesByChatId: Map<String, List<ChatMessage>>,
+        val usersById: Map<String, UserProfile>,
+        val rivalries: Map<String, LudoRivalryRecord>
+    )
+
+    private fun rootDir(context: Context): File {
+        val dir = File(context.applicationContext.filesDir, ROOT_DIR_NAME)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun safeKey(uid: String): String =
+        uid.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").take(64)
+
+    private fun profileFile(context: Context, uid: String): File =
+        File(rootDir(context), "profile_${safeKey(uid)}.json")
+
+    private fun chatsFile(context: Context, uid: String): File =
+        File(rootDir(context), "chats_${safeKey(uid)}.json")
+
+    private fun messagesFile(context: Context, uid: String): File =
+        File(rootDir(context), "messages_${safeKey(uid)}.json")
+
+    private fun rivalriesFile(context: Context, uid: String): File =
+        File(rootDir(context), "rivalries_${safeKey(uid)}.json")
+
+    private fun usersDirectoryFile(context: Context): File =
+        File(rootDir(context), "users_directory.json")
+
+    private fun atomicWriteText(target: File, content: String) {
+        synchronized(ioLock) {
+            val parent = target.parentFile
+            if (parent != null && !parent.exists()) parent.mkdirs()
+            val tmp = File(parent, "${target.name}.tmp")
+            tmp.writeText(content, Charsets.UTF_8)
+            if (target.exists() && !tmp.renameTo(target)) {
+                // Fallback on filesystems where renameTo does not overwrite existing files
+                target.delete()
+                if (!tmp.renameTo(target)) {
+                    target.writeText(content, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            } else if (!target.exists()) {
+                if (!tmp.renameTo(target)) {
+                    target.writeText(content, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    private fun safeReadText(file: File): String? = synchronized(ioLock) {
+        if (!file.exists() || !file.isFile) return null
+        runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+    }
+
+    suspend fun loadUserBundle(context: Context, uid: String): HydratedUserBundle = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) {
+            return@withContext HydratedUserBundle(null, emptyList(), emptyMap(), emptyMap(), emptyMap())
+        }
+        val appCtx = context.applicationContext
+        val profile = readProfile(appCtx, cleanUid)
+        val chats = readChats(appCtx, cleanUid)
+        val messages = readMessagesMap(appCtx, cleanUid)
+        val users = readUsersDirectory(appCtx)
+        val rivalries = readRivalries(appCtx, cleanUid)
+        HydratedUserBundle(
+            profile = profile,
+            chats = chats,
+            messagesByChatId = messages,
+            usersById = users,
+            rivalries = rivalries
+        )
+    }
+
+    suspend fun saveProfile(context: Context, uid: String, profile: UserProfile) = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return@withContext
+        runCatching {
+            atomicWriteText(profileFile(context, cleanUid), encodeUserProfile(profile).toString())
+        }.onFailure { Log.w(TAG, "saveProfile failed: ${it.message}") }
+    }
+
+    suspend fun saveChats(context: Context, uid: String, rooms: List<ChatRoom>) = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return@withContext
+        runCatching {
+            val arr = JSONArray()
+            rooms.sortedByDescending { it.lastMessageTimestampMs }
+                .take(MAX_CHATS)
+                .forEach { arr.put(encodeChatRoom(it)) }
+            atomicWriteText(chatsFile(context, cleanUid), arr.toString())
+        }.onFailure { Log.w(TAG, "saveChats failed: ${it.message}") }
+    }
+
+    suspend fun saveMessagesMap(
+        context: Context,
+        uid: String,
+        messagesByChatId: Map<String, List<ChatMessage>>,
+        priorityChatIds: List<String> = emptyList()
+    ) = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return@withContext
+        runCatching {
+            val orderedIds = LinkedHashSet<String>()
+            priorityChatIds.forEach { id -> if (id in messagesByChatId) orderedIds.add(id) }
+            messagesByChatId.keys.forEach { id -> orderedIds.add(id) }
+
+            val root = JSONObject()
+            orderedIds.take(MAX_MESSAGE_CHATS).forEach { chatId ->
+                val list = messagesByChatId[chatId].orEmpty().takeLast(MAX_MESSAGES_PER_CHAT)
+                if (list.isNotEmpty()) {
+                    val arr = JSONArray()
+                    list.forEach { arr.put(encodeChatMessage(it)) }
+                    root.put(chatId, arr)
+                }
+            }
+            atomicWriteText(messagesFile(context, cleanUid), root.toString())
+        }.onFailure { Log.w(TAG, "saveMessagesMap failed: ${it.message}") }
+    }
+
+    suspend fun saveUsersDirectory(context: Context, usersById: Map<String, UserProfile>) = withContext(Dispatchers.IO) {
+        if (usersById.isEmpty()) return@withContext
+        runCatching {
+            val arr = JSONArray()
+            usersById.values.take(MAX_DIRECTORY_USERS).forEach { arr.put(encodeUserProfile(it)) }
+            atomicWriteText(usersDirectoryFile(context), arr.toString())
+        }.onFailure { Log.w(TAG, "saveUsersDirectory failed: ${it.message}") }
+    }
+
+    suspend fun saveRivalries(context: Context, uid: String, rivalries: Map<String, LudoRivalryRecord>) = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return@withContext
+        runCatching {
+            val arr = JSONArray()
+            rivalries.values.take(MAX_RIVALRIES).forEach { rec ->
+                val obj = JSONObject()
+                obj.put("pairId", rec.pairId)
+                obj.put("uids", JSONArray(rec.uids))
+                obj.put("winsByUid", JSONObject().apply { rec.winsByUid.forEach { (k, v) -> put(k, v) } })
+                obj.put("cutsByUid", JSONObject().apply { rec.cutsByUid.forEach { (k, v) -> put(k, v) } })
+                obj.put("totalMatches", rec.totalMatches)
+                obj.put("lastMatchId", rec.lastMatchId)
+                obj.put("lastPlayedAt", rec.lastPlayedAt)
+                arr.put(obj)
+            }
+            atomicWriteText(rivalriesFile(context, cleanUid), arr.toString())
+        }.onFailure { Log.w(TAG, "saveRivalries failed: ${it.message}") }
+    }
+
+    /**
+     * Wipes all user-scoped snapshots cleanly on explicit sign-out so the next account on this
+     * device never sees stale personal chats, profile, or messages.
+     */
+    fun clearForUser(context: Context, uid: String) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return
+        synchronized(ioLock) {
+            listOf(
+                profileFile(context, cleanUid),
+                chatsFile(context, cleanUid),
+                messagesFile(context, cleanUid),
+                rivalriesFile(context, cleanUid)
+            ).forEach { f ->
+                runCatching {
+                    if (f.exists()) f.delete()
+                    val tmp = File(f.parentFile, "${f.name}.tmp")
+                    if (tmp.exists()) tmp.delete()
+                }
+            }
+        }
+    }
+
+    fun snapshotDirectoryBytes(context: Context): Long {
+        return runCatching {
+            val dir = File(context.applicationContext.filesDir, ROOT_DIR_NAME)
+            if (!dir.exists()) 0L else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal Readers
+    // -------------------------------------------------------------------------
+
+    private fun readProfile(context: Context, uid: String): UserProfile? = runCatching {
+        val raw = safeReadText(profileFile(context, uid))?.takeIf { it.isNotBlank() } ?: return null
+        decodeUserProfile(JSONObject(raw))
+    }.getOrNull()
+
+    private fun readChats(context: Context, uid: String): List<ChatRoom> = runCatching {
+        val raw = safeReadText(chatsFile(context, uid))?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val arr = JSONArray(raw)
+        val out = ArrayList<ChatRoom>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            decodeChatRoom(obj)?.let { out.add(it) }
+        }
+        out.sortedByDescending { it.lastMessageTimestampMs }
+    }.getOrDefault(emptyList())
+
+    private fun readMessagesMap(context: Context, uid: String): Map<String, List<ChatMessage>> = runCatching {
+        val raw = safeReadText(messagesFile(context, uid))?.takeIf { it.isNotBlank() } ?: return emptyMap()
+        val root = JSONObject(raw)
+        val out = LinkedHashMap<String, List<ChatMessage>>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val chatId = keys.next()
+            val arr = root.optJSONArray(chatId) ?: continue
+            val list = ArrayList<ChatMessage>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                decodeChatMessage(obj)?.let { list.add(it) }
+            }
+            if (list.isNotEmpty()) {
+                out[chatId] = list
+            }
+        }
+        out
+    }.getOrDefault(emptyMap())
+
+    private fun readUsersDirectory(context: Context): Map<String, UserProfile> = runCatching {
+        val raw = safeReadText(usersDirectoryFile(context))?.takeIf { it.isNotBlank() } ?: return emptyMap()
+        val arr = JSONArray(raw)
+        val out = LinkedHashMap<String, UserProfile>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val u = decodeUserProfile(obj) ?: continue
+            val key = u.uid.ifBlank { u.id }
+            if (key.isNotBlank()) out[key] = u
+        }
+        out
+    }.getOrDefault(emptyMap())
+
+    private fun readRivalries(context: Context, uid: String): Map<String, LudoRivalryRecord> = runCatching {
+        val raw = safeReadText(rivalriesFile(context, uid))?.takeIf { it.isNotBlank() } ?: return emptyMap()
+        val arr = JSONArray(raw)
+        val out = LinkedHashMap<String, LudoRivalryRecord>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val pairId = obj.optString("pairId").trim()
+            if (pairId.isBlank()) continue
+            val uidsArr = obj.optJSONArray("uids")
+            val uids = buildList {
+                if (uidsArr != null) {
+                    for (j in 0 until uidsArr.length()) {
+                        uidsArr.optString(j).takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                }
+            }
+            out[pairId] = LudoRivalryRecord(
+                pairId = pairId,
+                uids = uids,
+                winsByUid = decodeIntMap(obj.optJSONObject("winsByUid")),
+                cutsByUid = decodeIntMap(obj.optJSONObject("cutsByUid")),
+                totalMatches = obj.optInt("totalMatches", 0),
+                lastMatchId = obj.optString("lastMatchId"),
+                lastPlayedAt = obj.optLong("lastPlayedAt", 0L)
+            )
+        }
+        out
+    }.getOrDefault(emptyMap())
+
+    // -------------------------------------------------------------------------
+    // Compact JSON Codecs
+    // -------------------------------------------------------------------------
+
+    private fun encodeUserProfile(u: UserProfile): JSONObject {
+        val ls = u.effectiveLudoStats
+        return JSONObject().apply {
+            put("id", u.id.ifBlank { u.uid })
+            put("uid", u.uid.ifBlank { u.id })
+            put("username", u.username)
+            put("displayName", u.displayName)
+            put("email", u.email)
+            put("contactEmail", u.contactEmail)
+            put("phoneNumber", u.phoneNumber)
+            put("dateOfBirth", u.dateOfBirth)
+            put("gender", u.gender)
+            put("accountSetupCompleted", u.accountSetupCompleted)
+            put("photoURL", u.photoURL)
+            put("bio", u.bio)
+            put("statusMessage", u.statusMessage)
+            put("city", u.city)
+            put("interests", JSONArray(u.interests))
+            put("theme", u.theme)
+            put("lastSeenMs", u.lastSeen?.toDate()?.time ?: 0L)
+            put("lastActiveAtMs", u.lastActiveAt?.toDate()?.time ?: 0L)
+            put("createdAtMs", u.createdAt?.toDate()?.time ?: 0L)
+            put("totalChats", u.totalChats)
+            put("totalMessagesSent", u.totalMessagesSent)
+            put("totalMediaUploaded", u.totalMediaUploaded)
+            put("ludoMatchesPlayed", ls.gamesPlayed)
+            put("ludoWins", ls.gamesWon)
+            put(
+                "ludoStats",
+                JSONObject().apply {
+                    put("gp", ls.gamesPlayed)
+                    put("gw", ls.gamesWon)
+                    put("tc", ls.totalCuts)
+                    put("cs", ls.currentWinStreak)
+                    put("bs", ls.bestWinStreak)
+                    put("lm", ls.lastRecordedMatchId)
+                }
+            )
+            put("role", u.role)
+            put("isAdmin", u.isAdmin)
+            put("isSuperAdmin", u.isSuperAdmin)
+            put("hiddenFromWorld", u.hiddenFromWorld)
+            put("hasPasswordLinked", u.hasPasswordLinked)
+        }
+    }
+
+    private fun decodeUserProfile(obj: JSONObject): UserProfile? {
+        val uid = obj.optString("uid").ifBlank { obj.optString("id") }.trim()
+        if (uid.isBlank()) return null
+        val lsObj = obj.optJSONObject("ludoStats")
+        val stats = LudoProfileStats(
+            gamesPlayed = lsObj?.optInt("gp", obj.optInt("ludoMatchesPlayed", 0)) ?: obj.optInt("ludoMatchesPlayed", 0),
+            gamesWon = lsObj?.optInt("gw", obj.optInt("ludoWins", 0)) ?: obj.optInt("ludoWins", 0),
+            totalCuts = lsObj?.optInt("tc", 0) ?: 0,
+            currentWinStreak = lsObj?.optInt("cs", 0) ?: 0,
+            bestWinStreak = lsObj?.optInt("bs", 0) ?: 0,
+            lastRecordedMatchId = lsObj?.optString("lm").orEmpty()
+        )
+        return UserProfile(
+            id = uid,
+            uid = uid,
+            username = obj.optString("username"),
+            displayName = obj.optString("displayName"),
+            email = obj.optString("email"),
+            contactEmail = obj.optString("contactEmail"),
+            phoneNumber = obj.optString("phoneNumber"),
+            dateOfBirth = obj.optString("dateOfBirth"),
+            gender = obj.optString("gender"),
+            accountSetupCompleted = obj.optBoolean("accountSetupCompleted", false),
+            photoURL = obj.optString("photoURL"),
+            bio = obj.optString("bio"),
+            statusMessage = obj.optString("statusMessage"),
+            city = obj.optString("city"),
+            interests = decodeStringList(obj.optJSONArray("interests")),
+            theme = obj.optString("theme", "noir"),
+            lastSeen = obj.optLong("lastSeenMs", 0L).takeIf { it > 0L }?.let { Timestamp(Date(it)) },
+            lastActiveAt = obj.optLong("lastActiveAtMs", 0L).takeIf { it > 0L }?.let { Timestamp(Date(it)) },
+            createdAt = obj.optLong("createdAtMs", 0L).takeIf { it > 0L }?.let { Timestamp(Date(it)) },
+            totalChats = obj.optInt("totalChats", 0),
+            totalMessagesSent = obj.optInt("totalMessagesSent", 0),
+            totalMediaUploaded = obj.optInt("totalMediaUploaded", 0),
+            ludoMatchesPlayed = stats.gamesPlayed,
+            ludoWins = stats.gamesWon,
+            ludoStats = stats,
+            role = obj.optString("role"),
+            isAdmin = obj.optBoolean("isAdmin", false),
+            isSuperAdmin = obj.optBoolean("isSuperAdmin", false),
+            hiddenFromWorld = obj.optBoolean("hiddenFromWorld", false),
+            hasPasswordLinked = obj.optBoolean("hasPasswordLinked", false)
+        )
+    }
+
+    private fun encodeChatRoom(room: ChatRoom): JSONObject = JSONObject().apply {
+        put("id", room.id)
+        put("isGroup", room.isGroup)
+        put("groupName", room.groupName ?: "")
+        put("groupDescription", room.groupDescription)
+        put("groupIconUrl", room.groupIconUrl)
+        put("createdBy", room.createdBy)
+        put("adminIds", JSONArray(room.adminIds))
+        put("onlyAdminsCanSend", room.onlyAdminsCanSend)
+        put("onlyAdminsCanEditInfo", room.onlyAdminsCanEditInfo)
+        put("onlyAdminsCanAddMembers", room.onlyAdminsCanAddMembers)
+        put("lastMessageText", room.lastMessageText)
+        put("lastMessageSenderId", room.lastMessageSenderId)
+        put("lastMessageStatus", room.lastMessageStatus)
+        put("lastMessageTimestampMs", room.lastMessageTimestampMs)
+        put("participantIds", JSONArray(room.participantIds))
+        put(
+            "participantInfo",
+            JSONObject().apply {
+                room.participantInfo.forEach { (pUid, info) ->
+                    put(
+                        pUid,
+                        JSONObject().apply {
+                            put("d", info.displayName)
+                            put("p", info.photoURL)
+                            put("u", info.username)
+                        }
+                    )
+                }
+            }
+        )
+        put("unreadCount", JSONObject().apply { room.unreadCount.forEach { (k, v) -> put(k, v) } })
+        put("deliveryCursors", JSONObject().apply { room.deliveryCursors.forEach { (k, v) -> put(k, v) } })
+        put("readCursors", JSONObject().apply { room.readCursors.forEach { (k, v) -> put(k, v) } })
+        put("mutedBy", JSONArray(room.mutedBy))
+    }
+
+    private fun decodeChatRoom(obj: JSONObject): ChatRoom? {
+        val id = obj.optString("id").trim()
+        if (id.isBlank()) return null
+        val pInfoObj = obj.optJSONObject("participantInfo")
+        val participantInfo = LinkedHashMap<String, ParticipantSummary>()
+        if (pInfoObj != null) {
+            val keys = pInfoObj.keys()
+            while (keys.hasNext()) {
+                val pUid = keys.next()
+                val pObj = pInfoObj.optJSONObject(pUid) ?: continue
+                participantInfo[pUid] = ParticipantSummary(
+                    displayName = pObj.optString("d"),
+                    photoURL = pObj.optString("p"),
+                    username = pObj.optString("u")
+                )
+            }
+        }
+        val tsMs = obj.optLong("lastMessageTimestampMs", 0L)
+        return ChatRoom(
+            id = id,
+            isGroup = obj.optBoolean("isGroup", false),
+            groupName = obj.optString("groupName").takeIf { it.isNotBlank() },
+            groupDescription = obj.optString("groupDescription"),
+            groupIconUrl = obj.optString("groupIconUrl"),
+            createdBy = obj.optString("createdBy"),
+            adminIds = decodeStringList(obj.optJSONArray("adminIds")),
+            onlyAdminsCanSend = obj.optBoolean("onlyAdminsCanSend", false),
+            onlyAdminsCanEditInfo = obj.optBoolean("onlyAdminsCanEditInfo", false),
+            onlyAdminsCanAddMembers = obj.optBoolean("onlyAdminsCanAddMembers", false),
+            participantIds = decodeStringList(obj.optJSONArray("participantIds")),
+            participantInfo = participantInfo,
+            lastMessageText = obj.optString("lastMessageText"),
+            lastMessageSenderId = obj.optString("lastMessageSenderId"),
+            lastMessageStatus = obj.optString("lastMessageStatus", "sent"),
+            lastMessageAt = tsMs.takeIf { it > 0L }?.let { Timestamp(Date(it)) },
+            unreadCount = decodeIntMap(obj.optJSONObject("unreadCount")),
+            deliveryCursors = decodeLongMap(obj.optJSONObject("deliveryCursors")),
+            readCursors = decodeLongMap(obj.optJSONObject("readCursors")),
+            mutedBy = decodeStringList(obj.optJSONArray("mutedBy")),
+            lastMessageTimestampMs = tsMs
+        )
+    }
+
+    private fun encodeChatMessage(m: ChatMessage): JSONObject = JSONObject().apply {
+        put("id", m.id)
+        put("sid", m.senderId)
+        put("sn", m.senderName)
+        put("ty", m.type)
+        put("tx", m.text)
+        m.mediaUrl?.let { put("mu", it) }
+        if (m.mediaUrls.isNotEmpty()) put("mus", JSONArray(m.mediaUrls))
+        if (m.mediaItems.isNotEmpty()) {
+            put(
+                "mi",
+                JSONArray().apply {
+                    m.mediaItems.forEach { item ->
+                        put(
+                            JSONObject().apply {
+                                put("u", item.url)
+                                put("t", item.thumbnailUrl)
+                                put("k", item.type)
+                                put("w", item.width)
+                                put("h", item.height)
+                                put("d", item.durationMs)
+                            }
+                        )
+                    }
+                }
+            )
+        }
+        m.thumbnailUrl?.let { put("tu", it) }
+        if (m.mediaThumbnailUrl.isNotBlank()) put("mtu", m.mediaThumbnailUrl)
+        if (m.mediaDurationMs > 0L) put("md", m.mediaDurationMs)
+        if (m.albumId.isNotBlank()) put("aid", m.albumId)
+        m.fileName?.let { put("fn", it) }
+        m.fileSize?.let { put("fs", it) }
+        m.durationSec?.let { put("ds", it) }
+        if (m.reactions.isNotEmpty()) {
+            put(
+                "rx",
+                JSONObject().apply {
+                    m.reactions.forEach { (emoji, uids) -> put(emoji, JSONArray(uids)) }
+                }
+            )
+        }
+        if (m.edited) put("ed", true)
+        m.editedAt?.let { put("ea", it) }
+        val tsMs = m.createdAt?.toDate()?.time ?: m.serverTimestampMs
+        put("ts", tsMs)
+        m.replyTo?.let { r ->
+            put(
+                "rp",
+                JSONObject().apply {
+                    put("id", r.messageId)
+                    put("sn", r.senderName)
+                    put("tx", r.textSnippet)
+                    put("sid", r.senderId)
+                }
+            )
+        }
+        if (m.deleted) put("del", true)
+        if (m.deletedForEveryone) put("dfe", true)
+        m.deletedByAdminName?.let { put("dba", it) }
+        if (m.deletedForUids.isNotEmpty()) put("dfu", JSONArray(m.deletedForUids))
+        if (m.forwarded) put("fw", true)
+        if (m.mentions.isNotEmpty()) put("mn", JSONArray(m.mentions))
+        put("st", m.status)
+        if (m.deliveredTo.isNotEmpty()) {
+            put("dt", JSONObject().apply { m.deliveredTo.forEach { (k, v) -> put(k, v) } })
+        }
+        if (m.readBy.isNotEmpty()) {
+            put("rb", JSONObject().apply { m.readBy.forEach { (k, v) -> put(k, v) } })
+        }
+    }
+
+    private fun decodeChatMessage(obj: JSONObject): ChatMessage? {
+        val id = obj.optString("id").trim()
+        if (id.isBlank()) return null
+        val tsMs = obj.optLong("ts", 0L)
+        val mediaItemsArr = obj.optJSONArray("mi")
+        val mediaItems = buildList {
+            if (mediaItemsArr != null) {
+                for (i in 0 until mediaItemsArr.length()) {
+                    val o = mediaItemsArr.optJSONObject(i) ?: continue
+                    val url = o.optString("u")
+                    if (url.isNotBlank()) {
+                        add(
+                            MediaItem(
+                                url = url,
+                                thumbnailUrl = o.optString("t"),
+                                type = o.optString("k", "image"),
+                                width = o.optInt("w", 0),
+                                height = o.optInt("h", 0),
+                                durationMs = o.optLong("d", 0L)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        val reactionsObj = obj.optJSONObject("rx")
+        val reactions = LinkedHashMap<String, List<String>>()
+        if (reactionsObj != null) {
+            val keys = reactionsObj.keys()
+            while (keys.hasNext()) {
+                val emoji = keys.next()
+                reactions[emoji] = decodeStringList(reactionsObj.optJSONArray(emoji))
+            }
+        }
+        val replyObj = obj.optJSONObject("rp")
+        val replyTo = replyObj?.let {
+            ReplyPreview(
+                messageId = it.optString("id"),
+                senderName = it.optString("sn"),
+                textSnippet = it.optString("tx"),
+                senderId = it.optString("sid")
+            )
+        }
+        val status = obj.optString("st", "sent")
+        val deliveryStatus = when (status.lowercase()) {
+            "read", "seen" -> MessageDeliveryStatus.SEEN
+            "delivered" -> MessageDeliveryStatus.DELIVERED
+            "sending" -> MessageDeliveryStatus.SENDING
+            else -> MessageDeliveryStatus.SENT
+        }
+        return ChatMessage(
+            id = id,
+            senderId = obj.optString("sid"),
+            senderName = obj.optString("sn"),
+            type = obj.optString("ty", MessageType.TEXT.wireValue),
+            text = obj.optString("tx"),
+            mediaUrl = obj.optString("mu").takeIf { it.isNotBlank() },
+            mediaUrls = decodeStringList(obj.optJSONArray("mus")),
+            mediaItems = mediaItems,
+            thumbnailUrl = obj.optString("tu").takeIf { it.isNotBlank() },
+            mediaThumbnailUrl = obj.optString("mtu"),
+            mediaDurationMs = obj.optLong("md", 0L),
+            albumId = obj.optString("aid"),
+            fileName = obj.optString("fn").takeIf { it.isNotBlank() },
+            fileSize = if (obj.has("fs")) obj.optLong("fs") else null,
+            durationSec = if (obj.has("ds")) obj.optLong("ds") else null,
+            reactions = reactions,
+            edited = obj.optBoolean("ed", false),
+            editedAt = if (obj.has("ea")) obj.optLong("ea") else null,
+            createdAt = tsMs.takeIf { it > 0L }?.let { Timestamp(Date(it)) },
+            replyTo = replyTo,
+            deleted = obj.optBoolean("del", false),
+            deletedForEveryone = obj.optBoolean("dfe", false),
+            deletedByAdminName = obj.optString("dba").takeIf { it.isNotBlank() },
+            deletedForUids = decodeStringList(obj.optJSONArray("dfu")),
+            forwarded = obj.optBoolean("fw", false),
+            mentions = decodeStringList(obj.optJSONArray("mn")),
+            status = status,
+            deliveredTo = decodeLongMap(obj.optJSONObject("dt")),
+            readBy = decodeLongMap(obj.optJSONObject("rb")),
+            isPendingLocal = false,
+            deliveryStatus = deliveryStatus,
+            serverTimestampMs = tsMs
+        )
+    }
+
+    private fun decodeStringList(arr: JSONArray?): List<String> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            arr.optString(i).takeIf { it.isNotBlank() }?.let { out.add(it) }
+        }
+        return out
+    }
+
+    private fun decodeIntMap(obj: JSONObject?): Map<String, Int> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, Int>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = obj.optInt(k, 0)
+        }
+        return out
+    }
+
+    private fun decodeLongMap(obj: JSONObject?): Map<String, Long> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, Long>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = obj.optLong(k, 0L)
+        }
+        return out
+    }
+}

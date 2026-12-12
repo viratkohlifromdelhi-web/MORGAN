@@ -62,6 +62,7 @@ data class LudoProfileStats(
         get() = if (gamesPlayed <= 0) 0 else ((gamesWon * 100f) / gamesPlayed.toFloat()).toInt().coerceIn(0, 100)
 }
 
+@Immutable
 @Keep
 @IgnoreExtraProperties
 data class UserProfile(
@@ -124,6 +125,7 @@ data class UserProfile(
         )
 }
 
+@Immutable
 @Keep
 @IgnoreExtraProperties
 data class UserPrivateDetails(
@@ -148,6 +150,7 @@ data class UserPrivateDetails(
     val updatedAt: Timestamp? = null
 )
 
+@Immutable
 @Keep
 @IgnoreExtraProperties
 data class UserSessionLog(
@@ -618,7 +621,8 @@ object ChatSchemaConstants {
     const val MAX_GROUP_DESCRIPTION_LENGTH = 200
     const val MAX_POLL_QUESTION_LENGTH = 240
     const val MAX_REPLY_SNIPPET_LENGTH = 160
-    const val MESSAGE_PAGE_SIZE = 30L
+    const val INITIAL_MESSAGE_PAGE_SIZE = 45L
+    const val MESSAGE_PAGE_SIZE = 40L
 
     fun normalizeUsername(raw: String): String =
         AuthIdentityHelper.normalizeUserId(raw)
