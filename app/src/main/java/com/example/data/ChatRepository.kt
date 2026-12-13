@@ -24,7 +24,9 @@ import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.persistentCacheSettings
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -83,6 +85,7 @@ class ChatRepository(
 
     companion object {
         private const val TAG = "ChatRepository"
+        private val backgroundIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         fun createConfiguredFirestore(context: Context): FirebaseFirestore {
             return FirebaseProvider.getFirestore(context.applicationContext).getOrThrow()
@@ -2773,44 +2776,48 @@ class ChatRepository(
                     messageId = messageRef.id,
                     messageTimestampMs = System.currentTimeMillis()
                 )
-                if (resolvedRecipients.isNotEmpty()) {
-                    PushDispatcher.notifyNewMessage(
-                        chatId = chatId,
-                        messageId = messageRef.id,
-                        senderId = senderId,
-                        senderName = senderName.ifBlank { "Morgan User" },
-                        recipientUids = resolvedRecipients,
-                        preview = preview,
-                        isGroup = cachedRoom?.isGroup == true,
-                        groupName = cachedRoom?.groupName.orEmpty(),
-                        mediaType = type.wireValue
-                    )
-                }
-            }
-
-            if (uid == senderId) {
-                // When Admin sends a direct message to any user, ensure chat_requests/{pairId}
-                // is auto-upserted as "accepted" so the recipient can reply back seamlessly.
-                val isAdminSender = ConnectionRepository.isCurrentUserAdmin(
-                    AppPreloader.cachedCurrentUserProfile.value
-                ) || uid == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_UID
-                if (isAdminSender && cachedRoom?.isGroup != true && resolvedRecipients.size == 1) {
+                val isGroupRoom = cachedRoom?.isGroup == true
+                val roomGroupName = cachedRoom?.groupName.orEmpty()
+                val senderDisplay = senderName.ifBlank { "Morgan User" }
+                backgroundIoScope.launch {
+                    if (resolvedRecipients.isNotEmpty()) {
+                        runCatching {
+                            PushDispatcher.notifyNewMessage(
+                                chatId = chatId,
+                                messageId = messageRef.id,
+                                senderId = senderId,
+                                senderName = senderDisplay,
+                                recipientUids = resolvedRecipients,
+                                preview = preview,
+                                isGroup = isGroupRoom,
+                                groupName = roomGroupName,
+                                mediaType = type.wireValue
+                            )
+                        }
+                    }
+                    // When Admin sends a direct message to any user, ensure chat_requests/{pairId}
+                    // is auto-upserted as "accepted" so the recipient can reply back seamlessly.
+                    val isAdminSender = ConnectionRepository.isCurrentUserAdmin(
+                        AppPreloader.cachedCurrentUserProfile.value
+                    ) || uid == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_UID
+                    if (isAdminSender && !isGroupRoom && resolvedRecipients.size == 1) {
+                        runCatching {
+                            ConnectionRepository(db).ensureAcceptedByAdmin(
+                                adminUid = uid,
+                                targetUid = resolvedRecipients.first()
+                            )
+                        }
+                    }
                     runCatching {
-                        ConnectionRepository(db).ensureAcceptedByAdmin(
-                            adminUid = uid,
-                            targetUid = resolvedRecipients.first()
+                        val statUpdates = mutableMapOf<String, Any>(
+                            "totalMessagesSent" to FieldValue.increment(1L),
+                            "lastSeen" to FieldValue.serverTimestamp()
                         )
+                        if (type in setOf(MessageType.IMAGE, MessageType.VIDEO, MessageType.AUDIO, MessageType.FILE)) {
+                            statUpdates["totalMediaUploaded"] = FieldValue.increment(mediaItemCount.toLong().coerceAtLeast(1L))
+                        }
+                        db.collection("users").document(uid).update(statUpdates).await()
                     }
-                }
-                runCatching {
-                    val statUpdates = mutableMapOf<String, Any>(
-                        "totalMessagesSent" to FieldValue.increment(1L),
-                        "lastSeen" to FieldValue.serverTimestamp()
-                    )
-                    if (type in setOf(MessageType.IMAGE, MessageType.VIDEO, MessageType.AUDIO, MessageType.FILE)) {
-                        statUpdates["totalMediaUploaded"] = FieldValue.increment(mediaItemCount.toLong().coerceAtLeast(1L))
-                    }
-                    db.collection("users").document(uid).update(statUpdates).await()
                 }
             }
             Result.success(messageRef.id)

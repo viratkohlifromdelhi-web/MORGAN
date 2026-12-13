@@ -101,6 +101,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -131,6 +133,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.FeedbackManager
 import com.example.data.VoiceCallManager
+import com.example.data.feedback.FeedbackEvent
+import com.example.data.feedback.FeedbackEventKind
+import com.example.data.feedback.FeedbackOrigin
+import com.example.games.tokenFResultReveal
 import com.example.ludo.LudoSoundboardSting
 import com.example.ui.components.KineticStickerCard
 import com.example.ui.components.KineticStickerCategory
@@ -139,6 +145,8 @@ import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.LocalReducedMotion
+import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -286,9 +294,14 @@ fun SnakesGameScreen(
         )
     }
     var displayedEventType by remember(meta.roomCode) { mutableStateOf<SnakesEventType?>(SnakesEventType.NORMAL) }
+    val reducedMotion = LocalReducedMotion.current
     var lastAnimatedRollId by remember(meta.roomCode) { mutableStateOf("") }
     var showVictoryConfetti by remember(meta.roomCode) { mutableStateOf(false) }
     val confettiProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(meta.roomCode) {
+        FeedbackManager.initializeRoomRevision(meta.roomCode, game.turnNumber.toLong())
+    }
 
     // Tappable 6-second speech-pill popups per player UID
     val activeSpeechByUid = remember(meta.roomCode) { mutableStateMapOf<String, ActiveSpeechPopup>() }
@@ -331,6 +344,15 @@ fun SnakesGameScreen(
         onDispose {
             FeedbackManager.setVoiceDucking(false)
             snakesVoiceChannelId?.let { VoiceCallManager.leaveIfInChannel(it) }
+        }
+    }
+
+    val hostKeyboardController = LocalSoftwareKeyboardController.current
+    val hostFocusManager = LocalFocusManager.current
+    LaunchedEffect(uiState.isChatOpen) {
+        if (!uiState.isChatOpen) {
+            hostFocusManager.clearFocus(force = true)
+            hostKeyboardController?.hide()
         }
     }
 
@@ -392,24 +414,23 @@ fun SnakesGameScreen(
         }
     }
 
-    // Victory fanfare + confetti once final animation lands
+    // One result per match after last movement ends
     val finalRollSettled = !isAnimatingTurn && (game.lastRoll == null || game.lastRoll.rollId == lastAnimatedRollId)
     LaunchedEffect(isFinished, finalRollSettled) {
         if (isFinished && finalRollSettled && !showVictoryConfetti) {
-            // The finishing roll listener may start its pawn animation in a sibling
-            // effect during this frame. Wait for that state update before celebrating.
             withFrameNanos { }
             if (latestIsAnimatingTurn) return@LaunchedEffect
             showVictoryConfetti = true
-            if (game.winnerUid == currentUserId) {
-                FeedbackManager.playVictoryFanfare()
-                delay(420L)
-                FeedbackManager.playVictoryEncore()
+            FeedbackManager.playVictoryFanfare(
+                matchResultId = "snakes_win_${meta.roomCode}_${game.turnNumber}",
+                isLocalWin = game.winnerUid == currentUserId
+            )
+            if (!reducedMotion) {
+                confettiProgress.snapTo(0f)
+                confettiProgress.animateTo(1f, animationSpec = tween(1800, easing = LinearEasing))
             } else {
-                FeedbackManager.playVictoryFanfare()
+                confettiProgress.snapTo(1f)
             }
-            confettiProgress.snapTo(0f)
-            confettiProgress.animateTo(1f, animationSpec = tween(2200, easing = LinearEasing))
         } else if (!isFinished) {
             showVictoryConfetti = false
         }
@@ -521,6 +542,40 @@ fun SnakesGameScreen(
 
         val rollerName = latestRoom.players[roll.rollerUid]?.bestName ?: "Player"
         val isMyRoll = roll.rollerUid == currentUserId
+        val rollOrigin = if (isMyRoll) FeedbackOrigin.LOCAL else FeedbackOrigin.REMOTE
+        val fourDpPx = with(density) { 4.dp.toPx() }
+
+        if (reducedMotion) {
+            displayedDiceValue = roll.value.coerceIn(1, 6)
+            isDiceRolling = false
+            displayedPositions[roll.rollerUid] = roll.finalPos
+            if (roll.bumpedVictimUid.isNotBlank() && roll.bumpedToPos > 0) {
+                displayedPositions[roll.bumpedVictimUid] = roll.bumpedToPos
+            }
+            activeMotion = null
+            activeBurst = null
+            activeSparkles = null
+            val kind = when {
+                roll.bumpedVictimUid.isNotBlank() -> FeedbackEventKind.GAME_CAPTURE
+                roll.eventType == SnakesEventType.LADDER || roll.eventType == SnakesEventType.SNAKE -> FeedbackEventKind.GAME_SNAKE_OR_LADDER
+                roll.eventType == SnakesEventType.LOCKED_NEED_ONE || roll.eventType == SnakesEventType.TRIPLE_ONE ||
+                    roll.eventType == SnakesEventType.TRIPLE_SIX || roll.eventType == SnakesEventType.OVERSHOOT -> FeedbackEventKind.GAME_INVALID
+                roll.fromPos == 0 && roll.finalPos == 1 -> FeedbackEventKind.GAME_SPECIAL_LAND
+                else -> FeedbackEventKind.GAME_BOARD_LAND
+            }
+            FeedbackManager.dispatch(
+                FeedbackEvent(
+                    id = "snakes_reduced_${roll.rollId}",
+                    kind = kind,
+                    origin = rollOrigin,
+                    roomId = meta.roomCode,
+                    revision = roll.rollId.hashCode().toLong()
+                )
+            )
+            lastAnimatedRollId = roll.rollId
+            isAnimatingTurn = false
+            return@LaunchedEffect
+        }
 
         // Pin visual position to `fromPos` before Stage 1 begins so there is ZERO early teleport
         displayedPositions[roll.rollerUid] = roll.fromPos
@@ -543,22 +598,30 @@ fun SnakesGameScreen(
 
         try {
             // ------------------------------------------------------------------------------------
-            // STAGE 1: Frame-Synced 3D Dice Tumble (390ms, GPU graphicsLayer inside dice pod)
+            // STAGE 1: Frame-Synced 3D Dice Tumble (380ms, GPU graphicsLayer inside dice pod)
             // ------------------------------------------------------------------------------------
             displayedTickerText = "$rollerName is rolling..."
             displayedEventType = SnakesEventType.NORMAL
             isDiceRolling = true
             withFrameNanos { }
-            FeedbackManager.playDiceRoll(isRemote = !isMyRoll)
 
-            val tumbleStepMs = 55L
+            val tumbleStepMs = 52L
             repeat(7) { step ->
                 displayedDiceValue = ((step * 2 + roll.value) % 6) + 1
                 delay(tumbleStepMs)
             }
             displayedDiceValue = roll.value.coerceIn(1, 6)
             isDiceRolling = false
-            delay(110L)
+            FeedbackManager.dispatch(
+                FeedbackEvent(
+                    id = "snakes_dice_${roll.rollId}",
+                    kind = if (roll.value == 1) FeedbackEventKind.GAME_DICE_SETTLE_SIX else FeedbackEventKind.GAME_DICE_SETTLE,
+                    origin = rollOrigin,
+                    roomId = meta.roomCode,
+                    revision = roll.rollId.hashCode().toLong()
+                )
+            )
+            delay(95L)
 
             // Announce rolled face BEFORE walking begins
             displayedTickerText = "$rollerName rolled ${roll.value}"
@@ -574,16 +637,10 @@ fun SnakesGameScreen(
                     lockedShakeAnim.animateTo(amp, animationSpec = tween(70))
                 }
                 lockedShakeUid = null
-                delay(280L)
+                delay(240L)
             } else {
-                // Play bonus chime for rolling 1 (unlock chime when leaving Start, bonus chime otherwise)
-                if (roll.value == 1 && roll.eventType != SnakesEventType.TRIPLE_ONE) {
-                    if (roll.fromPos == 0 && roll.finalPos == 1) {
-                        FeedbackManager.playTokenUnlock()
-                        displayedTickerText = "$rollerName rolled 1! Unlocked onto Sq 1!"
-                    } else {
-                        FeedbackManager.playRollSix()
-                    }
+                if (roll.fromPos == 0 && roll.finalPos == 1 && roll.eventType != SnakesEventType.TRIPLE_ONE) {
+                    displayedTickerText = "$rollerName rolled 1! Unlocked onto Sq 1!"
                 }
 
                 // --------------------------------------------------------------------------------
@@ -618,7 +675,6 @@ fun SnakesGameScreen(
                     }
                     val startPt = currPt
                     val startScale = currScale
-                    var hopSoundFired = false
 
                     hopProgress.snapTo(0f)
                     hopProgress.animateTo(
@@ -628,25 +684,14 @@ fun SnakesGameScreen(
                         val t = value
                         val x = startPt.x + (endPt.x - startPt.x) * t
                         val y = startPt.y + (endPt.y - startPt.y) * t
-                        val arc = sin(t * PI).toFloat()
-                        val lift = arc * (cellPx * 0.52f)
+                        val parabolic = (4f * t * (1f - t)).coerceIn(0f, 1f)
+                        val lift = parabolic * fourDpPx
                         val baseScale = startScale + (endScale - startScale) * t
-                        // Subtle takeoff/landing squash & mid-air stretch for tactile board feel
-                        val stretchX = when {
-                            t < 0.14f -> 1.05f - (t / 0.14f) * 0.07f
-                            t > 0.86f -> 0.98f + ((t - 0.86f) / 0.14f) * 0.09f
-                            else -> 0.96f
-                        }
-                        val stretchY = when {
-                            t < 0.14f -> 0.94f + (t / 0.14f) * 0.10f
-                            t > 0.86f -> 1.04f - ((t - 0.86f) / 0.14f) * 0.12f
-                            else -> 1.05f
-                        }
-                        // Fire crisp wooden step click ~12ms before touchdown so sound lands dead-on with contact!
-                        if (!hopSoundFired && t >= 0.94f) {
-                            hopSoundFired = true
-                            FeedbackManager.playTokenHop(stepIdx)
-                            displayedPositions[roll.rollerUid] = targetSq
+                        val (stretchX, stretchY) = if (t > 0.85f) {
+                            val u = (t - 0.85f) / 0.15f
+                            (1f + 0.035f * (1f - u)) to (1f - 0.035f * (1f - u))
+                        } else {
+                            1f to 1f
                         }
                         activeMotion = ActivePawnMotion(
                             uid = roll.rollerUid,
@@ -658,13 +703,33 @@ fun SnakesGameScreen(
                             showSharedHalo = isFinalWalkStep && !hasFollowUpSlideOrClimb && endScale < 0.95f && t > 0.72f
                         )
                     }
-                    if (!hopSoundFired) {
-                        FeedbackManager.playTokenHop(stepIdx)
-                        displayedPositions[roll.rollerUid] = targetSq
+                    displayedPositions[roll.rollerUid] = targetSq
+                    if (isFinalWalkStep && !hasFollowUpSlideOrClimb && roll.bumpedVictimUid.isBlank()) {
+                        val landingKind = if (roll.fromPos == 0 && roll.finalPos == 1) {
+                            FeedbackEventKind.GAME_SPECIAL_LAND
+                        } else {
+                            FeedbackEventKind.GAME_BOARD_LAND
+                        }
+                        FeedbackManager.dispatch(
+                            FeedbackEvent(
+                                id = "snakes_land_${roll.rollId}",
+                                kind = landingKind,
+                                origin = rollOrigin,
+                                roomId = meta.roomCode
+                            )
+                        )
+                    } else if (!isFinalWalkStep && stepIdx % 2 == 0) {
+                        FeedbackManager.dispatch(
+                            FeedbackEvent(
+                                id = "snakes_hop_${roll.rollId}_$stepIdx",
+                                kind = FeedbackEventKind.GAME_HOP_GRAIN,
+                                origin = rollOrigin,
+                                roomId = meta.roomCode
+                            )
+                        )
                     }
                     currPt = endPt
                     currScale = endScale
-                    // Keep activeMotion alive continuously into the next hop or climb/slide (ZERO vanish flicker!)
                 }
 
                 if (roll.eventType == SnakesEventType.OVERSHOOT) {
@@ -705,17 +770,16 @@ fun SnakesGameScreen(
                         }
                         activeBurst = null
 
-                        // Frame-locked climb start: ticker + marimba arpeggio + climb curve start together!
+                        // Follow smooth eased path; single WOOD/H2 contact at destination (skip intermediate rattle)
                         displayedTickerText = "🪜 $rollerName climbing ${roll.walkEndPos} → ${roll.finalPos}!"
                         displayedEventType = SnakesEventType.LADDER
                         withFrameNanos { }
-                        FeedbackManager.playLadderClimb()
 
                         val bobAmpPx = with(density) { 2.6.dp.toPx() }
                         val climbAnim = Animatable(0f)
                         climbAnim.animateTo(
                             targetValue = 1f,
-                            animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing)
+                            animationSpec = tween(durationMillis = 520, easing = MorganMotion.ArriveEasing)
                         ) {
                             val t = value
                             val pt = SnakesBoardGeometry.evaluateLadderPoint(
@@ -725,12 +789,11 @@ fun SnakesGameScreen(
                                 boardSizePx = boardF,
                                 theme = effectiveTheme
                             )
-                            // Blend smoothly into the final diagonal slot over the last 30% of the climb
                             val slotBlend = ((t - 0.70f) / 0.30f).coerceIn(0f, 1f)
                             val x = pt.x + finalOffsetFromCenter.x * slotBlend
                             val y = pt.y + finalOffsetFromCenter.y * slotBlend
-                            val bob = kotlin.math.abs(sin(t * PI * 6.0)).toFloat() * bobAmpPx * (1f - slotBlend * 0.8f)
-                            val curScale = 1.06f * (1f - slotBlend) + finalScale * slotBlend
+                            val bob = kotlin.math.abs(sin(t * PI * 4.0)).toFloat() * bobAmpPx * (1f - slotBlend * 0.8f)
+                            val curScale = 1.02f * (1f - slotBlend) + finalScale * slotBlend
                             activeMotion = ActivePawnMotion(
                                 uid = roll.rollerUid,
                                 xPx = x,
@@ -746,63 +809,49 @@ fun SnakesGameScreen(
                                 progress = t
                             )
                         }
-                        // Celebratory top-of-ladder spring squash pop
+                        if (roll.bumpedVictimUid.isBlank()) {
+                            FeedbackManager.dispatch(
+                                FeedbackEvent(
+                                    id = "snakes_ladder_${roll.rollId}",
+                                    kind = FeedbackEventKind.GAME_SNAKE_OR_LADDER,
+                                    origin = rollOrigin,
+                                    roomId = meta.roomCode
+                                )
+                            )
+                        }
+                        // Token G landing squash at ladder destination (1.035 / 0.965 in 40ms -> 130ms)
                         val topPop = Animatable(0f)
-                        topPop.animateTo(1f, animationSpec = com.example.ui.theme.MorganMotion.GamePhysicsSpring) {
+                        topPop.animateTo(1f, tween(durationMillis = 130, easing = MorganMotion.ArriveEasing)) {
                             val wave = sin(value * PI).toFloat()
                             activeMotion = ActivePawnMotion(
                                 uid = roll.rollerUid,
                                 xPx = finalPt.x,
                                 yPx = finalPt.y,
-                                liftPx = cellPx * 0.16f * wave,
-                                scaleX = finalScale * (1f + 0.14f * wave),
-                                scaleY = finalScale * (1f - 0.10f * wave),
+                                liftPx = 0f,
+                                scaleX = finalScale * (1f + 0.035f * wave),
+                                scaleY = finalScale * (1f - 0.035f * wave),
                                 showSharedHalo = finalScale < 0.95f
                             )
                         }
                         displayedPositions[roll.rollerUid] = roll.finalPos
                         activeSparkles = null
                         activeMotion = null
-                        delay(160L)
+                        delay(120L)
                     }
 
                     SnakesEventType.SNAKE -> {
-                        val snakeHeadCenter = SnakesBoardGeometry.squareCenterPx(roll.walkEndPos, boardF)
                         val (finalPt, finalScale) = slotForSquare(roll.finalPos, roll.rollerUid)
                         val finalOffsetFromCenter = finalPt - SnakesBoardGeometry.squareCenterPx(roll.finalPos, boardF)
 
-                        // Brief 240ms crimson bite tremor keeping pawn anchored seamlessly on serpent head
-                        val shakePx = with(density) { 4.dp.toPx() }
-                        val shakeSteps = listOf(shakePx, -shakePx, shakePx * 0.6f, -shakePx * 0.45f, 0f)
-                        shakeSteps.forEachIndexed { i, target ->
-                            activeMotion = ActivePawnMotion(
-                                uid = roll.rollerUid,
-                                xPx = snakeHeadCenter.x,
-                                yPx = snakeHeadCenter.y,
-                                liftPx = cellPx * 0.05f,
-                                wobbleDeg = if (i % 2 == 0) 9f else -9f,
-                                scaleX = 1.03f,
-                                scaleY = 0.96f
-                            )
-                            activeBurst = TileBurstEffect(
-                                square = roll.walkEndPos,
-                                isLadder = false,
-                                progress = ((i + 1f) / shakeSteps.size.toFloat())
-                            )
-                            boardShakeAnim.animateTo(target, animationSpec = tween(48))
-                        }
-                        activeBurst = null
-
-                        // Frame-locked snake slide start: ticker + slide-whistle SFX + Bézier glide!
+                        // Follow smooth eased path without board tremor shake; single WOOD/H2 contact at destination
                         displayedTickerText = "🐍 Ouch! $rollerName slid ${roll.walkEndPos} → ${roll.finalPos}"
                         displayedEventType = SnakesEventType.SNAKE
                         withFrameNanos { }
-                        FeedbackManager.playSnakeSlide()
 
                         val slideAnim = Animatable(0f)
                         slideAnim.animateTo(
                             targetValue = 1f,
-                            animationSpec = tween(durationMillis = 660, easing = FastOutSlowInEasing)
+                            animationSpec = tween(durationMillis = 600, easing = MorganMotion.ArriveEasing)
                         ) {
                             val t = value
                             val pt = SnakesBoardGeometry.evaluateSnakePoint(
@@ -836,23 +885,33 @@ fun SnakesGameScreen(
                                 showSharedHalo = finalScale < 0.95f && slotBlend > 0.5f
                             )
                         }
-                        // Landing thud squash at snake tail
+                        if (roll.bumpedVictimUid.isBlank()) {
+                            FeedbackManager.dispatch(
+                                FeedbackEvent(
+                                    id = "snakes_snake_${roll.rollId}",
+                                    kind = FeedbackEventKind.GAME_SNAKE_OR_LADDER,
+                                    origin = rollOrigin,
+                                    roomId = meta.roomCode
+                                )
+                            )
+                        }
+                        // Token G landing squash at snake tail
                         val thudAnim = Animatable(0f)
-                        thudAnim.animateTo(1f, animationSpec = com.example.ui.theme.MorganMotion.GamePhysicsSpring) {
+                        thudAnim.animateTo(1f, tween(durationMillis = 130, easing = MorganMotion.ArriveEasing)) {
                             val wave = sin(value * PI).toFloat()
                             activeMotion = ActivePawnMotion(
                                 uid = roll.rollerUid,
                                 xPx = finalPt.x,
                                 yPx = finalPt.y,
                                 liftPx = 0f,
-                                scaleX = finalScale * (1f + 0.18f * wave),
-                                scaleY = finalScale * (1f - 0.18f * wave),
+                                scaleX = finalScale * (1f + 0.035f * wave),
+                                scaleY = finalScale * (1f - 0.035f * wave),
                                 showSharedHalo = finalScale < 0.95f
                             )
                         }
                         displayedPositions[roll.rollerUid] = roll.finalPos
                         activeMotion = null
-                        delay(220L)
+                        delay(140L)
                     }
 
                     SnakesEventType.TRIPLE_ONE, SnakesEventType.TRIPLE_SIX -> {
@@ -898,7 +957,14 @@ fun SnakesGameScreen(
                 if (roll.bumpedVictimUid.isNotBlank()) {
                     val victimName = latestRoom.players[roll.bumpedVictimUid]?.bestName ?: "Rival"
                     val victimFromSq = displayedPositions[roll.bumpedVictimUid] ?: roll.walkEndPos
-                    FeedbackManager.playCaptureCut()
+                    FeedbackManager.dispatch(
+                        FeedbackEvent(
+                            id = "snakes_bump_${roll.rollId}",
+                            kind = FeedbackEventKind.GAME_CAPTURE,
+                            origin = rollOrigin,
+                            roomId = meta.roomCode
+                        )
+                    )
                     displayedTickerText = "💥 $rollerName bumped $victimName to Sq ${roll.bumpedToPos}!"
                     displayedEventType = SnakesEventType.BUMP
                     if (victimFromSq in 1..100 && roll.bumpedToPos in 1..100 && victimFromSq != roll.bumpedToPos) {
@@ -2106,16 +2172,21 @@ private fun Snakes3DDiceButton(
     accentColor: Color,
     onClick: () -> Unit
 ) {
-    val pulseTransition = rememberInfiniteTransition(label = "snakes_dice_pulse")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 0.98f,
-        targetValue = 1.04f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(700, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "snakes_dice_scale"
-    )
+    val reducedMotion = LocalReducedMotion.current
+    val pulseScale = if (canRoll && !isRolling && !reducedMotion) {
+        val pulseTransition = rememberInfiniteTransition(label = "snakes_dice_pulse")
+        pulseTransition.animateFloat(
+            initialValue = 0.98f,
+            targetValue = 1.04f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(700, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "snakes_dice_scale"
+        ).value
+    } else {
+        1f
+    }
 
     val rotX = remember { Animatable(0f) }
     val rotY = remember { Animatable(0f) }
@@ -2124,8 +2195,8 @@ private fun Snakes3DDiceButton(
     val squashX = remember { Animatable(1f) }
     val squashY = remember { Animatable(1f) }
 
-    LaunchedEffect(isRolling, value) {
-        if (isRolling) {
+    LaunchedEffect(isRolling, if (isRolling) null else value, reducedMotion) {
+        if (isRolling && !reducedMotion) {
             kotlinx.coroutines.coroutineScope {
                 launch {
                     rotZ.animateTo(rotZ.value + 540f, tween(380, easing = FastOutSlowInEasing))
@@ -2148,13 +2219,20 @@ private fun Snakes3DDiceButton(
             rotY.snapTo(0f)
             rotZ.snapTo(0f)
             bounceY.snapTo(0f)
-            if (value in 1..6) {
-                squashX.snapTo(if (value == 1) 1.14f else 1.10f)
-                squashY.snapTo(if (value == 1) 0.86f else 0.90f)
+            if (!isRolling && value in 1..6 && !reducedMotion) {
                 kotlinx.coroutines.coroutineScope {
-                    launch { squashX.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring) }
-                    launch { squashY.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring) }
+                    launch {
+                        squashX.animateTo(1.035f, tween(40))
+                        squashX.animateTo(1f, tween(90))
+                    }
+                    launch {
+                        squashY.animateTo(0.965f, tween(40))
+                        squashY.animateTo(1f, tween(90))
+                    }
                 }
+            } else {
+                squashX.snapTo(1f)
+                squashY.snapTo(1f)
             }
         }
     }
@@ -2189,7 +2267,10 @@ private fun Snakes3DDiceButton(
                 color = if (canRoll) accentColor else Color(0x558B7355),
                 shape = RoundedCornerShape(14.dp)
             )
-            .clickable(onClick = onClick)
+            .clickable {
+                if (canRoll) FeedbackManager.dispatchUi(FeedbackEventKind.GAME_DICE_ROLL_REQUEST)
+                onClick()
+            }
             .testTag("snakes_roll_dice_button"),
         contentAlignment = Alignment.Center
     ) {
@@ -2242,15 +2323,32 @@ private fun SnakesChatDrawerOverlay(
     val colors = MorganTheme.colors
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val focusRequester = remember { FocusRequester() }
     var draft by remember { mutableStateOf("") }
     var showStickerPicker by remember { mutableStateOf(false) }
     var selectedStickerCategory by remember { mutableStateOf(KineticStickerCategory.LUDO_BANTER) }
     val listState = rememberLazyListState()
 
     val dismissDrawer: () -> Unit = {
-        keyboardController?.hide()
         focusManager.clearFocus(force = true)
+        keyboardController?.hide()
         onClose()
+    }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        delay(80L)
+        runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
+    }
+
+    BackHandler(enabled = true) { dismissDrawer() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
     }
 
     val submitDraft: () -> Unit = {
@@ -2290,6 +2388,7 @@ private fun SnakesChatDrawerOverlay(
                 .widthIn(max = 560.dp)
                 .fillMaxHeight(if (showStickerPicker) 0.68f else 0.56f)
                 .imePadding()
+                .navigationBarsPadding()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -2300,7 +2399,6 @@ private fun SnakesChatDrawerOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .navigationBarsPadding()
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
@@ -2573,6 +2671,7 @@ private fun SnakesChatDrawerOverlay(
                         keyboardActions = KeyboardActions(onSend = { submitDraft() }),
                         modifier = Modifier
                             .weight(1f)
+                            .focusRequester(focusRequester)
                             .testTag("snakes_chat_input")
                     )
 
@@ -2633,6 +2732,7 @@ private fun SnakesVictoryPodiumOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 420.dp)
+                .tokenFResultReveal(visible = true, showGoldSweep = iWon, cornerRadius = 26.dp)
                 .testTag("snakes_victory_podium")
         ) {
             Column(

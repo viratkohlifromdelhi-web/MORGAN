@@ -128,6 +128,7 @@ import com.example.data.UserPrivateDetails
 import com.example.data.UserProfile
 import com.example.data.UserSessionLog
 import com.example.ui.components.ConnectionDiagnosticsDialog
+import com.example.ui.components.FeedbackSettingsSection
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganSquircleShape
@@ -1195,7 +1196,9 @@ fun MagazineProfileScreen(
                         swatchAccent = EspressoPrimary,
                         selected = themeSettings.themeMode == ThemeMode.ESPRESSO_DARK,
                         onClick = {
-                            FeedbackManager.playUiTap()
+                            if (themeSettings.themeMode != ThemeMode.ESPRESSO_DARK) {
+                                FeedbackManager.playUiSelect()
+                            }
                             onSelectThemeMode(ThemeMode.ESPRESSO_DARK)
                         },
                         modifier = Modifier
@@ -1209,7 +1212,9 @@ fun MagazineProfileScreen(
                         swatchAccent = OatPrimary,
                         selected = themeSettings.themeMode == ThemeMode.OAT_LIGHT,
                         onClick = {
-                            FeedbackManager.playUiTap()
+                            if (themeSettings.themeMode != ThemeMode.OAT_LIGHT) {
+                                FeedbackManager.playUiSelect()
+                            }
                             onSelectThemeMode(ThemeMode.OAT_LIGHT)
                         },
                         modifier = Modifier
@@ -1228,7 +1233,9 @@ fun MagazineProfileScreen(
                         swatchAccent = CarnivalPrimary,
                         selected = themeSettings.chatTheme == MorganChatTheme.MIDNIGHT_CARNIVAL,
                         onClick = {
-                            FeedbackManager.playUiTap()
+                            if (themeSettings.chatTheme != MorganChatTheme.MIDNIGHT_CARNIVAL) {
+                                FeedbackManager.playUiSelect()
+                            }
                             onSelectChatTheme(MorganChatTheme.MIDNIGHT_CARNIVAL)
                         },
                         modifier = Modifier
@@ -1246,7 +1253,9 @@ fun MagazineProfileScreen(
                             swatchAccent = EspressoPrimary,
                             selected = themeSettings.chatTheme == MorganChatTheme.ESPRESSO_DARK,
                             onClick = {
-                                FeedbackManager.playUiTap()
+                                if (themeSettings.chatTheme != MorganChatTheme.ESPRESSO_DARK) {
+                                    FeedbackManager.playUiSelect()
+                                }
                                 onSelectChatTheme(MorganChatTheme.ESPRESSO_DARK)
                             },
                             modifier = Modifier
@@ -1260,7 +1269,9 @@ fun MagazineProfileScreen(
                             swatchAccent = OatPrimary,
                             selected = themeSettings.chatTheme == MorganChatTheme.OAT_LIGHT,
                             onClick = {
-                                FeedbackManager.playUiTap()
+                                if (themeSettings.chatTheme != MorganChatTheme.OAT_LIGHT) {
+                                    FeedbackManager.playUiSelect()
+                                }
                                 onSelectChatTheme(MorganChatTheme.OAT_LIGHT)
                             },
                             modifier = Modifier
@@ -1432,7 +1443,7 @@ fun MagazineProfileScreen(
                         checked = soundEnabled,
                         onCheckedChange = { enabled ->
                             FeedbackManager.setSoundEnabled(enabled)
-                            if (enabled) FeedbackManager.playUiTap()
+                            if (enabled) FeedbackManager.playUiSelect()
                         },
                         switchTag = "profile_sound_switch"
                     )
@@ -1445,11 +1456,15 @@ fun MagazineProfileScreen(
                         checked = hapticsEnabled,
                         onCheckedChange = { enabled ->
                             FeedbackManager.setHapticsEnabled(enabled)
-                            if (enabled) FeedbackManager.playUiTap()
+                            if (enabled) FeedbackManager.playUiHapticOnly()
                         },
                         switchTag = "profile_haptics_switch"
                     )
                 }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                SectionLabel("Sound & touch")
+                FeedbackSettingsSection()
             }
 
             // 8. Inset Grouped Settings Block: Notifications, Push Health & System

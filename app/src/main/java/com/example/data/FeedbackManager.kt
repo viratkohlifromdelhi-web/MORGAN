@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.media.AudioAttributes
@@ -14,6 +15,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
 import android.util.Log
+import androidx.annotation.RequiresApi
 import com.example.data.feedback.CooldownGroup
 import com.example.data.feedback.FeedbackCapabilities
 import com.example.data.feedback.FeedbackCategory
@@ -625,18 +627,8 @@ object FeedbackManager {
             return
         }
 
-        val primitiveId = when (decision.kind) {
-            HapticKind.H1, HapticKind.H2 -> VibrationEffect.Composition.PRIMITIVE_TICK
-            HapticKind.H3, HapticKind.H4, HapticKind.H5 -> VibrationEffect.Composition.PRIMITIVE_CLICK
-            HapticKind.H0 -> return
-        }
-        val usedPrimitive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primitiveId in supportedPrimitives) {
-            runCatching {
-                val comp = VibrationEffect.startComposition()
-                comp.addPrimitive(primitiveId, decision.primitiveScale.coerceIn(0.01f, 0.50f), 0)
-                vib.vibrate(comp.compose())
-                true
-            }.getOrDefault(false)
+        val usedPrimitive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            performPrimitiveForDecisionApi30(vib, decision)
         } else {
             false
         }
@@ -1129,9 +1121,42 @@ object FeedbackManager {
                 nowMs = acceptedAtNanos / 1_000_000L
             )
         }
+        var hapticRequestedAtNanos = 0L
         if (decision.haptic.allow) {
+            hapticRequestedAtNanos = SystemClock.elapsedRealtimeNanos()
             performHapticDecision(decision.haptic)
         }
+        diagnostics.record(
+            FeedbackEventRecord(
+                eventIdHash = event.id.hashCode(),
+                sourceKind = event.kind.sourceKind,
+                eventKind = eventKind,
+                acceptedAtNanos = acceptedAtNanos,
+                visualChangedAtNanos = acceptedAtNanos,
+                audioRequestedAtNanos = 0L,
+                hapticRequestedAtNanos = hapticRequestedAtNanos,
+                firstObservedFrameNanos = acceptedAtNanos,
+                sampleReady = false,
+                playbackFailed = false,
+                suppressionReason = decision.haptic.suppressionReason
+            )
+        )
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun performPrimitiveForDecisionApi30(vib: Vibrator, decision: HapticDecision): Boolean {
+        val primitiveId = when (decision.kind) {
+            HapticKind.H1, HapticKind.H2 -> VibrationEffect.Composition.PRIMITIVE_TICK
+            HapticKind.H3, HapticKind.H4, HapticKind.H5 -> VibrationEffect.Composition.PRIMITIVE_CLICK
+            HapticKind.H0 -> return false
+        }
+        if (primitiveId !in supportedPrimitives) return false
+        return runCatching {
+            val comp = VibrationEffect.startComposition()
+            comp.addPrimitive(primitiveId, decision.primitiveScale.coerceIn(0.01f, 0.50f), 0)
+            vib.vibrate(comp.compose())
+            true
+        }.getOrDefault(false)
     }
 
     fun playUiSelect(actionId: String = nextLocalId()) {
@@ -1225,15 +1250,26 @@ object FeedbackManager {
         fallbackDurationMs: Long,
         fallbackAmplitude: Int
     ) {
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(primitiveId),
-            build = { comp ->
-                comp.addPrimitive(primitiveId, primitiveScale.coerceIn(0.1f, 1f), 0)
-            }
-        )
+        val played = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            vibrateCompositionApi30(
+                requiredPrimitives = intArrayOf(primitiveId),
+                build = { comp -> addPrimitiveCompat(comp, primitiveId, primitiveScale) }
+            )
+        } else {
+            false
+        }
         if (!played) {
             vibrateOneShot(fallbackDurationMs, fallbackAmplitude)
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun addPrimitiveCompat(
+        comp: VibrationEffect.Composition,
+        primitiveId: Int,
+        primitiveScale: Float
+    ) {
+        comp.addPrimitive(primitiveId, primitiveScale.coerceIn(0.1f, 1f), 0)
     }
 
     private fun vibrateCompositionIfSupported(
@@ -1242,16 +1278,21 @@ object FeedbackManager {
     ): Boolean {
         if (!_hapticsEnabled.value) return true
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return vibrateCompositionApi30(requiredPrimitives, build)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun vibrateCompositionApi30(
+        requiredPrimitives: IntArray,
+        build: (VibrationEffect.Composition) -> Unit
+    ): Boolean {
+        if (!_hapticsEnabled.value) return true
         val vib = vibrator ?: return false
         return runCatching {
             if (!deviceHasVibrator) return@runCatching true
             // PRIMITIVE_THUD and PRIMITIVE_LOW_TICK require API 31+
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                val needsApi31 = requiredPrimitives.any { p ->
-                    p == VibrationEffect.Composition.PRIMITIVE_THUD ||
-                        p == VibrationEffect.Composition.PRIMITIVE_LOW_TICK
-                }
-                if (needsApi31) return@runCatching false
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && hasApi31Primitives(requiredPrimitives)) {
+                return@runCatching false
             }
             if (requiredPrimitives.any { it !in supportedPrimitives }) {
                 return@runCatching false
@@ -1261,6 +1302,12 @@ object FeedbackManager {
             vib.vibrate(comp.compose())
             true
         }.getOrDefault(false)
+    }
+
+    @SuppressLint("InlinedApi")
+    private fun hasApi31Primitives(requiredPrimitives: IntArray): Boolean = requiredPrimitives.any { p ->
+        p == VibrationEffect.Composition.PRIMITIVE_THUD ||
+            p == VibrationEffect.Composition.PRIMITIVE_LOW_TICK
     }
 
     private fun vibrateOneShot(durationMs: Long, amplitude: Int) {

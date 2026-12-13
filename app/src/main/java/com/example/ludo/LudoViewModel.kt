@@ -143,6 +143,7 @@ class LudoViewModel(
     private var initialChatLoaded = false
 
     private var serverOffsetJob: Job? = null
+    private var connectedJob: Job? = null
     private var metaJob: Job? = null
     private var gameJob: Job? = null
     private var reactionsJob: Job? = null
@@ -197,12 +198,12 @@ class LudoViewModel(
             )
         }
         if (locked) {
-            // 4-second failsafe watchdog: guarantees input NEVER deadlocks on slow/dropped RTDB writes
+            // Failsafe watchdog just above LUDO_ACTION_TIMEOUT_MS: guarantees input NEVER deadlocks
             submittingSafetyJob = viewModelScope.launch {
-                delay(4_000L)
+                delay(LUDO_ACTION_TIMEOUT_MS + 1_500L)
                 val cur = _boardState.value
                 if (cur.isSubmitting || cur.isAnimatingOrSubmitting || cur.isDiceRollingOptimistic) {
-                    Log.w(TAG, "4s failsafe unlocked Ludo submission lock — showing retry pill")
+                    Log.w(TAG, "Failsafe unlocked Ludo submission lock — showing retry pill")
                     _boardState.update {
                         it.copy(
                             isSubmitting = false,
@@ -363,7 +364,7 @@ class LudoViewModel(
         val enabled = FeedbackManager.toggleSound()
         _isMuted.value = !enabled
         if (enabled) {
-            FeedbackManager.playUiTap()
+            FeedbackManager.playUiSelect()
         }
     }
 
@@ -819,8 +820,9 @@ class LudoViewModel(
         val rollNowMs = serverNowMs()
         viewModelScope.launch {
             setSubmittingLocked(locked = true, diceRolling = false)
+            repository.goOnline()
             try {
-                val result = withTimeout(5_000L) {
+                val result = withTimeout(LUDO_ACTION_TIMEOUT_MS) {
                     repository.rollDice(
                         roomCode = roomCode,
                         seat = seat,
@@ -835,7 +837,13 @@ class LudoViewModel(
                 }
                 result.onSuccess { resolved ->
                     if (resolved != null && resolved in 1..6) {
-                        _boardState.update { it.copy(optimisticDiceFace = resolved, showRetryDicePill = false) }
+                        _boardState.update {
+                            it.copy(
+                                optimisticDiceFace = resolved,
+                                showRetryDicePill = false,
+                                debugBanner = null
+                            )
+                        }
                     }
                 }.onFailure { err ->
                     _boardState.update { it.copy(showRetryDicePill = true) }
@@ -935,8 +943,9 @@ class LudoViewModel(
         val moveNowMs = serverNowMs()
         viewModelScope.launch {
             setSubmittingLocked(locked = true)
+            repository.goOnline()
             try {
-                val result = withTimeout(5_000L) {
+                val result = withTimeout(LUDO_ACTION_TIMEOUT_MS) {
                     repository.moveToken(
                         roomCode = roomCode,
                         seat = seat,
@@ -949,7 +958,9 @@ class LudoViewModel(
                     )
                 }
                 result.onSuccess { moved ->
-                    if (!moved) {
+                    if (moved) {
+                        _boardState.update { it.copy(debugBanner = null) }
+                    } else {
                         // Allow retry if server snapshot was briefly stale
                         lastHandledTurnActionKey = null
                         _toastEvents.tryEmit("Move could not be applied — tap again")
@@ -980,7 +991,7 @@ class LudoViewModel(
         val passNowMs = serverNowMs()
         setSubmittingLocked(locked = true)
         return try {
-            val result = withTimeout(5_000L) {
+            val result = withTimeout(LUDO_ACTION_TIMEOUT_MS) {
                 repository.passTurn(
                     roomCode = roomCode,
                     expectedSeq = expectedSeq,
@@ -1229,6 +1240,18 @@ class LudoViewModel(
                 cached?.meta?.status == LudoRoomStatus.FINISHED
         )
 
+        // 0. Observe RTDB .info/connected socket state while in room; auto-dismiss sync warning on recovery
+        connectedJob = viewModelScope.launch {
+            repository.observeConnected().collect { connected ->
+                if (_boardState.value.activeRoomCode != code) return@collect
+                if (!connected) {
+                    _boardState.update { it.copy(isReconnecting = true) }
+                } else {
+                    _boardState.update { it.copy(isReconnecting = false, debugBanner = null) }
+                }
+            }
+        }
+
         // 1. Meta + Players listener — ZERO FALLBACKS: preserves lastValidRoom on ANY transient null/error,
         // NEVER kicks back to Lobby or replaces the board with a "Room not found" screen!
         metaJob = viewModelScope.launch {
@@ -1267,6 +1290,7 @@ class LudoViewModel(
                                     isReconnecting = false,
                                     roomError = null,
                                     roomMissingConfirmed = false,
+                                    debugBanner = null,
                                     isMatchEntered = cur.isMatchEntered ||
                                         event.meta.status == LudoRoomStatus.PLAYING ||
                                         event.meta.status == LudoRoomStatus.FINISHED
@@ -1372,6 +1396,7 @@ class LudoViewModel(
                         cur.copy(
                             game = incomingGame,
                             isReconnecting = false,
+                            debugBanner = null,
                             isDiceRollingOptimistic = if (incomingGame.phase != LudoGamePhase.ROLL) {
                                 false
                             } else {
@@ -1543,7 +1568,7 @@ class LudoViewModel(
                             val nowMs = serverNowMs()
                             viewModelScope.launch {
                                 runCatching {
-                                    withTimeout(5_000L) {
+                                    withTimeout(LUDO_ACTION_TIMEOUT_MS) {
                                         repository.advanceFinishedTurnSeat(
                                             roomCode = roomCode,
                                             expectedSeq = sig.actionSeq,
@@ -1571,7 +1596,7 @@ class LudoViewModel(
                             val nowMs = serverNowMs()
                             viewModelScope.launch {
                                 runCatching {
-                                    withTimeout(5_000L) {
+                                    withTimeout(LUDO_ACTION_TIMEOUT_MS) {
                                         repository.repairInvalidMoveState(
                                             roomCode = roomCode,
                                             expectedSeq = sig.actionSeq,
@@ -1960,6 +1985,8 @@ class LudoViewModel(
     }
 
     private fun detachRoomListeners() {
+        connectedJob?.cancel()
+        connectedJob = null
         metaJob?.cancel()
         gameJob?.cancel()
         reactionsJob?.cancel()
@@ -2008,5 +2035,6 @@ class LudoViewModel(
 
     companion object {
         private const val TAG = "LudoViewModel"
+        private const val LUDO_ACTION_TIMEOUT_MS = 15_000L
     }
 }

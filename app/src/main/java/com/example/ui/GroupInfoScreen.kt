@@ -84,6 +84,7 @@ import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.FeedbackManager
 import com.example.data.UserProfile
+import com.example.data.feedback.FeedbackEventKind
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
@@ -245,7 +246,7 @@ fun GroupInfoScreen(
                 ) {
                     IconButton(
                         onClick = {
-                            FeedbackManager.playUiTap()
+                            FeedbackManager.playUiClose()
                             onBack()
                         },
                         modifier = Modifier
@@ -1117,6 +1118,7 @@ fun GroupInfoScreen(
                 TextButton(
                     onClick = {
                         confirmRemoveMember = null
+                        FeedbackManager.dispatchUi(FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM)
                         onRemoveMember(target.uid, target.displayName)
                     }
                 ) {
@@ -1152,6 +1154,7 @@ fun GroupInfoScreen(
                 TextButton(
                     onClick = {
                         confirmExitGroup = false
+                        FeedbackManager.dispatchUi(FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM)
                         onExitGroup()
                     }
                 ) {
@@ -1182,6 +1185,7 @@ fun GroupInfoScreen(
                 TextButton(
                     onClick = {
                         confirmDeleteGroup = false
+                        FeedbackManager.dispatchUi(FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM)
                         onDeleteGroup()
                     }
                 ) {
@@ -1267,9 +1271,11 @@ private fun GroupPermissionToggleRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = {
-                FeedbackManager.playUiTap()
-                onCheckedChange(it)
+            onCheckedChange = { newValue ->
+                if (newValue != checked) {
+                    if (newValue) FeedbackManager.playUiSelect() else FeedbackManager.playUiClose()
+                }
+                onCheckedChange(newValue)
             },
             colors = SwitchDefaults.colors(
                 checkedThumbColor = colors.onPrimary,
@@ -1390,7 +1396,7 @@ private fun AddGroupMembersSheet(
                             isOnline = uid in onlineUserIds,
                             isSelected = selected,
                             onToggle = {
-                                FeedbackManager.playUiTap()
+                                if (selected) FeedbackManager.playUiClose() else FeedbackManager.playUiSelect()
                                 pickedIds = if (selected) pickedIds - uid else pickedIds + uid
                             }
                         )

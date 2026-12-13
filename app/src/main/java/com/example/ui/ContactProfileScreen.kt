@@ -116,6 +116,7 @@ import com.example.data.MediaItem
 import com.example.data.MorganChatTheme
 import com.example.data.UserPresenceInfo
 import com.example.data.UserProfile
+import com.example.data.feedback.FeedbackEventKind
 import com.example.ludo.LudoRivalryRecord
 import com.example.ludo.LudoStatsRepository
 import com.example.ui.components.FullScreenMediaViewer
@@ -310,7 +311,7 @@ fun ContactProfileScreen(
             ) {
                 IconButton(
                     onClick = {
-                        FeedbackManager.playUiTap()
+                        FeedbackManager.playUiClose()
                         onBack()
                     },
                     modifier = Modifier
@@ -1458,10 +1459,11 @@ fun ContactProfileScreen(
                                 },
                                 titleColor = if (isBlockedByMe) colors.secondary else destructiveRed,
                                 onClick = {
-                                    FeedbackManager.playUiTap()
                                     if (isBlockedByMe) {
+                                        FeedbackManager.playUiSelect()
                                         onUnblockUser()
                                     } else {
+                                        FeedbackManager.playUiTap()
                                         showBlockConfirm = true
                                     }
                                 },
@@ -1728,7 +1730,7 @@ fun ContactProfileScreen(
                     }
                     Surface(
                         onClick = {
-                            FeedbackManager.playUiTap()
+                            if (!selected) FeedbackManager.playUiSelect()
                             showThemePicker = false
                             onSelectChatTheme(option)
                             onShowSnackbar("Chat theme: ${option.displayLabel}")
@@ -1802,7 +1804,7 @@ fun ContactProfileScreen(
                 Button(
                     onClick = {
                         showBlockConfirm = false
-                        FeedbackManager.playUiTap()
+                        FeedbackManager.dispatchUi(FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM)
                         onBlockUser()
                     },
                     colors = ButtonDefaults.buttonColors(

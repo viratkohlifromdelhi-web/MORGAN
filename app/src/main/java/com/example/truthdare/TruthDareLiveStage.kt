@@ -6,11 +6,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -79,8 +84,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -93,8 +103,12 @@ import com.example.data.AudioPlaybackUiState
 import com.example.data.FeedbackManager
 import com.example.data.MediaStorageService
 import com.example.data.VoiceNoteRecorder
+import com.example.data.feedback.FeedbackEventKind
+import com.example.data.feedback.HapticKind
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.LocalReducedMotion
+import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.withTabularDigits
@@ -161,6 +175,12 @@ fun TruthDareDockedStageCard(
         TruthDareStatus.LEADERBOARD -> "LEADERBOARD"
     }
 
+    val reducedMotion = LocalReducedMotion.current
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isCollapsed) 0f else 180f,
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 135, easing = MorganMotion.ArriveEasing),
+        label = "td_stage_chevron_rot"
+    )
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = cardBg,
@@ -177,7 +197,7 @@ fun TruthDareDockedStageCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        FeedbackManager.playUiTap()
+                        if (isCollapsed) FeedbackManager.playUiSelect() else FeedbackManager.playUiClose()
                         onToggleCollapsed()
                     }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -263,9 +283,10 @@ fun TruthDareDockedStageCard(
                         border = BorderStroke(1.dp, TdStageGold.copy(alpha = if (isScoreboardPeekOpen) 0.9f else 0.45f)),
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .morganBounceClick(pressedScale = 0.94f) {
-                                FeedbackManager.playUiTap()
-                                isScoreboardPeekOpen = !isScoreboardPeekOpen
+                            .morganBounceClick(pressedScale = 0.968f, playSound = false, haptic = false) {
+                                val nextOpen = !isScoreboardPeekOpen
+                                if (nextOpen) FeedbackManager.playUiSelect() else FeedbackManager.playUiClose()
+                                isScoreboardPeekOpen = nextOpen
                             }
                             .testTag("td_top_scoreboard_chip")
                     ) {
@@ -299,8 +320,7 @@ fun TruthDareDockedStageCard(
                         border = BorderStroke(1.dp, colors.hairline),
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .morganBounceClick(pressedScale = 0.94f) {
-                                FeedbackManager.playUiTap()
+                            .morganBounceClick(pressedScale = 0.968f) {
                                 onOpenLeaderboard()
                             }
                             .testTag("td_end_game_btn")
@@ -318,18 +338,20 @@ fun TruthDareDockedStageCard(
                 }
 
                 Icon(
-                    imageVector = if (isCollapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                    imageVector = Icons.Rounded.ExpandMore,
                     contentDescription = if (isCollapsed) "Expand Truth & Dare stage" else "Collapse Truth & Dare stage",
                     tint = colors.textSecondary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer { rotationZ = chevronRotation }
                 )
             }
 
-            // Quick Scoreboard Peek when collapsed
+            // Quick Scoreboard Peek when collapsed (Token Q 90ms content fade)
             AnimatedVisibility(
                 visible = isCollapsed && isScoreboardPeekOpen && ranked.isNotEmpty(),
-                enter = expandVertically(animationSpec = spring(dampingRatio = 0.85f, stiffness = 460f)) + fadeIn(tween(140)),
-                exit = shrinkVertically(animationSpec = spring(dampingRatio = 0.88f, stiffness = 480f)) + fadeOut(tween(110))
+                enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(135, easing = MorganMotion.ArriveEasing)) + fadeIn(MorganMotion.QuietChangeTween),
+                exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(110, easing = MorganMotion.ExitEasing)) + fadeOut(MorganMotion.QuietChangeTween)
             ) {
                 Box(
                     modifier = Modifier
@@ -344,11 +366,11 @@ fun TruthDareDockedStageCard(
                 }
             }
 
-            // 2. Collapsible Stage Body
+            // 2. Collapsible Stage Body (Token Q 90ms fade)
             AnimatedVisibility(
                 visible = !isCollapsed,
-                enter = expandVertically(animationSpec = spring(dampingRatio = 0.85f, stiffness = 460f)) + fadeIn(tween(150)),
-                exit = shrinkVertically(animationSpec = spring(dampingRatio = 0.88f, stiffness = 480f)) + fadeOut(tween(120))
+                enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(135, easing = MorganMotion.ArriveEasing)) + fadeIn(MorganMotion.QuietChangeTween),
+                exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(110, easing = MorganMotion.ExitEasing)) + fadeOut(MorganMotion.QuietChangeTween)
             ) {
                 Column(
                     modifier = Modifier
@@ -383,7 +405,7 @@ fun TruthDareDockedStageCard(
                                     )
                                     Button(
                                         onClick = {
-                                            FeedbackManager.playUiTap()
+                                            FeedbackManager.dispatchUi(FeedbackEventKind.TD_SPIN_START)
                                             onPlayAgain()
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = TdDareEmber, contentColor = Color.White),
@@ -404,7 +426,9 @@ fun TruthDareDockedStageCard(
                                     spinDurationMs = round.spinDurationMs,
                                     spinStartAngle = round.spinStartAngle,
                                     spinTargetAngle = round.spinTargetAngle,
-                                    onSpinSettled = {}
+                                    onSpinSettled = {},
+                                    isStageVisible = !isCollapsed,
+                                    isLocalParticipant = currentUserId in session.participants
                                 )
                             }
 
@@ -583,15 +607,31 @@ private fun Step1ChoosingTruthOrDareBody(
     onSelectChoice: (TruthDareChoice) -> Unit
 ) {
     val colors = MorganTheme.colors
-    val pulseTransition = rememberInfiniteTransition(label = "td_choosing_pulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = EaseInOutSine),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "td_choosing_alpha"
+    val reducedMotion = LocalReducedMotion.current
+    val pulseAlpha = if (reducedMotion) {
+        0.85f
+    } else {
+        val pulseTransition = rememberInfiniteTransition(label = "td_choosing_pulse")
+        pulseTransition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = EaseInOutSine),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "td_choosing_alpha"
+        ).value
+    }
+    var pickedChoice by remember(roundNumber) { mutableStateOf<TruthDareChoice?>(null) }
+    val truthLiftDp by animateDpAsState(
+        targetValue = if (pickedChoice == TruthDareChoice.TRUTH) (-2).dp else 0.dp,
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 115, easing = MorganMotion.ArriveEasing),
+        label = "td_truth_lift"
+    )
+    val dareLiftDp by animateDpAsState(
+        targetValue = if (pickedChoice == TruthDareChoice.DARE) (-2).dp else 0.dp,
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 115, easing = MorganMotion.ArriveEasing),
+        label = "td_dare_lift"
     )
 
     Column(
@@ -656,53 +696,81 @@ private fun Step1ChoosingTruthOrDareBody(
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = TdTruthTeal,
-                    shadowElevation = 4.dp,
+                    color = colors.success.copy(alpha = if (pickedChoice == TruthDareChoice.TRUTH) 0.24f else 0.16f),
+                    border = BorderStroke(1.5.dp, colors.success),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
+                        .graphicsLayer { translationY = truthLiftDp.toPx() }
                         .clip(RoundedCornerShape(14.dp))
-                        .morganBounceClick(pressedScale = 0.94f) {
-                            FeedbackManager.playUiTap()
-                            onSelectChoice(TruthDareChoice.TRUTH)
+                        .morganBounceClick(pressedScale = 0.968f, playSound = false, haptic = false) {
+                            if (pickedChoice == null) {
+                                pickedChoice = TruthDareChoice.TRUTH
+                                FeedbackManager.dispatchUi(FeedbackEventKind.TD_TRUTH_CHOOSE)
+                                onSelectChoice(TruthDareChoice.TRUTH)
+                            }
                         }
                         .testTag("td_choose_truth_btn")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = colors.success,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Text(
-                            text = "✨ TRUTH",
+                            text = "TRUTH",
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontFamily = DisplayFontFamily,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 0.8.sp
                             ),
-                            color = Color.White
+                            color = colors.textPrimary
                         )
                     }
                 }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = TdDareEmber,
-                    shadowElevation = 4.dp,
+                    color = colors.gold.copy(alpha = if (pickedChoice == TruthDareChoice.DARE) 0.24f else 0.16f),
+                    border = BorderStroke(1.5.dp, colors.gold),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
+                        .graphicsLayer { translationY = dareLiftDp.toPx() }
                         .clip(RoundedCornerShape(14.dp))
-                        .morganBounceClick(pressedScale = 0.94f) {
-                            FeedbackManager.playUiTap()
-                            onSelectChoice(TruthDareChoice.DARE)
+                        .morganBounceClick(pressedScale = 0.968f, playSound = false, haptic = false) {
+                            if (pickedChoice == null) {
+                                pickedChoice = TruthDareChoice.DARE
+                                FeedbackManager.dispatchUi(FeedbackEventKind.TD_DARE_CHOOSE)
+                                onSelectChoice(TruthDareChoice.DARE)
+                            }
                         }
                         .testTag("td_choose_dare_btn")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = colors.gold,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Text(
-                            text = "🔥 DARE",
+                            text = "DARE",
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontFamily = DisplayFontFamily,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 0.8.sp
                             ),
-                            color = Color.White
+                            color = colors.textPrimary
                         )
                     }
                 }
@@ -781,7 +849,7 @@ private fun Step2DiscussPickAskerBody(
         if (!isPerformer) {
             Button(
                 onClick = {
-                    FeedbackManager.playUiTap()
+                    FeedbackManager.playUiSelect()
                     onPickRandomAsker()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
@@ -860,6 +928,7 @@ private fun Step3AskerPromptingBody(
     }
 
     LaunchedEffect(isRecordingVn) {
+        FeedbackManager.setMicRecordingActive(isRecordingVn)
         if (isRecordingVn) {
             recElapsedSec = 0
             var elapsedMs = 0L
@@ -876,9 +945,10 @@ private fun Step3AskerPromptingBody(
         recordedFile?.let { runCatching { it.delete() } }
         recordedFile = null
         recordedDurationSec = 0
+        // Single H2 BEFORE capture begins
+        FeedbackManager.playUiHapticOnly(HapticKind.H2)
         stageRecorder.startRecording()
             .onSuccess {
-                FeedbackManager.playUiTap()
                 isRecordingVn = true
             }
             .onFailure { err ->
@@ -896,16 +966,21 @@ private fun Step3AskerPromptingBody(
         }
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "td_prompting_pulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = EaseInOutSine),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "td_prompting_alpha"
-    )
+    val reducedMotion = LocalReducedMotion.current
+    val pulseAlpha = if (reducedMotion) {
+        0.85f
+    } else {
+        val pulseTransition = rememberInfiniteTransition(label = "td_prompting_pulse")
+        pulseTransition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = EaseInOutSine),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "td_prompting_alpha"
+        ).value
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1046,11 +1121,12 @@ private fun Step3AskerPromptingBody(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .morganBounceClick(pressedScale = 0.92f) {
+                                .morganBounceClick(pressedScale = 0.968f, playSound = false, haptic = false) {
                                     isRecordingVn = false
+                                    FeedbackManager.setMicRecordingActive(false)
                                     stageRecorder.stopAndCollect()
                                         .onSuccess { (file, durSec) ->
-                                            FeedbackManager.playUiTap()
+                                            FeedbackManager.playUiHapticOnly(HapticKind.H2)
                                             recordedFile = file
                                             recordedDurationSec = durSec
                                         }
@@ -1182,9 +1258,8 @@ private fun Step3AskerPromptingBody(
                     modifier = Modifier
                         .height(42.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .morganBounceClick(pressedScale = 0.94f) {
+                        .morganBounceClick(pressedScale = 0.968f) {
                             if (isUploading) return@morganBounceClick
-                            FeedbackManager.playUiTap()
                             draftPrompt = TruthDarePrompts.randomIdea(round.choice, exclude = draftPrompt)
                         }
                         .testTag("td_shuffle_idea_btn")
@@ -1216,7 +1291,7 @@ private fun Step3AskerPromptingBody(
                         val vnFile = recordedFile
                         val vnDur = recordedDurationSec
                         if (vnFile == null) {
-                            FeedbackManager.playUiTap()
+                            FeedbackManager.playMessageSent("td_prompt_${round.roundNumber}", chatId)
                             onSubmitAskerPrompt(cleanText, "", 0)
                         } else {
                             isUploading = true
@@ -1237,7 +1312,7 @@ private fun Step3AskerPromptingBody(
                                 )
                                 isUploading = false
                                 uploadRes.onSuccess { uploaded ->
-                                    FeedbackManager.playUiTap()
+                                    FeedbackManager.playMessageSent("td_prompt_vn_${round.roundNumber}", chatId)
                                     runCatching { vnFile.delete() }
                                     recordedFile = null
                                     onSubmitAskerPrompt(cleanText, uploaded.publicUrl, vnDur.coerceAtLeast(1))
@@ -1483,10 +1558,12 @@ private fun Step4PerformingApprovalBody(
                     color = colors.textSecondary
                 )
             }
+            val approveEnabled = responseReady && currentUserId in others
             Button(
-                enabled = responseReady && currentUserId in others,
+                enabled = approveEnabled,
                 onClick = {
-                    FeedbackManager.playUiTap()
+                    if (!approveEnabled) return@Button
+                    FeedbackManager.playUiSelect()
                     onApproveCompletion()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = TdPassEmerald, contentColor = Color.White),
@@ -1620,9 +1697,11 @@ private fun Step5RatingBody(
                                     .weight(1f)
                                     .height(38.dp)
                                     .clip(RoundedCornerShape(11.dp))
-                                    .morganBounceClick(pressedScale = 0.92f) {
-                                        FeedbackManager.playUiTap()
-                                        selectedScore = num
+                                    .morganBounceClick(pressedScale = 0.968f, playSound = false, haptic = false) {
+                                        if (selectedScore != num) {
+                                            FeedbackManager.playUiSelect()
+                                            selectedScore = num
+                                        }
                                     }
                                     .testTag("td_rate_pill_$num")
                             ) {
@@ -1649,7 +1728,7 @@ private fun Step5RatingBody(
 
             Button(
                 onClick = {
-                    FeedbackManager.playUiTap()
+                    FeedbackManager.playUiSelect()
                     onSubmitRating(selectedScore)
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = TdDareEmber, contentColor = Color.White),
@@ -1686,10 +1765,25 @@ private fun Step5RoundResultBody(
     onOpenLeaderboard: () -> Unit
 ) {
     val colors = MorganTheme.colors
+    val reducedMotion = LocalReducedMotion.current
     val round = session.currentRound
     val allDone = session.allPlayersCompleted()
     val remainingCount = session.remainingPerformerUids().size
 
+    var revealTriggered by remember(round.roundNumber, round.performerUid) { mutableStateOf(false) }
+    LaunchedEffect(round.roundNumber, round.performerUid) {
+        revealTriggered = true
+    }
+    val revealProgress by animateFloatAsState(
+        targetValue = if (revealTriggered) 1f else 0f,
+        animationSpec = if (reducedMotion) snap() else MorganMotion.ResultRevealTween,
+        label = "td_round_result_reveal"
+    )
+    val goldSweepProgress by animateFloatAsState(
+        targetValue = if (revealTriggered) 1f else 0f,
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 360, easing = MorganMotion.ArriveEasing),
+        label = "td_round_result_gold_sweep"
+    )
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1697,9 +1791,32 @@ private fun Step5RoundResultBody(
     ) {
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = TdPassEmerald.copy(alpha = 0.14f),
-            border = BorderStroke(1.2.dp, TdPassEmerald.copy(alpha = 0.58f)),
-            modifier = Modifier.fillMaxWidth()
+            color = colors.success.copy(alpha = 0.14f),
+            border = BorderStroke(1.2.dp, colors.success.copy(alpha = 0.58f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    val s = if (reducedMotion) 1f else 0.975f + 0.025f * revealProgress
+                    scaleX = s
+                    scaleY = s
+                    translationY = if (reducedMotion) 0f else (1f - revealProgress) * 8.dp.toPx()
+                    alpha = if (reducedMotion) 1f else revealProgress
+                }
+                .drawWithContent {
+                    drawContent()
+                    if (!reducedMotion && goldSweepProgress > 0.01f && goldSweepProgress < 0.99f) {
+                        val sweepX = size.width * goldSweepProgress
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, colors.gold.copy(alpha = 0.65f), Color.Transparent),
+                                startX = sweepX - 48.dp.toPx(),
+                                endX = sweepX + 48.dp.toPx()
+                            ),
+                            cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                    }
+                }
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1754,7 +1871,7 @@ private fun Step5RoundResultBody(
         } else {
             Button(
                 onClick = {
-                    FeedbackManager.playUiTap()
+                    FeedbackManager.dispatchUi(FeedbackEventKind.TD_SPIN_START)
                     onSpinNextPlayer()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = TdDareEmber, contentColor = Color.White),

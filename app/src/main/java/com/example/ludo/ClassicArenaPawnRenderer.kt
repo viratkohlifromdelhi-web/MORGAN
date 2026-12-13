@@ -519,7 +519,9 @@ internal fun ClassicArenaPawnPiece(
     ringRotationDeg: androidx.compose.runtime.State<Float>,
     shimmerProgress: androidx.compose.runtime.State<Float>,
     hoverBobMaxPx: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    alpha: Float = 1f,
+    shadowScaleMult: Float = 1f
 ) {
     val sprite = remember(seat) { ClassicArenaPawnSpriteCache.getSprite(seat) }
     fun hoverBobPx() = if (isSelectable && !isAnimating) hoverBobMaxPx * (0.42f + 0.58f * pulseProgress.value) else 0f
@@ -572,9 +574,9 @@ internal fun ClassicArenaPawnPiece(
                 }
             }
 
-            // Decoupled Ground Contact Shadow: shrinks 1.0f -> 0.62f & softens alpha 0.42f -> 0.16f at jump apex
-            val shadowScale = (1.0f - 0.38f * effectiveLiftFraction()).coerceIn(0.62f, 1f)
-            val shadowAlpha = (0.42f - 0.26f * effectiveLiftFraction()).coerceIn(0.16f, 0.42f)
+            // Decoupled Ground Contact Shadow: tightens 20% at contact & softens when lifted
+            val shadowScale = (1.0f - 0.38f * effectiveLiftFraction()).coerceIn(0.62f, 1f) * shadowScaleMult
+            val shadowAlpha = ((0.42f - 0.26f * effectiveLiftFraction()).coerceIn(0.16f, 0.42f)) * alpha
             val shadowRx = cellPx * 0.36f * scale * shadowScale
             val shadowRy = cellPx * 0.145f * scale * shadowScale
             val shadowCenter = Offset(center.x, floorY + cellPx * 0.03f)
@@ -603,6 +605,7 @@ internal fun ClassicArenaPawnPiece(
                     this.rotationZ = rotationZ + hopTiltDeg
                     scaleX = squashX
                     scaleY = squashY
+                    this.alpha = alpha
                 }
         ) {
             val center = Offset(size.width / 2f, size.height / 2f)

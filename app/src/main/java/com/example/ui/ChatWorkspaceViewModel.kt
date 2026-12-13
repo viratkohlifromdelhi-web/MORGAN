@@ -2078,6 +2078,9 @@ class ChatWorkspaceViewModel(
             deliveryStatus = MessageDeliveryStatus.SENDING
         )
 
+        // Clear input & reply immediately on Frame 0 so UI never lags on send
+        _composerText.value = ""
+        _replyTarget.value = null
         _pendingMessages.update { it + optimisticMessage }
         FeedbackManager.playMessageSent(clientMessageId = messageId, conversationId = chatId)
         _recentlySentMessageIds.update { it + messageId }
@@ -2085,8 +2088,6 @@ class ChatWorkspaceViewModel(
             delay(750L)
             _recentlySentMessageIds.update { it - messageId }
         }
-        _composerText.value = ""
-        _replyTarget.value = null
 
         commitOptimisticMessage(
             chatId = chatId,
@@ -2116,7 +2117,7 @@ class ChatWorkspaceViewModel(
         message: ChatMessage,
         otherParticipantIds: List<String>
     ) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val result = repository.sendRichMessage(
                 chatId = chatId,
                 senderId = message.senderId,
@@ -2587,6 +2588,10 @@ class ChatWorkspaceViewModel(
         val reply = buildCurrentReplyPreview()
 
         activeUploadJob = viewModelScope.launch {
+            FeedbackManager.playMessageSent(
+                clientMessageId = "doc_${uri.toString().hashCode()}_${FeedbackManager.nextLocalId()}",
+                conversationId = chatId
+            )
             _uploadState.value = MediaUploadState(true, 0.05f, "Reading file…")
             val prepared = MediaProcessor.prepareDocumentFile(
                 context = context,
@@ -2644,6 +2649,10 @@ class ChatWorkspaceViewModel(
         closeDoodleModal()
 
         activeUploadJob = viewModelScope.launch {
+            FeedbackManager.playMessageSent(
+                clientMessageId = "doodle_${FeedbackManager.nextLocalId()}",
+                conversationId = chatId
+            )
             _uploadState.value = MediaUploadState(true, 0.1f, "Exporting doodle…")
             val prepared = MediaProcessor.compressDoodleBitmap(bitmap).getOrElse { err ->
                 _uploadState.value = MediaUploadState()

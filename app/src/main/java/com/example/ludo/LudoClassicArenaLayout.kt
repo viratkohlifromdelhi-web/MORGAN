@@ -87,10 +87,13 @@ import coil.request.ImageRequest
 import coil.size.Size as CoilSize
 import com.example.data.FeedbackManager
 import com.example.data.VoiceCallManager
+import com.example.data.feedback.FeedbackEventKind
 import com.example.ui.components.KineticStickerMiniPill
 import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.rememberMorganGifImageLoader
 import com.example.ui.components.rememberShimmerModifier
+import com.example.ui.theme.LocalReducedMotion
+import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.launch
 
 /**
@@ -1198,48 +1201,55 @@ private fun ClassicArenaCenterDiceTray(
     val squashX = remember { androidx.compose.animation.core.Animatable(1f) }
     val squashY = remember { androidx.compose.animation.core.Animatable(1f) }
 
-    androidx.compose.runtime.LaunchedEffect(isRolling, if (isRolling) null else diceValue) {
-        if (isRolling) {
+    val reducedMotion = LocalReducedMotion.current
+    androidx.compose.runtime.LaunchedEffect(isRolling, if (isRolling) null else diceValue, reducedMotion) {
+        if (isRolling && !reducedMotion) {
             kotlinx.coroutines.coroutineScope {
                 launch {
                     rotZ.animateTo(
                         targetValue = rotZ.value + 540f,
-                        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
                     )
                 }
                 launch {
                     rotX.animateTo(
                         targetValue = rotX.value + 360f,
-                        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
                     )
                 }
                 launch {
                     rotY.animateTo(
                         targetValue = rotY.value + 360f,
-                        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
                     )
                 }
                 launch {
                     // 2-bounce parabolic tabletop throw arc
-                    bounceY.animateTo(-26f, tween(115, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(0f, tween(105, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(-11f, tween(90, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(0f, tween(85, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(-20f, tween(100, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(0f, tween(95, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(-8f, tween(80, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(0f, tween(75, easing = FastOutSlowInEasing))
                 }
             }
         } else {
-            // Crisp tabletop landing squash & rebound with GamePhysicsSpring
             rotX.snapTo(0f)
             rotY.snapTo(0f)
             rotZ.snapTo(0f)
             bounceY.snapTo(0f)
-            if (diceValue in 1..6) {
-                squashX.snapTo(if (diceValue == 6) 1.18f else 1.12f)
-                squashY.snapTo(if (diceValue == 6) 0.84f else 0.88f)
+            if (diceValue in 1..6 && !reducedMotion) {
                 kotlinx.coroutines.coroutineScope {
-                    launch { squashX.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring) }
-                    launch { squashY.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring) }
+                    launch {
+                        squashX.animateTo(1.035f, tween(40))
+                        squashX.animateTo(1f, tween(90))
+                    }
+                    launch {
+                        squashY.animateTo(0.965f, tween(40))
+                        squashY.animateTo(1f, tween(90))
+                    }
                 }
+            } else {
+                squashX.snapTo(1f)
+                squashY.snapTo(1f)
             }
         }
     }
@@ -1262,7 +1272,7 @@ private fun ClassicArenaCenterDiceTray(
     Surface(
         onClick = {
             if (canRoll) {
-                FeedbackManager.playUiTap()
+                FeedbackManager.dispatchUi(FeedbackEventKind.GAME_DICE_ROLL_REQUEST)
                 onRollDice()
             }
         },

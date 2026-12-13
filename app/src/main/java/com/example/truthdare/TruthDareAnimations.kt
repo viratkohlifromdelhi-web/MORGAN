@@ -5,8 +5,10 @@ import android.graphics.Typeface
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -46,7 +48,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FeedbackManager
+import com.example.data.feedback.FeedbackEvent
+import com.example.data.feedback.FeedbackEventKind
+import com.example.data.feedback.FeedbackOrigin
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.LocalReducedMotion
+import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -222,7 +229,10 @@ fun TruthDarePhysicsWheel(
     spinStartAngle: Float,
     spinTargetAngle: Float,
     onSpinSettled: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isStageVisible: Boolean = true,
+    isLocalParticipant: Boolean = true,
+    reducedMotion: Boolean = LocalReducedMotion.current
 ) {
     val colors = MorganTheme.colors
     val safePlayers = participants.ifEmpty { listOf(TruthDarePlayer(uid = "p", displayName = "Player")) }
@@ -232,13 +242,24 @@ fun TruthDarePhysicsWheel(
     var wheelAngle by remember(spinStartAtMs, spinTargetAngle) { mutableFloatStateOf(spinStartAngle) }
     var flapperTiltDeg by remember(spinStartAtMs, spinTargetAngle) { mutableFloatStateOf(0f) }
     var isSettled by remember(spinStartAtMs, spinTargetAngle) { mutableStateOf(false) }
+    var settledOnScreen by remember(spinStartAtMs, spinTargetAngle) { mutableStateOf(false) }
+    var lastSettledSpinStartMs by remember { mutableStateOf(-1L) }
 
-    // Frame-by-frame rotational friction + physical peg-bounce settle engine
-    LaunchedEffect(spinStartAtMs, spinTargetAngle, clampedDurationMs, safePlayers.size) {
-        isSettled = false
-        wheelAngle = spinStartAngle
-        flapperTiltDeg = 0f
+    val goldArcSweep by animateFloatAsState(
+        targetValue = if (isSettled) 1f else 0f,
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 220, easing = MorganMotion.ArriveEasing),
+        label = "td_wheel_gold_arc"
+    )
+    val winnerLabelAlpha by animateFloatAsState(
+        targetValue = if (isSettled) 1f else 0.9f,
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 120, easing = MorganMotion.ArriveEasing),
+        label = "td_wheel_winner_fade"
+    )
 
+    // Frame-by-frame rotational friction + physical peg-bounce settle engine.
+    // Hidden/collapsed stages produce zero peg ticks or delayed landing effects;
+    // returning seeks cleanly to the current state and skips all past crossings.
+    LaunchedEffect(spinStartAtMs, spinTargetAngle, clampedDurationMs, safePlayers.size, isStageVisible, reducedMotion) {
         val totalDelta = (spinTargetAngle - spinStartAngle).let { delta ->
             if (delta > 360f) delta else 2880f + delta
         }
@@ -246,59 +267,100 @@ fun TruthDarePhysicsWheel(
         val mainPhaseFrac = 0.935 // 93.5% friction deceleration, 6.5% physical peg-bounce settle
         val bounceOvershootDeg = (sliceAngle * 0.085f).coerceIn(2.6f, 5.4f)
 
+        fun angleForProgress(u: Double): Float {
+            return if (u <= mainPhaseFrac) {
+                val t = u / mainPhaseFrac
+                val eased = 1.0 - (1.0 - t).pow(3.65)
+                spinStartAngle + (totalDelta + bounceOvershootDeg) * eased.toFloat()
+            } else {
+                val s = (u - mainPhaseFrac) / (1.0 - mainPhaseFrac)
+                val dampedRock = exp(-4.8 * s) * cos(PI * 1.5 * s)
+                spinTargetAngle + (bounceOvershootDeg * dampedRock).toFloat()
+            }
+        }
+
+        val initialElapsedMs = (System.currentTimeMillis() - spinStartAtMs).coerceAtLeast(0L)
+        if (reducedMotion || initialElapsedMs >= clampedDurationMs) {
+            wheelAngle = spinTargetAngle
+            flapperTiltDeg = 0f
+            isSettled = true
+            // Reduced motion live spin jump vs late-join / hidden settlement:
+            // Only emit landing cue if reducedMotion AND spin just started freshly while visible.
+            val isFreshReducedSpin = reducedMotion && isStageVisible && initialElapsedMs < 500L && lastSettledSpinStartMs != spinStartAtMs
+            lastSettledSpinStartMs = spinStartAtMs
+            if (isFreshReducedSpin) {
+                FeedbackManager.dispatch(
+                    FeedbackEvent(
+                        id = "td_land_$spinStartAtMs",
+                        kind = FeedbackEventKind.TD_WHEEL_LAND,
+                        origin = if (isLocalParticipant) FeedbackOrigin.LOCAL else FeedbackOrigin.REMOTE
+                    )
+                )
+            }
+            onSpinSettled()
+            return@LaunchedEffect
+        }
+
+        if (!isStageVisible) {
+            // Silent while hidden/collapsed/replaced by live pill
+            flapperTiltDeg = 0f
+            return@LaunchedEffect
+        }
+
+        isSettled = false
+        settledOnScreen = false
+        val startU = (initialElapsedMs / clampedDurationMs.toDouble()).coerceIn(0.0, 1.0)
+        val initialSeekAngle = angleForProgress(startU)
+        wheelAngle = initialSeekAngle
+        flapperTiltDeg = 0f
+
         var startNanos = -1L
-        var lastNanos = -1L
-        var lastPegIndex = floor(((spinStartAngle + 90f) % 360f + 360f) % 360f / sliceAngle).toInt()
-        var lastMonotonicPeg = floor((spinStartAngle + 90f) / sliceAngle).toInt()
-        var currentFlapper = 0f
+        var lastPegIndex = floor((((initialSeekAngle + 90f) % 360f) + 360f) % 360f / sliceAngle).toInt()
+        var lastMonotonicPeg = floor((initialSeekAngle + 90f) / sliceAngle).toInt()
+        var lastPegSoundNanos = 0L
+        var lastFlapperHitNanos = -1_000_000_000L
 
         while (true) {
             val done = withFrameNanos { frameNanos ->
                 if (startNanos < 0L) {
-                    startNanos = frameNanos - (System.currentTimeMillis() - spinStartAtMs).coerceIn(0L, clampedDurationMs) * 1_000_000L
-                    lastNanos = frameNanos
+                    val elapsedAtAttach = (System.currentTimeMillis() - spinStartAtMs).coerceIn(0L, clampedDurationMs)
+                    startNanos = frameNanos - elapsedAtAttach * 1_000_000L
                 }
                 val elapsedSec = (frameNanos - startNanos) / 1_000_000_000.0
-                val dtSec = ((frameNanos - lastNanos) / 1_000_000_000.0).coerceIn(0.0, 0.05)
-                lastNanos = frameNanos
-
                 val u = (elapsedSec / durationSec).coerceIn(0.0, 1.0)
-                val nextAngle: Float
-                val speedFraction: Float
-
-                if (u <= mainPhaseFrac) {
-                    val t = u / mainPhaseFrac
-                    // Rotational friction curve: strong launch velocity, gradual natural deceleration
-                    val eased = 1.0 - (1.0 - t).pow(3.65)
-                    val angularVelNormalized = (1.0 - t).pow(2.65)
-                    nextAngle = spinStartAngle + (totalDelta + bounceOvershootDeg) * eased.toFloat()
-                    speedFraction = angularVelNormalized.toFloat().coerceIn(0f, 1f)
-                } else {
-                    // Physical peg-bounce settle: rocks gently back into the winning pocket
-                    val s = (u - mainPhaseFrac) / (1.0 - mainPhaseFrac)
-                    val dampedRock = exp(-4.8 * s) * cos(PI * 1.5 * s)
-                    nextAngle = spinTargetAngle + (bounceOvershootDeg * dampedRock).toFloat()
-                    speedFraction = 0.05f
-                }
-
+                val nextAngle = angleForProgress(u)
                 wheelAngle = nextAngle
 
-                // Detect every peg crossing past the 12-o'clock pointer
+                // Detect peg crossings past the 12-o'clock pointer, skipping dropped-frame multiples
                 val monotonicPeg = floor((nextAngle + 90f) / sliceAngle).toInt()
                 val normalizedSlice = floor((((nextAngle + 90f) % 360f) + 360f) % 360f / sliceAngle).toInt()
                 if (monotonicPeg != lastMonotonicPeg || normalizedSlice != lastPegIndex) {
                     lastMonotonicPeg = monotonicPeg
                     lastPegIndex = normalizedSlice
                     if (u < 0.96) {
-                        FeedbackManager.playWheelPegTick(speedFraction)
-                        currentFlapper = -16f - 10f * speedFraction
+                        val minGapNs = if (u > 0.75) 120_000_000L else 85_000_000L
+                        if (frameNanos - lastPegSoundNanos >= minGapNs) {
+                            lastPegSoundNanos = frameNanos
+                            lastFlapperHitNanos = frameNanos
+                            FeedbackManager.dispatch(
+                                FeedbackEvent(
+                                    id = "td_peg_${spinStartAtMs}_$monotonicPeg",
+                                    kind = FeedbackEventKind.TD_WHEEL_PEG,
+                                    origin = FeedbackOrigin.LOCAL
+                                )
+                            )
+                        }
                     }
                 }
 
-                // Spring return for the 12-o'clock flapper pointer
-                currentFlapper *= exp(-18.0 * dtSec).toFloat()
-                if (kotlin.math.abs(currentFlapper) < 0.2f) currentFlapper = 0f
-                flapperTiltDeg = currentFlapper
+                // 3 degree pointer deflection returning over 65 ms
+                val sinceHitMs = (frameNanos - lastFlapperHitNanos) / 1_000_000.0
+                flapperTiltDeg = if (sinceHitMs in 0.0..65.0) {
+                    val decay = 1.0 - (sinceHitMs / 65.0)
+                    (-3f * decay.toFloat()).coerceIn(-3f, 0f)
+                } else {
+                    0f
+                }
 
                 u >= 1.0
             }
@@ -308,7 +370,17 @@ fun TruthDarePhysicsWheel(
         wheelAngle = spinTargetAngle
         flapperTiltDeg = 0f
         isSettled = true
-        FeedbackManager.playWheelLandChime()
+        if (isStageVisible && lastSettledSpinStartMs != spinStartAtMs) {
+            lastSettledSpinStartMs = spinStartAtMs
+            settledOnScreen = true
+            FeedbackManager.dispatch(
+                FeedbackEvent(
+                    id = "td_land_$spinStartAtMs",
+                    kind = FeedbackEventKind.TD_WHEEL_LAND,
+                    origin = if (isLocalParticipant) FeedbackOrigin.LOCAL else FeedbackOrigin.REMOTE
+                )
+            )
+        }
         delay(900L)
         onSpinSettled()
     }
@@ -429,15 +501,26 @@ fun TruthDarePhysicsWheel(
                                 size = Size(diameter, diameter)
                             )
                         } else if (isWinnerHighlight) {
-                            // Celebratory gold shimmer overlay on the landed winner slice
+                            // Celebratory 220ms gold shimmer & rim arc hugging the landed winner slice
                             drawArc(
-                                color = Color(0xFFFFF3C4).copy(alpha = 0.24f),
+                                color = Color(0xFFFFF3C4).copy(alpha = 0.22f * goldArcSweep),
                                 startAngle = startDeg,
                                 sweepAngle = sliceAngle,
                                 useCenter = true,
                                 topLeft = topLeft,
                                 size = Size(diameter, diameter)
                             )
+                            if (goldArcSweep > 0.01f) {
+                                drawArc(
+                                    color = Color(0xFFFFC145),
+                                    startAngle = startDeg,
+                                    sweepAngle = sliceAngle * goldArcSweep,
+                                    useCenter = false,
+                                    topLeft = topLeft,
+                                    size = Size(diameter, diameter),
+                                    style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                            }
                         }
 
                         // Crisp radial spoke
@@ -550,7 +633,7 @@ fun TruthDarePhysicsWheel(
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp
             ),
-            color = if (isSettled) Color(0xFFFFC145) else colors.textSecondary,
+            color = (if (isSettled) Color(0xFFFFC145) else colors.textSecondary).copy(alpha = winnerLabelAlpha),
             textAlign = TextAlign.Center
         )
     }

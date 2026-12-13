@@ -226,6 +226,8 @@ import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.BreakIterator
@@ -726,8 +728,9 @@ fun ConversationPane(
     val density = LocalDensity.current
     val ime = WindowInsets.ime
     val keyboardVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
-    val draft by composerTextFlow.collectAsStateWithLifecycle()
-    val hasDraft by remember(composerTextFlow) { derivedStateOf { draft.isNotEmpty() } }
+    val hasDraft by remember(composerTextFlow) {
+        composerTextFlow.map { it.isNotEmpty() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = composerTextFlow.value.isNotEmpty())
 
     LaunchedEffect(isOverlayActive, hasDraft) {
         FeedbackManager.setTypingDraftNonEmpty(isOverlayActive && hasDraft)
@@ -745,7 +748,9 @@ fun ConversationPane(
     }
 
     LaunchedEffect(keyboardVisible, chat.id) {
-        if (keyboardVisible && isAtBottom && messages.isNotEmpty()) {
+        if (keyboardVisible && isAtBottom && messages.isNotEmpty() &&
+            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
+        ) {
             unreadWhileScrolledUp = 0
             listState.animateScrollToItem(index = 0)
         }
@@ -758,16 +763,25 @@ fun ConversationPane(
         val wasFirstLoad = lastSeenMessageId == null
         lastSeenMessageId = latest?.id
 
-        if (wasFirstLoad || isAtBottom || latest?.senderId == currentUserId || uploadState.isUploading) {
+        if (wasFirstLoad || (isNewArrival && latest?.senderId == currentUserId)) {
             unreadWhileScrolledUp = 0
-            listState.animateScrollToItem(index = 0)
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(index = 0)
+            }
+        } else if (isAtBottom || latest?.senderId == currentUserId || uploadState.isUploading) {
+            unreadWhileScrolledUp = 0
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.animateScrollToItem(index = 0)
+            }
         } else if (isNewArrival) {
             unreadWhileScrolledUp += 1
         }
     }
 
     LaunchedEffect(typingMembers.isNotEmpty()) {
-        if (typingMembers.isNotEmpty() && isAtBottom) {
+        if (typingMembers.isNotEmpty() && isAtBottom &&
+            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
+        ) {
             listState.animateScrollToItem(index = 0)
         }
     }
@@ -4700,15 +4714,29 @@ private fun createCameraTempUri(context: Context, isVideo: Boolean): Uri {
 /** Limit the live game to a scrollable part of the window, including on landscape devices. */
 @Composable
 internal fun DockedStageHost(
-    active: Boolean, hasDraft: Boolean, pill: @Composable () -> Unit = {}, content: @Composable () -> Unit
+    active: Boolean,
+    hasDraft: Boolean,
+    pill: @Composable () -> Unit = {},
+    composerReservedDp: Float = 88f,
+    insetsReservedDp: Float = 48f,
+    content: @Composable () -> Unit
 ) {
     // Dispose the full stage immediately. Its exit animation must not occupy space above the pill.
     if (!showDockedStage(active, hasDraft)) {
         if (active) pill()
         return
     }
-    val limit = (LocalConfiguration.current.screenHeightDp * 0.38f).dp
-    Box(Modifier.fillMaxWidth().heightIn(max = limit).verticalScroll(rememberScrollState())) {
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp.toFloat()
+    val maxStageDp = screenHeightDp * 0.38f
+    val remainingForMessages = screenHeightDp - composerReservedDp - insetsReservedDp - maxStageDp
+    if (remainingForMessages < 96f) {
+        val remainingWithExpandRow = screenHeightDp - composerReservedDp - insetsReservedDp - 48f
+        if (remainingWithExpandRow >= 96f) {
+            pill()
+        }
+        return
+    }
+    Box(Modifier.fillMaxWidth().heightIn(max = maxStageDp.dp).verticalScroll(rememberScrollState())) {
         content()
     }
 }

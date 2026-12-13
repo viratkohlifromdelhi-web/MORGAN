@@ -108,6 +108,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -123,13 +125,20 @@ import com.example.data.ChatRoom
 import com.example.data.FeedbackManager
 import com.example.data.UserProfile
 import com.example.data.VoiceCallManager
+import com.example.data.feedback.FeedbackEvent
+import com.example.data.feedback.FeedbackEventKind
+import com.example.data.feedback.FeedbackOrigin
 import com.example.games.GameWaitingRoomView
 import com.example.games.WaitingRoomChatMessage
 import com.example.games.WaitingRoomSeat
+import com.example.games.resolveGameContactPrecedence
+import com.example.games.tokenFResultReveal
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.LocalReducedMotion
+import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.withTabularDigits
 import kotlin.math.PI
@@ -482,10 +491,15 @@ fun ChessGameScreen(
             activeSpeechPill = null
         }
     }
+    val hostKeyboardController = LocalSoftwareKeyboardController.current
+    val hostFocusManager = LocalFocusManager.current
     LaunchedEffect(showChatSheet) {
         if (showChatSheet) {
             unreadChatCount = 0
             activeSpeechPill = null
+        } else {
+            hostFocusManager.clearFocus(force = true)
+            hostKeyboardController?.hide()
         }
     }
 
@@ -560,9 +574,11 @@ fun ChessGameScreen(
         }
     }
 
-    // Smooth 140ms glide animation + capture fade + subtle settle bounce
+    // Smooth 140ms glide animation + capture fade + Token G squash settle
+    val reducedMotion = LocalReducedMotion.current
     val glideProgress = remember { Animatable(1f) }
-    val settleScale = remember { Animatable(1f) }
+    val settleScaleX = remember { Animatable(1f) }
+    val settleScaleY = remember { Animatable(1f) }
     val captureOutAnim = remember { Animatable(0f) }
     val legalDotsPop = remember { Animatable(1f) }
     val selectedLiftAnim = remember { Animatable(0f) }
@@ -581,6 +597,7 @@ fun ChessGameScreen(
 
     LaunchedEffect(roomCode) {
         FeedbackManager.warmUpAudioMixer()
+        FeedbackManager.initializeRoomRevision(roomCode, game.moveSeq.toLong())
     }
 
     LaunchedEffect(game.moveSeq) {
@@ -589,6 +606,7 @@ fun ChessGameScreen(
         previousBoardPieces = livePieces
         if (game.moveSeq < lastAnimatedSeq) {
             lastAnimatedSeq = game.moveSeq
+            FeedbackManager.resetRoomRevision(roomCode)
             return@LaunchedEffect
         }
         if (game.moveSeq > lastAnimatedSeq && game.lastMoveUci.length >= 4) {
@@ -597,9 +615,49 @@ fun ChessGameScreen(
             val to = game.lastMoveUci.substring(2, 4)
             val moveEvent = game.lastMoveEvent
             val movedPiece = livePieces[to]
+            val isLocalMove = movedPiece?.side == mySide
+            val moveOrigin = if (isLocalMove) FeedbackOrigin.LOCAL else FeedbackOrigin.REMOTE
             val victimSquare = if (movedPiece?.type == ChessPieceType.PAWN && from[0] != to[0] &&
                 prevSnapshot[to] == null) "${to[0]}${from[1]}" else to
             val victimPiece = prevSnapshot[victimSquare]?.takeIf { it.side != movedPiece?.side }
+
+            fun dispatchMoveArrivalCue() {
+                val resolved = resolveGameContactPrecedence(
+                    isTerminalWin = moveEvent == "CHECKMATE" && game.winnerUid == currentUserId,
+                    isTerminalDrawOrLoss = moveEvent == "CHECKMATE" && game.winnerUid != currentUserId,
+                    isLocalCheck = (moveEvent == "CHECK" && game.turnSideEnum == mySide),
+                    isCapture = moveEvent == "CAPTURE",
+                    isSpecialLanding = moveEvent == "PROMOTION",
+                    isRoutineLanding = true,
+                    origin = moveOrigin
+                )
+                if (resolved != null) {
+                    FeedbackManager.dispatch(
+                        FeedbackEvent(
+                            id = "chess_move_${roomCode}_${game.moveSeq}",
+                            kind = resolved.eventKind,
+                            origin = resolved.origin,
+                            roomId = roomCode,
+                            revision = game.moveSeq.toLong()
+                        )
+                    )
+                }
+            }
+
+            if (reducedMotion) {
+                glideFromSq = null
+                glideToSq = null
+                glidePiece = null
+                glideRookFromSq = null
+                glideRookToSq = null
+                glideRookSide = null
+                capturedGhostSq = null
+                capturedGhostPiece = null
+                settleSq = null
+                dispatchMoveArrivalCue()
+                return@LaunchedEffect
+            }
+
             glideFromSq = from
             glideToSq = to
             glidePiece = movedPiece
@@ -630,17 +688,6 @@ fun ChessGameScreen(
                 glideRookSide = null
             }
 
-            fun playArrivalSound() {
-                when (moveEvent) {
-                    "CHECKMATE" -> if (game.winnerUid == currentUserId) FeedbackManager.playVictoryFanfare() else FeedbackManager.playChessCheck()
-                    "CHECK" -> FeedbackManager.playChessCheck()
-                    "PROMOTION" -> FeedbackManager.playChessPromote()
-                    "CASTLE" -> FeedbackManager.playChessCastle()
-                    "CAPTURE" -> FeedbackManager.playChessCapture()
-                    else -> FeedbackManager.playChessMove()
-                }
-            }
-
             var soundFired = false
             try {
                 glideProgress.snapTo(0f)
@@ -657,7 +704,7 @@ fun ChessGameScreen(
                     glideProgress.animateTo(1f, tween(140, easing = FastOutSlowInEasing)) {
                         if (!soundFired && value >= 0.90f) {
                             soundFired = true
-                            playArrivalSound()
+                            dispatchMoveArrivalCue()
                         }
                     }
                 }
@@ -672,12 +719,20 @@ fun ChessGameScreen(
                 capturedGhostPiece = null
             }
 
-            if (!soundFired) playArrivalSound()
+            if (!soundFired) dispatchMoveArrivalCue()
 
+            // Token G contact squash at landing (scaleX 1.035f, scaleY 0.965f at 40ms -> 1f at 130ms)
             settleSq = to
-            settleScale.snapTo(1.06f)
-            settleScale.animateTo(0.98f, tween(50, easing = FastOutSlowInEasing))
-            settleScale.animateTo(1.0f, com.example.ui.theme.MorganMotion.GamePhysicsSpring)
+            kotlinx.coroutines.coroutineScope {
+                launch {
+                    settleScaleX.animateTo(1.035f, tween(40, easing = MorganMotion.ArriveEasing))
+                    settleScaleX.animateTo(1f, tween(90, easing = MorganMotion.ArriveEasing))
+                }
+                launch {
+                    settleScaleY.animateTo(0.965f, tween(40, easing = MorganMotion.ArriveEasing))
+                    settleScaleY.animateTo(1f, tween(90, easing = MorganMotion.ArriveEasing))
+                }
+            }
             settleSq = null
         }
     }
@@ -688,8 +743,11 @@ fun ChessGameScreen(
         val sig = "${game.phase}:${game.winnerUid}:${game.resultReason}"
         if (game.phaseEnum == ChessRoomStatus.FINISHED && sig != lastCelebratedResult) {
             lastCelebratedResult = sig
-            if (game.winnerUid == currentUserId && game.lastMoveEvent != "CHECKMATE") {
-                FeedbackManager.playVictoryFanfare()
+            if (game.lastMoveEvent != "CHECKMATE") {
+                FeedbackManager.playVictoryFanfare(
+                    matchResultId = "chess_res_${roomCode}_${game.moveSeq}",
+                    isLocalWin = game.winnerUid == currentUserId
+                )
             }
         }
     }
@@ -701,16 +759,21 @@ fun ChessGameScreen(
     var pendingPromotion by remember(game.fen) { mutableStateOf<PendingPromotion?>(null) }
     var boardSizePx by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(selectedSquare) {
+    LaunchedEffect(selectedSquare, reducedMotion) {
         if (selectedSquare != null) {
-            kotlinx.coroutines.coroutineScope {
-                launch {
-                    legalDotsPop.snapTo(0.25f)
-                    legalDotsPop.animateTo(1f, com.example.ui.theme.MorganMotion.ReactionPopSpring)
-                }
-                launch {
-                    selectedLiftAnim.snapTo(0f)
-                    selectedLiftAnim.animateTo(1f, com.example.ui.theme.MorganMotion.TactilePressSpring)
+            if (reducedMotion) {
+                legalDotsPop.snapTo(1f)
+                selectedLiftAnim.snapTo(1f)
+            } else {
+                kotlinx.coroutines.coroutineScope {
+                    launch {
+                        legalDotsPop.snapTo(0.25f)
+                        legalDotsPop.animateTo(1f, tween(durationMillis = 85, easing = MorganMotion.ArriveEasing))
+                    }
+                    launch {
+                        selectedLiftAnim.snapTo(0f)
+                        selectedLiftAnim.animateTo(1f, tween(durationMillis = 85, easing = MorganMotion.ArriveEasing))
+                    }
                 }
             }
         } else {
@@ -1183,7 +1246,7 @@ fun ChessGameScreen(
                                     }
 
                                     if (tappedPiece != null && tappedPiece.side == mySide) {
-                                        FeedbackManager.playUiTap()
+                                        FeedbackManager.dispatchUi(FeedbackEventKind.GAME_PIECE_PICKUP)
                                         selectedSquare = tappedSq
                                         legalTargets = ChessEngineHelper.getLegalTargetsFrom(game.fen, tappedSq)
                                     } else {
@@ -1204,7 +1267,7 @@ fun ChessGameScreen(
                                         val sq = ChessBoardGeometry.visualCellToSquare(row, col, isFlipped) ?: return@detectDragGestures
                                         val piece = boardPieces[sq]
                                         if (piece != null && piece.side == mySide) {
-                                            FeedbackManager.playUiTap()
+                                            FeedbackManager.dispatchUi(FeedbackEventKind.GAME_PIECE_PICKUP)
                                             draggingSquare = sq
                                             selectedSquare = sq
                                             legalTargets = ChessEngineHelper.getLegalTargetsFrom(game.fen, sq)
@@ -1345,23 +1408,29 @@ fun ChessGameScreen(
 
                                 val isMagneticSelected = !isReviewingHistory && sq == selectedSquare && draggingSquare == null
                                 val isSettling = !isReviewingHistory && sq == settleSq
-                                val scaleMul = when {
-                                    isMagneticSelected -> 1f + 0.08f * liftFrac
-                                    isSettling -> settleScale.value
+                                val scaleXMul = when {
+                                    isMagneticSelected -> 1f + 0.04f * liftFrac
+                                    isSettling -> settleScaleX.value
+                                    else -> 1f
+                                }
+                                val scaleYMul = when {
+                                    isMagneticSelected -> 1f + 0.04f * liftFrac
+                                    isSettling -> settleScaleY.value
                                     else -> 1f
                                 }
                                 val liftY = if (isMagneticSelected) 3.dp.toPx() * liftFrac else 0f
-                                val drawPx = (basePiecePx * scaleMul).roundToInt().coerceAtLeast(1)
+                                val drawW = (basePiecePx * scaleXMul).roundToInt().coerceAtLeast(1)
+                                val drawH = (basePiecePx * scaleYMul).roundToInt().coerceAtLeast(1)
                                 val cx = (c + 0.5f) * cell
                                 val cy = (r + 0.5f) * cell - liftY
 
                                 drawImage(
                                     image = sprite,
                                     dstOffset = IntOffset(
-                                        (cx - drawPx / 2f).roundToInt(),
-                                        (cy - drawPx / 2f).roundToInt()
+                                        (cx - drawW / 2f).roundToInt(),
+                                        (cy - drawH / 2f).roundToInt()
                                     ),
-                                    dstSize = IntSize(drawPx, drawPx),
+                                    dstSize = IntSize(drawW, drawH),
                                     filterQuality = FilterQuality.High
                                 )
                             }
@@ -1722,7 +1791,7 @@ fun ChessGameScreen(
         if (isFinished) {
             val iWon = game.winnerUid == currentUserId
             val isDraw = game.winnerUid.isBlank()
-            if (iWon) {
+            if (iWon && !reducedMotion) {
                 ChessConfettiOverlay(modifier = Modifier.fillMaxSize())
             }
             Box(
@@ -1735,6 +1804,7 @@ fun ChessGameScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp)
+                        .tokenFResultReveal(visible = true, showGoldSweep = iWon, cornerRadius = 22.dp)
                 ) {
                     Column(
                         modifier = Modifier.padding(22.dp),

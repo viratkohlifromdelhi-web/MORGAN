@@ -108,8 +108,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -140,10 +144,15 @@ import com.example.data.FirebaseProvider
 import com.example.data.VoiceCallManager
 import com.example.data.VoiceCallUiState
 import com.example.data.VoiceConnectionState
+import com.example.data.feedback.FeedbackEvent
+import com.example.data.feedback.FeedbackEventKind
+import com.example.data.feedback.FeedbackOrigin
+import com.example.games.tokenFResultReveal
 import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.CandyOrange
+import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
 import com.example.ui.theme.NoirGradientAmber
@@ -207,6 +216,14 @@ fun LudoGameScreen(
     val reactionBubbles by reactionBubblesFlow.collectAsStateWithLifecycle()
     val adminOverrides by adminOverridesFlow.collectAsStateWithLifecycle()
     val isChatExpandedNow by isChatExpandedFlow.collectAsStateWithLifecycle()
+    val hostKeyboardController = LocalSoftwareKeyboardController.current
+    val hostFocusManager = LocalFocusManager.current
+    LaunchedEffect(isChatExpandedNow) {
+        if (!isChatExpandedNow) {
+            hostFocusManager.clearFocus(force = true)
+            hostKeyboardController?.hide()
+        }
+    }
     val emptySoundboardFlow = remember { kotlinx.coroutines.flow.MutableStateFlow<LudoSoundboardEvent?>(null) }
     val activeSoundboardEvent by (activeSoundboardEventFlow ?: emptySoundboardFlow).collectAsStateWithLifecycle()
     var showLeaveConfirm by remember { mutableStateOf(false) }
@@ -269,6 +286,7 @@ fun LudoGameScreen(
     val latestEffectiveUid by rememberUpdatedState(effectiveUid)
     val latestMySeat by rememberUpdatedState(mySeat)
 
+    val reducedMotion = LocalReducedMotion.current
     LaunchedEffect(diceRoomKey, game.lastRoll.rollId) {
         val roll = latestLastRoll
         if (!rollObserverSeeded) {
@@ -294,36 +312,43 @@ fun LudoGameScreen(
             ?: latestTurnSeat
         val isLocalRoller = roll.rollerUid == latestEffectiveUid ||
             (latestMySeat != null && rollerSeat == latestMySeat && !isFullSandbox)
+        val rollOrigin = if (isLocalRoller) FeedbackOrigin.LOCAL else FeedbackOrigin.REMOTE
 
-        // Sync audio onset and frame-0 visual tumble onto the exact same vsync tick
-        withFrameNanos { }
-        val tumbleStartMs = SystemClock.elapsedRealtime()
-        val tumbleDurationMs = 425L
-        tumblingSeat = rollerSeat
-        diceTumbleUntilElapsedMs = tumbleStartMs + tumbleDurationMs
+        if (!reducedMotion) {
+            // Sync frame-0 visual tumble cleanly
+            withFrameNanos { }
+            val tumbleStartMs = SystemClock.elapsedRealtime()
+            val tumbleDurationMs = 380L
+            tumblingSeat = rollerSeat
+            diceTumbleUntilElapsedMs = tumbleStartMs + tumbleDurationMs
 
-        // Synchronized modal-synthesis dice audio + physics-matched haptics (settle tap @ ~420ms)
-        FeedbackManager.playDiceRoll(isRemote = !isLocalRoller)
-
-        // Cycle 7 distinct rapid faces across exact 425ms window (timestamp-locked against frame jitter)
-        val tumbleFaces = buildDistinctTumbleSequence(targetFace = roll.value, seed = roll.rollId)
-        val totalFaces = tumbleFaces.size.coerceAtLeast(1)
-        tumbleFaces.forEachIndexed { idx, face ->
-            tumblingDisplayFace = face
-            val targetElapsedMs = tumbleStartMs + ((idx + 1) * tumbleDurationMs) / totalFaces
-            val remainingMs = targetElapsedMs - SystemClock.elapsedRealtime()
-            if (remainingMs > 0L) {
-                delay(remainingMs)
+            val tumbleFaces = buildDistinctTumbleSequence(targetFace = roll.value, seed = roll.rollId)
+            val totalFaces = tumbleFaces.size.coerceAtLeast(1)
+            tumbleFaces.forEachIndexed { idx, face ->
+                tumblingDisplayFace = face
+                val targetElapsedMs = tumbleStartMs + ((idx + 1) * tumbleDurationMs) / totalFaces
+                val remainingMs = targetElapsedMs - SystemClock.elapsedRealtime()
+                if (remainingMs > 0L) {
+                    delay(remainingMs)
+                }
             }
         }
 
-        // Land cleanly on the exact authoritative result right as the 420ms settle click lands
+        // Settle once on authoritative result: WOOD (ordinary) or HEAVY (six), remote 0.45 / H0
         lastRolledFaceBySeat = lastRolledFaceBySeat + (rollerSeat to roll.value)
         tumblingSeat = null
+        diceTumbleUntilElapsedMs = 0L
 
-        if (roll.value == 6 && !roll.isTripleSixBurn) {
-            FeedbackManager.playRollSix()
-        }
+        val isSix = roll.value == 6 && !roll.isTripleSixBurn
+        FeedbackManager.dispatch(
+            FeedbackEvent(
+                id = "ludo_dice_${roll.rollId}",
+                kind = if (isSix) FeedbackEventKind.GAME_DICE_SETTLE_SIX else FeedbackEventKind.GAME_DICE_SETTLE,
+                origin = rollOrigin,
+                roomId = diceRoomKey,
+                revision = roll.rollId
+            )
+        )
 
         val rollerPlayerName = latestPlayers.values.firstOrNull { it.seat == rollerSeat }?.let {
             it.displayName.ifBlank { it.handle }
@@ -336,7 +361,7 @@ fun LudoGameScreen(
         val callout = LudoDiceCallout(
             rollId = roll.rollId,
             text = calloutText,
-            isSix = roll.value == 6 && !roll.isTripleSixBurn,
+            isSix = isSix,
             isBurn = roll.isTripleSixBurn
         )
         rollCalloutBySeat = mapOf(rollerSeat to callout)
@@ -395,7 +420,8 @@ fun LudoGameScreen(
     val isMatchFinished = meta?.status == LudoRoomStatus.FINISHED || game.phase == LudoGamePhase.FINISHED
     val showAdminTopTrigger = isAdmin && adminSettings.masterEnabled && !isMatchFinished
 
-    // 2-Wave Physics Victory Confetti Cannon + Layered Fanfare / Encore Sound Sequence
+    // One result per match after last board movement; no automatic encore
+    val isLocalWinner = isMatchFinished && (game.finishOrder.firstOrNull() == mySeat || isFullSandbox)
     var victoryWaveStage by remember(diceRoomKey) { mutableIntStateOf(0) }
     LaunchedEffect(diceRoomKey, isMatchFinished) {
         if (!isMatchFinished) {
@@ -403,14 +429,13 @@ fun LudoGameScreen(
             return@LaunchedEffect
         }
         if (victoryWaveStage == 0) {
-            // Give the board effect a frame to start, then wait for the actual last hop.
             androidx.compose.runtime.withFrameNanos { }
             androidx.compose.runtime.snapshotFlow { !boardMoving && tumblingSeat == null }.first { it }
-            victoryWaveStage = 1
-            FeedbackManager.playVictoryFanfare()
-            delay(650L)
             victoryWaveStage = 2
-            FeedbackManager.playVictoryEncore()
+            FeedbackManager.playVictoryFanfare(
+                matchResultId = "${diceRoomKey}_win",
+                isLocalWin = isLocalWinner
+            )
         }
     }
 
@@ -980,22 +1005,17 @@ fun LudoGameScreen(
             )
         }
 
-        // 2-Stage Victory Podium Overlay (fades/scales in cleanly after 650ms Wave 1 cannon burst)
+        // Match Result Overlay (Token F reveal, static under reduced motion)
         AnimatedVisibility(
             visible = isMatchFinished && victoryWaveStage >= 2,
-            enter = fadeIn(tween(320)) + scaleIn(
-                initialScale = 0.90f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            ),
-            exit = fadeOut(tween(180))
+            enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(150)),
+            exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(140))
         ) {
             LudoVictoryOverlay(
                 boardState = boardState,
                 boardTheme = boardTheme,
                 rivalryBadgeText = rivalryBadgeText,
+                isLocalWinner = isLocalWinner,
                 onRematch = onRematch,
                 onExit = handleExplicitLeaveRoom
             )
@@ -1523,7 +1543,7 @@ private fun LudoGameTopBar(
 
         IconButton(
             onClick = {
-                FeedbackManager.playUiTap()
+                FeedbackManager.playUiClose()
                 onRequestLeave()
             },
             modifier = Modifier
@@ -2753,16 +2773,21 @@ private fun TumblingDiceBox(
     isProminent: Boolean = true,
     onRoll: () -> Unit
 ) {
-    val pulse = rememberInfiniteTransition(label = "dice_pulse")
-    val readyScale by pulse.animateFloat(
-        initialValue = 1f,
-        targetValue = if (canRoll) 1.09f else 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(650, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "dice_scale"
-    )
+    val reducedMotion = LocalReducedMotion.current
+    val readyScale = if (canRoll && !reducedMotion) {
+        val pulse = rememberInfiniteTransition(label = "dice_pulse")
+        pulse.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.04f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(650, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "dice_scale"
+        ).value
+    } else {
+        1f
+    }
     val rotX = remember { Animatable(0f) }
     val rotY = remember { Animatable(0f) }
     val rotZ = remember { Animatable(0f) }
@@ -2771,56 +2796,65 @@ private fun TumblingDiceBox(
     val squashY = remember { Animatable(1f) }
     val sixGlowAlpha = remember { Animatable(0f) }
 
-    LaunchedEffect(isRolling, if (isRolling) null else diceValue) {
-        if (isRolling) {
+    LaunchedEffect(isRolling, if (isRolling) null else diceValue, reducedMotion) {
+        if (isRolling && !reducedMotion) {
             sixGlowAlpha.snapTo(0f)
             kotlinx.coroutines.coroutineScope {
                 launch {
                     rotZ.animateTo(
                         targetValue = rotZ.value + 540f,
-                        animationSpec = tween(durationMillis = 440, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
                     )
                 }
                 launch {
                     rotX.animateTo(
                         targetValue = rotX.value + 360f,
-                        animationSpec = tween(durationMillis = 440, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
                     )
                 }
                 launch {
                     rotY.animateTo(
                         targetValue = rotY.value + 360f,
-                        animationSpec = tween(durationMillis = 440, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
                     )
                 }
                 launch {
-                    bounceY.animateTo(-22f, tween(115, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(0f, tween(105, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(-9f, tween(90, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(0f, tween(85, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(-18f, tween(100, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(0f, tween(95, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(-7f, tween(80, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(0f, tween(75, easing = FastOutSlowInEasing))
                 }
             }
-        } else if (diceValue in 1..6 && isProminent) {
+        } else if (!isRolling && diceValue in 1..6 && isProminent) {
             rotX.snapTo(0f)
             rotY.snapTo(0f)
             rotZ.snapTo(0f)
             bounceY.snapTo(0f)
-            squashX.snapTo(if (diceValue == 6) 1.24f else 1.12f)
-            squashY.snapTo(if (diceValue == 6) 0.82f else 0.88f)
             if (diceValue == 6) {
                 sixGlowAlpha.snapTo(1f)
             } else {
                 sixGlowAlpha.snapTo(0f)
             }
-            kotlinx.coroutines.coroutineScope {
-                launch { squashX.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring) }
-                launch { squashY.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring) }
-            }
-            if (diceValue == 6) {
-                sixGlowAlpha.animateTo(
-                    targetValue = 0.45f,
-                    animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing)
-                )
+            if (!reducedMotion) {
+                kotlinx.coroutines.coroutineScope {
+                    launch {
+                        squashX.animateTo(1.035f, tween(40))
+                        squashX.animateTo(1f, tween(90))
+                    }
+                    launch {
+                        squashY.animateTo(0.965f, tween(40))
+                        squashY.animateTo(1f, tween(90))
+                    }
+                }
+                if (diceValue == 6) {
+                    sixGlowAlpha.animateTo(
+                        targetValue = 0.45f,
+                        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+                    )
+                }
+            } else {
+                squashX.snapTo(1f)
+                squashY.snapTo(1f)
             }
         } else {
             rotX.snapTo(0f)
@@ -2855,6 +2889,7 @@ private fun TumblingDiceBox(
             }
             .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = canRoll) {
+                FeedbackManager.dispatchUi(FeedbackEventKind.GAME_DICE_ROLL_REQUEST)
                 onRoll()
             }
             .testTag("ludo_dice_button_${seat.index}"),
@@ -3161,6 +3196,7 @@ private fun LudoVictoryOverlay(
     boardState: LudoBoardUiState,
     boardTheme: LudoBoardTheme,
     rivalryBadgeText: String? = null,
+    isLocalWinner: Boolean = true,
     onRematch: () -> Unit,
     onExit: () -> Unit
 ) {
@@ -3209,6 +3245,7 @@ private fun LudoVictoryOverlay(
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 14.dp)
                 .widthIn(max = 440.dp)
+                .tokenFResultReveal(visible = true, showGoldSweep = isLocalWinner, cornerRadius = 28.dp)
         ) {
             Column(
                 modifier = Modifier

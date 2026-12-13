@@ -2,6 +2,7 @@ package com.example.ludo
 
 import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -59,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +68,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,6 +104,7 @@ import com.example.ui.components.rememberShimmerModifier
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -379,17 +383,45 @@ fun LudoInGameChatModalSheet(
     onSendTextMessage: (text: String, replyToSender: String, replyToPreview: String) -> Unit
 ) {
     val isExpanded by isChatExpandedFlow.collectAsStateWithLifecycle()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(isExpanded) {
+        if (!isExpanded) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
     if (!isExpanded) return
 
     val chatMessages by chatMessagesFlow.collectAsStateWithLifecycle()
     val colors = MorganTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val focusManager = LocalFocusManager.current
     val inputFocusRequester = remember { FocusRequester() }
     var draft by rememberSaveable { mutableStateOf("") }
     var showGifSheet by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    val dismissClean: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        onDismiss()
+    }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        delay(80L)
+        runCatching { inputFocusRequester.requestFocus() }
+        keyboardController?.show()
+    }
+
+    BackHandler(enabled = true) { dismissClean() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
 
     val ludoBanterStickers = remember {
         KineticStickerPack.byCategory(KineticStickerCategory.LUDO_BANTER)
@@ -428,7 +460,7 @@ fun LudoInGameChatModalSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismissClean,
         sheetState = sheetState,
         scrimColor = Color.Black.copy(alpha = 0.68f),
         containerColor = colors.surface,
@@ -439,8 +471,8 @@ fun LudoInGameChatModalSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 240.dp, max = 420.dp)
-                .navigationBarsPadding()
                 .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 14.dp)
                 .padding(bottom = 12.dp)
         ) {
@@ -466,7 +498,7 @@ fun LudoInGameChatModalSheet(
                     )
                 }
                 IconButton(
-                    onClick = onDismiss,
+                    onClick = dismissClean,
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("ludo_chat_collapse_button")

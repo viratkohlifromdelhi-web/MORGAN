@@ -287,7 +287,7 @@ class LocalLudoController(
         val enabled = FeedbackManager.toggleSound()
         _isMuted.value = !enabled
         if (enabled) {
-            FeedbackManager.playUiTap()
+            FeedbackManager.playUiSelect()
         }
     }
 

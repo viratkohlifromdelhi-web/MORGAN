@@ -60,6 +60,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.admin.AdminSettings
+import com.example.data.FeedbackManager
+import com.example.data.feedback.HapticKind
 import com.example.ui.theme.EspressoAccentGold
 import com.example.ui.theme.EspressoDanger
 import com.example.ui.theme.EspressoOnPrimary
@@ -205,7 +207,7 @@ private fun AdminCompactDiceDock(
     onToggleMore: () -> Unit,
     onCollapseDock: () -> Unit
 ) {
-    val haptics = LocalHapticFeedback.current
+    // Routed exclusively through FeedbackManager so app haptics setting governs all tactile feedback.
 
     Surface(
         shape = CircleShape,
@@ -238,11 +240,11 @@ private fun AdminCompactDiceDock(
                             .clip(CircleShape)
                             .combinedClickable(
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    FeedbackManager.playUiHapticOnly(HapticKind.H1)
                                     onQueueDice(if (selected) null else num)
                                 },
                                 onDoubleClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    FeedbackManager.playUiHapticOnly(HapticKind.H2)
                                     if (isMyRollPhase) {
                                         onDirectRollDice(num)
                                     } else {
@@ -658,7 +660,7 @@ private fun PartyCustomDiceStrip(
     onQueueDice: (Int?) -> Unit,
     onDirectRollDice: (Int) -> Unit
 ) {
-    val haptics = LocalHapticFeedback.current
+    // Routed exclusively through FeedbackManager so app haptics setting governs all tactile feedback.
     Surface(
         shape = CircleShape,
         color = EspressoSurface.copy(alpha = 0.94f),
@@ -695,11 +697,11 @@ private fun PartyCustomDiceStrip(
                         .clip(CircleShape)
                         .combinedClickable(
                             onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                FeedbackManager.playUiHapticOnly(HapticKind.H1)
                                 onQueueDice(if (selected) null else num)
                             },
                             onDoubleClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                FeedbackManager.playUiHapticOnly(HapticKind.H2)
                                 if (isMyRollPhase) {
                                     onDirectRollDice(num)
                                 } else {

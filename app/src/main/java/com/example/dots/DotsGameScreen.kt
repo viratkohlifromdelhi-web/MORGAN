@@ -88,6 +88,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -119,15 +121,21 @@ import com.example.data.ChatRoom
 import com.example.data.FeedbackManager
 import com.example.data.UserProfile
 import com.example.data.VoiceCallManager
+import com.example.data.feedback.FeedbackEvent
+import com.example.data.feedback.FeedbackEventKind
+import com.example.data.feedback.FeedbackOrigin
 import com.example.games.GameWaitingRoomView
 import com.example.games.WaitingRoomChatMessage
 import com.example.games.WaitingRoomSeat
+import com.example.games.tokenFResultReveal
 import com.example.ui.components.KineticStickerCard
 import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
 import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.LocalReducedMotion
+import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.withTabularDigits
 import kotlin.math.PI
@@ -408,10 +416,15 @@ fun DotsGameScreen(
             activeSpeechPill = null
         }
     }
+    val hostKeyboardController = LocalSoftwareKeyboardController.current
+    val hostFocusManager = LocalFocusManager.current
     LaunchedEffect(showChatDrawer) {
         if (showChatDrawer) {
             unreadChatCount = 0
             activeSpeechPill = null
+        } else {
+            hostFocusManager.clearFocus(force = true)
+            hostKeyboardController?.hide()
         }
     }
 
@@ -446,6 +459,7 @@ fun DotsGameScreen(
     }
 
     // Synced edge-draw (170ms) + box-claim spring pop (240ms) animations + Foley audio on moveSeq
+    val reducedMotion = LocalReducedMotion.current
     val edgeDrawAnim = remember { Animatable(1f) }
     val boxPopAnim = remember { Animatable(1f) }
     val sparkAnim = remember { Animatable(1f) }
@@ -455,9 +469,10 @@ fun DotsGameScreen(
     var lastRound by remember(roomCode) { mutableIntStateOf(game.roundNumber) }
     var isMoveAnimationSettled by remember(roomCode) { mutableStateOf(true) }
 
-    // Warm Android audio HAL on room entry so Turn 1 stroke & pop sound with 0ms cold-start delay
+    // Warm Android audio HAL on room entry & initialize room revision silently
     LaunchedEffect(roomCode) {
         FeedbackManager.warmUpAudioMixer()
+        FeedbackManager.initializeRoomRevision(roomCode, game.moveSeq.toLong())
     }
 
     LaunchedEffect(game.roundNumber, game.moveSeq) {
@@ -466,6 +481,7 @@ fun DotsGameScreen(
         if (game.roundNumber != lastRound || game.moveSeq < lastAnimatedSeq) {
             lastRound = game.roundNumber
             lastAnimatedSeq = 0
+            FeedbackManager.resetRoomRevision(roomCode)
             animatedEdgeKey = ""
             animatedBoxes = emptyList()
             edgeDrawAnim.snapTo(1f)
@@ -478,43 +494,59 @@ fun DotsGameScreen(
             isMoveAnimationSettled = false
             animatedEdgeKey = game.lastEdgeKey
             animatedBoxes = game.lastClaimedBoxes
+            val moveOrigin = if (game.lastMoveUid == currentUserId) FeedbackOrigin.LOCAL else FeedbackOrigin.REMOTE
 
             withFrameNanos { }
-            if (game.lastClaimedBoxes.isNotEmpty()) {
-                FeedbackManager.playDotsBoxClaim(game.currentChainCount.coerceAtLeast(game.lastClaimedBoxes.size))
-            } else {
-                FeedbackManager.playDotsLineDraw()
-            }
+            // Section 7: Dots line (GRAIN/H1) or completed box (PUFF/H3, one impact even for double box)
+            FeedbackManager.dispatch(
+                FeedbackEvent(
+                    id = "dots_${roomCode}_${game.roundNumber}_${game.moveSeq}",
+                    kind = if (game.lastClaimedBoxes.isNotEmpty()) FeedbackEventKind.GAME_SPECIAL_LAND else FeedbackEventKind.GAME_DOTS_LINE,
+                    origin = moveOrigin,
+                    roomId = roomCode,
+                    revision = game.moveSeq.toLong()
+                )
+            )
 
-            kotlinx.coroutines.coroutineScope {
-                val edgeJob = launch {
-                    edgeDrawAnim.snapTo(0f)
-                    edgeDrawAnim.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring)
+            if (reducedMotion) {
+                edgeDrawAnim.snapTo(1f)
+                boxPopAnim.snapTo(1f)
+                sparkAnim.snapTo(1f)
+            } else {
+                kotlinx.coroutines.coroutineScope {
+                    val edgeJob = launch {
+                        edgeDrawAnim.snapTo(0f)
+                        edgeDrawAnim.animateTo(1f, tween(durationMillis = 95, easing = MorganMotion.ArriveEasing))
+                    }
+                    val boxJob = if (game.lastClaimedBoxes.isNotEmpty()) launch {
+                        boxPopAnim.snapTo(0f)
+                        boxPopAnim.animateTo(1f, tween(durationMillis = 150, easing = MorganMotion.ArriveEasing))
+                    } else null
+                    val sparkJob = if (game.lastClaimedBoxes.isNotEmpty()) launch {
+                        sparkAnim.snapTo(0f)
+                        sparkAnim.animateTo(1f, tween(durationMillis = 150, easing = MorganMotion.ArriveEasing))
+                    } else null
+                    edgeJob.join()
+                    boxJob?.join()
+                    sparkJob?.join()
                 }
-                val boxJob = if (game.lastClaimedBoxes.isNotEmpty()) launch {
-                    boxPopAnim.snapTo(0.35f)
-                    boxPopAnim.animateTo(1f, com.example.ui.theme.MorganMotion.ReactionPopSpring)
-                } else null
-                val sparkJob = if (game.lastClaimedBoxes.isNotEmpty()) launch {
-                    sparkAnim.snapTo(0f)
-                    sparkAnim.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
-                } else null
-                edgeJob.join()
-                boxJob?.join()
-                sparkJob?.join()
             }
             isMoveAnimationSettled = true
         }
     }
 
-    // Victory fanfare when match ends
+    // Victory fanfare once for local win after final line/box settles
     var celebratedFinishRound by remember(roomCode) { mutableIntStateOf(-1) }
     val resultReady = isMoveAnimationSettled && lastRound == game.roundNumber &&
         (game.lastEdgeKey.isBlank() || game.moveSeq == lastAnimatedSeq)
     LaunchedEffect(game.phase, game.roundNumber, resultReady) {
         if (game.phaseEnum == DotsRoomStatus.FINISHED && resultReady && celebratedFinishRound != game.roundNumber) {
             celebratedFinishRound = game.roundNumber
-            FeedbackManager.playVictoryFanfare()
+            val isLocalWin = game.winnerUids.size == 1 && currentUserId in game.winnerUids
+            FeedbackManager.playVictoryFanfare(
+                matchResultId = "dots_win_${roomCode}_${game.roundNumber}",
+                isLocalWin = isLocalWin
+            )
         }
     }
 
@@ -990,7 +1022,10 @@ fun DotsGameScreen(
 
         // Victory Confetti & Ranked Podium Overlay
         if (isFinished && resultReady) {
-            DotsConfettiOverlay(modifier = Modifier.fillMaxSize())
+            val isLocalWinner = game.winnerUids.size == 1 && currentUserId in game.winnerUids
+            if (isLocalWinner && !reducedMotion) {
+                DotsConfettiOverlay(modifier = Modifier.fillMaxSize())
+            }
             val ranked = remember(orderedPlayers, game.scores) {
                 orderedPlayers.sortedByDescending { game.scores[it.uid] ?: 0 }
             }
@@ -1007,6 +1042,7 @@ fun DotsGameScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp)
+                        .tokenFResultReveal(visible = true, showGoldSweep = isLocalWinner, cornerRadius = 22.dp)
                 ) {
                     Column(
                         modifier = Modifier.padding(22.dp),
@@ -1427,11 +1463,8 @@ private fun DotsBoardCanvas(
                     val ownerColor = owner?.color ?: myColor
                     val animIdx = animatedBoxes.indexOf(boxKey)
                     val isNewlyPopped = animIdx >= 0
-                    val scale = if (isNewlyPopped) {
-                        (boxPopScale - animIdx * 0.04f).coerceAtLeast(0.35f)
-                    } else {
-                        1f
-                    }
+                    val fillFraction = if (isNewlyPopped) boxPopScale.coerceIn(0f, 1f) else 1f
+                    val scale = 1f
 
                     val tl = pt(br, bc)
                     val cx = tl.x + stepX * 0.5f
@@ -1440,18 +1473,8 @@ private fun DotsBoardCanvas(
                     val boxW = (stepX - inset * 2f) * scale
                     val boxH = (stepY - inset * 2f) * scale
 
-                    if (isNewlyPopped && animatedBoxes.size >= 2 && sparkProgress < 1f) {
-                        val glowAlpha = (1f - sparkProgress) * 0.34f
-                        drawRoundRect(
-                            color = Color(0xFFFFD166).copy(alpha = glowAlpha),
-                            topLeft = Offset(cx - boxW * 0.56f, cy - boxH * 0.56f),
-                            size = Size(boxW * 1.12f, boxH * 1.12f),
-                            cornerRadius = CornerRadius(stepX * 0.18f, stepX * 0.18f)
-                        )
-                    }
-
                     drawRoundRect(
-                        color = ownerColor.copy(alpha = theme.boxFillAlpha),
+                        color = ownerColor.copy(alpha = 0.22f * fillFraction),
                         topLeft = Offset(cx - boxW / 2f, cy - boxH / 2f),
                         size = Size(boxW, boxH),
                         cornerRadius = CornerRadius(stepX * 0.14f, stepX * 0.14f)
@@ -1593,9 +1616,32 @@ private fun DotsInGameChatOverlay(
     val colors = MorganTheme.colors
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val focusRequester = remember { FocusRequester() }
     var draft by remember { mutableStateOf("") }
     var showStickers by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    fun dismissClean() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        onDismiss()
+    }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        delay(80L)
+        runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
+    }
+
+    BackHandler(enabled = true) { dismissClean() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -1618,8 +1664,9 @@ private fun DotsInGameChatOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
-            .clickable { onDismiss() }
-            .imePadding(),
+            .clickable { dismissClean() }
+            .imePadding()
+            .navigationBarsPadding(),
         contentAlignment = Alignment.BottomCenter
     ) {
         Surface(
@@ -1646,7 +1693,7 @@ private fun DotsInGameChatOverlay(
                         ),
                         color = colors.textPrimary
                     )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = { dismissClean() }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close chat", tint = colors.textSecondary)
                     }
                 }
@@ -1761,7 +1808,9 @@ private fun DotsInGameChatOverlay(
                         ),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { sendNow() }),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(focusRequester)
                     )
                     Surface(
                         onClick = { sendNow() },

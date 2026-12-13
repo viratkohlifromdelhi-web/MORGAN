@@ -78,9 +78,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -122,6 +124,7 @@ import com.example.data.FeedbackManager
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.KeepAliveTabHost
+import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganChatWindowTheme
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
@@ -1017,11 +1020,16 @@ fun MorganWorkspaceScreen(
                         WorkspaceNavTab.GROUPS -> WorkspacePaneKey.GROUPS
                         WorkspaceNavTab.PROFILE -> WorkspacePaneKey.PROFILE
                     }
+                    val reducedMotion = LocalReducedMotion.current
+                    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                translationX = -size.width * 0.12f * maxRootOverlayProgress()
+                                val p = maxRootOverlayProgress()
+                                val outOffset = if (isRtl) 6.dp.toPx() else -6.dp.toPx()
+                                translationX = if (reducedMotion) 0f else outOffset * p
+                                alpha = if (reducedMotion) 1f else (1f - 0.14f * p).coerceIn(0.86f, 1f)
                             }
                     ) {
                         // Keep-Alive Root Tab Engine:
@@ -1200,10 +1208,10 @@ fun MorganWorkspaceScreen(
                         )
                     }
 
-                    // Subtle 28% dark GPU parallax scrim over Home list while Chat slides in
+                    // Subtle 32% dark GPU parallax scrim over Home list while Chat slides in
                     ParallaxOverlayScrim(
                         progress = { chatOverlayProgress.value },
-                        maxAlpha = 0.28f,
+                        maxAlpha = 0.32f,
                         modifier = Modifier.zIndex(1.5f)
                     )
 
@@ -1214,8 +1222,8 @@ fun MorganWorkspaceScreen(
                         isOpen = selectedRoom != null,
                         prewarmDelayMs = null,
                         disposeWhenClosed = false,
-                        slideFraction = 1.0f,
-                        scaleFrom = 0.985f,
+                        slideDistance = 18.dp,
+                        scaleFrom = 1f,
                         zIndex = 2f,
                         onProgressChanged = { chatOverlayProgress = it },
                         modifier = Modifier.fillMaxSize()

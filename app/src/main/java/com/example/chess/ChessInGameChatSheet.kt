@@ -1,5 +1,6 @@
 package com.example.chess
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -49,12 +50,14 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,6 +84,7 @@ import com.example.ui.components.KineticStickerPack
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val CHESS_QUICK_CHIPS = listOf(
@@ -141,9 +145,25 @@ fun ChessInGameChatSheet(
     }
 
     fun dismissClean() {
-        keyboardController?.hide()
         focusManager.clearFocus(force = true)
+        keyboardController?.hide()
         onDismiss()
+    }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        delay(80L)
+        runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
+    }
+
+    BackHandler(enabled = true) { dismissClean() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
     }
 
     Box(
@@ -155,7 +175,8 @@ fun ChessInGameChatSheet(
                 indication = null,
                 onClick = { dismissClean() }
             )
-            .imePadding(),
+            .imePadding()
+            .navigationBarsPadding(),
         contentAlignment = Alignment.BottomCenter
     ) {
         Surface(

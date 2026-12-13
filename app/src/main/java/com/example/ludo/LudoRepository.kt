@@ -19,6 +19,7 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
@@ -112,6 +113,54 @@ class LudoRepository(
         }
         offsetRef.addValueEventListener(listener)
         awaitClose { offsetRef.removeEventListener(listener) }
+    }
+
+    fun goOnline() {
+        runCatching { requireDatabase().goOnline() }
+    }
+
+    fun observeConnected(): Flow<Boolean> = callbackFlow {
+        val db = runCatching { requireDatabase() }.getOrNull()
+        if (db == null) {
+            trySend(false)
+            close()
+            return@callbackFlow
+        }
+        val connectedRef = db.getReference(".info/connected")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                trySend((snapshot.value as? Boolean) == true)
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "RTDB connected listener cancelled: ${error.message}")
+            }
+        }
+        connectedRef.addValueEventListener(listener)
+        awaitClose { connectedRef.removeEventListener(listener) }
+    }
+
+    private suspend fun commitRoomUpdateWithRetry(
+        targetRef: DatabaseReference,
+        roomUpdates: Map<String, Any?>
+    ) {
+        goOnline()
+        val firstAttemptMs = (RTDB_OP_TIMEOUT_MS / 2L).coerceAtLeast(5_000L)
+        try {
+            withTimeout(firstAttemptMs) {
+                targetRef.updateChildren(roomUpdates).await()
+            }
+        } catch (firstErr: Throwable) {
+            if (firstErr is kotlinx.coroutines.CancellationException && firstErr !is TimeoutCancellationException) {
+                throw firstErr
+            }
+            Log.w(TAG, "RTDB write hiccup; waking socket and retrying silently", firstErr)
+            delay(600L)
+            goOnline()
+            withTimeout(RTDB_OP_TIMEOUT_MS) {
+                targetRef.updateChildren(roomUpdates).await()
+            }
+        }
     }
 
     fun attachPresence(roomCode: String, uid: String) {
@@ -588,6 +637,9 @@ class LudoRepository(
             val activeSeats = players.values.map { it.seat }.distinct().sorted()
             if (activeSeats.isEmpty()) return Result.success(null)
             val game = resolved.game
+            if (game.phase != LudoGamePhase.ROLL || game.turnSeat != seat) {
+                return Result.success(null)
+            }
 
             val overrideDice = cachedAdminOverrides?.nextDice?.get(seat)?.takeIf { it in 1..6 }
             val overrideId = if (overrideDice != null) {
@@ -703,9 +755,7 @@ class LudoRepository(
                 roomUpdates["players/$actorUid/missedTurns"] = 0
             }
 
-            withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
-            }
+            commitRoomUpdateWithRetry(targetRef, roomUpdates)
             Result.success(effectiveDice)
         } catch (t: Throwable) {
             Result.failure(Exception(friendlyRtdbError(t)))
@@ -784,6 +834,15 @@ class LudoRepository(
             val activeSeats = players.values.map { it.seat }.distinct().sorted()
             if (activeSeats.isEmpty()) return Result.success(false)
             val game = resolved.game
+            if (game.phase != LudoGamePhase.MOVE || game.turnSeat != seat) {
+                Log.w(TAG, "moveToken blocked: room=$roomCode seat=$seat phase=${game.phase} turnSeat=${game.turnSeat}")
+                return Result.success(false)
+            }
+            val movingUidCandidate = actorUid.ifBlank { resolveSeatUid(seat, players) }
+            if (game.currentTurnUid.isNotBlank() && movingUidCandidate.isNotBlank() && game.currentTurnUid != movingUidCandidate) {
+                Log.w(TAG, "moveToken blocked: room=$roomCode currentTurnUid=${game.currentTurnUid} actorUid=$movingUidCandidate")
+                return Result.success(false)
+            }
             val shieldedSeats = cachedAdminOverrides?.shieldedSeats.orEmpty()
             val gameMode = resolved.meta.mode
             val currentPos = game.tokensForSeat(seat).getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
@@ -884,9 +943,7 @@ class LudoRepository(
                 roomUpdates["players/$actorUid/missedTurns"] = 0
             }
 
-            withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
-            }
+            commitRoomUpdateWithRetry(targetRef, roomUpdates)
 
             val attackerPlayer = players[movingUid] ?: players.values.firstOrNull { it.seat == seat }
             val attackerUsername = attackerPlayer?.username?.ifBlank { attackerPlayer.displayName }.orEmpty()
@@ -2656,6 +2713,6 @@ class LudoRepository(
 
     companion object {
         private const val TAG = "LudoRepository"
-        private const val RTDB_OP_TIMEOUT_MS = 7_000L
+        private const val RTDB_OP_TIMEOUT_MS = 15_000L
     }
 }

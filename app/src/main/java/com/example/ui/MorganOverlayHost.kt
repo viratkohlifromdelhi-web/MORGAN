@@ -3,7 +3,9 @@ package com.example.ui
 import android.os.Looper
 import android.os.MessageQueue
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,13 +23,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.zIndex
+import com.example.ui.theme.LocalReducedMotion
+import com.example.ui.theme.MorganMotion
 import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -113,13 +121,16 @@ fun WarmOverlaySlot(
     shouldPrewarm: Boolean = true,
     disposeWhenClosed: Boolean = false,
     slideFraction: Float = 0.28f,
-    scaleFrom: Float = 0.97f,
+    slideDistance: Dp? = null,
+    scaleFrom: Float = 1f,
     zIndex: Float = 1f,
     onProgressChanged: ((State<Float>) -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     var isMounted by remember { mutableStateOf(isOpen) }
+    val reducedMotion = LocalReducedMotion.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     // On-demand override: if user taps before idle timer fires, mount immediately with zero wait.
     if (isOpen && !isMounted) {
@@ -138,7 +149,11 @@ fun WarmOverlaySlot(
 
     val animation = animateFloatAsState(
         targetValue = if (isOpen) 1f else 0f,
-        animationSpec = MorganSnappyOverlaySpring,
+        animationSpec = when {
+            reducedMotion -> snap()
+            isOpen -> MorganMotion.NavigationArriveTween
+            else -> MorganMotion.NavigationPopTween
+        },
         label = "warm_overlay_slot_progress"
     )
 
@@ -161,17 +176,25 @@ fun WarmOverlaySlot(
             .fillMaxSize()
             .zIndex(if (effectivelyVisible) zIndex else -1f)
             .graphicsLayer {
-                translationX = if (effectivelyVisible) {
-                    (1f - progress) * size.width * slideFraction
-                } else {
-                    size.width * 1.25f
+                translationX = when {
+                    reducedMotion -> 0f
+                    effectivelyVisible && slideDistance != null -> {
+                        val travelPx = slideDistance.toPx() * (if (isRtl) -1f else 1f)
+                        (1f - progress) * travelPx
+                    }
+                    effectivelyVisible -> (1f - progress) * size.width * slideFraction * (if (isRtl) -1f else 1f)
+                    else -> size.width * 1.25f * (if (isRtl) -1f else 1f)
                 }
-                alpha = if (effectivelyVisible) {
-                    (progress * 1.4f).coerceIn(0f, 1f)
-                } else {
-                    0f
+                alpha = when {
+                    !effectivelyVisible -> 0f
+                    reducedMotion -> if (isOpen) 1f else 0f
+                    else -> (0.82f + 0.18f * progress).coerceIn(0f, 1f)
                 }
-                val scale = scaleFrom + ((1f - scaleFrom) * progress)
+                val scale = if (reducedMotion || scaleFrom == 1f) {
+                    1f
+                } else {
+                    scaleFrom + ((1f - scaleFrom) * progress)
+                }
                 scaleX = scale
                 scaleY = scale
                 clip = false
@@ -179,6 +202,7 @@ fun WarmOverlaySlot(
             .then(
                 if (!isOpen && effectivelyVisible) {
                     Modifier
+                        .focusProperties { canFocus = false }
                         .semantics { invisibleToUser() }
                         .pointerInput(Unit) {
                             awaitPointerEventScope {
@@ -189,7 +213,9 @@ fun WarmOverlaySlot(
                             }
                         }
                 } else if (!isOpen) {
-                    Modifier.semantics { invisibleToUser() }
+                    Modifier
+                        .focusProperties { canFocus = false }
+                        .semantics { invisibleToUser() }
                 } else {
                     Modifier
                 }
@@ -205,7 +231,7 @@ fun WarmOverlaySlot(
  * Dedicated GPU-only overlay container for active live game sessions (Chess, Ludo, Snakes & Ladders,
  * Dots & Boxes, and Local Ludo Sandbox).
  *
- * Glides cleanly into view via `graphicsLayer` (`MorganSnappyOverlaySpring`) with pre-baked boards
+ * Glides cleanly into view via `graphicsLayer` (Token N) with pre-baked boards
  * & sprites already warm in `AssetVaultManager`, and cleanly disposes the active game engine once
  * the exit transition completes so clocks, dice timers, and RTDB listeners never leak in memory.
  */
@@ -218,9 +244,15 @@ fun WarmGameOverlaySlot(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    val reducedMotion = LocalReducedMotion.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val animation = animateFloatAsState(
         targetValue = if (isOpen) 1f else 0f,
-        animationSpec = MorganSnappyOverlaySpring,
+        animationSpec = when {
+            reducedMotion -> snap()
+            isOpen -> MorganMotion.NavigationArriveTween
+            else -> MorganMotion.NavigationPopTween
+        },
         label = "warm_game_overlay_progress"
     )
 
@@ -235,9 +267,18 @@ fun WarmGameOverlaySlot(
             .fillMaxSize()
             .zIndex(zIndex)
             .graphicsLayer {
-                translationX = (1f - progress) * size.width * 0.14f
-                alpha = (progress * 1.45f).coerceIn(0f, 1f)
-                val scale = 0.96f + (0.04f * progress)
+                translationX = if (reducedMotion) {
+                    0f
+                } else {
+                    val travel = size.width * 0.14f * (if (isRtl) -1f else 1f)
+                    (1f - progress) * travel
+                }
+                alpha = if (reducedMotion) {
+                    if (isOpen) 1f else 0f
+                } else {
+                    (0.82f + 0.18f * progress).coerceIn(0f, 1f)
+                }
+                val scale = if (reducedMotion) 1f else 0.985f + (0.015f * progress)
                 scaleX = scale
                 scaleY = scale
                 clip = false
@@ -245,6 +286,7 @@ fun WarmGameOverlaySlot(
             .then(
                 if (!isOpen) {
                     Modifier
+                        .focusProperties { canFocus = false }
                         .semantics { invisibleToUser() }
                         .pointerInput(Unit) {
                             awaitPointerEventScope {
@@ -271,12 +313,13 @@ fun WarmGameOverlaySlot(
 @Composable
 fun ParallaxOverlayScrim(
     progress: () -> Float,
-    maxAlpha: Float = 0.28f,
+    maxAlpha: Float = 0.32f,
     modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
             .fillMaxSize()
+            .focusProperties { canFocus = false }
             .graphicsLayer {
                 alpha = (progress() * maxAlpha).coerceIn(0f, maxAlpha)
             }
