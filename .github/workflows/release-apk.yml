@@ -148,14 +148,21 @@ jobs:
           if-no-files-found: error
 
       - name: Check upgrade compatibility before publication
+        id: signing
         env:
           EXPECTED: ${{ vars.MORGAN_SIGNING_SHA256 || 'cff974314728f6f206a51dc0d9c82d82b346b807bfde017c6959cbd43f48c127' }}
         run: |
           CERT=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "${{ steps.build.outputs.apk }}" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')
           echo "Signing certificate SHA256 $CERT"
-          [[ "$CERT" == "$EXPECTED" ]] || { echo "::error::APK built, but signing identity differs. Restore the previous key before publishing."; exit 1; }
+          test -n "$CERT"
+          if [[ "$CERT" == "$EXPECTED" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Test APK built. Signing identity differs, so public release and manifest are unchanged."
+          fi
 
       - name: Create versioned GitHub Release
+        if: steps.signing.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -181,6 +188,7 @@ jobs:
         id: release
 
       - name: Update third-site release manifest
+        if: steps.signing.outputs.publish == 'true'
         env:
           CUSTOM_PAGE: ${{ vars.UPDATE_PAGE_URL }}
         run: |
@@ -204,6 +212,7 @@ jobs:
             > docs/latest.json
 
       - name: Commit manifest to main
+        if: steps.signing.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

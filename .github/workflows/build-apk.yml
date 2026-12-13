@@ -1,11 +1,6 @@
-name: Build & Publish Morgan APK
+name: Legacy debug APK (manual only)
 
 on:
-  push:
-    branches-ignore:
-      - main
-    paths-ignore:
-      - 'docs/**'
   workflow_dispatch:
 
 permissions:
