@@ -255,6 +255,49 @@ class ConnectionRepository(
         }
     }
 
+    suspend fun ensureAcceptedByAdmin(
+        adminUid: String,
+        targetUid: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val from = adminUid.trim()
+        val to = targetUid.trim()
+        if (from.isBlank() || to.isBlank() || from == to) {
+            return@withContext Result.success(Unit)
+        }
+        val pairId = buildPairId(from, to)
+        val docRef = requestsCollection.document(pairId)
+        try {
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                val curStatus = existing.getString("status").orEmpty()
+                if (curStatus != ChatRequestRecord.STATUS_ACCEPTED) {
+                    docRef.update(
+                        mapOf(
+                            "status" to ChatRequestRecord.STATUS_ACCEPTED,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            } else {
+                val payload = mapOf(
+                    "fromUid" to from,
+                    "toUid" to to,
+                    "participants" to sortedParticipants(from, to),
+                    "status" to ChatRequestRecord.STATUS_ACCEPTED,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "ensureAcceptedByAdmin($pairId) skipped: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
     private fun DocumentSnapshot.toChatRequestRecord(): ChatRequestRecord? {
         if (!exists()) return null
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -292,14 +335,59 @@ class ConnectionRepository(
             return if (a <= b) "${a}_${b}" else "${b}_${a}"
         }
 
+        fun isCurrentUserAdmin(user: UserProfile?): Boolean {
+            if (com.example.admin.SuperAdminIdentity.isSuperAdminUser(user)) return true
+            if (user == null) return false
+            return user.isAdmin || user.username.trim().equals("aditya", ignoreCase = true)
+        }
+
+        fun canInteractWith(
+            myUid: String,
+            targetUid: String,
+            existingDmPeerUids: Set<String>,
+            requestsByPeerUid: Map<String, ChatRequestRecord>,
+            myFollowingUids: Set<String>,
+            myFollowerUids: Set<String>,
+            isCurrentUserAdmin: Boolean = false
+        ): Boolean = resolveStatus(
+            myUid = myUid,
+            targetUid = targetUid,
+            existingDmPeerUids = existingDmPeerUids,
+            requestsByPeerUid = requestsByPeerUid,
+            myFollowingUids = myFollowingUids,
+            myFollowerUids = myFollowerUids,
+            isCurrentUserAdmin = isCurrentUserAdmin
+        ) == ConnectionStatus.UNLOCKED
+
+        fun connectionStatus(
+            myUid: String,
+            targetUid: String,
+            existingDmPeerUids: Set<String>,
+            requestsByPeerUid: Map<String, ChatRequestRecord>,
+            myFollowingUids: Set<String>,
+            myFollowerUids: Set<String>,
+            isCurrentUserAdmin: Boolean = false
+        ): ConnectionStatus = resolveStatus(
+            myUid = myUid,
+            targetUid = targetUid,
+            existingDmPeerUids = existingDmPeerUids,
+            requestsByPeerUid = requestsByPeerUid,
+            myFollowingUids = myFollowingUids,
+            myFollowerUids = myFollowerUids,
+            isCurrentUserAdmin = isCurrentUserAdmin
+        )
+
         fun resolveStatus(
             myUid: String,
             targetUid: String,
             existingDmPeerUids: Set<String>,
             requestsByPeerUid: Map<String, ChatRequestRecord>,
             myFollowingUids: Set<String>,
-            myFollowerUids: Set<String>
+            myFollowerUids: Set<String>,
+            isCurrentUserAdmin: Boolean = false
         ): ConnectionStatus {
+            // 0. Admin bypass: Admin (@aditya / isAdmin == true) can message anyone directly
+            if (isCurrentUserAdmin) return ConnectionStatus.UNLOCKED
             val target = targetUid.trim()
             if (target.isBlank() || target == myUid) return ConnectionStatus.UNLOCKED
             // 1. Grandfather all existing DM conversations

@@ -87,6 +87,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val chatId = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_CHAT_ID)
                     ?.trim().orEmpty()
                 if (chatId.isBlank()) return
+                ActiveChatTracker.markChatRead(appCtx, chatId, System.currentTimeMillis())
                 AppNotificationManager.cancelChatNotification(chatId)
                 val pendingResult = goAsync()
                 receiverScope.launch {

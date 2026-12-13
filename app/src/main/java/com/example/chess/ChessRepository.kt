@@ -232,6 +232,32 @@ class ChessRepository {
         }
     }
 
+    /**
+     * Resets `game/turnStartedAt` & `game/lastTurnStartedAt` to `ServerValue.TIMESTAMP` once the
+     * pre-game prep countdown completes (strictly guarded to `phase == playing && moveSeq == 0`)
+     * so neither player loses clock time during the Smart Prep Countdown.
+     */
+    suspend fun resetTurnClockAfterPrep(roomCode: String) {
+        val code = roomCode.trim().uppercase()
+        if (code.isBlank()) return
+        runCatching {
+            val roomRef = rtdb().reference.child(ROOT_ROOMS).child(code)
+            val snap = roomRef.child("game").get().await()
+            val phase = snap.child("phase").getValue(String::class.java).orEmpty()
+            val moveSeq = (snap.child("moveSeq").value as? Number)?.toInt() ?: 0
+            if (phase == ChessRoomStatus.PLAYING.wire && moveSeq == 0) {
+                roomRef.updateChildren(
+                    mapOf<String, Any?>(
+                        "game/turnStartedAt" to ServerValue.TIMESTAMP,
+                        "game/lastTurnStartedAt" to ServerValue.TIMESTAMP
+                    )
+                ).await()
+            }
+        }.onFailure { err ->
+            Log.d(TAG, "resetTurnClockAfterPrep($code) skipped: ${err.message}")
+        }
+    }
+
     suspend fun updateWaitingTimeControl(
         roomCode: String,
         timeControl: ChessTimeControl

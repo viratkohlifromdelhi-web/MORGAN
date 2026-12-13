@@ -68,6 +68,11 @@ object ChessBoardCache {
         return imageBitmap
     }
 
+    @Synchronized
+    fun clear() {
+        cache.clear()
+    }
+
     private fun renderBoardBitmap(
         sizePx: Int,
         theme: ChessBoardTheme,

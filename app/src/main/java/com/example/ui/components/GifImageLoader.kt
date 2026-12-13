@@ -11,6 +11,7 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import coil.request.CachePolicy
 import coil.request.ImageResult
 import coil.request.SuccessResult
 import coil.transition.CrossfadeTransition
@@ -20,9 +21,10 @@ import java.io.File
 
 /**
  * Shared Coil ImageLoader configured for an install-once, low-data offline experience:
- * - 25% of available app RAM for instant 0 ms memory-cached avatars & photos
+ * - 15% of available app RAM for fast memory-cached avatars & photos without OOM pressure
  * - 250 MB permanent disk cache in `context.filesDir/morgan_media_cache` (survives OS cache sweeps!)
- * - `respectCacheHeaders(false)` so immutable Supabase/CDN avatar & media URLs never re-download
+ * - `respectCacheHeaders(false)` + `CachePolicy.ENABLED` so cached avatars & chat photos load straight
+ *   from disk without network revalidation
  * - 0 ms instant paint for Memory & Disk hits; crisp 100 ms crossfade ONLY for fresh Network fetches
  * - Native animated GIF decoding (ImageDecoderDecoder on API 28+, GifDecoder on API 26-27)
  */
@@ -62,7 +64,7 @@ object MorganGifImageLoader {
             ImageLoader.Builder(appCtx)
                 .memoryCache {
                     MemoryCache.Builder(appCtx)
-                        .maxSizePercent(0.25)
+                        .maxSizePercent(0.15)
                         .build()
                 }
                 .diskCache {
@@ -77,6 +79,8 @@ object MorganGifImageLoader {
                         .maxSizeBytes(DISK_CACHE_MAX_BYTES)
                         .build()
                 }
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .memoryCachePolicy(CachePolicy.ENABLED)
                 .respectCacheHeaders(false)
                 .transitionFactory(NetworkOnlyCrossfadeFactory(durationMillis = 100))
                 .components {

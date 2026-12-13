@@ -371,7 +371,11 @@ object AppNotificationManager {
         appContext = ctx
         ensureChannels(ctx)
         if (chatId.isBlank()) return
-        if (!forceSystemAlert && AppLifecycleTracker.isViewingChatInForeground(chatId)) return
+        if (!forceSystemAlert && (
+                ActiveChatTracker.isViewingChatInForeground(chatId) ||
+                    AppLifecycleTracker.isViewingChatInForeground(chatId)
+                )
+        ) return
 
         val safeSender = senderName.trim().ifBlank { "New Message" }
         val safeGroup = groupName.trim()
@@ -434,7 +438,9 @@ object AppNotificationManager {
         val ctx = appContext ?: return
         ensureChannels(ctx)
         if (chatId.isBlank()) return
-        if (AppLifecycleTracker.isViewingChatInForeground(chatId)) return
+        if (ActiveChatTracker.isViewingChatInForeground(chatId) ||
+            AppLifecycleTracker.isViewingChatInForeground(chatId)
+        ) return
 
         val safeSender = senderName.trim().ifBlank { "New Message" }
         val safeGroup = groupName.trim()
@@ -586,7 +592,7 @@ object AppNotificationManager {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_CHAT_ID, chatId)
         }
-        val notificationId = 10_000 + (chatId.hashCode() and 0x7FFF)
+        val notificationId = chatId.hashCode()
         val openPendingIntent = PendingIntent.getActivity(
             ctx,
             notificationId,
@@ -633,7 +639,7 @@ object AppNotificationManager {
         }
         val replyPendingIntent = PendingIntent.getBroadcast(
             ctx,
-            notificationId + 20_000,
+            notificationId xor 0x20000,
             replyIntent,
             replyFlags
         )
@@ -654,7 +660,7 @@ object AppNotificationManager {
         }
         val markReadPendingIntent = PendingIntent.getBroadcast(
             ctx,
-            notificationId + 30_000,
+            notificationId xor 0x30000,
             markReadIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -840,10 +846,14 @@ object AppNotificationManager {
         chatMeta.remove(chatId)
         activeChatNotifIds.remove(chatId)
         clearPersistedUnreadMessages(ctx, chatId)
-        val notificationId = 10_000 + (chatId.hashCode() and 0x7FFF)
+        val notificationId = chatId.hashCode()
+        val legacyNotificationId = 10_000 + (chatId.hashCode() and 0x7FFF)
         runCatching {
             val nm = NotificationManagerCompat.from(ctx)
             nm.cancel(notificationId)
+            if (legacyNotificationId != notificationId) {
+                nm.cancel(legacyNotificationId)
+            }
             if (activeChatNotifIds.size <= 1) {
                 nm.cancel(SUMMARY_CHAT_NOTIFICATION_ID)
             }

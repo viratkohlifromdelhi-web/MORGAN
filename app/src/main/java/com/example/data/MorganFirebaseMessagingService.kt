@@ -90,8 +90,11 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
                     val groupName = data["groupName"]?.trim().orEmpty()
                     val isGroup = data["isGroup"]?.equals("true", ignoreCase = true) == true
                     val senderPhotoUrl = data["senderPhotoUrl"]?.trim().orEmpty()
-                    val now = data["timestamp"]?.toLongOrNull()?.takeIf { it > 0L }
-                        ?: System.currentTimeMillis()
+                    val sentAtMs = data["sentAtMs"]?.toLongOrNull()?.takeIf { it > 0L }
+                        ?: data["timestamp"]?.toLongOrNull()?.takeIf { it > 0L }
+                        ?: remoteMessage.sentTime.takeIf { it > 0L }
+                        ?: 0L
+                    val now = if (sentAtMs > 0L) sentAtMs else System.currentTimeMillis()
 
                     val displayPreview = previewRaw.ifBlank {
                         when (mediaType) {
@@ -104,11 +107,20 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
                         }
                     }
 
-                    // Step 1: Post notification IMMEDIATELY and SYNCHRONOUSLY (do NOT wait for Firestore!)
-                    val shouldSuppress = !isTest && (
-                        AppLifecycleTracker.isViewingChatInForeground(chatId) ||
-                            AppPreloader.isChatMutedLocally(appCtx, chatId)
-                        )
+                    // Step 1: 4-part suppression gate BEFORE posting any heads-up notification:
+                    // (1) Self-authored message already filtered above (unless isTest)
+                    // (2) User is currently viewing this exact chat in the foreground
+                    // (3) Message ID or chat read cursor already recorded as seen via Firestore
+                    // (4) Stale delayed push (> 3 min old) after user already opened app/chat since sentAtMs
+                    val isInActiveChat = ActiveChatTracker.isViewingChatInForeground(chatId) ||
+                        AppLifecycleTracker.isViewingChatInForeground(chatId)
+                    val isAlreadySeen = chatId.isNotBlank() &&
+                        ActiveChatTracker.hasSeenMessage(appCtx, chatId, messageId, sentAtMs)
+                    val isStaleDelayed = chatId.isNotBlank() &&
+                        ActiveChatTracker.isStaleAfterAppOrChatOpen(appCtx, chatId, sentAtMs)
+                    val isMuted = chatId.isNotBlank() && AppPreloader.isChatMutedLocally(appCtx, chatId)
+                    val shouldSuppress = !isTest && (isInActiveChat || isAlreadySeen || isStaleDelayed || isMuted)
+
                     if (chatId.isNotBlank() && !shouldSuppress) {
                         if (!isTest) {
                             NotificationWatcher.recordExternalPushWatermark(appCtx, myUid, chatId, now)
@@ -124,6 +136,11 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
                             groupName = groupName,
                             timestampMs = now,
                             forceSystemAlert = isTest
+                        )
+                    } else if (!isTest && shouldSuppress) {
+                        Log.d(
+                            TAG,
+                            "Suppressed push for chat=$chatId msg=$messageId (inChat=$isInActiveChat seen=$isAlreadySeen stale=$isStaleDelayed muted=$isMuted)"
                         )
                     }
 

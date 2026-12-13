@@ -324,17 +324,26 @@ fun ConversationPane(
         val isRealChat = chat.id.isNotBlank() && !chat.id.startsWith("__warm_")
         if (!isOverlayActive || !isRealChat) {
             onLifecycleResumedChanged(false)
-            if (isRealChat) onClearTypingOnLeave()
+            if (isRealChat) {
+                com.example.data.ActiveChatTracker.clearActiveChatIfMatches(chat.id)
+                onClearTypingOnLeave()
+            }
             onDispose { }
         } else {
-            onLifecycleResumedChanged(
-                lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-            )
+            val initiallyResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            onLifecycleResumedChanged(initiallyResumed)
+            if (initiallyResumed) {
+                com.example.data.ActiveChatTracker.setActiveChat(context, chat.id)
+            }
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
-                    Lifecycle.Event.ON_RESUME -> onLifecycleResumedChanged(true)
+                    Lifecycle.Event.ON_RESUME -> {
+                        onLifecycleResumedChanged(true)
+                        com.example.data.ActiveChatTracker.setActiveChat(context, chat.id)
+                    }
                     Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                         onLifecycleResumedChanged(false)
+                        com.example.data.ActiveChatTracker.clearActiveChatIfMatches(chat.id)
                         onClearTypingOnLeave()
                     }
                     else -> Unit
@@ -344,7 +353,26 @@ fun ConversationPane(
             onDispose {
                 lifecycleOwner.lifecycle.removeObserver(observer)
                 onLifecycleResumedChanged(false)
+                com.example.data.ActiveChatTracker.clearActiveChatIfMatches(chat.id)
                 onClearTypingOnLeave()
+            }
+        }
+    }
+
+    LaunchedEffect(chat.id, isOverlayActive, messagesState.messages) {
+        val isRealChat = chat.id.isNotBlank() && !chat.id.startsWith("__warm_")
+        if (isOverlayActive && isRealChat && messagesState.messages.isNotEmpty()) {
+            val seenPairs = messagesState.messages
+                .asSequence()
+                .filter { !it.isPendingLocal && it.id.isNotBlank() }
+                .map { it.id to it.serverTimestampMs }
+                .toList()
+            if (seenPairs.isNotEmpty()) {
+                com.example.data.ActiveChatTracker.markMessagesSeen(
+                    context = context,
+                    chatId = chat.id,
+                    messages = seenPairs
+                )
             }
         }
     }
@@ -446,7 +474,7 @@ fun ConversationPane(
 
     // Voice recording & playback + live amplitude for GlowingVoiceOrb
     val voiceRecorder = remember(context) { VoiceNoteRecorder(context) }
-    val playbackManager = remember(scope) { VoicePlaybackManager(scope) }
+    val playbackManager = remember(scope, context) { VoicePlaybackManager(scope, context.applicationContext) }
     val audioState by playbackManager.state.collectAsStateWithLifecycle()
     var isRecordingVoice by remember { mutableStateOf(false) }
     var isVoiceLocked by remember { mutableStateOf(false) }
@@ -1378,22 +1406,46 @@ fun ConversationPane(
                 }
 
                 // Docked Collapsible Group Chat Truth & Dare Live Stage (100% non-blocking above live GC)
+                var tdPrepCompletedForKey by remember(chat.id) { mutableStateOf<String?>(null) }
+                DisposableEffect(isTruthDareActive) {
+                    onDispose {
+                        if (isTruthDareActive) {
+                            com.example.games.ScopedGameAssetLoader.release(com.example.games.MorganGameKind.TRUTH_DARE)
+                        }
+                    }
+                }
                 AnimatedVisibility(
                     visible = isTruthDareActive,
                     enter = expandVertically(animationSpec = MorganMotion.GentleBannerExpandSpring) + fadeIn(tween(170)),
                     exit = shrinkVertically(animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)) + fadeOut(tween(130))
                 ) {
                     truthDareSession?.let { activeTd ->
-                        com.example.truthdare.TruthDareDockedStageCard(
-                            session = activeTd,
-                            currentUserId = currentUserId,
-                            isCollapsed = isTruthDareCollapsed,
-                            audioState = audioState,
-                            onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
-                            onToggleCollapsed = { isTruthDareCollapsed = !isTruthDareCollapsed },
-                            onFinishSpin = {
-                                scope.launch { truthDareRepo.finishSpin(activeTd) }
-                            },
+                        val tdPrepKey = "${activeTd.chatId}_${activeTd.hostUid}_${activeTd.participants.size}"
+                        val needsTdPrep = tdPrepCompletedForKey != tdPrepKey &&
+                            activeTd.completedPerformers.isEmpty() &&
+                            activeTd.currentRound.roundNumber <= 1
+                        if (needsTdPrep) {
+                            val sanitizedTdChatId = chat.id.trim().replace(Regex("[.#$\\[\\]/]"), "_")
+                            com.example.games.GamePrepOverlay(
+                                gameKind = com.example.games.MorganGameKind.TRUTH_DARE,
+                                myUid = currentUserId,
+                                activePlayerUids = activeTd.participants,
+                                rtdbReadyPath = "truth_or_dare/$sanitizedTdChatId/readyPlayers",
+                                participantAvatarUrls = activeTd.players.map { it.photoUrl },
+                                compact = true,
+                                onPrepComplete = { tdPrepCompletedForKey = tdPrepKey }
+                            )
+                        } else {
+                            com.example.truthdare.TruthDareDockedStageCard(
+                                session = activeTd,
+                                currentUserId = currentUserId,
+                                isCollapsed = isTruthDareCollapsed,
+                                audioState = audioState,
+                                onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
+                                onToggleCollapsed = { isTruthDareCollapsed = !isTruthDareCollapsed },
+                                onFinishSpin = {
+                                    scope.launch { truthDareRepo.finishSpin(activeTd) }
+                                },
                             onSelectChoice = { choice ->
                                 val performerHandle = activeTd.playerByUid(activeTd.currentRound.performerUid)?.mentionHandle
                                     ?: currentUserDisplayName.substringBefore(" ").ifBlank { "Player" }
@@ -1485,6 +1537,7 @@ fun ConversationPane(
                             },
                             onShowToast = onShowSnackbar
                         )
+                        }
                     }
                 }
 
@@ -1858,7 +1911,7 @@ fun ConversationPane(
                         }
                     }
                 }
-            } else if (!chat.isGroup && !chat.isDemoChat && connectionStatus != com.example.data.ConnectionStatus.UNLOCKED) {
+            } else if (!chat.isGroup && !chat.isDemoChat && !isSuperAdmin && connectionStatus != com.example.data.ConnectionStatus.UNLOCKED) {
                 val targetLabel = peerHandleLabel.ifBlank { title }
                 Surface(
                     color = chatColors.opaqueBarBg,

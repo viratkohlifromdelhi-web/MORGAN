@@ -173,7 +173,10 @@ object FirebaseProvider {
             throw IllegalStateException(state.reason)
         }
         val firebaseApp = FirebaseApp.getInstance()
-        val databaseId = FIRESTORE_DATABASE_ID
+        val databaseId = runCatching { ctx.getString(R.string.firestore_database_id) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: FIRESTORE_DATABASE_ID
         val firestore = FirebaseFirestore.getInstance(firebaseApp, databaseId)
         if (!firestoreSettingsApplied) {
             synchronized(this) {

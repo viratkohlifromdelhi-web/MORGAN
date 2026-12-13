@@ -110,6 +110,10 @@ object ClassicArenaPawnSpriteCache {
         }
     }
 
+    fun clear() {
+        cache.clear()
+    }
+
     private fun renderRoyalPawnSprite(spec: ClassicArenaJewelSpec): ImageBitmap {
         val bitmap = ImageBitmap(
             width = SPRITE_WIDTH_PX,

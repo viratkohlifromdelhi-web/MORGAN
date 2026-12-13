@@ -313,11 +313,21 @@ private fun ZoomablePhotoPage(
             },
         contentAlignment = Alignment.Center
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
+        val imageLoader = rememberMorganGifImageLoader()
+        val fullRequest = remember(imageUrl) {
+            val key = MorganImageRequests.stableCacheKey(imageUrl, "full")
+            ImageRequest.Builder(context)
                 .data(imageUrl)
-                .crossfade(true)
-                .build(),
+                .memoryCacheKey(key)
+                .diskCacheKey(key)
+                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                .crossfade(false)
+                .build()
+        }
+        AsyncImage(
+            model = fullRequest,
+            imageLoader = imageLoader,
             contentDescription = "Full screen photo",
             contentScale = ContentScale.Fit,
             modifier = Modifier
@@ -400,13 +410,22 @@ private fun ExoVideoPage(
     var isMuted by remember(videoUrl) { mutableStateOf(false) }
 
     val exoPlayer = remember(videoUrl) {
-        val mediaSourceFactory = runCatching { MorganVideoCache.buildMediaSourceFactory(context) }.getOrNull()
+        val localFile = com.example.data.MediaFileCache.getLocalFile(context, videoUrl, "mp4")
         val builder = ExoPlayer.Builder(context)
-        if (mediaSourceFactory != null) {
-            builder.setMediaSourceFactory(mediaSourceFactory)
+        if (localFile == null) {
+            val mediaSourceFactory = runCatching { MorganVideoCache.buildMediaSourceFactory(context) }.getOrNull()
+            if (mediaSourceFactory != null) {
+                builder.setMediaSourceFactory(mediaSourceFactory)
+            }
+            com.example.data.MediaFileCache.prefetchInBackground(context, videoUrl, "mp4")
         }
         builder.build().apply {
-            setMediaItem(ExoMediaItem.fromUri(videoUrl))
+            val mediaItem = if (localFile != null) {
+                ExoMediaItem.fromUri(android.net.Uri.fromFile(localFile))
+            } else {
+                ExoMediaItem.fromUri(videoUrl)
+            }
+            setMediaItem(mediaItem)
             repeatMode = Player.REPEAT_MODE_ONE
             prepare()
         }

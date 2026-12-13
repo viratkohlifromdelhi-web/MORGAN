@@ -1555,7 +1555,7 @@ fun MagazineProfileScreen(
                             modifier = Modifier.testTag("profile_clear_temp_cache_button")
                         ) {
                             Text(
-                                text = if (effectiveClearing) "Clearing…" else "Clear Temp Cache",
+                                text = if (effectiveClearing) "Clearing…" else "Clear Media Cache",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)

@@ -117,6 +117,7 @@ import com.example.data.MorganLiveSyncService
 import com.example.data.NotificationWatcher
 import com.example.data.PermissionHelper
 import com.example.data.PushDiagnosticsStore
+import com.example.data.ActiveChatTracker
 import com.example.data.PushDispatcher
 import com.example.ui.components.StartupPermissionsSheet
 import com.example.ui.theme.NoirGradientAmber
@@ -143,10 +144,23 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         AppNotificationManager.setAppInForeground(true)
+        ActiveChatTracker.onAppForegrounded(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AppNotificationManager.setAppInForeground(true)
+        ActiveChatTracker.onAppForegrounded(this)
+    }
+
+    override fun onPause() {
+        ActiveChatTracker.onAppBackgrounded(this)
+        super.onPause()
     }
 
     override fun onStop() {
         AppNotificationManager.setAppInForeground(false)
+        ActiveChatTracker.onAppBackgrounded(this)
         super.onStop()
     }
 
@@ -460,6 +474,7 @@ fun MorganAppRoot(
                                             context = context.applicationContext
                                         )
                                         AppPreloader.clearOnSignOut(context.applicationContext)
+                                        ActiveChatTracker.clearOnSignOut(context.applicationContext)
                                     }
                                 }
                                 AuthScreen(
@@ -525,16 +540,20 @@ fun MorganAppRoot(
                                         }
 
                                         // Stage-1 instant fast index hydration immediately on IO;
-                                        // wait for Frame 1 + main-thread idle before firing heavy background
-                                        // listeners, watchers, FCM sync, WorkManager, Stage-2 preload, and startup permissions.
+                                        // paint Frame 1 from chats_index.json, call reportFullyDrawn(),
+                                        // then wait for main-thread idle + 350ms before starting live
+                                        // Firestore/RTDB listeners, FCM sync, and WorkManager on Dispatchers.IO.
                                         LaunchedEffect(uid) {
                                             val appCtx = context.applicationContext
                                             val initialName = user.displayName.orEmpty().ifBlank {
                                                 user.email?.substringBefore("@").orEmpty()
                                             }
+                                            val ioErrorHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, err ->
+                                                android.util.Log.w("MainActivity", "Deferred startup sync error: ${err.message}")
+                                            }
                                             // Stage 1: tiny chats_index.json on IO immediately
                                             AppPreloader.hydrateFastChatIndexAsync(appCtx, uid)
-                                            launch(Dispatchers.IO) {
+                                            launch(Dispatchers.IO + ioErrorHandler) {
                                                 App.saveCachedSessionUid(appCtx, uid)
                                                 PushDiagnosticsStore.saveCurrentUser(appCtx, uid, initialName)
                                             }
@@ -543,16 +562,17 @@ fun MorganAppRoot(
                                             withFrameNanos { }
                                             runCatching { (context as? ComponentActivity)?.reportFullyDrawn() }
 
-                                            // Immediately wake ViewModel realtime Firestore/RTDB listeners off Frame 1
+                                            // Gate live Firestore/RTDB listeners & background services strictly AFTER Frame 1 settles + 350ms
+                                            com.example.ui.awaitFirstFrameAndIdle()
+                                            delay(350L)
+
                                             workspaceViewModel.startRealtimeSync()
                                             watchdogArmed = true
 
-                                            // Gate all secondary watchers & sync work strictly AFTER Frame 1 settles
-                                            com.example.ui.awaitFirstFrameAndIdle()
-
-                                            launch(Dispatchers.IO) {
-                                                // Keep the first ~2.2s completely free of secondary service/WorkManager contention
-                                                delay(2_200L)
+                                            launch(Dispatchers.IO + ioErrorHandler) {
+                                                runCatching { com.example.data.VoiceCallManager.init(appCtx) }
+                                                // Keep initial user interaction completely free of secondary service/WorkManager contention
+                                                delay(1_200L)
                                                 AppNotificationManager.cancelLiveSyncNotification(appCtx)
                                                 NotificationWatcher.start(appCtx, uid)
                                                 MorganLiveSyncService.start(appCtx, uid)
@@ -592,8 +612,8 @@ fun MorganAppRoot(
                                                     dbOverride = firestore
                                                 )
 
-                                                // Run throttled background preload strictly after initial user interaction settles (~4.5s)
-                                                delay(2_300L)
+                                                // Run throttled delta-only background sync after user settles (~3.2s)
+                                                delay(1_800L)
                                                 AppPreloader.startPreload(appCtx, uid)
                                             }
                                         }

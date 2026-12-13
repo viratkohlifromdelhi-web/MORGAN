@@ -3,22 +3,23 @@ package com.example.data
 import android.content.Context
 import android.os.Process
 import android.util.Log
-import coil.request.CachePolicy
-import coil.request.ImageRequest
 import com.example.ludo.LudoChampionEntry
 import com.example.ludo.LudoRepository
 import com.example.ludo.LudoRivalryRecord
 import com.example.ui.components.MorganGifImageLoader
 import com.example.ui.components.MorganImageRequests
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
+import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,25 +29,32 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
 /**
- * Millisecond offline-first cold-start hydrator + background live sync preloader.
+ * Millisecond offline-first cold-start hydrator + background delta-sync preloader.
  *
- * - Runs ZERO synchronous disk I/O on the Main thread: cold-start hydration starts on
- *   [Dispatchers.IO] in [com.example.App.onCreate] so `cachedChats`, `cachedCurrentUserProfile`,
- *   `cachedMessagesByChatId`, `usersById`, and `cachedRivalries` are already populated before
- *   the first interactive frame settles.
- * - Persists all snapshots atomically via [OfflineSnapshotStore] (`.tmp` -> `renameTo`).
- * - Warms Coil's 250 MB permanent disk cache + memory cache for top-10 chat avatars and
- *   coordinates [AssetVaultManager] in parallel.
+ * - Runs ZERO synchronous disk I/O on the Main thread:
+ *   - Stage 1 (`hydrateFastChatIndexAsync`): reads ONLY `morgan_cache/chats_index.json` + profile
+ *     on [Dispatchers.IO] so Frame 1 paints the Messages list immediately.
+ *   - Stage 2 (`hydrateDeferredDataAsync`): deferred post-Frame-1 (`Idle + 250ms`), loads
+ *     `users_directory.json`, rivalries, and ONLY the latest 15 messages of the top 5 recent chats.
+ * - Persists every chat atomically to its own `morgan_cache/chat_{chatId}.json` (up to 150 messages
+ *   + `lastSyncedMessageTimestamp`) with a 600ms per-chat debounce so a burst of messages never
+ *   rewrites unrelated chats.
+ * - Diffs incoming `UserProfile` updates via [OfflineSnapshotStore.hasProfileMeaningfullyChanged]
+ *   so unchanged users never trigger redundant disk writes or Compose recompositions.
  */
 object AppPreloader {
     private const val TAG = "AppPreloader"
     private const val PREFS_NAME = "morgan_instant_cache_v1"
     private const val KEY_MUTED_CHATS_PREFIX = "muted_chats_"
     private const val RECENT_CHATS_PREFETCH_LIMIT = 5
-    private const val RECENT_MESSAGES_PER_CHAT = 30L
+    private const val RECENT_MESSAGES_PER_CHAT = 15L
     private const val MAX_MEDIA_PREFETCHES = 8
+    private const val PER_CHAT_PERSIST_DEBOUNCE_MS = 600L
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val bgExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.w(TAG, "Background sync coroutine caught: ${throwable.message}")
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + bgExceptionHandler)
 
     @Volatile
     private var appContextRef: Context? = null
@@ -59,10 +67,12 @@ object AppPreloader {
     private var hydrateJob: Job? = null
     private var stage2HydrateJob: Job? = null
     private var chatsPersistJob: Job? = null
-    private var messagesPersistJob: Job? = null
     private var usersPersistJob: Job? = null
     private var profilePersistJob: Job? = null
     private var rivalriesPersistJob: Job? = null
+
+    private val lastSyncedByChatId = ConcurrentHashMap<String, Long>()
+    private val perChatPersistJobs = ConcurrentHashMap<String, Job>()
 
     private val _cachedCurrentUserProfile = MutableStateFlow<UserProfile?>(null)
     val cachedCurrentUserProfile: StateFlow<UserProfile?> = _cachedCurrentUserProfile.asStateFlow()
@@ -91,10 +101,55 @@ object AppPreloader {
     private val _isLiveSyncing = MutableStateFlow(false)
     val isLiveSyncing: StateFlow<Boolean> = _isLiveSyncing.asStateFlow()
 
+    fun boundContext(): Context? = appContextRef
+
+    fun lastSyncedTimestampFor(chatId: String): Long =
+        lastSyncedByChatId[chatId.trim()] ?: 0L
+
+    fun updateLastSyncedTimestamp(chatId: String, timestampMs: Long) {
+        val cleanId = chatId.trim()
+        if (cleanId.isBlank() || timestampMs <= 0L) return
+        lastSyncedByChatId.compute(cleanId) { _, prev ->
+            maxOf(prev ?: 0L, timestampMs)
+        }
+    }
+
     /**
-     * Stage 1 (Instant cold start): reads ONLY the tiny `chats_index.json` + `profile.json`
-     * on [Dispatchers.IO] so Home Messages populates within ~50-100ms without parsing message
-     * histories, World directory, rivalries, or opening Coil's 250 MB disk cache.
+     * Loads a chat's full local message cache (up to 150 messages + `lastSyncedMessageTimestamp`)
+     * from `morgan_cache/chat_{chatId}.json` on [Dispatchers.IO] if not already fully loaded in RAM.
+     */
+    suspend fun loadChatMessagesFromDiskIfNeeded(
+        context: Context,
+        uid: String,
+        chatId: String
+    ): OfflineSnapshotStore.CachedChatMessages {
+        val cleanChatId = chatId.trim()
+        val cleanUid = uid.trim()
+        if (cleanChatId.isBlank() || cleanUid.isBlank()) {
+            return OfflineSnapshotStore.CachedChatMessages(emptyList(), 0L)
+        }
+        appContextRef = context.applicationContext
+        val disk = OfflineSnapshotStore.loadChatMessages(context.applicationContext, cleanUid, cleanChatId)
+        val ram = _cachedMessagesByChatId.value[cleanChatId].orEmpty()
+        val merged = mergeMessagesById(disk.messages, ram)
+        val syncedTs = maxOf(
+            disk.lastSyncedMessageTimestamp,
+            lastSyncedByChatId[cleanChatId] ?: 0L,
+            merged.maxOfOrNull { messageTimestampMs(it) } ?: 0L
+        )
+        if (merged.isNotEmpty()) {
+            _cachedMessagesByChatId.update { current -> current + (cleanChatId to merged) }
+        }
+        if (syncedTs > 0L) {
+            updateLastSyncedTimestamp(cleanChatId, syncedTs)
+        }
+        return OfflineSnapshotStore.CachedChatMessages(messages = merged, lastSyncedMessageTimestamp = syncedTs)
+    }
+
+    /**
+     * Stage 1 (Instant cold start): reads ONLY the tiny `chats_index.json` + `profile`
+     * on [Dispatchers.IO] so Home Messages populates immediately on Frame 1 without parsing message
+     * histories, World directory, rivalries, or touching Coil's 250 MB disk cache.
      */
     fun hydrateFastChatIndexAsync(context: Context, uid: String) {
         val cleanUid = uid.trim()
@@ -122,10 +177,10 @@ object AppPreloader {
     }
 
     /**
-     * Stage 2 (Deferred strictly AFTER Frame 1 + main-thread idle):
-     * Hydrates top-20 chat messages (`cachedMessagesByChatId`), `usersById` full profiles,
-     * and `cachedRivalries` at low background priority, then gently warms Coil avatars &
-     * 540px chat media thumbnails.
+     * Stage 2 (Deferred strictly AFTER Frame 1 + main-thread idle + 250ms):
+     * Hydrates ONLY the latest 15 messages of the top 5 recent chats (`cachedMessagesByChatId`),
+     * `users_directory.json` (`usersById`), and `cachedRivalries` at low background priority, then
+     * gently warms top chat avatars & 540px media thumbnails.
      */
     fun hydrateDeferredDataAsync(context: Context, uid: String) {
         val cleanUid = uid.trim()
@@ -140,9 +195,20 @@ object AppPreloader {
         stage2HydrateJob?.cancel()
         stage2HydrateJob = scope.launch {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
-            val stage2 = OfflineSnapshotStore.loadStage2DeferredBundle(appCtx, cleanUid)
+            val topIds = _cachedChats.value
+                .take(OfflineSnapshotStore.TOP_RECENT_CHATS_HYDRATE_COUNT)
+                .map { it.id }
+            val stage2 = OfflineSnapshotStore.loadStage2DeferredBundle(
+                context = appCtx,
+                uid = cleanUid,
+                topChatIds = topIds,
+                maxMessagesPerChat = OfflineSnapshotStore.TOP_RECENT_MESSAGES_PER_CHAT
+            )
             if (activeUid != cleanUid) return@launch
 
+            stage2.lastSyncedByChatId.forEach { (chatId, ts) ->
+                updateLastSyncedTimestamp(chatId, ts)
+            }
             if (stage2.messagesByChatId.isNotEmpty()) {
                 _cachedMessagesByChatId.update { existing ->
                     val merged = LinkedHashMap(stage2.messagesByChatId)
@@ -248,6 +314,16 @@ object AppPreloader {
     fun updateCachedProfile(profile: UserProfile) {
         val keyUid = profile.uid.ifBlank { profile.id }.trim()
         if (keyUid.isBlank()) return
+        val prev = _cachedCurrentUserProfile.value
+        if (prev != null && !OfflineSnapshotStore.hasProfileMeaningfullyChanged(prev, profile) &&
+            prev.accountSetupCompleted == profile.accountSetupCompleted &&
+            prev.profileCompleted == profile.profileCompleted &&
+            prev.theme == profile.theme &&
+            prev.blockedUids == profile.blockedUids &&
+            prev.blockedBy == profile.blockedBy
+        ) {
+            return
+        }
         _cachedCurrentUserProfile.value = profile
         val ctx = appContextRef ?: return
         profilePersistJob?.cancel()
@@ -283,22 +359,36 @@ object AppPreloader {
         }
     }
 
+    /**
+     * Merges up to 150 latest messages for [chatId] into RAM and schedules a debounced (600ms)
+     * atomic write to `filesDir/morgan_cache/chat_{chatId}.json`.
+     */
     fun updateCachedMessages(chatId: String, messages: List<ChatMessage>) {
-        if (chatId.isBlank()) return
-        val trimmed = messages.takeLast(60)
+        val cleanChatId = chatId.trim()
+        if (cleanChatId.isBlank()) return
+        val trimmed = messages
+            .filterNot { it.isPendingLocal }
+            .sortedBy { messageTimestampMs(it) }
+            .takeLast(OfflineSnapshotStore.MAX_MESSAGES_PER_CHAT)
         _cachedMessagesByChatId.update { current ->
-            current + (chatId to trimmed)
+            current + (cleanChatId to trimmed)
+        }
+        val latestTs = trimmed.maxOfOrNull { messageTimestampMs(it) } ?: 0L
+        if (latestTs > 0L) {
+            updateLastSyncedTimestamp(cleanChatId, latestTs)
         }
         val uid = activeUid
         val ctx = appContextRef
         if (!uid.isNullOrBlank() && ctx != null) {
-            scheduleMessagesPersist(ctx, uid)
+            schedulePerChatMessagesPersist(ctx, uid, cleanChatId, trimmed, lastSyncedTimestampFor(cleanChatId))
         }
     }
 
     fun removeDeletedChat(chatId: String) {
         val cleanChatId = chatId.trim()
         if (cleanChatId.isBlank()) return
+        perChatPersistJobs.remove(cleanChatId)?.cancel()
+        lastSyncedByChatId.remove(cleanChatId)
         _cachedChats.update { list -> list.filterNot { it.id == cleanChatId } }
         _cachedMessagesByChatId.update { map ->
             if (cleanChatId in map) map - cleanChatId else map
@@ -306,25 +396,38 @@ object AppPreloader {
         val uid = activeUid
         val ctx = appContextRef
         if (!uid.isNullOrBlank() && ctx != null) {
-            scheduleChatsPersist(ctx, uid, _cachedChats.value)
-            scheduleMessagesPersist(ctx, uid)
+            scope.launch {
+                OfflineSnapshotStore.removeChatSnapshot(ctx, uid, cleanChatId)
+            }
         }
     }
 
+    /**
+     * Updates cached World/contact user profiles ONLY when a user's `updatedAt`, avatar, bio,
+     * follower counts, or game stats have actually changed — eliminating redundant disk writes.
+     */
     fun updateCachedUsers(users: List<UserProfile>) {
         if (users.isEmpty()) return
+        var anyChanged = false
         _usersById.update { current ->
             val next = LinkedHashMap(current)
             users.forEach { u ->
                 val key = u.uid.ifBlank { u.id }
-                if (key.isNotBlank()) next[key] = u
+                if (key.isNotBlank()) {
+                    val prev = current[key]
+                    if (OfflineSnapshotStore.hasProfileMeaningfullyChanged(prev, u)) {
+                        next[key] = u
+                        anyChanged = true
+                    }
+                }
             }
-            next
+            if (anyChanged) next else current
         }
+        if (!anyChanged) return
         val ctx = appContextRef ?: return
         usersPersistJob?.cancel()
         usersPersistJob = scope.launch {
-            delay(450L)
+            delay(500L)
             OfflineSnapshotStore.saveUsersDirectory(ctx, _usersById.value)
         }
     }
@@ -429,42 +532,50 @@ object AppPreloader {
             _isInitialCacheReady.value = true
             _isLiveSyncing.value = false
 
-            // Phase 3: Gentle sequential prefetch of top recent chats + capped Coil avatars/thumbnails
-            // (Avoids parallel Firestore bursts, 20x JSON rewrites, and 100+ simultaneous bitmap decodes.)
+            // Phase 3: Delta-only prefetch for top recent chats + capped Coil avatars/thumbnails
             val isLowData = NetworkMonitor.isSlowOrMetered.value
             val roomsToWarm = _cachedChats.value.take(if (isLowData) 3 else RECENT_CHATS_PREFETCH_LIMIT)
             val mediaUrls = LinkedHashSet<String>()
-            val batchedMessages = LinkedHashMap<String, List<ChatMessage>>()
 
             for (room in roomsToWarm) {
-                val msgs = fetchRecentMessages(firestore, parserRepo, room.id)
-                if (msgs.isNotEmpty()) {
-                    batchedMessages[room.id] = msgs.takeLast(60)
-                    if (!isLowData) {
-                        msgs.takeLast(2).forEach { msg ->
-                            if (msg.messageType == MessageType.IMAGE) {
-                                msg.mediaUrl?.takeIf { it.startsWith("http") }?.let { mediaUrls.add(it) }
-                            } else if (msg.messageType == MessageType.VIDEO) {
-                                msg.mediaThumbnailUrl.takeIf { it.startsWith("http") }?.let { mediaUrls.add(it) }
-                                msg.thumbnailUrl?.takeIf { it.startsWith("http") }?.let { mediaUrls.add(it) }
-                            }
+                val localDisk = OfflineSnapshotStore.loadChatMessages(appCtx, cleanUid, room.id)
+                val localSyncedTs = maxOf(lastSyncedTimestampFor(room.id), localDisk.lastSyncedMessageTimestamp)
+                val needsNetworkDelta = localDisk.messages.isEmpty() ||
+                    room.lastMessageTimestampMs > localSyncedTs
+
+                val effectiveMessages = if (needsNetworkDelta) {
+                    val deltaMsgs = if (localSyncedTs > 0L && localDisk.messages.isNotEmpty()) {
+                        fetchDeltaMessages(firestore, parserRepo, room.id, localSyncedTs)
+                    } else {
+                        fetchRecentMessages(firestore, parserRepo, room.id)
+                    }
+                    if (deltaMsgs.isNotEmpty()) {
+                        val merged = mergeMessagesById(localDisk.messages, deltaMsgs)
+                        updateCachedMessages(room.id, merged)
+                        merged
+                    } else {
+                        localDisk.messages
+                    }
+                } else {
+                    if (localDisk.messages.isNotEmpty() && _cachedMessagesByChatId.value[room.id].isNullOrEmpty()) {
+                        _cachedMessagesByChatId.update { current ->
+                            current + (room.id to localDisk.messages.takeLast(OfflineSnapshotStore.TOP_RECENT_MESSAGES_PER_CHAT))
+                        }
+                    }
+                    localDisk.messages
+                }
+
+                if (!isLowData && effectiveMessages.isNotEmpty()) {
+                    effectiveMessages.takeLast(2).forEach { msg ->
+                        if (msg.messageType == MessageType.IMAGE) {
+                            msg.mediaUrl?.takeIf { it.startsWith("http") }?.let { mediaUrls.add(it) }
+                        } else if (msg.messageType == MessageType.VIDEO) {
+                            msg.mediaThumbnailUrl.takeIf { it.startsWith("http") }?.let { mediaUrls.add(it) }
+                            msg.thumbnailUrl?.takeIf { it.startsWith("http") }?.let { mediaUrls.add(it) }
                         }
                     }
                 }
                 delay(150L)
-            }
-
-            if (batchedMessages.isNotEmpty()) {
-                _cachedMessagesByChatId.update { current ->
-                    val next = LinkedHashMap(current)
-                    batchedMessages.forEach { (chatId, msgs) ->
-                        if (next[chatId].isNullOrEmpty() || msgs.size >= next[chatId].orEmpty().size) {
-                            next[chatId] = msgs
-                        }
-                    }
-                    next
-                }
-                scheduleMessagesPersist(appCtx, cleanUid)
             }
 
             val imageLoader = MorganGifImageLoader.get(appCtx)
@@ -534,8 +645,9 @@ object AppPreloader {
         stage2HydratedUid = null
         chatsPersistJob?.cancel()
         chatsPersistJob = null
-        messagesPersistJob?.cancel()
-        messagesPersistJob = null
+        perChatPersistJobs.values.forEach { it.cancel() }
+        perChatPersistJobs.clear()
+        lastSyncedByChatId.clear()
         usersPersistJob?.cancel()
         usersPersistJob = null
         profilePersistJob?.cancel()
@@ -570,26 +682,54 @@ object AppPreloader {
 
     private fun scheduleChatsPersist(context: Context, uid: String, rooms: List<ChatRoom>) {
         chatsPersistJob?.cancel()
-        val snapshot = rooms.take(40)
+        val snapshot = rooms.take(60)
         chatsPersistJob = scope.launch {
-            delay(200L)
+            delay(250L)
             OfflineSnapshotStore.saveChats(context, uid, snapshot)
         }
     }
 
-    private fun scheduleMessagesPersist(context: Context, uid: String) {
-        messagesPersistJob?.cancel()
-        messagesPersistJob = scope.launch {
-            delay(350L)
-            val priorityIds = _cachedChats.value.take(20).map { it.id }
-            OfflineSnapshotStore.saveMessagesMap(
+    private fun schedulePerChatMessagesPersist(
+        context: Context,
+        uid: String,
+        chatId: String,
+        messages: List<ChatMessage>,
+        lastSyncedTs: Long
+    ) {
+        perChatPersistJobs[chatId]?.cancel()
+        val job = scope.launch {
+            delay(PER_CHAT_PERSIST_DEBOUNCE_MS)
+            OfflineSnapshotStore.saveChatMessages(
                 context = context,
                 uid = uid,
-                messagesByChatId = _cachedMessagesByChatId.value,
-                priorityChatIds = priorityIds
+                chatId = chatId,
+                messages = messages,
+                lastSyncedMessageTimestamp = lastSyncedTs
             )
         }
+        perChatPersistJobs[chatId] = job
     }
+
+    fun mergeMessagesById(
+        base: List<ChatMessage>,
+        incoming: List<ChatMessage>
+    ): List<ChatMessage> {
+        if (base.isEmpty()) {
+            return incoming.sortedBy { messageTimestampMs(it) }.takeLast(OfflineSnapshotStore.MAX_MESSAGES_PER_CHAT)
+        }
+        if (incoming.isEmpty()) {
+            return base.sortedBy { messageTimestampMs(it) }.takeLast(OfflineSnapshotStore.MAX_MESSAGES_PER_CHAT)
+        }
+        val byId = LinkedHashMap<String, ChatMessage>(base.size + incoming.size)
+        base.forEach { msg -> if (msg.id.isNotBlank()) byId[msg.id] = msg }
+        incoming.forEach { msg -> if (msg.id.isNotBlank()) byId[msg.id] = msg }
+        return byId.values
+            .sortedBy { messageTimestampMs(it) }
+            .takeLast(OfflineSnapshotStore.MAX_MESSAGES_PER_CHAT)
+    }
+
+    private fun messageTimestampMs(message: ChatMessage): Long =
+        message.createdAt?.toDate()?.time ?: message.serverTimestampMs
 
     private suspend fun fetchProfileWithSource(
         firestore: FirebaseFirestore,
@@ -656,5 +796,25 @@ object AppPreloader {
         snap.documents
             .mapNotNull { doc -> runCatching { parserRepo.parseChatMessageSnapshot(doc) }.getOrNull() }
             .asReversed()
+    }.getOrDefault(emptyList())
+
+    private suspend fun fetchDeltaMessages(
+        firestore: FirebaseFirestore,
+        parserRepo: ChatRepository,
+        chatId: String,
+        afterTimestampMs: Long
+    ): List<ChatMessage> = runCatching {
+        val floorMs = (afterTimestampMs - 5_000L).coerceAtLeast(0L)
+        val snap = firestore.collection("chats")
+            .document(chatId)
+            .collection("messages")
+            .whereGreaterThanOrEqualTo("createdAt", Timestamp(Date(floorMs)))
+            .orderBy("createdAt", Query.Direction.ASCENDING)
+            .limit(60L)
+            .get(Source.DEFAULT)
+            .await()
+        snap.documents.mapNotNull { doc ->
+            runCatching { parserRepo.parseChatMessageSnapshot(doc) }.getOrNull()
+        }
     }.getOrDefault(emptyList())
 }

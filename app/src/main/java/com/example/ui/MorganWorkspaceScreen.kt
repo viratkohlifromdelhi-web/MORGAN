@@ -300,25 +300,27 @@ fun MorganWorkspaceScreen(
         )
 
     // Lightweight post-first-frame initializer:
-    // Never bakes game boards/SoundPool or scans offline cache dirs during cold start!
-    // Game assets bake strictly on-demand when Games opens; cache size scans strictly when Profile opens.
+    // Hydrates users_directory.json + latest 15 messages of top 5 recent chats at Idle + 250ms.
+    // Zero game board/sprite baking or SoundPool loading at startup — game assets load strictly
+    // on-demand inside ScopedGameAssetLoader during the Smart Prep Countdown.
     LaunchedEffect(context, viewModel.currentUserId) {
         val appCtx = context.applicationContext
         awaitFirstFrameAndIdle()
 
-        delay(1_200L)
-        launch(kotlinx.coroutines.Dispatchers.IO) {
-            com.example.snakes.SnakesBoardThemePrefs.init(appCtx)
-            com.example.chess.ChessBoardThemePrefs.init(appCtx)
-            com.example.dots.DotsBoardThemePrefs.init(appCtx)
-        }
-
-        delay(2_300L) // Total ~3.5s after launch; still runs immediately on-demand if user taps a chat early
+        delay(250L)
         com.example.data.AppPreloader.hydrateDeferredDataAsync(appCtx, viewModel.currentUserId)
+
+        delay(600L)
+        launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.example.data.AssetVaultManager.ensureVaultReady(appCtx, immediate = true) }
+            runCatching { com.example.snakes.SnakesBoardThemePrefs.init(appCtx) }
+            runCatching { com.example.chess.ChessBoardThemePrefs.init(appCtx) }
+            runCatching { com.example.dots.DotsBoardThemePrefs.init(appCtx) }
+        }
     }
 
-    // On-demand override: if user taps a chat or Games Hub BEFORE the idle schedule finishes,
-    // immediately warm Stage-2 data, wallpaper, SoundPool, and game assets with zero wait.
+    // On-demand override: if user taps a chat BEFORE the Idle + 250ms schedule finishes,
+    // immediately hydrate Stage-2 data & wallpaper with zero wait.
     LaunchedEffect(selectedChatId) {
         if (selectedChatId != null) {
             val appCtx = context.applicationContext
@@ -326,13 +328,6 @@ fun MorganWorkspaceScreen(
             launch(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { com.example.ui.components.ChatWallpaperCache.warmUp(appCtx) }
             }
-        }
-    }
-    LaunchedEffect(isLudoOverlayOpen, isLocalLudoActive) {
-        if (isLudoOverlayOpen || isLocalLudoActive) {
-            val appCtx = context.applicationContext
-            com.example.data.AssetVaultManager.ensureVaultReady(appCtx, immediate = true)
-            com.example.data.FeedbackManager.ensureSoundPoolLoadedAsync(appCtx)
         }
     }
 
@@ -398,6 +393,7 @@ fun MorganWorkspaceScreen(
             null
         }
         com.example.data.AppNotificationManager.setCurrentlyOpenChat(visibleChatId)
+        com.example.data.ActiveChatTracker.setActiveChat(context, visibleChatId)
     }
 
     LaunchedEffect(isLudoOverlayOpen, ludoBoardState.activeRoomCode) {
@@ -747,6 +743,7 @@ fun MorganWorkspaceScreen(
                             onOpenRequestsSheet = { isRequestsSheetOpen = true },
                             precomputedDisplayedUsers = worldDisplayedUsers,
                             precomputedOnlineCount = worldOnlineCount,
+                            isCurrentUserAdmin = isCurrentUserAdmin,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -959,7 +956,8 @@ fun MorganWorkspaceScreen(
                                             existingDmPeerUids = existingDmPeerUids,
                                             requestsByPeerUid = chatRequestsByPeerUid,
                                             myFollowingUids = myFollowingUids,
-                                            myFollowerUids = myFollowerUids
+                                            myFollowerUids = myFollowerUids,
+                                            isCurrentUserAdmin = isCurrentUserAdmin
                                         ),
                                         isConnectionActionBusy = dmOtherUidExp in busyRequestPeerUids,
                                         peerHandleLabel = activeDmOtherProfile?.handleLabel.orEmpty(),
@@ -1026,12 +1024,14 @@ fun MorganWorkspaceScreen(
                             }
                     ) {
                         // Keep-Alive Root Tab Engine:
-                        // Mounts ONLY Messages on cold start; World, Groups & Profile mount strictly
-                        // on first tap and stay alive in RAM afterwards for zero-jank tab switching.
+                        // Paints ONLY Messages on Frame 1, then gently staggers ONLY the 3 lightweight
+                        // root tabs (World, Groups, Profile) at Idle + 600ms (150ms apart). Heavy overlays
+                        // (ConversationPane, Games Hub, ContactProfile, AdminPanel) remain strictly on-demand.
                         KeepAliveTabHost(
                             selectedIndex = workspacePaneKey.ordinal,
                             tabCount = WorkspacePaneKey.entries.size,
-                            prewarmDelayMs = null,
+                            prewarmDelayMs = 600L,
+                            perTabStaggerMs = 150L,
                             modifier = Modifier.fillMaxSize()
                         ) { paneIndex ->
                             when (WorkspacePaneKey.entries[paneIndex]) {
@@ -1101,6 +1101,7 @@ fun MorganWorkspaceScreen(
                                         onOpenRequestsSheet = { isRequestsSheetOpen = true },
                                         precomputedDisplayedUsers = worldDisplayedUsers,
                                         precomputedOnlineCount = worldOnlineCount,
+                                        isCurrentUserAdmin = isCurrentUserAdmin,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1315,7 +1316,8 @@ fun MorganWorkspaceScreen(
                                         existingDmPeerUids = existingDmPeerUids,
                                         requestsByPeerUid = chatRequestsByPeerUid,
                                         myFollowingUids = myFollowingUids,
-                                        myFollowerUids = myFollowerUids
+                                        myFollowerUids = myFollowerUids,
+                                        isCurrentUserAdmin = isCurrentUserAdmin
                                     ),
                                     isConnectionActionBusy = dmOtherUidCompact in busyRequestPeerUids,
                                     peerHandleLabel = activeDmOtherProfile?.handleLabel.orEmpty(),
@@ -1565,134 +1567,196 @@ fun MorganWorkspaceScreen(
                     onLeaveRoom = {
                         chessViewModel.leaveRoom(currentUserDisplayName.ifBlank { "Player" })
                     },
+                    onPrepFinished = chessViewModel::resetTurnClockAfterPrep,
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (dotsUiState.activeRoomCode != null) {
-                com.example.dots.DotsGameScreen(
-                    uiState = dotsUiState,
-                    currentUserId = viewModel.currentUserId,
-                    currentUserName = currentUserDisplayName.ifBlank { "Player" },
-                    availableChats = allChats,
-                    directoryUsers = directoryUsers,
-                    onStartMatch = dotsViewModel::startMatch,
-                    onDrawEdge = dotsViewModel::drawEdge,
-                    onRequestRematch = dotsViewModel::requestRematch,
-                    onSendReaction = dotsViewModel::sendReaction,
-                    onSendChatMessage = { text, stickerId ->
-                        dotsViewModel.sendChatMessage(
-                            text = text,
-                            senderName = currentUserDisplayName.ifBlank { "Player" },
-                            stickerId = stickerId
+                val dotsCode = dotsUiState.activeRoomCode.orEmpty()
+                val dotsRoom = dotsUiState.room
+                val dotsIsPlaying = dotsRoom?.meta?.statusEnum == com.example.dots.DotsRoomStatus.PLAYING
+                var dotsPrepDone by remember(dotsCode, dotsRoom?.meta?.createdAt) { mutableStateOf(false) }
+                DisposableEffect(dotsCode) {
+                    onDispose {
+                        com.example.games.ScopedGameAssetLoader.release(com.example.games.MorganGameKind.DOTS)
+                    }
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    com.example.dots.DotsGameScreen(
+                        uiState = dotsUiState,
+                        currentUserId = viewModel.currentUserId,
+                        currentUserName = currentUserDisplayName.ifBlank { "Player" },
+                        availableChats = allChats,
+                        directoryUsers = directoryUsers,
+                        onStartMatch = dotsViewModel::startMatch,
+                        onDrawEdge = dotsViewModel::drawEdge,
+                        onRequestRematch = dotsViewModel::requestRematch,
+                        onSendReaction = dotsViewModel::sendReaction,
+                        onSendChatMessage = { text, stickerId ->
+                            dotsViewModel.sendChatMessage(
+                                text = text,
+                                senderName = currentUserDisplayName.ifBlank { "Player" },
+                                stickerId = stickerId
+                            )
+                        },
+                        onSendDirectInvite = { targetUid ->
+                            dotsViewModel.sendDirectInvite(
+                                targetUid = targetUid,
+                                fromName = currentUserDisplayName.ifBlank { "Friend" }
+                            )
+                            viewModel.emitSnackbar("Dots & Boxes invite sent!")
+                        },
+                        onSendInviteToChat = { chatId, roomCode ->
+                            val normalized = roomCode.trim().uppercase()
+                            viewModel.sendDotsInviteToChat(chatId, normalized)
+                            val targetChat = allChats.firstOrNull { it.id == chatId }
+                            targetChat?.participantIds
+                                ?.filter { it.isNotBlank() && it != viewModel.currentUserId }
+                                ?.forEach { uid ->
+                                    dotsViewModel.sendDirectInvite(
+                                        targetUid = uid,
+                                        fromName = currentUserDisplayName.ifBlank { "Friend" }
+                                    )
+                                }
+                        },
+                        onLeaveRoom = {
+                            dotsViewModel.leaveRoom(currentUserDisplayName.ifBlank { "Player" })
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (dotsIsPlaying && !dotsPrepDone && dotsCode.isNotBlank()) {
+                        com.example.games.GamePrepOverlay(
+                            gameKind = com.example.games.MorganGameKind.DOTS,
+                            myUid = viewModel.currentUserId,
+                            activePlayerUids = dotsRoom?.players?.keys?.toList().orEmpty(),
+                            rtdbReadyPath = "dotsRooms/$dotsCode/readyPlayers",
+                            onPrepComplete = { dotsPrepDone = true },
+                            modifier = Modifier.fillMaxSize()
                         )
-                    },
-                    onSendDirectInvite = { targetUid ->
-                        dotsViewModel.sendDirectInvite(
-                            targetUid = targetUid,
-                            fromName = currentUserDisplayName.ifBlank { "Friend" }
-                        )
-                        viewModel.emitSnackbar("Dots & Boxes invite sent!")
-                    },
-                    onSendInviteToChat = { chatId, roomCode ->
-                        val normalized = roomCode.trim().uppercase()
-                        viewModel.sendDotsInviteToChat(chatId, normalized)
-                        val targetChat = allChats.firstOrNull { it.id == chatId }
-                        targetChat?.participantIds
-                            ?.filter { it.isNotBlank() && it != viewModel.currentUserId }
-                            ?.forEach { uid ->
-                                dotsViewModel.sendDirectInvite(
-                                    targetUid = uid,
-                                    fromName = currentUserDisplayName.ifBlank { "Friend" }
-                                )
-                            }
-                    },
-                    onLeaveRoom = {
-                        dotsViewModel.leaveRoom(currentUserDisplayName.ifBlank { "Player" })
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                    }
+                }
             } else if (inActiveLudoMatch) {
                 val ludoRivalryText by ludoViewModel.activeRivalryText.collectAsStateWithLifecycle()
-                LudoGameScreen(
-                    currentUserId = viewModel.currentUserId,
-                    boardState = ludoBoardState,
-                    chatMessagesFlow = ludoViewModel.chatMessages,
-                    isChatExpandedFlow = ludoViewModel.isChatExpanded,
-                    unreadCountFlow = ludoViewModel.unreadChatCount,
-                    reactionBubblesFlow = ludoViewModel.reactionBubbles,
-                    queuedDiceFlow = ludoViewModel.queuedDice,
-                    isAdminDockExpandedFlow = ludoViewModel.isAdminDockExpanded,
-                    adminOverridesFlow = ludoViewModel.adminOverrides,
-                    activeSoundboardEventFlow = ludoViewModel.activeSoundboardEvent,
-                    rivalryBadgeText = ludoRivalryText,
-                    isAdmin = isCurrentUserAdmin,
-                    adminSettings = adminSettings,
-                    isMuted = ludoMuted,
-                    onMinimizeToChats = { isLudoOverlayOpen = false },
-                    onToggleMute = ludoViewModel::toggleMute,
-                    onRollDice = ludoViewModel::onRollDiceTapped,
-                    onTokenTapped = ludoViewModel::onTokenTapped,
-                    onToggleChatExpanded = ludoViewModel::toggleChatExpanded,
-                    onSendQuickReaction = { reaction ->
-                        ludoViewModel.sendInGameChat(reaction, isQuickEmoji = true)
-                    },
-                    onSendBoardReaction = ludoViewModel::sendBoardReaction,
-                    onSendSoundboardSting = ludoViewModel::triggerSoundboardSting,
-                    onSendChatMessage = { text ->
-                        ludoViewModel.sendInGameChat(text, isQuickEmoji = false)
-                    },
-                    onSendChatMessageWithReply = { text, replySender, replyPreview ->
-                        ludoViewModel.sendInGameChat(
-                            text = text,
-                            isQuickEmoji = false,
-                            replyToSender = replySender,
-                            replyToPreview = replyPreview
+                val ludoCode = ludoBoardState.activeRoomCode.orEmpty()
+                var ludoPrepDone by remember(ludoCode) { mutableStateOf(false) }
+                DisposableEffect(ludoCode) {
+                    onDispose {
+                        com.example.games.ScopedGameAssetLoader.release(com.example.games.MorganGameKind.LUDO)
+                    }
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LudoGameScreen(
+                        currentUserId = viewModel.currentUserId,
+                        boardState = ludoBoardState,
+                        chatMessagesFlow = ludoViewModel.chatMessages,
+                        isChatExpandedFlow = ludoViewModel.isChatExpanded,
+                        unreadCountFlow = ludoViewModel.unreadChatCount,
+                        reactionBubblesFlow = ludoViewModel.reactionBubbles,
+                        queuedDiceFlow = ludoViewModel.queuedDice,
+                        isAdminDockExpandedFlow = ludoViewModel.isAdminDockExpanded,
+                        adminOverridesFlow = ludoViewModel.adminOverrides,
+                        activeSoundboardEventFlow = ludoViewModel.activeSoundboardEvent,
+                        rivalryBadgeText = ludoRivalryText,
+                        isAdmin = isCurrentUserAdmin,
+                        adminSettings = adminSettings,
+                        isMuted = ludoMuted,
+                        onMinimizeToChats = { isLudoOverlayOpen = false },
+                        onToggleMute = ludoViewModel::toggleMute,
+                        onRollDice = ludoViewModel::onRollDiceTapped,
+                        onTokenTapped = ludoViewModel::onTokenTapped,
+                        onToggleChatExpanded = ludoViewModel::toggleChatExpanded,
+                        onSendQuickReaction = { reaction ->
+                            ludoViewModel.sendInGameChat(reaction, isQuickEmoji = true)
+                        },
+                        onSendBoardReaction = ludoViewModel::sendBoardReaction,
+                        onSendSoundboardSting = ludoViewModel::triggerSoundboardSting,
+                        onSendChatMessage = { text ->
+                            ludoViewModel.sendInGameChat(text, isQuickEmoji = false)
+                        },
+                        onSendChatMessageWithReply = { text, replySender, replyPreview ->
+                            ludoViewModel.sendInGameChat(
+                                text = text,
+                                isQuickEmoji = false,
+                                replyToSender = replySender,
+                                replyToPreview = replyPreview
+                            )
+                        },
+                        onToggleAdminDock = ludoViewModel::toggleAdminDockExpanded,
+                        onCloseAdminDock = { ludoViewModel.setAdminDockExpanded(false) },
+                        onQueueDice = ludoViewModel::queueDice,
+                        onToggleAdminAutoLucky = { enabled ->
+                            scope.launch { adminPreferences.setAutoLuckyEnabled(enabled) }
+                        },
+                        onToggleAdminTokenShield = { enabled ->
+                            ludoViewModel.setAdminTokenShield(enabled)
+                            scope.launch { adminPreferences.setTokenShieldEnabled(enabled) }
+                        },
+                        onToggleAdminNoTripleSix = { enabled ->
+                            scope.launch { adminPreferences.setNoTripleSixPenalty(enabled) }
+                        },
+                        onSetOpponentNextDice = ludoViewModel::setOpponentNextDice,
+                        onForceUnlockAdminToken = ludoViewModel::forceUnlockAdminToken,
+                        onGrantAdminExtraTurn = ludoViewModel::grantAdminExtraTurn,
+                        onJumpAdminTokenHome = ludoViewModel::jumpAdminTokenHome,
+                        onPanicPlayNormal = handlePanicPlayNormal,
+                        onRematch = ludoViewModel::requestRematch,
+                        onLeaveRoom = ludoViewModel::leaveRoom,
+                        onRetryRoom = ludoViewModel::retryActiveRoom,
+                        onBackToLobby = ludoViewModel::dismissRoomErrorToLobby,
+                        onDismissDebugBanner = ludoViewModel::dismissDebugBanner,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (!ludoPrepDone && ludoCode.isNotBlank()) {
+                        com.example.games.GamePrepOverlay(
+                            gameKind = com.example.games.MorganGameKind.LUDO,
+                            myUid = viewModel.currentUserId,
+                            activePlayerUids = ludoBoardState.players.keys.toList(),
+                            rtdbReadyPath = "ludoRooms/$ludoCode/readyPlayers",
+                            onPrepComplete = { ludoPrepDone = true },
+                            modifier = Modifier.fillMaxSize()
                         )
-                    },
-                    onToggleAdminDock = ludoViewModel::toggleAdminDockExpanded,
-                    onCloseAdminDock = { ludoViewModel.setAdminDockExpanded(false) },
-                    onQueueDice = ludoViewModel::queueDice,
-                    onToggleAdminAutoLucky = { enabled ->
-                        scope.launch { adminPreferences.setAutoLuckyEnabled(enabled) }
-                    },
-                    onToggleAdminTokenShield = { enabled ->
-                        ludoViewModel.setAdminTokenShield(enabled)
-                        scope.launch { adminPreferences.setTokenShieldEnabled(enabled) }
-                    },
-                    onToggleAdminNoTripleSix = { enabled ->
-                        scope.launch { adminPreferences.setNoTripleSixPenalty(enabled) }
-                    },
-                    onSetOpponentNextDice = ludoViewModel::setOpponentNextDice,
-                    onForceUnlockAdminToken = ludoViewModel::forceUnlockAdminToken,
-                    onGrantAdminExtraTurn = ludoViewModel::grantAdminExtraTurn,
-                    onJumpAdminTokenHome = ludoViewModel::jumpAdminTokenHome,
-                    onPanicPlayNormal = handlePanicPlayNormal,
-                    onRematch = ludoViewModel::requestRematch,
-                    onLeaveRoom = ludoViewModel::leaveRoom,
-                    onRetryRoom = ludoViewModel::retryActiveRoom,
-                    onBackToLobby = ludoViewModel::dismissRoomErrorToLobby,
-                    onDismissDebugBanner = ludoViewModel::dismissDebugBanner,
-                    modifier = Modifier.fillMaxSize()
-                )
+                    }
+                }
             } else if (isSnakesBoardActive) {
-                com.example.snakes.SnakesGameScreen(
-                    currentUserId = viewModel.currentUserId,
-                    uiState = snakesUiState,
-                    onRollDice = {
-                        snakesViewModel.rollDice(currentUser?.username.orEmpty())
-                    },
-                    onSelectTheme = snakesViewModel::selectTheme,
-                    onSendReaction = snakesViewModel::sendReaction,
-                    onSendChatMessage = snakesViewModel::sendChatMessage,
-                    onToggleChatDrawer = snakesViewModel::toggleChatDrawer,
-                    onTurnAnimationFinished = snakesViewModel::onTurnAnimationFinished,
-                    onRematch = {
-                        snakesViewModel.rematch(currentUser?.username.orEmpty())
-                    },
-                    onLeaveRoom = {
-                        snakesViewModel.leaveRoom(currentUser?.username.orEmpty())
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                val snakesRoom = snakesUiState.room
+                val snakesCode = snakesRoom?.meta?.roomCode.orEmpty()
+                val snakesKey = if (snakesUiState.isSoloMode) "solo_${snakesRoom?.meta?.createdAt ?: 0L}" else snakesCode
+                var snakesPrepDone by remember(snakesKey) { mutableStateOf(false) }
+                DisposableEffect(snakesKey) {
+                    onDispose {
+                        com.example.games.ScopedGameAssetLoader.release(com.example.games.MorganGameKind.SNAKES)
+                    }
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    com.example.snakes.SnakesGameScreen(
+                        currentUserId = viewModel.currentUserId,
+                        uiState = snakesUiState,
+                        onRollDice = {
+                            snakesViewModel.rollDice(currentUser?.username.orEmpty())
+                        },
+                        onSelectTheme = snakesViewModel::selectTheme,
+                        onSendReaction = snakesViewModel::sendReaction,
+                        onSendChatMessage = snakesViewModel::sendChatMessage,
+                        onToggleChatDrawer = snakesViewModel::toggleChatDrawer,
+                        onTurnAnimationFinished = snakesViewModel::onTurnAnimationFinished,
+                        onRematch = {
+                            snakesViewModel.rematch(currentUser?.username.orEmpty())
+                        },
+                        onLeaveRoom = {
+                            snakesViewModel.leaveRoom(currentUser?.username.orEmpty())
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (!snakesPrepDone) {
+                        com.example.games.GamePrepOverlay(
+                            gameKind = com.example.games.MorganGameKind.SNAKES,
+                            myUid = viewModel.currentUserId,
+                            activePlayerUids = if (snakesUiState.isSoloMode) emptyList() else snakesRoom?.players?.keys?.toList().orEmpty(),
+                            rtdbReadyPath = if (snakesUiState.isSoloMode || snakesCode.isBlank()) null else "snakesRooms/$snakesCode/readyPlayers",
+                            onPrepComplete = { snakesPrepDone = true },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
             }
         }
 
@@ -1706,68 +1770,88 @@ fun MorganWorkspaceScreen(
             BackHandler(enabled = LocalWarmOverlayActive.current) {
                 localLudoController.stopMatch()
             }
-            LudoGameScreen(
-                currentUserId = viewModel.currentUserId,
-                boardState = localLudoBoardState,
-                chatMessagesFlow = localLudoController.chatMessages,
-                isChatExpandedFlow = localLudoController.isChatExpanded,
-                unreadCountFlow = localLudoController.unreadChatCount,
-                reactionBubblesFlow = localLudoController.reactionBubbles,
-                queuedDiceFlow = localLudoController.queuedDice,
-                isAdminDockExpandedFlow = localLudoController.isAdminDockExpanded,
-                adminOverridesFlow = localLudoController.adminOverrides,
-                activeSoundboardEventFlow = localLudoController.activeSoundboardEvent,
-                isAdmin = isCurrentUserAdmin,
-                adminSettings = adminSettings,
-                isMuted = localLudoMuted,
-                isLocalTestMode = true,
-                isFullSandbox = localLudoConfig.mode == LocalLudoMode.FULL_SANDBOX,
-                onRestartLocalMatch = { localLudoController.restartMatch() },
-                onMinimizeToChats = { localLudoController.stopMatch() },
-                onToggleMute = localLudoController::toggleMute,
-                onRollDice = localLudoController::onRollDiceTapped,
-                onTokenTapped = localLudoController::onTokenTapped,
-                onToggleChatExpanded = localLudoController::toggleChatExpanded,
-                onSendQuickReaction = { reaction ->
-                    localLudoController.sendInGameChat(reaction, isQuickEmoji = true)
-                },
-                onSendBoardReaction = localLudoController::sendBoardReaction,
-                onSendSoundboardSting = localLudoController::triggerSoundboardSting,
-                onSendChatMessage = { text ->
-                    localLudoController.sendInGameChat(text, isQuickEmoji = false)
-                },
-                onSendChatMessageWithReply = { text, replySender, replyPreview ->
-                    localLudoController.sendInGameChat(
-                        text = text,
-                        isQuickEmoji = false,
-                        replyToSender = replySender,
-                        replyToPreview = replyPreview
+            var localLudoPrepDone by remember(isLocalLudoActive, localLudoConfig) { mutableStateOf(false) }
+            DisposableEffect(isLocalLudoActive) {
+                onDispose {
+                    if (!isLocalLudoActive) {
+                        com.example.games.ScopedGameAssetLoader.release(com.example.games.MorganGameKind.LUDO)
+                    }
+                }
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+                LudoGameScreen(
+                    currentUserId = viewModel.currentUserId,
+                    boardState = localLudoBoardState,
+                    chatMessagesFlow = localLudoController.chatMessages,
+                    isChatExpandedFlow = localLudoController.isChatExpanded,
+                    unreadCountFlow = localLudoController.unreadChatCount,
+                    reactionBubblesFlow = localLudoController.reactionBubbles,
+                    queuedDiceFlow = localLudoController.queuedDice,
+                    isAdminDockExpandedFlow = localLudoController.isAdminDockExpanded,
+                    adminOverridesFlow = localLudoController.adminOverrides,
+                    activeSoundboardEventFlow = localLudoController.activeSoundboardEvent,
+                    isAdmin = isCurrentUserAdmin,
+                    adminSettings = adminSettings,
+                    isMuted = localLudoMuted,
+                    isLocalTestMode = true,
+                    isFullSandbox = localLudoConfig.mode == LocalLudoMode.FULL_SANDBOX,
+                    onRestartLocalMatch = { localLudoController.restartMatch() },
+                    onMinimizeToChats = { localLudoController.stopMatch() },
+                    onToggleMute = localLudoController::toggleMute,
+                    onRollDice = localLudoController::onRollDiceTapped,
+                    onTokenTapped = localLudoController::onTokenTapped,
+                    onToggleChatExpanded = localLudoController::toggleChatExpanded,
+                    onSendQuickReaction = { reaction ->
+                        localLudoController.sendInGameChat(reaction, isQuickEmoji = true)
+                    },
+                    onSendBoardReaction = localLudoController::sendBoardReaction,
+                    onSendSoundboardSting = localLudoController::triggerSoundboardSting,
+                    onSendChatMessage = { text ->
+                        localLudoController.sendInGameChat(text, isQuickEmoji = false)
+                    },
+                    onSendChatMessageWithReply = { text, replySender, replyPreview ->
+                        localLudoController.sendInGameChat(
+                            text = text,
+                            isQuickEmoji = false,
+                            replyToSender = replySender,
+                            replyToPreview = replyPreview
+                        )
+                    },
+                    onToggleAdminDock = localLudoController::toggleAdminDock,
+                    onCloseAdminDock = localLudoController::closeAdminDock,
+                    onQueueDice = localLudoController::queueDice,
+                    onToggleAdminAutoLucky = { enabled ->
+                        scope.launch { adminPreferences.setAutoLuckyEnabled(enabled) }
+                    },
+                    onToggleAdminTokenShield = { enabled ->
+                        scope.launch { adminPreferences.setTokenShieldEnabled(enabled) }
+                    },
+                    onToggleAdminNoTripleSix = { enabled ->
+                        scope.launch { adminPreferences.setNoTripleSixPenalty(enabled) }
+                    },
+                    onSetOpponentNextDice = localLudoController::setOpponentNextDice,
+                    onForceUnlockAdminToken = localLudoController::forceUnlockAdminToken,
+                    onGrantAdminExtraTurn = localLudoController::grantAdminExtraTurn,
+                    onJumpAdminTokenHome = localLudoController::jumpAdminTokenHome,
+                    onPanicPlayNormal = {
+                        localLudoController.triggerPanicPlayNormal()
+                        scope.launch { adminPreferences.resetToNormalMode() }
+                    },
+                    onRematch = localLudoController::restartMatch,
+                    onLeaveRoom = localLudoController::stopMatch,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (isLocalLudoActive && !localLudoPrepDone) {
+                    com.example.games.GamePrepOverlay(
+                        gameKind = com.example.games.MorganGameKind.LUDO,
+                        myUid = viewModel.currentUserId,
+                        activePlayerUids = emptyList(),
+                        rtdbReadyPath = null,
+                        onPrepComplete = { localLudoPrepDone = true },
+                        modifier = Modifier.fillMaxSize()
                     )
-                },
-                onToggleAdminDock = localLudoController::toggleAdminDock,
-                onCloseAdminDock = localLudoController::closeAdminDock,
-                onQueueDice = localLudoController::queueDice,
-                onToggleAdminAutoLucky = { enabled ->
-                    scope.launch { adminPreferences.setAutoLuckyEnabled(enabled) }
-                },
-                onToggleAdminTokenShield = { enabled ->
-                    scope.launch { adminPreferences.setTokenShieldEnabled(enabled) }
-                },
-                onToggleAdminNoTripleSix = { enabled ->
-                    scope.launch { adminPreferences.setNoTripleSixPenalty(enabled) }
-                },
-                onSetOpponentNextDice = localLudoController::setOpponentNextDice,
-                onForceUnlockAdminToken = localLudoController::forceUnlockAdminToken,
-                onGrantAdminExtraTurn = localLudoController::grantAdminExtraTurn,
-                onJumpAdminTokenHome = localLudoController::jumpAdminTokenHome,
-                onPanicPlayNormal = {
-                    localLudoController.triggerPanicPlayNormal()
-                    scope.launch { adminPreferences.resetToNormalMode() }
-                },
-                onRematch = localLudoController::restartMatch,
-                onLeaveRoom = localLudoController::stopMatch,
-                modifier = Modifier.fillMaxSize()
-            )
+                }
+            }
         }
 
         // Strict Super Admin Command Center Overlay (strictly on-demand; disposes all RTDB/Firestore listeners on close)
@@ -2122,7 +2206,8 @@ fun MorganWorkspaceScreen(
                     existingDmPeerUids = existingDmPeerUids,
                     requestsByPeerUid = chatRequestsByPeerUid,
                     myFollowingUids = myFollowingUids,
-                    myFollowerUids = myFollowerUids
+                    myFollowerUids = myFollowerUids,
+                    isCurrentUserAdmin = isCurrentUserAdmin
                 ),
                 isConnectionBusy = uidToShow.isNotBlank() && uidToShow in busyRequestPeerUids,
                 onToggleFollow = { viewModel.toggleFollowUser(resolvedContact) },
@@ -2140,6 +2225,7 @@ fun MorganWorkspaceScreen(
                 onOpenFollowersSheet = { tab ->
                     followersSheetTarget = resolvedContact to tab
                 },
+                isCurrentUserAdmin = isCurrentUserAdmin,
                 modifier = Modifier.fillMaxSize()
             )
         }

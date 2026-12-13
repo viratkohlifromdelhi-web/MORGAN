@@ -246,6 +246,26 @@ class ChessViewModel(
         }
     }
 
+    fun resetTurnClockAfterPrep() {
+        val room = _uiState.value.room ?: return
+        if (room.game.phaseEnum != ChessRoomStatus.PLAYING || room.game.moveSeq > 0) return
+        val nowMs = ChessClockEngine.nowServerMs()
+        _uiState.update { state ->
+            val r = state.room ?: return@update state
+            if (r.game.moveSeq > 0) state else state.copy(
+                room = r.copy(
+                    game = r.game.copy(
+                        turnStartedAt = nowMs,
+                        lastTurnStartedAt = nowMs
+                    )
+                )
+            )
+        }
+        viewModelScope.launch {
+            repository.resetTurnClockAfterPrep(room.meta.roomCode)
+        }
+    }
+
     fun offerDraw() {
         val code = _uiState.value.activeRoomCode ?: return
         viewModelScope.launch { repository.offerDraw(code, currentUserId) }

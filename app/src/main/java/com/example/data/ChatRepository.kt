@@ -1254,17 +1254,57 @@ class ChatRepository(
                 "Enter a valid 10-digit mobile number."
             }
 
-            // Reserve username atomically in `usernames/{cleanUsername}` if new or changed
+            // Read current Firestore user doc so we know the user's true existing username & admin status
+            // even if local ViewModel state wasn't hydrated yet.
+            val userRef = db.collection("users").document(uid)
+            val existingUserSnap = runCatching { userRef.get().await() }.getOrNull()
+            val firestoreOwnUsername = ProfileCompletionValidator.normalizeUsername(
+                existingUserSnap?.getString("username").orEmpty()
+            )
+            val existingOwnUsername = cleanPrevUsername.ifBlank { firestoreOwnUsername }
+            val isKeepingOwnUsername = existingOwnUsername.isNotBlank() && cleanUsername == existingOwnUsername
+            val isCallerSuperAdmin = uid == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_UID ||
+                existingUserSnap?.getBoolean("isSuperAdmin") == true ||
+                existingUserSnap?.getString("role")?.equals("super_admin", ignoreCase = true) == true
+
             val usernameRef = db.collection("usernames").document(cleanUsername)
-            val existingHandle = usernameRef.get().await()
-            if (existingHandle.exists()) {
-                val ownerUid = existingHandle.getString("uid").orEmpty()
-                if (ownerUid.isNotBlank() && ownerUid != uid) {
+            val existingHandle = runCatching { usernameRef.get().await() }.getOrNull()
+
+            // 1. Self-Match Exclusion:
+            // Skip uniqueness check completely when the user is keeping their own existing username.
+            if (!isKeepingOwnUsername) {
+                // 1a. Check `usernames/{cleanUsername}` — taken ONLY if owned by a DIFFERENT active uid
+                if (existingHandle != null && existingHandle.exists()) {
+                    val ownerUid = existingHandle.getString("uid")?.trim().orEmpty()
+                    if (ownerUid.isNotBlank() && ownerUid != uid) {
+                        val deletedOwner = runCatching {
+                            db.collection("deletedAccounts").document(ownerUid).get().await().exists()
+                        }.getOrDefault(false)
+                        if (!deletedOwner) {
+                            return Result.failure(
+                                IllegalArgumentException("Username @$cleanUsername is already taken. Try another one.")
+                            )
+                        }
+                    }
+                }
+
+                // 1b. Check `users.whereEqualTo("username", cleanUsername)` — taken ONLY if any doc has id != currentUid
+                val matchingUsers = runCatching {
+                    db.collection("users")
+                        .whereEqualTo("username", cleanUsername)
+                        .limit(5)
+                        .get()
+                        .await()
+                }.getOrNull()
+                val otherOwnerDoc = matchingUsers?.documents?.firstOrNull { it.id != uid }
+                if (otherOwnerDoc != null) {
                     val deletedOwner = runCatching {
-                        db.collection("deletedAccounts").document(ownerUid).get().await().exists()
+                        db.collection("deletedAccounts").document(otherOwnerDoc.id).get().await().exists()
                     }.getOrDefault(false)
                     if (!deletedOwner) {
-                        return Result.failure(IllegalArgumentException("Username @$cleanUsername is already taken. Try another one."))
+                        return Result.failure(
+                            IllegalArgumentException("Username @$cleanUsername is already taken. Try another one.")
+                        )
                     }
                 }
             }
@@ -1278,6 +1318,8 @@ class ChatRepository(
             val device = DeviceMetadataCollector.collect()
             val activeAuthEmail = auth.currentUser?.email?.trim()?.lowercase(Locale.US).orEmpty()
 
+            // 2. Safe Merge Update: preserves isAdmin, isSuperAdmin, role, photoURL, followersCount,
+            //    followingCount, ludoStats, chessStats, etc. via SetOptions.merge()
             val userUpdates = mutableMapOf<String, Any>(
                 "uid" to uid,
                 "username" to cleanUsername,
@@ -1286,8 +1328,6 @@ class ChatRepository(
                 "email" to cleanEmail,
                 "phone" to formattedPhone,
                 "phoneNumber" to formattedPhone,
-                "bio" to cleanBio,
-                "city" to cleanCity,
                 "profileCompleted" to true,
                 "accountSetupCompleted" to true,
                 "searchKeywords" to keywords,
@@ -1295,6 +1335,12 @@ class ChatRepository(
                 "lastActiveAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (cleanBio.isNotBlank() || existingUserSnap?.getString("bio").isNullOrBlank()) {
+                userUpdates["bio"] = cleanBio
+            }
+            if (cleanCity.isNotBlank() || existingUserSnap?.getString("city").isNullOrBlank()) {
+                userUpdates["city"] = cleanCity
+            }
             if (activeAuthEmail.isNotBlank()) {
                 userUpdates["authEmail"] = activeAuthEmail
             }
@@ -1319,23 +1365,32 @@ class ChatRepository(
             )
 
             val batch = db.batch()
-            val userRef = db.collection("users").document(uid)
             val privateRef = userRef.collection("private").document("details")
             batch.set(userRef, userUpdates, SetOptions.merge())
             batch.set(privateRef, privatePayload, SetOptions.merge())
-            batch.set(
-                usernameRef,
-                mapOf(
-                    "uid" to uid,
-                    "username" to cleanUsername,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ),
-                SetOptions.merge()
-            )
-            if (cleanPrevUsername.isNotBlank() && cleanPrevUsername != cleanUsername) {
+
+            val existingHandleOwnerUid = existingHandle?.getString("uid")?.trim().orEmpty()
+            val canSafelyClaimHandle = existingHandle == null ||
+                !existingHandle.exists() ||
+                existingHandleOwnerUid == uid ||
+                isCallerSuperAdmin ||
+                !isKeepingOwnUsername
+
+            if (canSafelyClaimHandle) {
+                batch.set(
+                    usernameRef,
+                    mapOf(
+                        "uid" to uid,
+                        "username" to cleanUsername,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+            }
+            if (existingOwnUsername.isNotBlank() && existingOwnUsername != cleanUsername) {
                 runCatching {
-                    val prevSnap = db.collection("usernames").document(cleanPrevUsername).get().await()
-                    if (prevSnap.exists() && prevSnap.getString("uid") == uid) {
+                    val prevSnap = db.collection("usernames").document(existingOwnUsername).get().await()
+                    if (prevSnap.exists() && prevSnap.getString("uid")?.trim() == uid) {
                         batch.delete(prevSnap.reference)
                     }
                 }
@@ -2446,6 +2501,60 @@ class ChatRepository(
         )
     }
 
+    /**
+     * Delta-only Firestore listener: queries ONLY messages newer than (or within a short overlap
+     * window of) [afterTimestampMs] so cached per-chat history in `chat_{chatId}.json` is never
+     * re-downloaded in full on every open. Captures new messages plus live tick/reaction edits
+     * on recent messages.
+     */
+    fun observeDeltaMessages(
+        chatId: String,
+        currentUid: String,
+        afterTimestampMs: Long
+    ): Flow<MessageWindowSnapshot> = flow {
+        require(chatId.isNotBlank()) { "chatId must not be blank" }
+        val path = "chats/$chatId/messages"
+        // Include a small overlap window (last 10 min or at least afterTimestampMs - 1s) so recent
+        // read/delivered tick updates & reactions still propagate without fetching all 150 messages.
+        val floorMs = (afterTimestampMs - 5_000L).coerceAtLeast(0L)
+        val query = if (floorMs > 0L) {
+            db.collection("chats")
+                .document(chatId)
+                .collection("messages")
+                .whereGreaterThanOrEqualTo("createdAt", Timestamp(java.util.Date(floorMs)))
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .limit(ChatSchemaConstants.INITIAL_MESSAGE_PAGE_SIZE)
+        } else {
+            db.collection("chats")
+                .document(chatId)
+                .collection("messages")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(ChatSchemaConstants.INITIAL_MESSAGE_PAGE_SIZE)
+        }
+        emitAll(
+            query.snapshots(MetadataChanges.INCLUDE)
+                .map { snapshot ->
+                    val docs = snapshot.documents
+                    val parsed = docs.mapNotNull { doc -> runCatching { doc.toChatMessage() }.getOrNull() }
+                    val chronological = if (floorMs > 0L) parsed else parsed.reversed()
+                    MessageWindowSnapshot(
+                        messages = chronological,
+                        oldestSnapshot = if (floorMs > 0L) null else docs.lastOrNull(),
+                        mightHaveMore = true
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = unwrapFirestoreException(error)
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == currentUid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw if (error is Exception) withPathContext(error, path) else error
+                }
+        )
+    }
+
     suspend fun loadOlderMessages(
         chatId: String,
         cursor: DocumentSnapshot
@@ -2657,8 +2766,15 @@ class ChatRepository(
             val batch = db.batch()
             batch.set(messageRef, messagePayload)
             batch.update(chatRef, chatUpdates)
-            batch.commit().await()
+
+            // Fire high-priority push notification IN PARALLEL with the Firestore write
+            // (eliminates multi-second round-trip delay before FCM leaves the device).
             if (uid == senderId) {
+                ActiveChatTracker.markMessageSeen(
+                    chatId = chatId,
+                    messageId = messageRef.id,
+                    messageTimestampMs = System.currentTimeMillis()
+                )
                 if (resolvedRecipients.isNotEmpty()) {
                     PushDispatcher.notifyNewMessage(
                         chatId = chatId,
@@ -2671,6 +2787,23 @@ class ChatRepository(
                         groupName = cachedRoom?.groupName.orEmpty(),
                         mediaType = type.wireValue
                     )
+                }
+            }
+
+            batch.commit().await()
+            if (uid == senderId) {
+                // When Admin sends a direct message to any user, ensure chat_requests/{pairId}
+                // is auto-upserted as "accepted" so the recipient can reply back seamlessly.
+                val isAdminSender = ConnectionRepository.isCurrentUserAdmin(
+                    AppPreloader.cachedCurrentUserProfile.value
+                ) || uid == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_UID
+                if (isAdminSender && cachedRoom?.isGroup != true && resolvedRecipients.size == 1) {
+                    runCatching {
+                        ConnectionRepository(db).ensureAcceptedByAdmin(
+                            adminUid = uid,
+                            targetUid = resolvedRecipients.first()
+                        )
+                    }
                 }
                 runCatching {
                     val statUpdates = mutableMapOf<String, Any>(

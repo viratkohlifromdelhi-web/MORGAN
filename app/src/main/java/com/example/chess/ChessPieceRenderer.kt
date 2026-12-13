@@ -54,6 +54,10 @@ object ChessPieceSpriteCache {
         targetSizePx: Int = DEFAULT_SPRITE_SIZE
     ): ImageBitmap = getSprite(ChessPieceInfo(type = type, side = side), targetSizePx)
 
+    fun clear() {
+        cache.clear()
+    }
+
     private fun renderNeoPieceSprite(piece: ChessPieceInfo, sizePx: Int): ImageBitmap {
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = AndroidCanvas(bmp)

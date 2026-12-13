@@ -10,6 +10,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.messaging.FirebaseMessaging
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -64,11 +66,16 @@ object PushDispatcher {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(7, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(7, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+            .retryOnConnectionFailure(true)
             .build()
     }
+
+    // Fast in-memory recipient token cache to avoid sequential Firestore reads on every message send
+    private val cachedRecipientTokens = ConcurrentHashMap<String, List<String>>()
 
     @Volatile
     private var appContextRef: Context? = null
@@ -358,7 +365,8 @@ object PushDispatcher {
                     put("groupName", groupName)
                     put("mediaType", mediaType.ifBlank { "text" })
                     put("timestamp", nowStr)
-                    put("priority", "high")
+                    put("sentAtMs", nowStr)
+                    put("priority", "HIGH")
                     put("dataOnly", "true")
                 }
 
@@ -380,6 +388,30 @@ object PushDispatcher {
                 )
             }
         }
+    }
+
+    fun sendChatPush(
+        chatId: String,
+        messageId: String,
+        senderId: String,
+        senderName: String,
+        recipientUids: List<String>,
+        body: String,
+        isGroup: Boolean = false,
+        groupName: String = "",
+        mediaType: String = "text"
+    ) {
+        notifyNewMessage(
+            chatId = chatId,
+            messageId = messageId,
+            senderId = senderId,
+            senderName = senderName,
+            recipientUids = recipientUids,
+            preview = body,
+            isGroup = isGroup,
+            groupName = groupName,
+            mediaType = mediaType
+        )
     }
 
     fun notifyGameInvite(
@@ -409,6 +441,7 @@ object PushDispatcher {
 
                 val safeSender = senderName.ifBlank { "Friend" }
                 val safePreview = preview.take(240)
+                val nowStr = System.currentTimeMillis().toString()
                 val dataObj = JSONObject().apply {
                     put("type", "game_invite")
                     put("gameType", gameType.trim().lowercase().ifBlank { "ludo" })
@@ -416,8 +449,9 @@ object PushDispatcher {
                     put("senderId", senderId)
                     put("senderName", safeSender)
                     put("preview", safePreview)
-                    put("timestamp", System.currentTimeMillis().toString())
-                    put("priority", "high")
+                    put("timestamp", nowStr)
+                    put("sentAtMs", nowStr)
+                    put("priority", "HIGH")
                     put("dataOnly", "true")
                 }
 
@@ -506,6 +540,7 @@ object PushDispatcher {
                 )
                 if (tokens.isEmpty()) return@launch
                 val senderPhoto = AppPreloader.usersById.value[senderId]?.photoURL.orEmpty()
+                val nowStr = System.currentTimeMillis().toString()
                 val dataObj = JSONObject().apply {
                     put("type", eventType)
                     put("senderId", senderId)
@@ -514,8 +549,9 @@ object PushDispatcher {
                     put("title", title)
                     put("body", body)
                     put("preview", body)
-                    put("timestamp", System.currentTimeMillis().toString())
-                    put("priority", "high")
+                    put("timestamp", nowStr)
+                    put("sentAtMs", nowStr)
+                    put("priority", "HIGH")
                     put("dataOnly", "true")
                 }
                 postPushPayloadWithRetry(
@@ -611,7 +647,8 @@ object PushDispatcher {
             put("groupName", "")
             put("mediaType", "text")
             put("timestamp", now.toString())
-            put("priority", "high")
+            put("sentAtMs", now.toString())
+            put("priority", "HIGH")
             put("dataOnly", "true")
         }
 
@@ -649,11 +686,36 @@ object PushDispatcher {
                 Log.d(TAG, "Skipping push to blocked user $uid")
                 continue
             }
-            var foundAny = false
-            var isBlockedByRecipient = false
+
+            // 1. Instant in-memory cache hit from AppPreloader.usersById (0ms, zero Firestore round-trip)
+            val cachedProfile = preloaded[uid]
+            if (cachedProfile != null) {
+                if (enforceBlockList && senderId.isNotBlank() && senderId in cachedProfile.blockedUids) {
+                    Log.d(TAG, "Skipping push: cached recipient $uid blocked sender $senderId")
+                    continue
+                }
+                val fromProfile = LinkedHashSet<String>()
+                cachedProfile.fcmToken.trim().takeIf { it.isNotBlank() }?.let { fromProfile.add(it) }
+                cachedProfile.fcmTokens.map { it.trim() }.filter { it.isNotBlank() }.forEach { fromProfile.add(it) }
+                if (fromProfile.isNotEmpty()) {
+                    val tokenList = fromProfile.toList()
+                    cachedRecipientTokens[uid] = tokenList
+                    tokens.addAll(tokenList)
+                    continue
+                }
+            }
+
+            // 2. Warm local token cache hit from previous sends
+            val warmCached = cachedRecipientTokens[uid]
+            if (!warmCached.isNullOrEmpty()) {
+                tokens.addAll(warmCached)
+                continue
+            }
+
+            // 3. Cache miss ONLY: fall back to a bounded Firestore lookup and cache the result
             if (db != null) {
                 val snap = runCatching {
-                    withTimeoutOrNull(3_500L) {
+                    withTimeoutOrNull(2_500L) {
                         db.collection("users").document(uid).get().await()
                     }
                 }.getOrNull()
@@ -663,38 +725,23 @@ object PushDispatcher {
                             ?.mapNotNull { it as? String }
                             .orEmpty()
                         if (senderId in theirBlocked) {
-                            isBlockedByRecipient = true
+                            Log.d(TAG, "Skipping push: recipient $uid blocked sender $senderId")
+                            continue
                         }
                     }
-                    if (!isBlockedByRecipient) {
-                        val single = snap.getString("fcmToken")?.trim().orEmpty()
-                        if (single.isNotBlank()) {
-                            tokens.add(single)
-                            foundAny = true
-                        }
-                        val arr = (snap.get("fcmTokens") as? List<*>)
-                            ?.mapNotNull { (it as? String)?.trim() }
-                            ?.filter { it.isNotBlank() }
-                            .orEmpty()
-                        if (arr.isNotEmpty()) {
-                            tokens.addAll(arr)
-                            foundAny = true
-                        }
+                    val fetched = LinkedHashSet<String>()
+                    val single = snap.getString("fcmToken")?.trim().orEmpty()
+                    if (single.isNotBlank()) fetched.add(single)
+                    val arr = (snap.get("fcmTokens") as? List<*>)
+                        ?.mapNotNull { (it as? String)?.trim() }
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                    fetched.addAll(arr)
+                    if (fetched.isNotEmpty()) {
+                        val tokenList = fetched.toList()
+                        cachedRecipientTokens[uid] = tokenList
+                        tokens.addAll(tokenList)
                     }
-                }
-            }
-            if (isBlockedByRecipient) {
-                Log.d(TAG, "Skipping push: recipient $uid blocked sender $senderId")
-                continue
-            }
-            if (!foundAny) {
-                val cached = preloaded[uid]
-                if (cached != null) {
-                    if (enforceBlockList && senderId.isNotBlank() && senderId in cached.blockedUids) {
-                        continue
-                    }
-                    cached.fcmToken.trim().takeIf { it.isNotBlank() }?.let { tokens.add(it) }
-                    cached.fcmTokens.map { it.trim() }.filter { it.isNotBlank() }.forEach { tokens.add(it) }
                 }
             }
         }
@@ -720,8 +767,9 @@ object PushDispatcher {
         }
 
         val supabaseKey = resolveSupabaseKey()
+        // Keep optional Firebase ID token fetch tightly bounded so it never stalls push delivery
         val firebaseIdToken = runCatching {
-            withTimeoutOrNull(2_000L) {
+            withTimeoutOrNull(600L) {
                 FirebaseProvider.getAuth(appContextRef).getOrNull()
                     ?.currentUser
                     ?.getIdToken(false)
@@ -738,12 +786,22 @@ object PushDispatcher {
             val v = data.opt(k)
             cleanStringData.put(k, if (v == null || v === JSONObject.NULL) "" else v.toString())
         }
+        if (cleanStringData.optString("sentAtMs").isBlank()) {
+            cleanStringData.put("sentAtMs", System.currentTimeMillis().toString())
+        }
+
+        val androidConfig = JSONObject().apply {
+            put("priority", "HIGH")
+            put("ttl", "60s")
+        }
 
         val bodyJson = JSONObject().apply {
             put("tokens", JSONArray(tokens))
             put("recipientUids", JSONArray(recipientUids))
             put("databaseId", FirebaseProvider.FIRESTORE_DATABASE_ID)
-            put("priority", "high")
+            put("priority", "HIGH")
+            put("ttl", "60s")
+            put("android", androidConfig)
             put("dataOnly", true)
             put("title", title)
             put("body", body)

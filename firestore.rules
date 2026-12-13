@@ -131,7 +131,10 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
         isValidChatRequest(request.resource.data) &&
         request.resource.data.fromUid == request.auth.uid &&
-        request.resource.data.status == 'pending';
+        (
+          request.resource.data.status == 'pending' ||
+          (isSuperAdmin() && request.resource.data.status == 'accepted')
+        );
       allow update: if isSignedIn() &&
         isValidChatRequest(request.resource.data) && (
           isSuperAdmin() ||

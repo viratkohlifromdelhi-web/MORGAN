@@ -139,6 +139,7 @@ fun WorldScreen(
     onOpenRequestsSheet: () -> Unit = {},
     precomputedDisplayedUsers: List<UserProfile>? = null,
     precomputedOnlineCount: Int? = null,
+    isCurrentUserAdmin: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -557,7 +558,8 @@ fun WorldScreen(
                                 existingDmPeerUids = existingDmPeerUids,
                                 requestsByPeerUid = chatRequestsByPeerUid,
                                 myFollowingUids = myFollowingUids,
-                                myFollowerUids = myFollowerUids
+                                myFollowerUids = myFollowerUids,
+                                isCurrentUserAdmin = isCurrentUserAdmin
                             )
                             WorldUserCard(
                                 user = user,

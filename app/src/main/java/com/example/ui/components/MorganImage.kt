@@ -47,8 +47,9 @@ object MorganImageRequests {
     }
 
     /**
-     * Produces a deterministic cache key that preserves the immutable path (e.g., Supabase
-     * storage object path) while stripping volatile signed query tokens (`token=`, `sig=`, etc.).
+     * Produces a deterministic cache key that preserves the immutable path and explicit version
+     * parameters (`v`, `version`, `updated`, `rev`) while stripping volatile signed query tokens
+     * (`token=`, `sig=`, `signature=`, `expires=`, `x-amz-*`, etc.).
      */
     fun stableCacheKey(rawUrl: String, bucketTag: String): String {
         val trimmed = rawUrl.trim()
@@ -59,11 +60,17 @@ object MorganImageRequests {
             if (scheme == "http" || scheme == "https") {
                 val host = uri.host.orEmpty().lowercase()
                 val path = uri.path.orEmpty()
-                if (host.isNotBlank() && path.isNotBlank()) {
+                val versionParams = listOf("v", "version", "updated", "rev")
+                    .mapNotNull { key ->
+                        uri.getQueryParameter(key)?.takeIf { it.isNotBlank() }?.let { "$key=$it" }
+                    }
+                    .joinToString("&")
+                val base = if (host.isNotBlank() && path.isNotBlank()) {
                     "$scheme://$host$path"
                 } else {
                     trimmed.substringBefore('?')
                 }
+                if (versionParams.isNotEmpty()) "$base?$versionParams" else base
             } else {
                 trimmed
             }

@@ -330,6 +330,11 @@ object NotificationWatcher {
         val senderId = doc.getString("lastMessageSenderId").orEmpty()
         if (senderId.isBlank() || senderId == myUid || senderId == ChatSchemaConstants.SYSTEM_SENDER_ID) return
         if (msgTs > 0L && nowMs - msgTs > MISSED_MESSAGE_WINDOW_MS) return
+        if (ActiveChatTracker.isViewingChatInForeground(doc.id)) return
+        val watcherCtx = appContextRef
+        if (watcherCtx != null && ActiveChatTracker.hasSeenMessage(watcherCtx, doc.id, "", msgTs)) {
+            return
+        }
 
         @Suppress("UNCHECKED_CAST")
         val unreadMap = doc.get("unreadCount") as? Map<String, Any?>

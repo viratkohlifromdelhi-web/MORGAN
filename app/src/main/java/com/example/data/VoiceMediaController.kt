@@ -115,10 +115,14 @@ data class AudioPlaybackUiState(
     val speed: Float = 1.0f
 )
 
-class VoicePlaybackManager(private val scope: CoroutineScope) {
+class VoicePlaybackManager(
+    private val scope: CoroutineScope,
+    private val context: Context? = null
+) {
     private var mediaPlayer: MediaPlayer? = null
     private var isPrepared: Boolean = false
     private var tickerJob: Job? = null
+    private var prepareJob: Job? = null
     private var currentUrl: String? = null
 
     private val _state = MutableStateFlow(AudioPlaybackUiState())
@@ -128,8 +132,8 @@ class VoicePlaybackManager(private val scope: CoroutineScope) {
         if (url.isBlank()) return
         val current = _state.value
         val activePlayer = mediaPlayer
-        if (current.activeMessageId == messageId && activePlayer != null) {
-            if (!isPrepared || current.isBuffering) {
+        if (current.activeMessageId == messageId && (activePlayer != null || prepareJob?.isActive == true)) {
+            if (!isPrepared || current.isBuffering || activePlayer == null) {
                 // Still preparing asynchronously: tapping cancels buffering instead of calling start() illegally.
                 release()
                 return
@@ -165,6 +169,25 @@ class VoicePlaybackManager(private val scope: CoroutineScope) {
             speed = current.speed
         )
 
+        val appCtx = context?.applicationContext
+        val localCached = if (appCtx != null) MediaFileCache.getLocalFile(appCtx, url, "m4a") else null
+        if (localCached != null) {
+            startMediaPlayer(localCached.absolutePath)
+            return
+        }
+
+        if (appCtx != null && (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))) {
+            prepareJob = scope.launch {
+                val downloaded = MediaFileCache.getOrDownloadFile(appCtx, url, defaultExt = "m4a")
+                if (_state.value.activeMessageId != messageId || currentUrl != url) return@launch
+                startMediaPlayer(downloaded?.absolutePath ?: url)
+            }
+        } else {
+            startMediaPlayer(url)
+        }
+    }
+
+    private fun startMediaPlayer(dataSourcePathOrUrl: String) {
         try {
             val player = MediaPlayer().apply {
                 setAudioAttributes(
@@ -173,7 +196,7 @@ class VoicePlaybackManager(private val scope: CoroutineScope) {
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .build()
                 )
-                setDataSource(url)
+                setDataSource(dataSourcePathOrUrl)
                 setOnPreparedListener { mp ->
                     if (mp !== mediaPlayer) {
                         runCatching { mp.release() }
@@ -280,6 +303,8 @@ class VoicePlaybackManager(private val scope: CoroutineScope) {
     }
 
     fun release() {
+        prepareJob?.cancel()
+        prepareJob = null
         tickerJob?.cancel()
         tickerJob = null
         isPrepared = false

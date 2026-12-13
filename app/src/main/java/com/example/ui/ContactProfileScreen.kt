@@ -184,6 +184,7 @@ fun ContactProfileScreen(
     onDeclineChatRequest: () -> Unit = {},
     onOpenMessage: () -> Unit = {},
     onOpenFollowersSheet: (initialTab: Int) -> Unit = {},
+    isCurrentUserAdmin: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -192,6 +193,11 @@ fun ContactProfileScreen(
     val density = LocalDensity.current
 
     val isBlockedEitherWay = isBlockedByMe || isBlockedByThem
+    val effectiveConnectionStatus = if (isCurrentUserAdmin) {
+        ConnectionStatus.UNLOCKED
+    } else {
+        connectionStatus
+    }
     val displayName = contact.displayName.ifBlank {
         contact.username.ifBlank { "Morgan User" }
     }
@@ -704,7 +710,7 @@ fun ContactProfileScreen(
                                         }
                                     }
 
-                                    when (connectionStatus) {
+                                    when (effectiveConnectionStatus) {
                                         ConnectionStatus.UNLOCKED -> {
                                             OutlinedButton(
                                                 onClick = {
@@ -849,12 +855,12 @@ fun ContactProfileScreen(
                         ProfileQuickActionTile(
                             icon = Icons.Outlined.HeadsetMic,
                             label = "Voice",
-                            enabled = !isBlockedEitherWay && connectionStatus == ConnectionStatus.UNLOCKED,
+                            enabled = !isBlockedEitherWay && effectiveConnectionStatus == ConnectionStatus.UNLOCKED,
                             accent = colors.secondary,
                             onClick = {
                                 if (isBlockedEitherWay) {
                                     onShowSnackbar("Action unavailable")
-                                } else if (connectionStatus != ConnectionStatus.UNLOCKED) {
+                                } else if (effectiveConnectionStatus != ConnectionStatus.UNLOCKED) {
                                     onShowSnackbar("Accept or unlock chat to start a voice call.")
                                 } else {
                                     FeedbackManager.playUiTap()

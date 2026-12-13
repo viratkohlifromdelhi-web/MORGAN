@@ -28,11 +28,14 @@ import org.json.JSONObject
  */
 object OfflineSnapshotStore {
     private const val TAG = "OfflineSnapshotStore"
-    private const val ROOT_DIR_NAME = "offline_snapshots_v1"
-    private const val MAX_CHATS = 40
-    private const val MAX_MESSAGE_CHATS = 20
-    private const val MAX_MESSAGES_PER_CHAT = 60
-    private const val MAX_DIRECTORY_USERS = 120
+    const val ROOT_DIR_NAME = "morgan_cache"
+    private const val LEGACY_ROOT_DIR_NAME = "offline_snapshots_v1"
+    private const val MAX_CHATS = 60
+    private const val MAX_MESSAGE_CHATS = 30
+    const val MAX_MESSAGES_PER_CHAT = 150
+    const val TOP_RECENT_CHATS_HYDRATE_COUNT = 5
+    const val TOP_RECENT_MESSAGES_PER_CHAT = 15
+    private const val MAX_DIRECTORY_USERS = 200
     private const val MAX_RIVALRIES = 60
 
     private val ioLock = Any()
@@ -42,8 +45,14 @@ object OfflineSnapshotStore {
         val chats: List<ChatRoom>
     )
 
+    data class CachedChatMessages(
+        val messages: List<ChatMessage>,
+        val lastSyncedMessageTimestamp: Long
+    )
+
     data class DeferredStage2Snapshot(
         val messagesByChatId: Map<String, List<ChatMessage>>,
+        val lastSyncedByChatId: Map<String, Long>,
         val usersById: Map<String, UserProfile>,
         val rivalries: Map<String, LudoRivalryRecord>
     )
@@ -56,11 +65,16 @@ object OfflineSnapshotStore {
         val rivalries: Map<String, LudoRivalryRecord>
     )
 
-    private fun rootDir(context: Context): File {
+    fun cacheDirectory(context: Context): File {
         val dir = File(context.applicationContext.filesDir, ROOT_DIR_NAME)
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
+
+    private fun rootDir(context: Context): File = cacheDirectory(context)
+
+    private fun legacyRootDir(context: Context): File =
+        File(context.applicationContext.filesDir, LEGACY_ROOT_DIR_NAME)
 
     private fun safeKey(uid: String): String =
         uid.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").take(64)
@@ -68,24 +82,43 @@ object OfflineSnapshotStore {
     private fun profileFile(context: Context, uid: String): File =
         File(rootDir(context), "profile_${safeKey(uid)}.json")
 
+    private fun legacyProfileFile(context: Context, uid: String): File =
+        File(legacyRootDir(context), "profile_${safeKey(uid)}.json")
+
     /**
-     * Stage-1 ultra-fast index file (just a few KB) storing lightweight chat list summaries
-     * so Home Messages renders within ~50-100ms of launch without parsing message bodies.
+     * Stage-1 ultra-fast index file (`filesDir/morgan_cache/chats_index.json`, ~15 KB)
+     * storing lightweight chat list summaries so Messages paints immediately on Frame 1.
      */
-    private fun chatsIndexFile(context: Context, uid: String): File =
-        File(rootDir(context), "chats_index_${safeKey(uid)}.json")
+    private fun chatsIndexFile(context: Context): File =
+        File(rootDir(context), "chats_index.json")
+
+    private fun legacyChatsIndexFile(context: Context, uid: String): File =
+        File(legacyRootDir(context), "chats_index_${safeKey(uid)}.json")
 
     private fun legacyChatsFile(context: Context, uid: String): File =
-        File(rootDir(context), "chats_${safeKey(uid)}.json")
+        File(legacyRootDir(context), "chats_${safeKey(uid)}.json")
 
-    private fun messagesFile(context: Context, uid: String): File =
-        File(rootDir(context), "messages_${safeKey(uid)}.json")
+    /**
+     * Per-chat message file (`filesDir/morgan_cache/chat_{chatId}.json`) storing up to 150
+     * latest messages plus `lastSyncedMessageTimestamp` for delta-only Firestore sync.
+     */
+    private fun perChatFile(context: Context, chatId: String): File =
+        File(rootDir(context), "chat_${safeKey(chatId)}.json")
+
+    private fun legacyMessagesFile(context: Context, uid: String): File =
+        File(legacyRootDir(context), "messages_${safeKey(uid)}.json")
 
     private fun rivalriesFile(context: Context, uid: String): File =
         File(rootDir(context), "rivalries_${safeKey(uid)}.json")
 
+    private fun legacyRivalriesFile(context: Context, uid: String): File =
+        File(legacyRootDir(context), "rivalries_${safeKey(uid)}.json")
+
     private fun usersDirectoryFile(context: Context): File =
         File(rootDir(context), "users_directory.json")
+
+    private fun legacyUsersDirectoryFile(context: Context): File =
+        File(legacyRootDir(context), "users_directory.json")
 
     private fun atomicWriteText(target: File, content: String) {
         synchronized(ioLock) {
@@ -94,7 +127,6 @@ object OfflineSnapshotStore {
             val tmp = File(parent, "${target.name}.tmp")
             tmp.writeText(content, Charsets.UTF_8)
             if (target.exists() && !tmp.renameTo(target)) {
-                // Fallback on filesystems where renameTo does not overwrite existing files
                 target.delete()
                 if (!tmp.renameTo(target)) {
                     target.writeText(content, Charsets.UTF_8)
@@ -115,7 +147,7 @@ object OfflineSnapshotStore {
     }
 
     /**
-     * Stage 1 (Instant cold start): reads ONLY the tiny `chats_index.json` + `profile.json`
+     * Stage 1 (Instant Frame-1 Cold Start): reads ONLY the tiny `chats_index.json` + `profile`
      * on [Dispatchers.IO] without touching message histories, full user directory, or rivalries.
      */
     suspend fun loadStage1FastIndex(context: Context, uid: String): FastStage1Snapshot = withContext(Dispatchers.IO) {
@@ -130,24 +162,98 @@ object OfflineSnapshotStore {
     }
 
     /**
-     * Stage 2 (Deferred post-Frame-1): reads heavier message pools, World user directory,
-     * and rivalries at low background thread priority so Frame 1 never stutters.
+     * Stage 2 (Deferred post-Frame-1 at Idle + 250ms):
+     * Reads `users_directory.json`, rivalries, and ONLY the latest [maxMessagesPerChat] (15)
+     * messages of the top [topChatIds] (5) most recent chats so tapping any recent chat opens
+     * on Frame 0 while keeping cold-start RAM & disk I/O tiny.
      */
-    suspend fun loadStage2DeferredBundle(context: Context, uid: String): DeferredStage2Snapshot = withContext(Dispatchers.IO) {
+    suspend fun loadStage2DeferredBundle(
+        context: Context,
+        uid: String,
+        topChatIds: List<String> = emptyList(),
+        maxMessagesPerChat: Int = TOP_RECENT_MESSAGES_PER_CHAT
+    ): DeferredStage2Snapshot = withContext(Dispatchers.IO) {
         val cleanUid = uid.trim()
         if (cleanUid.isBlank()) {
-            return@withContext DeferredStage2Snapshot(emptyMap(), emptyMap(), emptyMap())
+            return@withContext DeferredStage2Snapshot(emptyMap(), emptyMap(), emptyMap(), emptyMap())
         }
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
         val appCtx = context.applicationContext
-        val messages = readMessagesMap(appCtx, cleanUid)
+        val effectiveChatIds = if (topChatIds.isNotEmpty()) {
+            topChatIds.take(TOP_RECENT_CHATS_HYDRATE_COUNT)
+        } else {
+            readChats(appCtx, cleanUid).take(TOP_RECENT_CHATS_HYDRATE_COUNT).map { it.id }
+        }
+        val messagesOut = LinkedHashMap<String, List<ChatMessage>>()
+        val syncedTsOut = LinkedHashMap<String, Long>()
+        for (chatId in effectiveChatIds) {
+            val cached = readPerChatMessages(appCtx, cleanUid, chatId)
+            if (cached.messages.isNotEmpty()) {
+                messagesOut[chatId] = cached.messages.takeLast(maxMessagesPerChat.coerceAtLeast(1))
+                if (cached.lastSyncedMessageTimestamp > 0L) {
+                    syncedTsOut[chatId] = cached.lastSyncedMessageTimestamp
+                }
+            }
+        }
         val users = readUsersDirectory(appCtx)
         val rivalries = readRivalries(appCtx, cleanUid)
         DeferredStage2Snapshot(
-            messagesByChatId = messages,
+            messagesByChatId = messagesOut,
+            lastSyncedByChatId = syncedTsOut,
             usersById = users,
             rivalries = rivalries
         )
+    }
+
+    /**
+     * Loads up to 150 cached messages + `lastSyncedMessageTimestamp` from `morgan_cache/chat_{chatId}.json`
+     * on [Dispatchers.IO] when the user opens a conversation.
+     */
+    suspend fun loadChatMessages(
+        context: Context,
+        uid: String,
+        chatId: String
+    ): CachedChatMessages = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        val cleanChatId = chatId.trim()
+        if (cleanUid.isBlank() || cleanChatId.isBlank()) {
+            return@withContext CachedChatMessages(emptyList(), 0L)
+        }
+        readPerChatMessages(context.applicationContext, cleanUid, cleanChatId)
+    }
+
+    /**
+     * Atomically persists up to 150 latest messages + `lastSyncedMessageTimestamp` to
+     * `filesDir/morgan_cache/chat_{chatId}.json`.
+     */
+    suspend fun saveChatMessages(
+        context: Context,
+        uid: String,
+        chatId: String,
+        messages: List<ChatMessage>,
+        lastSyncedMessageTimestamp: Long? = null
+    ) = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        val cleanChatId = chatId.trim()
+        if (cleanUid.isBlank() || cleanChatId.isBlank()) return@withContext
+        runCatching {
+            val capped = messages
+                .filterNot { it.isPendingLocal }
+                .sortedBy { it.createdAt?.toDate()?.time ?: it.serverTimestampMs }
+                .takeLast(MAX_MESSAGES_PER_CHAT)
+            val inferredLastTs = capped.maxOfOrNull { it.createdAt?.toDate()?.time ?: it.serverTimestampMs } ?: 0L
+            val effectiveLastTs = maxOf(lastSyncedMessageTimestamp ?: 0L, inferredLastTs)
+            val arr = JSONArray()
+            capped.forEach { arr.put(encodeChatMessage(it)) }
+            val wrapper = JSONObject().apply {
+                put("uid", cleanUid)
+                put("chatId", cleanChatId)
+                put("lastSyncedMessageTimestamp", effectiveLastTs)
+                put("updatedAt", System.currentTimeMillis())
+                put("messages", arr)
+            }
+            atomicWriteText(perChatFile(context, cleanChatId), wrapper.toString())
+        }.onFailure { Log.w(TAG, "saveChatMessages($cleanChatId) failed: ${it.message}") }
     }
 
     suspend fun loadUserBundle(context: Context, uid: String): HydratedUserBundle = withContext(Dispatchers.IO) {
@@ -156,7 +262,11 @@ object OfflineSnapshotStore {
             return@withContext HydratedUserBundle(null, emptyList(), emptyMap(), emptyMap(), emptyMap())
         }
         val stage1 = loadStage1FastIndex(context, cleanUid)
-        val stage2 = loadStage2DeferredBundle(context, cleanUid)
+        val stage2 = loadStage2DeferredBundle(
+            context = context,
+            uid = cleanUid,
+            topChatIds = stage1.chats.take(TOP_RECENT_CHATS_HYDRATE_COUNT).map { it.id }
+        )
         HydratedUserBundle(
             profile = stage1.profile,
             chats = stage1.chats,
@@ -182,7 +292,12 @@ object OfflineSnapshotStore {
             rooms.sortedByDescending { it.lastMessageTimestampMs }
                 .take(MAX_CHATS)
                 .forEach { arr.put(encodeChatRoom(it)) }
-            atomicWriteText(chatsIndexFile(context, cleanUid), arr.toString())
+            val wrapper = JSONObject().apply {
+                put("uid", cleanUid)
+                put("updatedAt", System.currentTimeMillis())
+                put("chats", arr)
+            }
+            atomicWriteText(chatsIndexFile(context), wrapper.toString())
         }.onFailure { Log.w(TAG, "saveChats failed: ${it.message}") }
     }
 
@@ -199,17 +314,43 @@ object OfflineSnapshotStore {
             priorityChatIds.forEach { id -> if (id in messagesByChatId) orderedIds.add(id) }
             messagesByChatId.keys.forEach { id -> orderedIds.add(id) }
 
-            val root = JSONObject()
             orderedIds.take(MAX_MESSAGE_CHATS).forEach { chatId ->
                 val list = messagesByChatId[chatId].orEmpty().takeLast(MAX_MESSAGES_PER_CHAT)
                 if (list.isNotEmpty()) {
-                    val arr = JSONArray()
-                    list.forEach { arr.put(encodeChatMessage(it)) }
-                    root.put(chatId, arr)
+                    saveChatMessages(
+                        context = context,
+                        uid = cleanUid,
+                        chatId = chatId,
+                        messages = list
+                    )
                 }
             }
-            atomicWriteText(messagesFile(context, cleanUid), root.toString())
         }.onFailure { Log.w(TAG, "saveMessagesMap failed: ${it.message}") }
+    }
+
+    /**
+     * Compares incoming user profile fields (`updatedAt`, `photoURL`, `displayName`, `username`,
+     * `bio`, follower counts, Ludo/Chess stats) so unchanged users never trigger redundant disk rewrites.
+     */
+    fun hasProfileMeaningfullyChanged(old: UserProfile?, fresh: UserProfile): Boolean {
+        if (old == null) return true
+        val oldTs = maxOf(old.lastActiveAt?.toDate()?.time ?: 0L, old.lastSeen?.toDate()?.time ?: 0L)
+        val newTs = maxOf(fresh.lastActiveAt?.toDate()?.time ?: 0L, fresh.lastSeen?.toDate()?.time ?: 0L)
+        if (newTs != oldTs && newTs > 0L) return true
+        return old.displayName != fresh.displayName ||
+            old.username != fresh.username ||
+            old.photoURL != fresh.photoURL ||
+            old.bio != fresh.bio ||
+            old.statusMessage != fresh.statusMessage ||
+            old.followersCount != fresh.followersCount ||
+            old.followingCount != fresh.followingCount ||
+            old.effectiveLudoStats != fresh.effectiveLudoStats ||
+            old.effectiveChessStats != fresh.effectiveChessStats ||
+            old.isAdmin != fresh.isAdmin ||
+            old.isSuperAdmin != fresh.isSuperAdmin ||
+            old.hiddenFromWorld != fresh.hiddenFromWorld ||
+            old.fcmToken != fresh.fcmToken ||
+            old.fcmTokens != fresh.fcmTokens
     }
 
     suspend fun saveUsersDirectory(context: Context, usersById: Map<String, UserProfile>) = withContext(Dispatchers.IO) {
@@ -337,11 +478,16 @@ object OfflineSnapshotStore {
             existingChats.sortedByDescending { it.lastMessageTimestampMs }
                 .take(MAX_CHATS)
                 .forEach { chatsArr.put(encodeChatRoom(it)) }
-            atomicWriteText(chatsIndexFile(appCtx, cleanUid), chatsArr.toString())
+            val indexWrapper = JSONObject().apply {
+                put("uid", cleanUid)
+                put("updatedAt", System.currentTimeMillis())
+                put("chats", chatsArr)
+            }
+            atomicWriteText(chatsIndexFile(appCtx), indexWrapper.toString())
 
             if (messageId.isNotBlank()) {
-                val msgMap = readMessagesMap(appCtx, cleanUid).toMutableMap()
-                val list = msgMap[cleanChatId].orEmpty().toMutableList()
+                val cachedChat = readPerChatMessages(appCtx, cleanUid, cleanChatId)
+                val list = cachedChat.messages.toMutableList()
                 if (list.none { it.id == messageId }) {
                     val wireType = when (mediaType.lowercase()) {
                         "image", "album" -> MessageType.IMAGE.wireValue
@@ -365,21 +511,20 @@ object OfflineSnapshotStore {
                             serverTimestampMs = safeTs
                         )
                     )
-                    msgMap[cleanChatId] = list.takeLast(MAX_MESSAGES_PER_CHAT)
-                    val root = JSONObject()
-                    msgMap.entries.take(MAX_MESSAGE_CHATS).forEach { (cid, msgs) ->
-                        val arr = JSONArray()
-                        msgs.forEach { arr.put(encodeChatMessage(it)) }
-                        root.put(cid, arr)
-                    }
-                    atomicWriteText(messagesFile(appCtx, cleanUid), root.toString())
+                    saveChatMessages(
+                        context = appCtx,
+                        uid = cleanUid,
+                        chatId = cleanChatId,
+                        messages = list.takeLast(MAX_MESSAGES_PER_CHAT),
+                        lastSyncedMessageTimestamp = maxOf(cachedChat.lastSyncedMessageTimestamp, safeTs)
+                    )
                 }
             }
         }.onFailure { Log.w(TAG, "upsertIncomingMessageSnapshot failed: ${it.message}") }
     }
 
     /**
-     * Permanently removes a deleted chat and its cached messages from local offline disk snapshots.
+     * Permanently removes a deleted chat and its per-chat `chat_{chatId}.json` file from disk.
      */
     suspend fun removeChatSnapshot(context: Context, uid: String, chatId: String) = withContext(Dispatchers.IO) {
         val cleanUid = uid.trim()
@@ -389,17 +534,18 @@ object OfflineSnapshotStore {
             val remainingChats = readChats(context, cleanUid).filterNot { it.id == cleanChatId }
             val chatsArr = JSONArray()
             remainingChats.forEach { chatsArr.put(encodeChatRoom(it)) }
-            atomicWriteText(chatsIndexFile(context, cleanUid), chatsArr.toString())
+            val wrapper = JSONObject().apply {
+                put("uid", cleanUid)
+                put("updatedAt", System.currentTimeMillis())
+                put("chats", chatsArr)
+            }
+            atomicWriteText(chatsIndexFile(context), wrapper.toString())
 
-            val msgMap = readMessagesMap(context, cleanUid).toMutableMap()
-            if (msgMap.remove(cleanChatId) != null) {
-                val root = JSONObject()
-                msgMap.forEach { (cid, list) ->
-                    val arr = JSONArray()
-                    list.forEach { arr.put(encodeChatMessage(it)) }
-                    root.put(cid, arr)
-                }
-                atomicWriteText(messagesFile(context, cleanUid), root.toString())
+            synchronized(ioLock) {
+                val f = perChatFile(context, cleanChatId)
+                if (f.exists()) f.delete()
+                val tmp = File(f.parentFile, "${f.name}.tmp")
+                if (tmp.exists()) tmp.delete()
             }
         }.onFailure { Log.w(TAG, "removeChatSnapshot failed for $cleanChatId: ${it.message}") }
     }
@@ -412,12 +558,22 @@ object OfflineSnapshotStore {
         val cleanUid = uid.trim()
         if (cleanUid.isBlank()) return
         synchronized(ioLock) {
+            val dir = rootDir(context)
+            dir.listFiles()?.forEach { child ->
+                if (child.name == "chats_index.json" ||
+                    child.name.startsWith("chat_") ||
+                    child.name.startsWith("profile_${safeKey(cleanUid)}") ||
+                    child.name.startsWith("rivalries_${safeKey(cleanUid)}")
+                ) {
+                    runCatching { child.delete() }
+                }
+            }
             listOf(
-                profileFile(context, cleanUid),
-                chatsIndexFile(context, cleanUid),
+                legacyProfileFile(context, cleanUid),
+                legacyChatsIndexFile(context, cleanUid),
                 legacyChatsFile(context, cleanUid),
-                messagesFile(context, cleanUid),
-                rivalriesFile(context, cleanUid)
+                legacyMessagesFile(context, cleanUid),
+                legacyRivalriesFile(context, cleanUid)
             ).forEach { f ->
                 runCatching {
                     if (f.exists()) f.delete()
@@ -430,8 +586,11 @@ object OfflineSnapshotStore {
 
     fun snapshotDirectoryBytes(context: Context): Long {
         return runCatching {
-            val dir = File(context.applicationContext.filesDir, ROOT_DIR_NAME)
-            if (!dir.exists()) 0L else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            val modern = File(context.applicationContext.filesDir, ROOT_DIR_NAME)
+            val legacy = File(context.applicationContext.filesDir, LEGACY_ROOT_DIR_NAME)
+            val modernBytes = if (!modern.exists()) 0L else modern.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            val legacyBytes = if (!legacy.exists()) 0L else legacy.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            modernBytes + legacyBytes
         }.getOrDefault(0L)
     }
 
@@ -440,14 +599,32 @@ object OfflineSnapshotStore {
     // -------------------------------------------------------------------------
 
     private fun readProfile(context: Context, uid: String): UserProfile? = runCatching {
-        val raw = safeReadText(profileFile(context, uid))?.takeIf { it.isNotBlank() } ?: return null
+        val raw = (safeReadText(profileFile(context, uid)) ?: safeReadText(legacyProfileFile(context, uid)))
+            ?.takeIf { it.isNotBlank() } ?: return null
         decodeUserProfile(JSONObject(raw))
     }.getOrNull()
 
     private fun readChats(context: Context, uid: String): List<ChatRoom> = runCatching {
-        val raw = (safeReadText(chatsIndexFile(context, uid)) ?: safeReadText(legacyChatsFile(context, uid)))
-            ?.takeIf { it.isNotBlank() } ?: return emptyList()
-        val arr = JSONArray(raw)
+        val modernRaw = safeReadText(chatsIndexFile(context))?.takeIf { it.isNotBlank() }
+        val arr: JSONArray? = if (modernRaw != null) {
+            val trimmed = modernRaw.trim()
+            if (trimmed.startsWith("{")) {
+                val obj = JSONObject(trimmed)
+                val ownerUid = obj.optString("uid").trim()
+                if (ownerUid.isNotBlank() && ownerUid != uid) {
+                    null
+                } else {
+                    obj.optJSONArray("chats")
+                }
+            } else {
+                JSONArray(trimmed)
+            }
+        } else {
+            val legacyRaw = (safeReadText(legacyChatsIndexFile(context, uid)) ?: safeReadText(legacyChatsFile(context, uid)))
+                ?.takeIf { it.isNotBlank() }
+            if (legacyRaw != null) JSONArray(legacyRaw) else null
+        }
+        if (arr == null) return emptyList()
         val out = ArrayList<ChatRoom>(arr.length())
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
@@ -456,8 +633,37 @@ object OfflineSnapshotStore {
         out.sortedByDescending { it.lastMessageTimestampMs }
     }.getOrDefault(emptyList())
 
-    private fun readMessagesMap(context: Context, uid: String): Map<String, List<ChatMessage>> = runCatching {
-        val raw = safeReadText(messagesFile(context, uid))?.takeIf { it.isNotBlank() } ?: return emptyMap()
+    private fun readPerChatMessages(context: Context, uid: String, chatId: String): CachedChatMessages = runCatching {
+        val raw = safeReadText(perChatFile(context, chatId))?.takeIf { it.isNotBlank() }
+        if (raw != null) {
+            val obj = JSONObject(raw)
+            val ownerUid = obj.optString("uid").trim()
+            if (ownerUid.isNotBlank() && ownerUid != uid) {
+                return CachedChatMessages(emptyList(), 0L)
+            }
+            val arr = obj.optJSONArray("messages")
+            val list = ArrayList<ChatMessage>(arr?.length() ?: 0)
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val mObj = arr.optJSONObject(i) ?: continue
+                    decodeChatMessage(mObj)?.let { list.add(it) }
+                }
+            }
+            val syncedTs = maxOf(
+                obj.optLong("lastSyncedMessageTimestamp", 0L),
+                list.maxOfOrNull { it.createdAt?.toDate()?.time ?: it.serverTimestampMs } ?: 0L
+            )
+            return CachedChatMessages(messages = list.takeLast(MAX_MESSAGES_PER_CHAT), lastSyncedMessageTimestamp = syncedTs)
+        }
+        // One-time graceful fallback to legacy bundled messages_{uid}.json if present
+        val legacyMap = readLegacyMessagesMap(context, uid)
+        val fallbackMsgs = legacyMap[chatId].orEmpty().takeLast(MAX_MESSAGES_PER_CHAT)
+        val fallbackTs = fallbackMsgs.maxOfOrNull { it.createdAt?.toDate()?.time ?: it.serverTimestampMs } ?: 0L
+        CachedChatMessages(messages = fallbackMsgs, lastSyncedMessageTimestamp = fallbackTs)
+    }.getOrDefault(CachedChatMessages(emptyList(), 0L))
+
+    private fun readLegacyMessagesMap(context: Context, uid: String): Map<String, List<ChatMessage>> = runCatching {
+        val raw = safeReadText(legacyMessagesFile(context, uid))?.takeIf { it.isNotBlank() } ?: return emptyMap()
         val root = JSONObject(raw)
         val out = LinkedHashMap<String, List<ChatMessage>>()
         val keys = root.keys()
@@ -477,7 +683,8 @@ object OfflineSnapshotStore {
     }.getOrDefault(emptyMap())
 
     private fun readUsersDirectory(context: Context): Map<String, UserProfile> = runCatching {
-        val raw = safeReadText(usersDirectoryFile(context))?.takeIf { it.isNotBlank() } ?: return emptyMap()
+        val raw = (safeReadText(usersDirectoryFile(context)) ?: safeReadText(legacyUsersDirectoryFile(context)))
+            ?.takeIf { it.isNotBlank() } ?: return emptyMap()
         val arr = JSONArray(raw)
         val out = LinkedHashMap<String, UserProfile>(arr.length())
         for (i in 0 until arr.length()) {
@@ -490,7 +697,8 @@ object OfflineSnapshotStore {
     }.getOrDefault(emptyMap())
 
     private fun readRivalries(context: Context, uid: String): Map<String, LudoRivalryRecord> = runCatching {
-        val raw = safeReadText(rivalriesFile(context, uid))?.takeIf { it.isNotBlank() } ?: return emptyMap()
+        val raw = (safeReadText(rivalriesFile(context, uid)) ?: safeReadText(legacyRivalriesFile(context, uid)))
+            ?.takeIf { it.isNotBlank() } ?: return emptyMap()
         val arr = JSONArray(raw)
         val out = LinkedHashMap<String, LudoRivalryRecord>(arr.length())
         for (i in 0 until arr.length()) {

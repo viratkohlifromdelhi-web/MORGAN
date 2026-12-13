@@ -714,7 +714,8 @@ class ChatWorkspaceViewModel(
             existingDmPeerUids = existingDmPeerUids.value,
             requestsByPeerUid = chatRequestsByPeerUid.value,
             myFollowingUids = myFollowingUids.value,
-            myFollowerUids = myFollowerUids.value
+            myFollowerUids = myFollowerUids.value,
+            isCurrentUserAdmin = ConnectionRepository.isCurrentUserAdmin(currentUserProfile.value)
         )
     }
 
@@ -1023,59 +1024,129 @@ class ChatWorkspaceViewModel(
             if (chatId == null) {
                 flowOf(LiveMessagesStream.Idle)
             } else {
-                val cachedForChat = com.example.data.AppPreloader.cachedMessagesByChatId.value[chatId]
-                var seededIncomingIds = false
-                var lastSeenIncomingId: String? = cachedForChat?.lastOrNull()?.id
-                val baseFlow = repository.observeLatestMessages(chatId, currentUserId)
-                    .map<_, LiveMessagesStream> { window ->
-                        if (oldestLoadedCursor == null) {
-                            oldestLoadedCursor = window.oldestSnapshot
-                        }
-                        val latest = window.messages.lastOrNull()
-                        if (!seededIncomingIds) {
-                            seededIncomingIds = true
-                            lastSeenIncomingId = latest?.id
-                        } else if (
-                            latest != null &&
-                            latest.id != lastSeenIncomingId &&
-                            latest.senderId.isNotBlank() &&
-                            latest.senderId != currentUserId &&
-                            !latest.deleted
-                        ) {
-                            lastSeenIncomingId = latest.id
-                            if (_isChatForegroundResumed.value) {
-                                FeedbackManager.playMessageReceived()
-                            }
-                        } else if (latest != null) {
-                            lastSeenIncomingId = latest.id
-                        }
-                        com.example.data.AppPreloader.updateCachedMessages(chatId, window.messages)
-                        LiveMessagesStream.Ready(
-                            messages = window.messages,
-                            oldestSnapshot = window.oldestSnapshot,
-                            mightHaveMore = window.mightHaveMore
-                        )
-                    }
-                    .catch { error ->
-                        val firestoreError = unwrapFirestoreException(error)
-                        if (firestoreError == null && error is CancellationException) throw error
-                        val root = firestoreError ?: error
-                        Log.w(TAG, "Error observing messages for $chatId", root)
-                        emit(LiveMessagesStream.Failed(root.localizedMessage ?: "Unable to load messages"))
-                    }
-                if (!cachedForChat.isNullOrEmpty()) {
-                    kotlinx.coroutines.flow.flow {
+                kotlinx.coroutines.flow.flow<LiveMessagesStream> {
+                    val ramCached = com.example.data.AppPreloader.cachedMessagesByChatId.value[chatId].orEmpty()
+                    if (ramCached.isNotEmpty()) {
                         emit(
                             LiveMessagesStream.Ready(
-                                messages = cachedForChat,
+                                messages = ramCached,
                                 oldestSnapshot = null,
                                 mightHaveMore = false
                             )
                         )
-                        baseFlow.collect { emit(it) }
                     }
-                } else {
-                    baseFlow
+                    val appCtx = com.example.data.AppPreloader.boundContext()
+                    val diskSnapshot = if (appCtx != null) {
+                        com.example.data.AppPreloader.loadChatMessagesFromDiskIfNeeded(
+                            context = appCtx,
+                            uid = currentUserId,
+                            chatId = chatId
+                        )
+                    } else {
+                        com.example.data.OfflineSnapshotStore.CachedChatMessages(
+                            messages = ramCached,
+                            lastSyncedMessageTimestamp = com.example.data.AppPreloader.lastSyncedTimestampFor(chatId)
+                        )
+                    }
+                    var localMessages = diskSnapshot.messages
+                    val lastSyncedTs = maxOf(
+                        diskSnapshot.lastSyncedMessageTimestamp,
+                        com.example.data.AppPreloader.lastSyncedTimestampFor(chatId)
+                    )
+                    if (localMessages.isNotEmpty() && localMessages.size != ramCached.size) {
+                        emit(
+                            LiveMessagesStream.Ready(
+                                messages = localMessages,
+                                oldestSnapshot = null,
+                                mightHaveMore = false
+                            )
+                        )
+                    }
+
+                    var seededIncomingIds = localMessages.isNotEmpty()
+                    var lastSeenIncomingId: String? = localMessages.lastOrNull()?.id
+
+                    val streamFlow = if (localMessages.isNotEmpty() && lastSyncedTs > 0L) {
+                        repository.observeDeltaMessages(chatId, currentUserId, lastSyncedTs)
+                            .map<_, LiveMessagesStream> { deltaWindow ->
+                                val deltaMessages = deltaWindow.messages
+                                val merged = com.example.data.AppPreloader.mergeMessagesById(
+                                    base = localMessages,
+                                    incoming = deltaMessages
+                                )
+                                localMessages = merged
+                                val latest = merged.lastOrNull()
+                                if (!seededIncomingIds) {
+                                    seededIncomingIds = true
+                                    lastSeenIncomingId = latest?.id
+                                } else if (
+                                    latest != null &&
+                                    latest.id != lastSeenIncomingId &&
+                                    latest.senderId.isNotBlank() &&
+                                    latest.senderId != currentUserId &&
+                                    !latest.deleted
+                                ) {
+                                    lastSeenIncomingId = latest.id
+                                    if (_isChatForegroundResumed.value) {
+                                        FeedbackManager.playMessageReceived()
+                                    }
+                                } else if (latest != null) {
+                                    lastSeenIncomingId = latest.id
+                                }
+                                if (deltaMessages.isNotEmpty()) {
+                                    com.example.data.AppPreloader.updateCachedMessages(chatId, merged)
+                                }
+                                LiveMessagesStream.Ready(
+                                    messages = merged,
+                                    oldestSnapshot = oldestLoadedCursor ?: deltaWindow.oldestSnapshot,
+                                    mightHaveMore = oldestLoadedCursor != null
+                                )
+                            }
+                    } else {
+                        repository.observeLatestMessages(chatId, currentUserId)
+                            .map<_, LiveMessagesStream> { window ->
+                                if (oldestLoadedCursor == null) {
+                                    oldestLoadedCursor = window.oldestSnapshot
+                                }
+                                val latest = window.messages.lastOrNull()
+                                if (!seededIncomingIds) {
+                                    seededIncomingIds = true
+                                    lastSeenIncomingId = latest?.id
+                                } else if (
+                                    latest != null &&
+                                    latest.id != lastSeenIncomingId &&
+                                    latest.senderId.isNotBlank() &&
+                                    latest.senderId != currentUserId &&
+                                    !latest.deleted
+                                ) {
+                                    lastSeenIncomingId = latest.id
+                                    if (_isChatForegroundResumed.value) {
+                                        FeedbackManager.playMessageReceived()
+                                    }
+                                } else if (latest != null) {
+                                    lastSeenIncomingId = latest.id
+                                }
+                                localMessages = window.messages
+                                com.example.data.AppPreloader.updateCachedMessages(chatId, window.messages)
+                                LiveMessagesStream.Ready(
+                                    messages = window.messages,
+                                    oldestSnapshot = window.oldestSnapshot,
+                                    mightHaveMore = window.mightHaveMore
+                                )
+                            }
+                    }
+
+                    streamFlow
+                        .catch { error ->
+                            val firestoreError = unwrapFirestoreException(error)
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val root = firestoreError ?: error
+                            Log.w(TAG, "Error observing messages for $chatId", root)
+                            if (localMessages.isEmpty()) {
+                                emit(LiveMessagesStream.Failed(root.localizedMessage ?: "Unable to load messages"))
+                            }
+                        }
+                        .collect { emit(it) }
                 }
             }
         }
@@ -1400,6 +1471,11 @@ class ChatWorkspaceViewModel(
                         markedReadMsgIds.add("${chat.id}:${it.id}")
                         markedDeliveredMsgIds.add("${chat.id}:${it.id}")
                     }
+                    com.example.data.ActiveChatTracker.markMessagesSeen(
+                        context = null,
+                        chatId = chat.id,
+                        messages = unreadMsgList.map { it.id to it.serverTimestampMs }
+                    )
                     launch {
                         repository.markMessagesRead(
                             chatId = chat.id,
@@ -1442,6 +1518,11 @@ class ChatWorkspaceViewModel(
                         if (targetTs > (syncedDeliveryCursors[chat.id] ?: 0L)) {
                             syncedDeliveryCursors[chat.id] = targetTs
                         }
+                        com.example.data.ActiveChatTracker.markChatRead(
+                            context = null,
+                            chatId = chat.id,
+                            readAtMs = targetTs
+                        )
                         launch {
                             repository.markChatRead(
                                 chatId = chat.id,
@@ -1456,6 +1537,11 @@ class ChatWorkspaceViewModel(
                         }
                     }
                 } else if (chat.unreadCountFor(currentUserId) > 0 && targetTs == 0L) {
+                    com.example.data.ActiveChatTracker.markChatRead(
+                        context = null,
+                        chatId = chat.id,
+                        readAtMs = System.currentTimeMillis()
+                    )
                     launch {
                         repository.markChatRead(chat.id, currentUserId, 0L, markLastMessageRead = false)
                     }
@@ -1637,6 +1723,16 @@ class ChatWorkspaceViewModel(
             val result = repository.getOrCreateDirectChat(me, target)
             _worldState.update { it.copy(startingDmUid = null) }
             result.onSuccess { chatId ->
+                if (ConnectionRepository.isCurrentUserAdmin(me) &&
+                    chatRequestsByPeerUid.value[target.uid]?.isAccepted != true
+                ) {
+                    launch {
+                        connectionRepository.ensureAcceptedByAdmin(
+                            adminUid = currentUserId,
+                            targetUid = target.uid
+                        )
+                    }
+                }
                 ActivityLogger.log(
                     eventType = ActivityLogEvent.DM_CREATED,
                     screen = "World",
@@ -3692,11 +3788,13 @@ class ChatWorkspaceViewModel(
         city: String
     ): Result<Unit> {
         val current = currentUserProfile.value ?: fallbackCurrentUserProfile()
+        val resolvedPreviousUsername = current.username.trim()
+            .ifBlank { privateDetails.value?.username?.trim().orEmpty() }
         val res = repository.saveMandatoryProfileGate(
             uid = currentUserId,
             displayName = displayName,
             username = username,
-            previousUsername = current.username,
+            previousUsername = resolvedPreviousUsername,
             email = email,
             tenDigitPhone = tenDigitPhone,
             bio = bio,

@@ -39,7 +39,10 @@ object AppLifecycleTracker : DefaultLifecycleObserver {
 
     fun isViewingChatInForeground(chatId: String?): Boolean {
         val clean = chatId?.trim().orEmpty()
-        return clean.isNotBlank() && isAppInForeground && activeChatId == clean
+        return clean.isNotBlank() && (
+            (isAppInForeground && activeChatId == clean) ||
+                ActiveChatTracker.isViewingChatInForeground(clean)
+            )
     }
 
     override fun onStart(owner: LifecycleOwner) {
@@ -50,6 +53,7 @@ object AppLifecycleTracker : DefaultLifecycleObserver {
     override fun onStop(owner: LifecycleOwner) {
         isAppInForeground = false
         activeChatId = null
+        ActiveChatTracker.onAppBackgrounded()
         AppNotificationManager.setAppInForeground(false)
         AppNotificationManager.setCurrentlyOpenChat(null)
     }

@@ -185,6 +185,7 @@ fun ChessGameScreen(
     onSendDirectInvite: (targetUid: String) -> Unit,
     onSendInviteToChat: (chatId: String, roomCode: String) -> Unit,
     onLeaveRoom: () -> Unit,
+    onPrepFinished: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -197,6 +198,12 @@ fun ChessGameScreen(
 
     LaunchedEffect(Unit) {
         ChessClockEngine.ensureSyncStarted()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            com.example.games.ScopedGameAssetLoader.release(com.example.games.MorganGameKind.CHESS)
+        }
     }
 
     var showLeaveDialog by remember { mutableStateOf(false) }
@@ -482,15 +489,21 @@ fun ChessGameScreen(
         }
     }
 
-    // Authoritative Server-Offset Dual-Clock 100ms Ticker (ticks activeTurn on BOTH phones simultaneously!)
+    // Smart 10s Pre-Game Prep Gate: protects Chess clocks until assets & both players are ready!
+    var prepCompletedForMatch by remember(roomCode, room.meta.createdAt, game.moveSeq == 0) {
+        mutableStateOf(game.moveSeq > 0)
+    }
+    val isPrepActive = game.phaseEnum == ChessRoomStatus.PLAYING && game.moveSeq == 0 && !prepCompletedForMatch
+
+    // Authoritative Server-Offset Dual-Clock 100ms Ticker (paused cleanly while Smart Prep is active!)
     val serverOffsetMs by ChessClockEngine.serverTimeOffsetMs.collectAsStateWithLifecycle()
     var nowServerMs by remember { mutableLongStateOf(ChessClockEngine.nowServerMs()) }
     var timeoutClaimedForSeq by remember(roomCode) { mutableIntStateOf(-1) }
     val tc = room.meta.timeControlEnum
 
-    LaunchedEffect(game.phase, game.moveSeq, game.effectiveTurnStartedAt, game.turnSide, room.meta.timeControl, serverOffsetMs) {
+    LaunchedEffect(game.phase, game.moveSeq, game.effectiveTurnStartedAt, game.turnSide, room.meta.timeControl, serverOffsetMs, isPrepActive) {
         nowServerMs = ChessClockEngine.nowServerMs()
-        if (game.phaseEnum == ChessRoomStatus.PLAYING && !(game.isUnlimited || tc.isUnlimited)) {
+        if (!isPrepActive && game.phaseEnum == ChessRoomStatus.PLAYING && !(game.isUnlimited || tc.isUnlimited)) {
             while (true) {
                 val currentServer = ChessClockEngine.nowServerMs()
                 nowServerMs = currentServer
@@ -513,9 +526,21 @@ fun ChessGameScreen(
         game.phase,
         game.isUnlimited,
         tc,
-        nowServerMs
+        nowServerMs,
+        isPrepActive
     ) {
-        ChessClockEngine.computeLiveClocks(game, tc, nowServerMs)
+        if (isPrepActive) {
+            ChessClockSnapshot(
+                whiteMs = game.whiteTimeMs.coerceAtLeast(0L),
+                blackMs = game.blackTimeMs.coerceAtLeast(0L),
+                isUnlimited = game.isUnlimited || tc.isUnlimited,
+                activeTurn = game.turnSideEnum,
+                isRunning = false,
+                timedOutSide = null
+            )
+        } else {
+            ChessClockEngine.computeLiveClocks(game, tc, nowServerMs)
+        }
     }
 
     // Smooth 140ms glide animation + capture fade + subtle settle bounce
@@ -1831,6 +1856,21 @@ fun ChessGameScreen(
                     showChatSheet = false
                     pendingReplyTarget = null
                 }
+            )
+        }
+
+        // Smart 10s Pre-Game Prep Countdown (clocks stay paused until board & both players are ready)
+        if (isPrepActive) {
+            com.example.games.GamePrepOverlay(
+                gameKind = com.example.games.MorganGameKind.CHESS,
+                myUid = currentUserId,
+                activePlayerUids = room.players.keys.toList(),
+                rtdbReadyPath = "chessRooms/$roomCode/readyPlayers",
+                onPrepComplete = {
+                    prepCompletedForMatch = true
+                    onPrepFinished()
+                },
+                modifier = Modifier.fillMaxSize()
             )
         }
     }

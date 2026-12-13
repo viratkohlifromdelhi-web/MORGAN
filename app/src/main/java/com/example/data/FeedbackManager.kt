@@ -245,6 +245,35 @@ object FeedbackManager {
         ensureSoundPoolLoadedAsync(context)
     }
 
+    /**
+     * Releases heavy 48 kHz game SoundPool buffers and active sting streams when exiting a game
+     * or Truth & Dare session. The next game launch reloads SoundPool cleanly on-demand.
+     */
+    fun releaseGameAudioStreams() {
+        synchronized(stingLock) {
+            runCatching {
+                activeStingMediaPlayer?.let { mp ->
+                    if (mp.isPlaying) mp.stop()
+                    mp.reset()
+                    mp.release()
+                }
+            }
+            activeStingMediaPlayer = null
+            activeStingStreamId = 0
+        }
+        val pool = soundPool
+        soundPool = null
+        soundIds.clear()
+        loadedIds.clear()
+        soundPoolInitStarted.set(false)
+        if (pool != null) {
+            scope.launch {
+                runCatching { pool.autoPause() }
+                runCatching { pool.release() }
+            }
+        }
+    }
+
     fun get(context: Context): FeedbackManager {
         initHapticsOnly(context)
         return this

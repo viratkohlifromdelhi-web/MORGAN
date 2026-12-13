@@ -8,6 +8,7 @@ import android.os.Process
 import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import com.example.data.ActiveChatTracker
 import com.example.data.AppLifecycleTracker
 import com.example.data.AppNotificationManager
 import com.example.data.AppPreloader
@@ -41,17 +42,22 @@ import kotlinx.coroutines.launch
  */
 class App : Application(), ImageLoaderFactory {
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            Log.w(TAG, "App background coroutine caught: ${t.message}")
+        }
+    )
 
     override fun onCreate() {
         super.onCreate()
         if (isCrashProcess()) return
 
-        // Ultra-thin Main-thread essentials only (< 30 ms)
+        // Ultra-thin Main-thread essentials only (< 25 ms)
         installCrashHandler()
         runCatching { FirebaseProvider.ensureInitialized(this) }
         runCatching { PushDispatcher.bindContext(this) }
         runCatching { AppLifecycleTracker.init() }
+        runCatching { ActiveChatTracker.init(this) }
 
         // Defer all disk, prefs, channel, network, and Stage-1 fast index hydration off Main thread
         val appCtx = applicationContext
@@ -70,9 +76,8 @@ class App : Application(), ImageLoaderFactory {
             runCatching { AppNotificationManager.init(appCtx) }
             runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true }
             runCatching { LudoBoardThemePrefs.init(appCtx) }
-            // Lightweight haptics + context binding ONLY (ZERO SoundPool decode or Agora .so load!)
+            // Lightweight haptics + context binding ONLY (ZERO SoundPool decode or Agora init!)
             runCatching { FeedbackManager.initHapticsOnly(appCtx) }
-            runCatching { VoiceCallManager.init(appCtx) }
 
             // Observe offline -> online transitions to run a lightweight catch-up undelivered double-tick sweep
             var wasOffline = !NetworkMonitor.isOnline.value

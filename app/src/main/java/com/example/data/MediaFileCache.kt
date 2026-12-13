@@ -1,0 +1,249 @@
+package com.example.data
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+/**
+ * Persistent local disk cache for Voice Notes (`.m4a`) and short chat Videos (`.mp4`)
+ * stored inside `context.filesDir/morgan_av_cache/` with a 150 MB LRU eviction cap.
+ *
+ * - Downloads each remote voice note / video ONCE on first play/view via atomic `.tmp` -> `renameTo`.
+ * - Subsequent replays check [getLocalFile] and play directly from local disk with 0 KB bandwidth.
+ * - Normalizes cache keys by stripping rotating Supabase/CDN signing tokens (`token=`, `sig=`, etc.)
+ *   while preserving path & version parameters.
+ */
+object MediaFileCache {
+    private const val TAG = "MediaFileCache"
+    const val DIR_NAME = "morgan_av_cache"
+    private const val MAX_BYTES = 150L * 1024L * 1024L
+    private const val DEFAULT_MAX_SINGLE_FILE_BYTES = 35L * 1024L * 1024L
+
+    private val inFlightDownloads = ConcurrentHashMap<String, Boolean>()
+    private val ioLock = Any()
+
+    private val bgScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, t ->
+            Log.w(TAG, "Background AV cache error: ${t.message}")
+        }
+    )
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    fun cacheDirectory(context: Context): File {
+        val dir = File(context.applicationContext.filesDir, DIR_NAME)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    /**
+     * Returns the already-downloaded local [File] if present and non-empty, touching its
+     * `lastModified` timestamp for LRU accounting. Never hits the network.
+     */
+    fun getLocalFile(context: Context, rawUrl: String, defaultExt: String = "bin"): File? {
+        val cleanUrl = rawUrl.trim()
+        if (cleanUrl.isBlank()) return null
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            val direct = File(cleanUrl.removePrefix("file://"))
+            return if (direct.exists() && direct.length() > 0L) direct else null
+        }
+        val target = fileForUrl(context, cleanUrl, defaultExt)
+        if (target.exists() && target.isFile && target.length() > 0L) {
+            runCatching { target.setLastModified(System.currentTimeMillis()) }
+            return target
+        }
+        return null
+    }
+
+    /**
+     * Returns the local cached file immediately if present; otherwise downloads it atomically
+     * on [Dispatchers.IO], enforces the 150 MB LRU cap, and returns the local file (or `null`
+     * if offline/download fails so callers can gracefully fall back).
+     */
+    suspend fun getOrDownloadFile(
+        context: Context,
+        rawUrl: String,
+        defaultExt: String = "m4a",
+        maxSingleFileBytes: Long = DEFAULT_MAX_SINGLE_FILE_BYTES
+    ): File? = withContext(Dispatchers.IO) {
+        val cleanUrl = rawUrl.trim()
+        if (cleanUrl.isBlank()) return@withContext null
+        val appCtx = context.applicationContext
+        getLocalFile(appCtx, cleanUrl, defaultExt)?.let { return@withContext it }
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            return@withContext null
+        }
+        val target = fileForUrl(appCtx, cleanUrl, defaultExt)
+        val key = target.name
+        if (inFlightDownloads.putIfAbsent(key, true) != null) {
+            return@withContext null
+        }
+        try {
+            val req = Request.Builder().url(cleanUrl).get().build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val body = resp.body ?: return@withContext null
+                val contentLen = body.contentLength()
+                if (contentLen > maxSingleFileBytes) return@withContext null
+
+                val parent = target.parentFile
+                if (parent != null && !parent.exists()) parent.mkdirs()
+                val tmp = File(parent, "${target.name}.${System.nanoTime()}.tmp")
+                var totalRead = 0L
+                val ok = runCatching {
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmp).use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                totalRead += read
+                                if (totalRead > maxSingleFileBytes) {
+                                    throw IllegalStateException("File exceeds cache single-file cap")
+                                }
+                                output.write(buf, 0, read)
+                            }
+                            output.flush()
+                        }
+                    }
+                    totalRead > 0L
+                }.getOrDefault(false)
+
+                if (!ok) {
+                    runCatching { tmp.delete() }
+                    return@withContext null
+                }
+
+                synchronized(ioLock) {
+                    if (target.exists() && !tmp.renameTo(target)) {
+                        target.delete()
+                        if (!tmp.renameTo(target)) {
+                            runCatching { tmp.delete() }
+                            return@withContext null
+                        }
+                    } else if (!target.exists() && !tmp.renameTo(target)) {
+                        runCatching { tmp.delete() }
+                        return@withContext null
+                    }
+                    runCatching { target.setLastModified(System.currentTimeMillis()) }
+                    pruneLruLocked(appCtx)
+                }
+                target
+            }
+        } catch (t: Throwable) {
+            Log.d(TAG, "AV cache download skipped (${t.message})")
+            null
+        } finally {
+            inFlightDownloads.remove(key)
+        }
+    }
+
+    /**
+     * Fires a silent background download for a voice note or short video so the next replay is
+     * instant and 100% local.
+     */
+    fun prefetchInBackground(
+        context: Context,
+        rawUrl: String,
+        defaultExt: String = "mp4",
+        maxSingleFileBytes: Long = 25L * 1024L * 1024L
+    ) {
+        val cleanUrl = rawUrl.trim()
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            return
+        }
+        val appCtx = context.applicationContext
+        if (getLocalFile(appCtx, cleanUrl, defaultExt) != null) return
+        bgScope.launch {
+            getOrDownloadFile(appCtx, cleanUrl, defaultExt, maxSingleFileBytes)
+        }
+    }
+
+    fun diskSizeBytes(context: Context): Long = runCatching {
+        val dir = cacheDirectory(context)
+        if (!dir.exists()) 0L else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }.getOrDefault(0L)
+
+    fun clearCache(context: Context) {
+        synchronized(ioLock) {
+            runCatching {
+                val dir = cacheDirectory(context)
+                dir.listFiles()?.forEach { child ->
+                    runCatching { child.deleteRecursively() }
+                }
+            }
+        }
+    }
+
+    private fun pruneLruLocked(context: Context) {
+        runCatching {
+            val dir = cacheDirectory(context)
+            val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }.orEmpty()
+            var total = files.sumOf { it.length() }
+            if (total <= MAX_BYTES) return
+            val sortedOldestFirst = files.sortedBy { it.lastModified() }
+            for (f in sortedOldestFirst) {
+                if (total <= (MAX_BYTES * 85L / 100L)) break
+                val len = f.length()
+                if (f.delete()) {
+                    total -= len
+                }
+            }
+        }
+    }
+
+    private fun fileForUrl(context: Context, rawUrl: String, defaultExt: String): File {
+        val normalized = normalizeUrlForKey(rawUrl)
+        val ext = inferExtension(normalized, defaultExt)
+        val hash = sha256Hex(normalized)
+        return File(cacheDirectory(context), "${hash}.$ext")
+    }
+
+    private fun normalizeUrlForKey(rawUrl: String): String = runCatching {
+        val uri = Uri.parse(rawUrl)
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase().orEmpty()
+        val path = uri.path.orEmpty()
+        val keptParams = listOf("v", "version", "updated", "rev")
+            .mapNotNull { key -> uri.getQueryParameter(key)?.takeIf { it.isNotBlank() }?.let { "$key=$it" } }
+            .joinToString("&")
+        val base = if (scheme.isNotBlank() && host.isNotBlank()) "$scheme://$host$path" else rawUrl.substringBefore('?')
+        if (keptParams.isNotEmpty()) "$base?$keptParams" else base
+    }.getOrDefault(rawUrl.substringBefore('?'))
+
+    private fun inferExtension(normalizedUrl: String, defaultExt: String): String {
+        val cleanPath = normalizedUrl.substringBefore('?').lowercase()
+        val candidate = cleanPath.substringAfterLast('.', "").take(5)
+        return when (candidate) {
+            "m4a", "aac", "mp3", "ogg", "wav", "opus", "mp4", "webm", "mov", "mkv" -> candidate
+            else -> defaultExt.lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "bin" }
+        }
+    }
+
+    private fun sha256Hex(input: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(bytes.size * 2)
+        bytes.forEach { b -> sb.append("%02x".format(b)) }
+        return sb.toString()
+    }
+}

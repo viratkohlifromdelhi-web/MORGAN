@@ -383,6 +383,10 @@ object SnakesPawnSpriteCache {
         renderSculptedPawn(seat)
     }
 
+    fun clear() {
+        cache.clear()
+    }
+
     private fun renderSculptedPawn(seat: SnakesSeat): ImageBitmap {
         val w = 240
         val h = 300
@@ -578,6 +582,10 @@ object SnakesBoardCache {
             }
             renderStaticBoard(safeSize, theme)
         }
+    }
+
+    fun clear() {
+        cache.clear()
     }
 
     private fun editorialPaletteFor(theme: SnakesBoardTheme): EditorialBoardPalette = when (theme) {
