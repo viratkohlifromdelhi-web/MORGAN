@@ -1,5 +1,8 @@
 package com.example.ui
 
+import com.example.ui.theme.morganArrival
+import com.example.ui.theme.morganEngraving
+import com.example.ui.theme.morganHorizon
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
@@ -252,7 +255,7 @@ fun ChatListPane(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvas)
+            .background(colors.canvas).morganHorizon(colors)
     ) {
         // Locked outer Column: fixed top header, fixed filter row, presence-only live rail,
         // and weight(1f) content viewport with zero animateContentSize().
@@ -261,7 +264,7 @@ fun ChatListPane(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
+                    .statusBarsPadding().morganArrival()
                     .padding(top = 12.dp, bottom = 8.dp)
             ) {
                 Row(
@@ -271,19 +274,28 @@ fun ChatListPane(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
+                        Text(
+                            text = "MORGAN",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.5.sp
+                            ),
+                            color = colors.primary
+                        )
                         Text(
                             text = "Messages",
                             style = MaterialTheme.typography.headlineLarge.copy(
-                                fontFamily = DisplayFontFamily,
-                                fontSize = 28.sp,
-                                lineHeight = 34.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.5).sp
+                                fontFamily = com.example.ui.theme.MorganEditorial,
+                                fontSize = 32.sp,
+                                lineHeight = 36.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-0.8).sp
                             ),
                             color = colors.textPrimary,
                             maxLines = 1,
@@ -967,7 +979,7 @@ private fun GameInvitePreviewBadge(
     }
 }
 
-private val ChatTileShape = RoundedCornerShape(18.dp)
+private val ChatTileShape = RoundedCornerShape(22.dp)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1017,20 +1029,15 @@ private fun MorganChatThreadRow(
 
     // Theme-matched Floating Tonal Tile tokens (zero blurred shadow() or Card elevation inside LazyColumn)
     val tileBg = when {
-        isSelected && colors.isDark -> Color(0xFF28221E)
-        isSelected && !colors.isDark -> Color(0xFFEBE2D4)
-        hasUnread && colors.isDark -> Color(0xFF241916)
-        hasUnread && !colors.isDark -> Color(0xFFFBF0E8)
-        colors.isDark -> Color(0xFF1C1816)
-        else -> Color(0xFFF4EDE2)
+        isSelected -> androidx.compose.ui.graphics.lerp(colors.surface, colors.primary, .14f)
+        hasUnread -> androidx.compose.ui.graphics.lerp(colors.surface, colors.primary, .075f)
+        else -> colors.surface
     }
     val tileBorder = when {
-        isVoiceLive -> Color(0xFF4ADE80).copy(alpha = 0.35f)
-        hasUnread && colors.isDark -> Color(0xFFE4582E).copy(alpha = 0.34f)
-        hasUnread && !colors.isDark -> Color(0xFFE4582E).copy(alpha = 0.30f)
-        isSelected -> colors.primary.copy(alpha = 0.28f)
-        colors.isDark -> Color.White.copy(alpha = 0.08f)
-        else -> Color.Black.copy(alpha = 0.07f)
+        isVoiceLive -> colors.success.copy(alpha = .46f)
+        hasUnread -> colors.primary.copy(alpha = .36f)
+        isSelected -> colors.primary.copy(alpha = .46f)
+        else -> colors.hairline
     }
 
     Row(
@@ -1046,7 +1053,7 @@ private fun MorganChatThreadRow(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("chat_item_${chat.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1055,7 +1062,7 @@ private fun MorganChatThreadRow(
             name = title,
             photoUrl = photoUrl,
             seed = chat.id,
-            size = 50.dp,
+            size = 52.dp,
             isGroup = chat.isGroup,
             isOnline = isOnline,
             isVoiceActive = isVoiceLive
@@ -1076,8 +1083,8 @@ private fun MorganChatThreadRow(
                     text = title,
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontFamily = DisplayFontFamily,
-                        fontSize = 15.5.sp,
-                        lineHeight = 20.sp,
+                        fontSize = 16.sp,
+                        lineHeight = 21.sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = (-0.1).sp
                     ),

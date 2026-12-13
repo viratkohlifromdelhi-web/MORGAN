@@ -1,5 +1,7 @@
 package com.example.ui
 
+import com.example.ui.theme.morganEngraving
+import com.example.ui.theme.morganHorizon
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -219,7 +221,7 @@ fun WorldScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvas)
+            .background(colors.canvas).morganHorizon(colors)
             .statusBarsPadding()
             .testTag("world_screen")
     ) {
@@ -235,8 +237,8 @@ fun WorldScreen(
                 Text(
                     text = "World",
                     style = MaterialTheme.typography.headlineLarge.copy(
-                        fontFamily = DisplayFontFamily,
-                        fontSize = 28.sp,
+                        fontFamily = com.example.ui.theme.MorganEditorial,
+                        fontSize = 32.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.5).sp
                     ),

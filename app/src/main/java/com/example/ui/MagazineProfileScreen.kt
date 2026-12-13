@@ -1,5 +1,8 @@
 package com.example.ui
 
+import com.example.ui.theme.morganArrival
+import com.example.ui.theme.morganEngraving
+import com.example.ui.theme.morganHorizon
 import android.app.DatePickerDialog
 import android.content.Context
 import android.content.Intent
@@ -288,7 +291,7 @@ fun MagazineProfileScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.canvas)
+                    .background(colors.canvas).morganHorizon(colors)
                     .statusBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(top = 12.dp, bottom = 10.dp),
@@ -298,9 +301,9 @@ fun MagazineProfileScreen(
                 Text(
                     text = "Profile",
                     style = MaterialTheme.typography.headlineLarge.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = com.example.ui.theme.MorganEditorial,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 28.sp,
+                        fontSize = 32.sp,
                         letterSpacing = (-0.5).sp
                     ),
                     color = colors.textPrimary
@@ -426,7 +429,7 @@ fun MagazineProfileScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier.morganEngraving(colors, compact = true).morganArrival().padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     // Top Row: 78.dp Squircle Avatar + 3-column Tabular Stats (Followers | Following | Matches)

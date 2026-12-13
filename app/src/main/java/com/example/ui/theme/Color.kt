@@ -10,12 +10,12 @@ import androidx.compose.ui.graphics.Color
 // =========================================================================
 
 // --- Espresso & Terracotta (Warm Editorial Dark Default) ---
-val EspressoCanvas = Color(0xFF141210)
-val EspressoSurface = Color(0xFF1E1B18)
-val EspressoSurfaceElevated = Color(0xFF292521)
+val EspressoCanvas = Color(0xFF131110)
+val EspressoSurface = Color(0xFF211D1A)
+val EspressoSurfaceElevated = Color(0xFF2D2723)
 val EspressoSurfaceSubtle = Color(0xFF191614)
 val EspressoSurfaceHighest = Color(0xFF332E29)
-val EspressoPrimary = Color(0xFFE06D44)          // Signature Terracotta
+val EspressoPrimary = Color(0xFFF08A5D)          // Signature Terracotta
 val EspressoPrimaryContainer = Color(0xFF3A2218)
 val EspressoOnPrimary = Color(0xFF141210)        // High-contrast ink on Terracotta
 val EspressoSecondary = Color(0xFF7FA88B)        // Muted Sage (online / live voice / success)
@@ -25,11 +25,11 @@ val EspressoDanger = Color(0xFFFF9188)           // Accessible Coral Danger
 val EspressoDangerContainer = Color(0xFF3A1E1E)
 val EspressoFocus = Color(0xFFF3C589)            // Keyboard focus ring
 val EspressoTextPrimary = Color(0xFFF5F0E6)      // Warm Cream
-val EspressoTextSecondary = Color(0xFFA89F95)    // Warm Sand
+val EspressoTextSecondary = Color(0xFFBDB1A7)    // Warm Sand
 val EspressoHairline = Color(0x1AF5F0E6)         // 10% warm cream hairline
 
 // --- Oat Paper & Matcha (Editorial Daylight Mode) ---
-val OatCanvas = Color(0xFFF6F3EC)
+val OatCanvas = Color(0xFFF8F5EE)
 val OatSurface = Color(0xFFFFFFFF)
 val OatSurfaceElevated = Color(0xFFECE7DC)
 val OatSurfaceSubtle = Color(0xFFF0ECE3)

@@ -197,29 +197,33 @@ fun Modifier.tokenFResultReveal(
 ): Modifier = composed {
     val reducedMotion = LocalReducedMotion.current
     val colors = MorganTheme.colors
-    val reveal by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = if (reducedMotion) snap() else MorganMotion.ResultRevealTween,
-        label = "token_f_reveal"
-    )
-    val sweep by animateFloatAsState(
-        targetValue = if (visible && showGoldSweep) 1f else 0f,
-        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 360, easing = MorganMotion.ArriveEasing),
-        label = "token_f_gold_sweep"
-    )
+    // Result cards enter composition already visible. Start a real timeline on insertion.
+    val reveal = remember { Animatable(0f) }
+    val sweep = remember { Animatable(0f) }
+    LaunchedEffect(visible, reducedMotion) {
+        val target = if (visible) 1f else 0f
+        if (reducedMotion) reveal.snapTo(target)
+        else reveal.animateTo(target, MorganMotion.ResultRevealTween)
+    }
+    LaunchedEffect(visible, showGoldSweep, reducedMotion) {
+        sweep.snapTo(0f)
+        if (visible && showGoldSweep && !reducedMotion)
+            sweep.animateTo(1f, tween(440, easing = MorganMotion.ArriveEasing))
+    }
     this
         .graphicsLayer {
-            val s = if (reducedMotion) 1f else 0.975f + 0.025f * reveal
+            val progress = reveal.value
+            val s = if (reducedMotion) 1f else 0.975f + 0.025f * progress
             scaleX = s
             scaleY = s
-            translationY = if (reducedMotion) 0f else (1f - reveal) * 8.dp.toPx()
-            alpha = if (reducedMotion) (if (visible) 1f else 0f) else reveal
+            translationY = if (reducedMotion) 0f else (1f - progress) * 8.dp.toPx()
+            alpha = if (reducedMotion) (if (visible) 1f else 0f) else progress
         }
         .drawWithContent {
             drawContent()
-            if (showGoldSweep && !reducedMotion && sweep > 0.01f && sweep < 0.99f) {
+            if (showGoldSweep && !reducedMotion && sweep.value > 0.01f && sweep.value < 0.99f) {
                 val r = cornerRadius.toPx()
-                val x = size.width * sweep
+                val x = size.width * sweep.value
                 drawRoundRect(
                     brush = Brush.horizontalGradient(
                         colors = listOf(Color.Transparent, colors.gold.copy(alpha = 0.7f), Color.Transparent),

@@ -46,7 +46,7 @@ enum class SoftEffectId(
         bandwidthHz = 600.0,
         lowPassHz = 1950.0,
         peak = 0.30f,
-        baseGain = 0.22f
+        baseGain = 0.19f
     ),
     LATCH(
         resName = "sfx_ui_latch",
@@ -60,7 +60,7 @@ enum class SoftEffectId(
         bandwidthHz = 690.0,
         lowPassHz = 2500.0,
         peak = 0.32f,
-        baseGain = 0.23f
+        baseGain = 0.205f
     ),
     CLOSE(
         resName = "sfx_ui_close",
@@ -88,7 +88,7 @@ enum class SoftEffectId(
         bandwidthHz = 950.0,
         lowPassHz = 2500.0,
         peak = 0.34f,
-        baseGain = 0.25f,
+        baseGain = 0.235f,
         hasPaperRamp = true
     ),
     BRUSH(

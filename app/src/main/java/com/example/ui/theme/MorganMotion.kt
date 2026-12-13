@@ -160,20 +160,20 @@ object MorganMotion {
 
     /** Gentle, velvety spring for sliding pill bases across bottom nav, upper filter tabs, and segmented controls. */
     val GentleDeckSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.86f,
-        stiffness = 460f
+        dampingRatio = 0.92f,
+        stiffness = 545f
     )
 
     /** GPU-only directional alpha & translationX spring for Keep-Alive pre-mounted root tab layers. */
     val GentleTabLayerSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.88f,
-        stiffness = 480f
+        dampingRatio = 0.94f,
+        stiffness = 565f
     )
 
     /** Subtle directional glide spring for bottom-tab content transitions (zero layout resize). */
     val GentleContentSlideSpring: SpringSpec<IntOffset> = spring(
-        dampingRatio = 0.88f,
-        stiffness = 480f
+        dampingRatio = 0.94f,
+        stiffness = 565f
     )
 
     /** Smooth zero-overshoot spring for full-screen push/pop panels (Chat, Admin, Group Info, Contact Profile). */
@@ -199,8 +199,8 @@ object MorganMotion {
 
     /** Smooth horizontal pill spring for Bottom Nav & Rail active indicator glides. */
     val TabIndicatorSpring: SpringSpec<Dp> = spring(
-        dampingRatio = 0.86f,
-        stiffness = 460f
+        dampingRatio = 0.92f,
+        stiffness = 545f
     )
 
     /** Elastic pop spring for double-tap hearts, reaction chips, legal chess dots, and captured boxes. */

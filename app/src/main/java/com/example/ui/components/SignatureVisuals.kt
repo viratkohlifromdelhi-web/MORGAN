@@ -265,18 +265,21 @@ fun FloatingPillNavDock(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             shape = RoundedCornerShape(28.dp),
-            color = colors.surface,
-            shadowElevation = if (colors.isDark) 8.dp else 10.dp,
+            color = colors.surfaceElevated,
+            shadowElevation = if (colors.isDark) 10.dp else 12.dp,
             tonalElevation = 0.dp,
-            border = if (colors.isDark) BorderStroke(0.5.dp, colors.hairline) else null,
+            border = BorderStroke(
+                1.dp,
+                if (colors.isDark) colors.hairline else colors.primary.copy(alpha = 0.12f)
+            ),
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .height(62.dp)
+                .fillMaxWidth(0.94f)
+                .height(64.dp)
                 .testTag("floating_pill_nav_dock")
         ) {
             Row(
@@ -286,9 +289,9 @@ fun FloatingPillNavDock(
                     .drawSlidingPillBase(
                         state = deckState,
                         selectedIndex = activeIndex,
-                        indicatorColor = colors.primaryContainer,
+                        indicatorColor = colors.primary.copy(alpha = if (colors.isDark) .15f else .10f),
                         cornerRadius = 999.dp,
-                        indicatorBorderColor = if (colors.isDark) colors.primary.copy(alpha = 0.16f) else Color.Transparent
+                        indicatorBorderColor = colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.14f)
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -364,7 +367,7 @@ fun MorganNavigationRail(
         color = colors.surfaceSubtle,
         tonalElevation = 0.dp,
         modifier = modifier
-            .width(86.dp)
+            .width(92.dp)
             .fillMaxHeight()
             .testTag("morgan_navigation_rail")
     ) {
@@ -373,7 +376,7 @@ fun MorganNavigationRail(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(vertical = 18.dp, horizontal = 10.dp),
+                .padding(vertical = 20.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -459,8 +462,9 @@ private fun RailNavItem(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val reduced = com.example.ui.theme.LocalReducedMotion.current
     val pillBg by animateColorAsState(
-        targetValue = if (selected) colors.primaryContainer else Color.Transparent,
+        targetValue = if (selected) colors.primary.copy(alpha = .14f) else Color.Transparent,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "rail_bg"
     )
@@ -470,7 +474,7 @@ private fun RailNavItem(
         label = "rail_fg"
     )
     val iconScale by animateFloatAsState(
-        targetValue = if (selected) 1.10f else 1.0f,
+        targetValue = if (selected && !reduced) 1.065f else 1.0f,
         animationSpec = MorganMotion.TactilePressSpring,
         label = "rail_icon_scale"
     )
@@ -499,6 +503,7 @@ private fun RailNavItem(
                 modifier = Modifier
                     .size(21.dp)
                     .graphicsLayer {
+                        translationY = if (reduced) 0f else -(iconScale - 1f) * 19.dp.toPx()
                         scaleX = iconScale
                         scaleY = iconScale
                     }
@@ -526,13 +531,14 @@ private fun DockTabChip(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val reduced = com.example.ui.theme.LocalReducedMotion.current
     val fg by animateColorAsState(
         targetValue = if (selected) colors.primary else colors.textSecondary,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = tween(durationMillis = if (reduced) 0 else 150),
         label = "dock_fg"
     )
     val iconScale by animateFloatAsState(
-        targetValue = if (selected) 1.08f else 1.0f,
+        targetValue = if (selected && !reduced) 1.065f else 1.0f,
         animationSpec = MorganMotion.GentleDeckSpring,
         label = "dock_icon_scale"
     )
@@ -553,6 +559,7 @@ private fun DockTabChip(
             modifier = Modifier
                 .size(20.dp)
                 .graphicsLayer {
+                    translationY = if (reduced) 0f else -(iconScale - 1f) * 19.dp.toPx()
                     scaleX = iconScale
                     scaleY = iconScale
                 }

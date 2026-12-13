@@ -546,12 +546,12 @@ fun FloatingPillComposer(
                         width = 1.dp,
                         color = when {
                             isRecordingVoice -> colors.danger.copy(alpha = 0.75f)
-                            colors.isMidnightCarnival -> Color(0x26FFFFFF)
-                            colors.isDark -> Color(0x22F5F0E6)
-                            else -> Color(0x16191C1A)
+                            colors.isMidnightCarnival -> colors.primary.copy(alpha = 0.32f)
+                            colors.isDark -> colors.primary.copy(alpha = 0.24f)
+                            else -> colors.primary.copy(alpha = 0.20f)
                         }
                     ),
-                    shadowElevation = if (colors.isDark) 2.dp else 1.dp,
+                    shadowElevation = if (colors.isDark) 3.dp else 2.dp,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 52.dp)

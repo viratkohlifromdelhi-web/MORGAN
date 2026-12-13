@@ -3,6 +3,7 @@ package com.example.data
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.database.ContentObserver
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.SoundPool
@@ -188,6 +189,8 @@ object FeedbackManager {
     @Volatile private var deviceHasVibrator = false
     @Volatile private var deviceHasAmplitudeControl = false
     @Volatile private var supportedPrimitives: Set<Int> = emptySet()
+    @Volatile private var systemTouchHapticsEnabled = true
+    @Volatile private var touchHapticsObserver: ContentObserver? = null
 
     @Volatile
     private var soundPool: SoundPool? = null
@@ -271,6 +274,24 @@ object FeedbackManager {
             _hapticsEnabled.value = masterHaptics
         }
         vibrator = resolveVibrator(app)
+        refreshSystemTouchHaptics(app)
+        if (touchHapticsObserver == null) synchronized(this) {
+            if (touchHapticsObserver == null) {
+                val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                    override fun onChange(selfChange: Boolean) {
+                        refreshSystemTouchHaptics(app)
+                    }
+                }
+                runCatching {
+                    app.contentResolver.registerContentObserver(
+                        Settings.System.getUriFor(Settings.System.HAPTIC_FEEDBACK_ENABLED),
+                        false,
+                        observer
+                    )
+                    touchHapticsObserver = observer
+                }
+            }
+        }
         // Capability queries cross Binder; do them once during startup, never in click/tick paths.
         val vib = vibrator
         if (vib != null) runCatching {
@@ -567,19 +588,17 @@ object FeedbackManager {
     }
 
     private fun currentEnvironment(): FeedbackEnvironment {
-        val ctx = appContext
-        val sysHaptic = if (ctx != null) {
-            runCatching {
-                Settings.System.getInt(
-                    ctx.contentResolver,
-                    Settings.System.HAPTIC_FEEDBACK_ENABLED,
-                    1
-                ) != 0
-            }.getOrDefault(true)
-        } else {
-            true
-        }
-        return _environment.value.copy(systemTouchHapticsEnabled = sysHaptic)
+        return _environment.value.copy(systemTouchHapticsEnabled = systemTouchHapticsEnabled)
+    }
+
+    private fun refreshSystemTouchHaptics(context: Context) {
+        systemTouchHapticsEnabled = runCatching {
+            Settings.System.getInt(
+                context.contentResolver,
+                Settings.System.HAPTIC_FEEDBACK_ENABLED,
+                1
+            ) != 0
+        }.getOrDefault(true)
     }
 
     private fun currentCapabilities(): FeedbackCapabilities = FeedbackCapabilities(

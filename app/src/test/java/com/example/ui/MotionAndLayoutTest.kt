@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -66,6 +67,26 @@ class MotionAndLayoutTest {
 
     @get:Rule
     val compose = createComposeRule()
+
+    @Test
+    fun launchBrandFitsSmallScreenWithMotionDisabled() {
+        compose.setContent {
+            CompositionLocalProvider(com.example.ui.theme.LocalReducedMotion provides true) {
+                com.example.ui.theme.MorganLaunchSignature()
+            }
+        }
+        compose.onNodeWithText("Morgan").assertIsDisplayed()
+    }
+
+    @Test
+    fun avatarInitialsRemainLegibleAcrossSeedPalette() {
+        for (seed in 0..63) {
+            val stops = com.example.ui.components.avatarGradientForSeed(seed.toString())
+            for (stop in stops) {
+                assertTrue(contrastRatio(androidx.compose.ui.graphics.Color(0xFFFFFAF1), stop) >= 4.5)
+            }
+        }
+    }
 
     @Test
     fun allThreeThemesAndFocusRolesMeetWcagContrastThresholds() {

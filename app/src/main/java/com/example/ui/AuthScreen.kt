@@ -1,5 +1,8 @@
 package com.example.ui
 
+import com.example.ui.theme.morganArrival
+import com.example.ui.theme.morganEngraving
+import com.example.ui.theme.morganHorizon
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -173,7 +176,7 @@ fun AuthScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvas)
+            .background(colors.canvas).morganHorizon(colors)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .testTag("auth_screen"),
         contentAlignment = Alignment.TopCenter
@@ -181,7 +184,7 @@ fun AuthScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 460.dp)
+                .widthIn(max = 460.dp).morganArrival()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)
@@ -227,12 +230,12 @@ fun AuthScreen(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = if (activeTab == AuthTab.SIGN_IN) {
-                        "Welcome back\nto Morgan"
+                        "Welcome back\nto Morgan."
                     } else {
                         "Create your\nMorgan account"
                     },
                     style = MaterialTheme.typography.displaySmall.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = com.example.ui.theme.MorganEditorial,
                         fontWeight = FontWeight.Bold,
                         fontSize = 32.sp,
                         lineHeight = 38.sp,
@@ -242,9 +245,9 @@ fun AuthScreen(
                 )
                 Text(
                     text = if (activeTab == AuthTab.SIGN_IN) {
-                        "Sign in with your username for private chats, voice, and Ludo."
+                        "Pick up where you left off."
                     } else {
-                        "Pick a unique username. No phone OTP or external sign-in required."
+                        "Choose a username your friends will recognize."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textSecondary

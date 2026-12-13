@@ -85,51 +85,7 @@ fun MorganMonogramMark(
     size: Dp = 44.dp,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(percent = 30))
-            .background(EspressoPrimary),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = this.size.width
-            val h = this.size.height
-            val s = w / 108f
-            val path = Path().apply {
-                moveTo(31f * s, 75f * s)
-                lineTo(31f * s, 35f * s)
-                cubicTo(31f * s, 33.2f * s, 32.3f * s, 32f * s, 34f * s, 32f * s)
-                lineTo(38.5f * s, 32f * s)
-                cubicTo(40f * s, 32f * s, 41.2f * s, 32.7f * s, 42.1f * s, 34f * s)
-                lineTo(54f * s, 52.2f * s)
-                lineTo(65.9f * s, 34f * s)
-                cubicTo(66.8f * s, 32.7f * s, 68f * s, 32f * s, 69.5f * s, 32f * s)
-                lineTo(74f * s, 32f * s)
-                cubicTo(75.7f * s, 32f * s, 77f * s, 33.2f * s, 77f * s, 35f * s)
-                lineTo(77f * s, 75f * s)
-                cubicTo(77f * s, 76.7f * s, 75.7f * s, 78f * s, 74f * s, 78f * s)
-                lineTo(70.2f * s, 78f * s)
-                cubicTo(68.5f * s, 78f * s, 67.2f * s, 76.7f * s, 67.2f * s, 75f * s)
-                lineTo(67.2f * s, 49.4f * s)
-                lineTo(57.5f * s, 64.2f * s)
-                cubicTo(56.6f * s, 65.5f * s, 55.4f * s, 66.2f * s, 54f * s, 66.2f * s)
-                cubicTo(52.6f * s, 66.2f * s, 51.4f * s, 65.5f * s, 50.5f * s, 64.2f * s)
-                lineTo(40.8f * s, 49.4f * s)
-                lineTo(40.8f * s, 75f * s)
-                cubicTo(40.8f * s, 76.7f * s, 39.5f * s, 78f * s, 37.8f * s, 78f * s)
-                lineTo(34f * s, 78f * s)
-                cubicTo(32.3f * s, 78f * s, 31f * s, 76.7f * s, 31f * s, 75f * s)
-                close()
-            }
-            drawPath(path = path, color = EspressoOnPrimary)
-            drawCircle(
-                color = EspressoOnPrimary,
-                radius = 4.4f * s,
-                center = Offset(54f * s, 32.5f * s)
-            )
-        }
-    }
+    com.example.ui.theme.MorganSeal(size, modifier)
 }
 
 /**
@@ -212,6 +168,7 @@ fun MorganTonalCard(
             },
             shape = shape,
             color = containerColor,
+            border = androidx.compose.foundation.BorderStroke(0.75.dp, MorganTheme.colors.hairline),
             shadowElevation = elevation,
             tonalElevation = 0.dp,
             modifier = modifier
@@ -222,6 +179,7 @@ fun MorganTonalCard(
         Surface(
             shape = shape,
             color = containerColor,
+            border = androidx.compose.foundation.BorderStroke(0.75.dp, MorganTheme.colors.hairline),
             shadowElevation = elevation,
             tonalElevation = 0.dp,
             modifier = modifier
@@ -286,6 +244,7 @@ fun MorganPillButton(
         interactionSource = interactionSource,
         shape = CircleShape,
         color = bg,
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.textPrimary.copy(alpha = if (isPressed) .19f else .09f)),
         shadowElevation = 0.dp,
         modifier = modifier
             .height(height)

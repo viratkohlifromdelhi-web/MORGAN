@@ -50,7 +50,7 @@ enum class HapticKind(
     val isRoutine: Boolean
 ) {
     H0(0f, 0L, 0, isRoutine = true),
-    H1(0.16f, 6L, 28, isRoutine = true),
+    H1(0.14f, 6L, 25, isRoutine = true),
     H2(0.24f, 8L, 40, isRoutine = true),
     H3(0.30f, 10L, 56, isRoutine = false),
     H4(0.32f, 12L, 62, isRoutine = false),

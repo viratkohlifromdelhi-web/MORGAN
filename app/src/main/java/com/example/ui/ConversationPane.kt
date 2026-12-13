@@ -917,7 +917,7 @@ fun ConversationPane(
                     }
                 )
         ) {
-            // 1. Single-Row Opaque Top Header (extends behind status bar, 58dp main row, 0.5dp hairline)
+            // 1. Single-Row Opaque Top Header (extends behind status bar, 60dp main row, 0.5dp hairline)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -927,8 +927,8 @@ fun ConversationPane(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(58.dp)
-                        .padding(horizontal = 4.dp),
+                        .height(60.dp)
+                        .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (showBackButton) {

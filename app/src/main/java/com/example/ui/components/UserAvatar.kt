@@ -54,7 +54,7 @@ private val EditorialEarthAvatarColors: List<Color> = listOf(
 private val DefaultGroupGradientTop = Color(0xFF382E29)
 private val DefaultGroupGradientBottom = Color(0xFF241E1B)
 private val DefaultGroupGlyphTint = Color(0xFFEBE1D0)
-private val EmeraldOnlineDot = Color(0xFF4ADE80)
+private val EmeraldOnlineDot = Color(0xFF52C99A)
 
 /**
  * Deterministic warm earth-toned fill for a user handle/name (zero neon blue/purple).
@@ -66,13 +66,13 @@ fun avatarColorForSeed(seed: String): Color {
     for (ch in clean) {
         hash = 31 * hash + ch.code
     }
-    return EditorialEarthAvatarColors[abs(hash) % EditorialEarthAvatarColors.size]
+    return EditorialEarthAvatarColors[Math.floorMod(hash, EditorialEarthAvatarColors.size)]
 }
 
 fun avatarGradientForSeed(seed: String): List<Color> {
     val base = avatarColorForSeed(seed)
-    val lightTop = lerp(base, Color.White, 0.06f)
-    return listOf(lightTop, base)
+    val ink = Color(0xFF201419)
+    return listOf(lerp(base, ink, .33f), lerp(base, ink, .56f))
 }
 
 /**
@@ -93,7 +93,7 @@ fun MorganAvatar(
 ) {
     val colors = MorganTheme.colors
     val monogramBrush = remember(seed, name) {
-        Brush.verticalGradient(avatarGradientForSeed(seed.ifBlank { name }))
+        Brush.linearGradient(avatarGradientForSeed(seed.ifBlank { name }))
     }
     val groupBrush = remember {
         Brush.verticalGradient(listOf(DefaultGroupGradientTop, DefaultGroupGradientBottom))
@@ -212,7 +212,7 @@ private fun MonogramInitials(
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.2.sp
         ),
-        color = EspressoOnPrimary,
+        color = Color(0xFFFFFAF1),
         maxLines = 1
     )
 }
