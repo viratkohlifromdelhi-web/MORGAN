@@ -58,19 +58,12 @@ object MorganImageRequests {
             val uri = Uri.parse(trimmed)
             val scheme = uri.scheme?.lowercase().orEmpty()
             if (scheme == "http" || scheme == "https") {
-                val host = uri.host.orEmpty().lowercase()
-                val path = uri.path.orEmpty()
-                val versionParams = listOf("v", "version", "updated", "rev")
-                    .mapNotNull { key ->
-                        uri.getQueryParameter(key)?.takeIf { it.isNotBlank() }?.let { "$key=$it" }
-                    }
-                    .joinToString("&")
-                val base = if (host.isNotBlank() && path.isNotBlank()) {
-                    "$scheme://$host$path"
-                } else {
-                    trimmed.substringBefore('?')
+                val retained = uri.encodedQuery.orEmpty().split('&').filter { pair ->
+                    val name = Uri.decode(pair.substringBefore('=')).lowercase()
+                    pair.isNotBlank() && name !in setOf("token", "signature", "expires", "access_token") &&
+                        !name.startsWith("x-amz-") && !name.startsWith("x-goog-")
                 }
-                if (versionParams.isNotEmpty()) "$base?$versionParams" else base
+                uri.buildUpon().fragment(null).encodedQuery(retained.joinToString("&").ifBlank { null }).build().toString()
             } else {
                 trimmed
             }
@@ -165,13 +158,13 @@ fun MorganCachedImage(
     }
     val imageLoader = rememberMorganGifImageLoader()
 
-    var isLoaded by remember(url, bucketTag) { mutableStateOf(false) }
+    var loadFailed by remember(url, bucketTag, enableVideoFrameDecoder) { mutableStateOf(false) }
 
     Box(
         modifier = modifier,
         contentAlignment = Alignment.Center
     ) {
-        if (fallback != null && (!isLoaded || url.isBlank())) {
+        if (fallback != null && (loadFailed || url.isBlank())) {
             fallback()
         }
         if (url.isNotBlank()) {
@@ -197,8 +190,8 @@ fun MorganCachedImage(
                 imageLoader = imageLoader,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
-                onSuccess = { isLoaded = true },
-                onError = { isLoaded = false },
+                onSuccess = { loadFailed = false },
+                onError = { loadFailed = true },
                 modifier = Modifier.fillMaxSize()
             )
         }

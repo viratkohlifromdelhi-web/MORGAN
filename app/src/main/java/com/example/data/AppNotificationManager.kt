@@ -85,6 +85,7 @@ object AppNotificationManager {
     const val EXTRA_OPEN_SNAKES_ROOM = "open_snakes_room"
     const val EXTRA_OPEN_CHESS_ROOM = "open_chess_room"
     const val EXTRA_OPEN_DOTS_ROOM = "open_dots_room"
+    const val EXTRA_OPEN_APPROVED_UPDATE = "open_approved_update"
 
     private const val GROUP_KEY_MORGAN_CHAT = "morgan_chat_group"
     private const val UNREAD_NOTIF_PREFS = "morgan_unread_notifs"
@@ -388,9 +389,10 @@ object AppNotificationManager {
         val safeTs = if (timestampMs > 0L) timestampMs else System.currentTimeMillis()
 
         if (!forceSystemAlert && isEffectivelyInForeground()) {
-            FeedbackManager.playMessageReceived()
+            val bannerId = "msg_${chatId}_$safeTs"
+            FeedbackManager.playMessageReceived(serverMessageId = bannerId, conversationId = chatId)
             _inAppBanner.value = InAppNotificationBanner(
-                id = "msg_${chatId}_$safeTs",
+                id = bannerId,
                 kind = InAppBannerKind.CHAT_MESSAGE,
                 title = displayTitle,
                 body = safeBody,
@@ -425,6 +427,34 @@ object AppNotificationManager {
         }
     }
 
+    /** Posts a release alert whose tap opens Morgan so its Firestore gate can present the update. */
+    fun showAppUpdateNotification(context: Context, versionName: String = "") {
+        val ctx = context.applicationContext
+        appContext = ctx
+        ensureChannels(ctx)
+        if (!canPostNotifications(ctx)) return
+        val version = versionName.trim()
+        val title = if (version.isBlank()) "Morgan update available" else "Morgan v$version is out!"
+        val intent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_APPROVED_UPDATE, true)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            ctx, 7801, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(ctx, CHANNEL_CHAT_MESSAGES)
+            .setSmallIcon(R.drawable.ic_stat_morgan)
+            .setContentTitle(title)
+            .setContentText("Tap to download the latest update with new features & fixes.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("Tap to download the latest update with new features & fixes."))
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .build()
+        NotificationManagerCompat.from(ctx).notify(7801, notification)
+    }
+
     fun showMessageNotification(
         chatId: String,
         senderName: String,
@@ -455,9 +485,10 @@ object AppNotificationManager {
         // While the user is actively using Morgan on another screen/tab, surface the
         // Obsidian-Glass floating heads-up banner with instant crisp audio/haptic.
         if (isEffectivelyInForeground()) {
-            FeedbackManager.playMessageReceived()
+            val bannerId = "msg_${chatId}_$safeTs"
+            FeedbackManager.playMessageReceived(serverMessageId = bannerId, conversationId = chatId)
             _inAppBanner.value = InAppNotificationBanner(
-                id = "msg_${chatId}_$safeTs",
+                id = bannerId,
                 kind = InAppBannerKind.CHAT_MESSAGE,
                 title = displayTitle,
                 body = safeBody,
@@ -754,7 +785,10 @@ object AppNotificationManager {
         val pillLabel = if (isJoinAlert) "PLAYER READY" else "LIVE LUDO"
 
         if (isAppInForeground) {
-            FeedbackManager.playTurnAlert()
+            FeedbackManager.playMessageReceived(
+                serverMessageId = "ludo_$normalizedCode",
+                conversationId = normalizedCode
+            )
             _inAppBanner.value = InAppNotificationBanner(
                 id = "ludo_${normalizedCode}_${System.currentTimeMillis()}",
                 kind = InAppBannerKind.LUDO_INVITE,
@@ -874,7 +908,10 @@ object AppNotificationManager {
         val safeBody = body.trim().ifBlank { "Tap to join Snakes & Ladders room #$normalizedCode" }
 
         if (isAppInForeground) {
-            FeedbackManager.playTurnAlert()
+            FeedbackManager.playMessageReceived(
+                serverMessageId = "snakes_$normalizedCode",
+                conversationId = normalizedCode
+            )
             _inAppBanner.value = InAppNotificationBanner(
                 id = "snakes_${normalizedCode}_${System.currentTimeMillis()}",
                 kind = InAppBannerKind.SNAKES_INVITE,
@@ -936,7 +973,10 @@ object AppNotificationManager {
         val safeBody = body.trim().ifBlank { "Tap to join Chess room #$normalizedCode" }
 
         if (isAppInForeground) {
-            FeedbackManager.playTurnAlert()
+            FeedbackManager.playMessageReceived(
+                serverMessageId = "chess_$normalizedCode",
+                conversationId = normalizedCode
+            )
             _inAppBanner.value = InAppNotificationBanner(
                 id = "chess_${normalizedCode}_${System.currentTimeMillis()}",
                 kind = InAppBannerKind.CHESS_INVITE,
@@ -998,7 +1038,10 @@ object AppNotificationManager {
         val safeBody = body.trim().ifBlank { "Tap to join Dots & Boxes room #$normalizedCode" }
 
         if (isAppInForeground) {
-            FeedbackManager.playTurnAlert()
+            FeedbackManager.playMessageReceived(
+                serverMessageId = "dots_$normalizedCode",
+                conversationId = normalizedCode
+            )
             _inAppBanner.value = InAppNotificationBanner(
                 id = "dots_${normalizedCode}_${System.currentTimeMillis()}",
                 kind = InAppBannerKind.DOTS_INVITE,

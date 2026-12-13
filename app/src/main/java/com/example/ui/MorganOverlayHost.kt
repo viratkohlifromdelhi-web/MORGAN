@@ -8,6 +8,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -112,7 +115,7 @@ fun WarmOverlaySlot(
     slideFraction: Float = 0.28f,
     scaleFrom: Float = 0.97f,
     zIndex: Float = 1f,
-    onProgressChanged: ((Float) -> Unit)? = null,
+    onProgressChanged: ((State<Float>) -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
@@ -133,17 +136,17 @@ fun WarmOverlaySlot(
         }
     }
 
-    val progress by animateFloatAsState(
+    val animation = animateFloatAsState(
         targetValue = if (isOpen) 1f else 0f,
         animationSpec = MorganSnappyOverlaySpring,
         label = "warm_overlay_slot_progress"
     )
 
-    LaunchedEffect(progress) {
-        onProgressChanged?.invoke(progress)
-    }
+    val progress by animation
+    SideEffect { onProgressChanged?.invoke(animation) }
+    val inFlight by remember(animation) { derivedStateOf { animation.value > 0.004f } }
 
-    val effectivelyVisible = isOpen || progress > 0.004f
+    val effectivelyVisible = isOpen || inFlight
     if (disposeWhenClosed && !effectivelyVisible) {
         if (isMounted) {
             isMounted = false
@@ -211,21 +214,21 @@ fun WarmOverlaySlot(
 fun WarmGameOverlaySlot(
     isOpen: Boolean,
     zIndex: Float = 4f,
-    onProgressChanged: ((Float) -> Unit)? = null,
+    onProgressChanged: ((State<Float>) -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val progress by animateFloatAsState(
+    val animation = animateFloatAsState(
         targetValue = if (isOpen) 1f else 0f,
         animationSpec = MorganSnappyOverlaySpring,
         label = "warm_game_overlay_progress"
     )
 
-    LaunchedEffect(progress) {
-        onProgressChanged?.invoke(progress)
-    }
+    val progress by animation
+    SideEffect { onProgressChanged?.invoke(animation) }
+    val inFlight by remember(animation) { derivedStateOf { animation.value > 0.004f } }
 
-    if (!isOpen && progress <= 0.004f) return
+    if (!isOpen && !inFlight) return
 
     Box(
         modifier = modifier
@@ -267,17 +270,25 @@ fun WarmGameOverlaySlot(
  */
 @Composable
 fun ParallaxOverlayScrim(
-    progress: Float,
+    progress: () -> Float,
     maxAlpha: Float = 0.28f,
     modifier: Modifier = Modifier
 ) {
-    if (progress <= 0.004f) return
     Box(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
-                alpha = (progress * maxAlpha).coerceIn(0f, maxAlpha)
+                alpha = (progress() * maxAlpha).coerceIn(0f, maxAlpha)
             }
             .background(Color.Black)
     )
+}
+
+/** Keep the last committed board until the exit animation disposes this slot. */
+@Composable
+internal fun <T> retainDuringExit(value: T): T {
+    val active = LocalWarmOverlayActive.current
+    val previous = remember { mutableStateOf(value) }
+    if (active) SideEffect { previous.value = value }
+    return if (active) value else previous.value
 }

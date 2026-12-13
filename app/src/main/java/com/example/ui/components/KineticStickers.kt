@@ -589,7 +589,7 @@ fun KineticStickerCard(
     modifier: Modifier = Modifier
 ) {
     val transition = rememberInfiniteTransition(label = "kinetic_${sticker.id}")
-    val phase by transition.animateFloat(
+    val phase = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -608,22 +608,6 @@ fun KineticStickerCard(
         label = "kinetic_phase"
     )
 
-    val emojiScale = when (sticker.motion) {
-        KineticMotion.PULSE -> 0.94f + phase * 0.18f
-        KineticMotion.BOUNCE -> 0.96f + phase * 0.10f
-        KineticMotion.SHIMMER_POP -> 0.97f + kotlin.math.sin(phase * Math.PI).toFloat() * 0.12f
-        else -> 1f
-    }
-    val emojiTranslationY = when (sticker.motion) {
-        KineticMotion.BOUNCE -> -phase * (if (compact) 6f else 10f)
-        KineticMotion.FLOAT -> (phase - 0.5f) * (if (compact) 6f else 10f)
-        else -> 0f
-    }
-    val emojiRotation = when (sticker.motion) {
-        KineticMotion.WIGGLE -> (phase - 0.5f) * 18f
-        KineticMotion.FLOAT -> (phase - 0.5f) * 6f
-        else -> 0f
-    }
 
     val startColor = Color(sticker.startColorHex)
     val endColor = Color(sticker.endColorHex)
@@ -643,7 +627,7 @@ fun KineticStickerCard(
         ) {
             // Subtle kinetic sparkle/glow backdrop on Canvas
             Canvas(modifier = Modifier.matchParentSize()) {
-                val shimmerX = size.width * (0.15f + 0.7f * phase)
+                val shimmerX = size.width * (0.15f + 0.7f * phase.value)
                 drawCircle(
                     color = Color.White.copy(alpha = 0.13f),
                     radius = size.minDimension * 0.42f,
@@ -670,6 +654,23 @@ fun KineticStickerCard(
                     text = sticker.emoji,
                     fontSize = if (compact) 30.sp else 44.sp,
                     modifier = Modifier.graphicsLayer {
+                        val p = phase.value
+                        val emojiScale = when (sticker.motion) {
+                            KineticMotion.PULSE -> 0.94f + p * 0.18f
+                            KineticMotion.BOUNCE -> 0.96f + p * 0.10f
+                            KineticMotion.SHIMMER_POP -> 0.97f + kotlin.math.sin(p * Math.PI).toFloat() * 0.12f
+                            else -> 1f
+                        }
+                        val emojiTranslationY = when (sticker.motion) {
+                            KineticMotion.BOUNCE -> -p * (if (compact) 6f else 10f)
+                            KineticMotion.FLOAT -> (p - 0.5f) * (if (compact) 6f else 10f)
+                            else -> 0f
+                        }
+                        val emojiRotation = when (sticker.motion) {
+                            KineticMotion.WIGGLE -> (p - 0.5f) * 18f
+                            KineticMotion.FLOAT -> (p - 0.5f) * 6f
+                            else -> 0f
+                        }
                         scaleX = emojiScale
                         scaleY = emojiScale
                         translationY = emojiTranslationY

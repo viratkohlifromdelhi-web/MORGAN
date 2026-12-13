@@ -1,0 +1,205 @@
+name: Build & Publish Morgan APK
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: release-morgan-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build signed release and publish update site
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 36.1 SDK platform
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager 'platforms;android-36.1' 'build-tools;36.0.0'
+
+      - name: Configure Firebase and permanent release signing
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$GOOGLE_SERVICES_JSON" ]]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          elif [[ -n "$GOOGLE_SERVICES_JSON_BASE64" ]]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          elif [[ ! -s app/google-services.json ]] || grep -q 'remixed-project-id' app/google-services.json; then
+            echo '::error::Set GOOGLE_SERVICES_JSON or GOOGLE_SERVICES_JSON_BASE64 to build a Firebase-enabled release.'
+            exit 1
+          fi
+
+          if [[ -z "$KEYSTORE_BASE64" ]]; then
+            echo '::error::KEYSTORE_BASE64 is required to sign installable release updates.'
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/release.keystore
+          test -s app/release.keystore
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build signed release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          AGORA_APP_ID: ${{ secrets.AGORA_APP_ID }}
+          AGORA_APP_CERTIFICATE: ${{ secrets.AGORA_APP_CERTIFICATE }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          B2_PRESIGN_URL: ${{ secrets.B2_PRESIGN_URL }}
+          GIPHY_API_KEY: ${{ secrets.GIPHY_API_KEY }}
+          FIREBASE_RTDB_URL: ${{ secrets.FIREBASE_RTDB_URL }}
+          UPDATE_PAGE_URL: ${{ vars.UPDATE_PAGE_URL }}
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          REPO="${GITHUB_REPOSITORY#*/}"
+          if [[ -z "$UPDATE_PAGE_URL" ]]; then
+            UPDATE_PAGE_URL="https://${OWNER}.github.io/${REPO}/"
+          fi
+          export UPDATE_PAGE_URL
+          for secret_name in KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z "${!secret_name}" ]]; then
+              echo "::error::$secret_name GitHub Actions secret is required for signing."
+              exit 1
+            fi
+          done
+          cp .env.example .env
+          set_env() {
+            local key="$1" value="$2"
+            if [[ -n "$value" ]]; then
+              grep -v "^${key}=" .env > .env.tmp || true
+              mv .env.tmp .env
+              printf '%s=%s\n' "$key" "$value" >> .env
+            fi
+          }
+          set_env AGORA_APP_ID "$AGORA_APP_ID"
+          set_env AGORA_APP_CERTIFICATE "$AGORA_APP_CERTIFICATE"
+          set_env SUPABASE_URL "$SUPABASE_URL"
+          set_env SUPABASE_PUBLISHABLE_KEY "$SUPABASE_PUBLISHABLE_KEY"
+          set_env B2_PRESIGN_URL "$B2_PRESIGN_URL"
+          set_env GIPHY_API_KEY "$GIPHY_API_KEY"
+          set_env FIREBASE_RTDB_URL "$FIREBASE_RTDB_URL"
+          VERSION_CODE="$(awk -F= '$1 == "VERSION_CODE" {print $2}' version.properties | tr -d '[:space:]')"
+          VERSION_NAME="$(awk -F= '$1 == "VERSION_NAME" {print $2}' version.properties | tr -d '[:space:]')"
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ && "$VERSION_NAME" =~ ^[A-Za-z0-9._-]{1,60}$ ]]
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon
+          APK="Morgan-v${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+        id: build
+
+      - name: Create versioned GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.build.outputs.version_name }}-${{ steps.build.outputs.version_code }}"
+          NOTES="$(git log -1 --pretty=%B "$GITHUB_SHA")"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [[ "$(git rev-list -n 1 "$TAG")" == "$GITHUB_SHA" ]]; then
+              gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fx "${{ steps.build.outputs.apk }}"
+              printf '%s' "$NOTES" > release-notes.txt
+              echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::Release $TAG already exists. Increment version.properties before publishing; existing release artifacts are immutable."
+            exit 1
+          fi
+          gh release create "$TAG" "${{ steps.build.outputs.apk }}" \
+            --title "Morgan ${{ steps.build.outputs.version_name }}" \
+            --notes "$NOTES" \
+            --target "$GITHUB_SHA"
+          printf '%s' "$NOTES" > release-notes.txt
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        id: release
+
+      - name: Update third-site release manifest
+        env:
+          CUSTOM_PAGE: ${{ vars.UPDATE_PAGE_URL }}
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          REPO="${GITHUB_REPOSITORY#*/}"
+          TAG="${{ steps.release.outputs.tag }}"
+          APK="${{ steps.build.outputs.apk }}"
+          NOTES="$(cat release-notes.txt)"
+          PUBLISHED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK}"
+          PAGE_URL="${CUSTOM_PAGE:-https://${OWNER}.github.io/${REPO}/}"
+          jq -n \
+            --argjson versionCode '${{ steps.build.outputs.version_code }}' \
+            --arg versionName '${{ steps.build.outputs.version_name }}' \
+            --arg apkUrl "$APK_URL" \
+            --arg downloadPageUrl "$PAGE_URL" \
+            --arg releaseNotes "$NOTES" \
+            --arg publishedAt "$PUBLISHED_AT" \
+            '{versionCode:$versionCode,versionName:$versionName,apkUrl:$apkUrl,downloadPageUrl:$downloadPageUrl,releaseNotes:$releaseNotes,publishedAt:$publishedAt}' \
+            > docs/latest.json
+
+      - name: Commit manifest to main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git restore gradlew
+          git add docs/latest.json
+          if ! git diff --cached --quiet; then
+            git commit -m 'Publish Morgan release manifest [skip ci]'
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - name: Publish GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}

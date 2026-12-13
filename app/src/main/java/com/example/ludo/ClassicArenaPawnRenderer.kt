@@ -515,16 +515,16 @@ internal fun ClassicArenaPawnPiece(
     squashY: Float,
     hitFlashAlpha: Float,
     isAnimating: Boolean,
-    pulseProgress: Float,
-    ringRotationDeg: Float,
-    shimmerProgress: Float,
+    pulseProgress: androidx.compose.runtime.State<Float>,
+    ringRotationDeg: androidx.compose.runtime.State<Float>,
+    shimmerProgress: androidx.compose.runtime.State<Float>,
     hoverBobMaxPx: Float,
     modifier: Modifier = Modifier
 ) {
     val sprite = remember(seat) { ClassicArenaPawnSpriteCache.getSprite(seat) }
-    val hoverBobPx = if (isSelectable && !isAnimating) hoverBobMaxPx * (0.42f + 0.58f * pulseProgress) else 0f
-    val totalLiftPx = liftPx + hoverBobPx
-    val effectiveLiftFraction = (liftFraction + if (isSelectable && !isAnimating) 0.14f * pulseProgress else 0f)
+    fun hoverBobPx() = if (isSelectable && !isAnimating) hoverBobMaxPx * (0.42f + 0.58f * pulseProgress.value) else 0f
+    fun totalLiftPx() = liftPx + hoverBobPx()
+    fun effectiveLiftFraction() = (liftFraction + if (isSelectable && !isAnimating) 0.14f * pulseProgress.value else 0f)
         .coerceIn(0f, 1f)
 
     Box(modifier = modifier) {
@@ -536,7 +536,7 @@ internal fun ClassicArenaPawnPiece(
             if (isSelectable) {
                 val champagneGold = Color(0xFFE9C36B)
                 val brightGold = Color(0xFFFFF3C4)
-                val haloR = cellPx * (0.46f + 0.04f * pulseProgress) * scale.coerceAtLeast(0.84f)
+                val haloR = cellPx * (0.46f + 0.04f * pulseProgress.value) * scale.coerceAtLeast(0.84f)
                 val ovalW = haloR * 2.08f
                 val ovalH = haloR * 1.16f
                 val arcTopLeft = Offset(center.x - ovalW / 2f, floorY - ovalH / 2f)
@@ -546,7 +546,7 @@ internal fun ClassicArenaPawnPiece(
                 drawOval(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            champagneGold.copy(alpha = 0.26f + 0.08f * pulseProgress),
+                            champagneGold.copy(alpha = 0.26f + 0.08f * pulseProgress.value),
                             Color.Transparent
                         ),
                         center = Offset(center.x, floorY),
@@ -559,7 +559,7 @@ internal fun ClassicArenaPawnPiece(
                 // 3 rotating broken champagne-gold arcs on the floor plane
                 val strokeW = (cellPx * 0.075f).coerceAtLeast(1.8f)
                 for (arcIdx in 0 until 3) {
-                    val startAngle = ringRotationDeg + arcIdx * 120f
+                    val startAngle = ringRotationDeg.value + arcIdx * 120f
                     drawArc(
                         color = if (arcIdx == 0) brightGold else champagneGold,
                         startAngle = startAngle,
@@ -573,8 +573,8 @@ internal fun ClassicArenaPawnPiece(
             }
 
             // Decoupled Ground Contact Shadow: shrinks 1.0f -> 0.62f & softens alpha 0.42f -> 0.16f at jump apex
-            val shadowScale = (1.0f - 0.38f * effectiveLiftFraction).coerceIn(0.62f, 1f)
-            val shadowAlpha = (0.42f - 0.26f * effectiveLiftFraction).coerceIn(0.16f, 0.42f)
+            val shadowScale = (1.0f - 0.38f * effectiveLiftFraction()).coerceIn(0.62f, 1f)
+            val shadowAlpha = (0.42f - 0.26f * effectiveLiftFraction()).coerceIn(0.16f, 0.42f)
             val shadowRx = cellPx * 0.36f * scale * shadowScale
             val shadowRy = cellPx * 0.145f * scale * shadowScale
             val shadowCenter = Offset(center.x, floorY + cellPx * 0.03f)
@@ -599,7 +599,7 @@ internal fun ClassicArenaPawnPiece(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    translationY = -totalLiftPx
+                    translationY = -totalLiftPx()
                     this.rotationZ = rotationZ + hopTiltDeg
                     scaleX = squashX
                     scaleY = squashY
@@ -622,8 +622,8 @@ internal fun ClassicArenaPawnPiece(
             )
 
             // Subtle periodic diagonal specular sheen sweep clipped cleanly to the jewel head when selectable
-            if (isSelectable && !isAnimating && shimmerProgress in 0f..0.48f) {
-                val sweepT = (shimmerProgress / 0.48f).coerceIn(0f, 1f) // glides across in first ~860ms of 1.8s cycle
+            if (isSelectable && !isAnimating && shimmerProgress.value in 0f..0.48f) {
+                val sweepT = (shimmerProgress.value / 0.48f).coerceIn(0f, 1f) // glides across in first ~860ms of 1.8s cycle
                 val jewelCx = dstLeft + spriteW * ClassicArenaPawnSpriteCache.JEWEL_CENTER_X_NORM
                 val jewelCy = dstTop + spriteH * ClassicArenaPawnSpriteCache.JEWEL_CENTER_Y_NORM
                 val jewelR = spriteW * ClassicArenaPawnSpriteCache.JEWEL_RADIUS_X_NORM

@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
  * - Coil `ImageLoaderFactory` is strictly lazy (`newImageLoader()` only runs on first image request).
  * - Moves NotificationChannels, NetworkMonitor, FCM auto-init, theme prefs, lightweight haptics,
  *   and Stage-1 fast `chats_index.json` hydration off the main thread onto [Dispatchers.IO].
- * - Heavy native/audio/game SDKs (Agora `RtcEngine`, 48 kHz `SoundPool`, 4-game board baking,
+ * - Heavy native/audio/game SDKs (Agora `RtcEngine`, 4-game board baking,
  *   Stage-2 message/directory hydration) are NEVER run in `onCreate()`.
  */
 class App : Application(), ImageLoaderFactory {
@@ -62,6 +62,9 @@ class App : Application(), ImageLoaderFactory {
         // Defer all disk, prefs, channel, network, and Stage-1 fast index hydration off Main thread
         val appCtx = applicationContext
         appScope.launch {
+            // Bind feedback before other startup work so early UI interactions have a ready context.
+            runCatching { FeedbackManager.initHapticsOnly(appCtx) }
+            runCatching { FeedbackManager.ensureSoundPoolLoadedAsync(appCtx) }
             // Stage-1 ultra-fast chats_index.json hydration FIRST (a few KB) so Home paints immediately
             runCatching {
                 val savedUid = readCachedSessionUid(appCtx)
@@ -76,9 +79,6 @@ class App : Application(), ImageLoaderFactory {
             runCatching { AppNotificationManager.init(appCtx) }
             runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true }
             runCatching { LudoBoardThemePrefs.init(appCtx) }
-            // Lightweight haptics + context binding ONLY (ZERO SoundPool decode or Agora init!)
-            runCatching { FeedbackManager.initHapticsOnly(appCtx) }
-
             // Observe offline -> online transitions to run a lightweight catch-up undelivered double-tick sweep
             var wasOffline = !NetworkMonitor.isOnline.value
             NetworkMonitor.isOnline

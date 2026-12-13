@@ -1,5 +1,7 @@
 package com.example.data
 
+import kotlinx.coroutines.ensureActive
+
 import android.content.Context
 import android.net.Uri
 import android.util.Log
@@ -32,7 +34,7 @@ object MediaFileCache {
     private const val MAX_BYTES = 150L * 1024L * 1024L
     private const val DEFAULT_MAX_SINGLE_FILE_BYTES = 35L * 1024L * 1024L
 
-    private val inFlightDownloads = ConcurrentHashMap<String, Boolean>()
+    private val inFlightDownloads = ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<File?>>()
     private val ioLock = Any()
 
     private val bgScope = CoroutineScope(
@@ -95,9 +97,10 @@ object MediaFileCache {
         }
         val target = fileForUrl(appCtx, cleanUrl, defaultExt)
         val key = target.name
-        if (inFlightDownloads.putIfAbsent(key, true) != null) {
-            return@withContext null
-        }
+        val completion = kotlinx.coroutines.CompletableDeferred<File?>()
+        val pending = inFlightDownloads.putIfAbsent(key, completion)
+        if (pending != null) return@withContext pending.await()?.takeIf { it.length() <= maxSingleFileBytes }
+
         try {
             val req = Request.Builder().url(cleanUrl).get().build()
             httpClient.newCall(req).execute().use { resp ->
@@ -115,6 +118,7 @@ object MediaFileCache {
                         FileOutputStream(tmp).use { output ->
                             val buf = ByteArray(16 * 1024)
                             while (true) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                                 val read = input.read(buf)
                                 if (read <= 0) break
                                 totalRead += read
@@ -127,6 +131,11 @@ object MediaFileCache {
                         }
                     }
                     totalRead > 0L
+                }.onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) {
+                        tmp.delete()
+                        throw it
+                    }
                 }.getOrDefault(false)
 
                 if (!ok) {
@@ -151,10 +160,12 @@ object MediaFileCache {
                 target
             }
         } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
             Log.d(TAG, "AV cache download skipped (${t.message})")
             null
         } finally {
-            inFlightDownloads.remove(key)
+            completion.complete(target.takeIf { it.isFile && it.length() > 0L })
+            inFlightDownloads.remove(key, completion)
         }
     }
 

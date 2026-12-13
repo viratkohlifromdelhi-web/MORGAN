@@ -247,6 +247,7 @@ fun MorganWorkspaceScreen(
         contactProfileUid = null
     }
 
+    val updates = remember(viewModel.currentUserId) { com.example.data.UpdateManager(context, viewModel.currentUserId, scope) }
     val isCurrentUserAdmin = SuperAdminIdentity.isSuperAdminUser(currentUser)
     val adminPreferences = remember(context, viewModel.currentUserId) {
         AdminPreferences(context, viewModel.currentUserId)
@@ -671,22 +672,22 @@ fun MorganWorkspaceScreen(
     val allChats = (chatsState as? UiState.Success)?.data.orEmpty()
 
     // Unified GPU-only parallax & dimming progress across all keep-alive slide-over overlays.
-    var chatOverlayProgress by remember { mutableFloatStateOf(0f) }
-    var gamesHubOverlayProgress by remember { mutableFloatStateOf(0f) }
-    var activeGameOverlayProgress by remember { mutableFloatStateOf(0f) }
-    var localLudoOverlayProgress by remember { mutableFloatStateOf(0f) }
-    var adminOverlayProgress by remember { mutableFloatStateOf(0f) }
-    var groupInfoOverlayProgress by remember { mutableFloatStateOf(0f) }
-    var contactProfileOverlayProgress by remember { mutableFloatStateOf(0f) }
-    val maxNonChatOverlayProgress = maxOf(
-        gamesHubOverlayProgress,
-        activeGameOverlayProgress,
-        localLudoOverlayProgress,
-        adminOverlayProgress,
-        groupInfoOverlayProgress,
-        contactProfileOverlayProgress
-    )
-    val maxRootOverlayProgress = maxOf(chatOverlayProgress, maxNonChatOverlayProgress)
+    var chatOverlayProgress by remember { mutableStateOf<androidx.compose.runtime.State<Float>>(mutableFloatStateOf(0f)) }
+    var gamesHubOverlayProgress by remember { mutableStateOf<androidx.compose.runtime.State<Float>>(mutableFloatStateOf(0f)) }
+    var activeGameOverlayProgress by remember { mutableStateOf<androidx.compose.runtime.State<Float>>(mutableFloatStateOf(0f)) }
+    var localLudoOverlayProgress by remember { mutableStateOf<androidx.compose.runtime.State<Float>>(mutableFloatStateOf(0f)) }
+    var adminOverlayProgress by remember { mutableStateOf<androidx.compose.runtime.State<Float>>(mutableFloatStateOf(0f)) }
+    var groupInfoOverlayProgress by remember { mutableStateOf<androidx.compose.runtime.State<Float>>(mutableFloatStateOf(0f)) }
+    var contactProfileOverlayProgress by remember { mutableStateOf<androidx.compose.runtime.State<Float>>(mutableFloatStateOf(0f)) }
+    val maxNonChatOverlayProgress = { maxOf(
+        gamesHubOverlayProgress.value,
+        activeGameOverlayProgress.value,
+        localLudoOverlayProgress.value,
+        adminOverlayProgress.value,
+        groupInfoOverlayProgress.value,
+        contactProfileOverlayProgress.value
+    ) }
+    val maxRootOverlayProgress = { maxOf(chatOverlayProgress.value, maxNonChatOverlayProgress()) }
 
     Box(modifier = modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -1020,7 +1021,7 @@ fun MorganWorkspaceScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                translationX = -size.width * 0.12f * maxRootOverlayProgress
+                                translationX = -size.width * 0.12f * maxRootOverlayProgress()
                             }
                     ) {
                         // Keep-Alive Root Tab Engine:
@@ -1201,7 +1202,7 @@ fun MorganWorkspaceScreen(
 
                     // Subtle 28% dark GPU parallax scrim over Home list while Chat slides in
                     ParallaxOverlayScrim(
-                        progress = chatOverlayProgress,
+                        progress = { chatOverlayProgress.value },
                         maxAlpha = 0.28f,
                         modifier = Modifier.zIndex(1.5f)
                     )
@@ -1521,9 +1522,15 @@ fun MorganWorkspaceScreen(
             BackHandler(enabled = LocalWarmOverlayActive.current) {
                 isLudoOverlayOpen = false
             }
-            if (chessUiState.activeRoomCode != null) {
+            val shownChessUiState = retainDuringExit(chessUiState)
+            val shownDotsUiState = retainDuringExit(dotsUiState)
+            val shownLudoBoardState = retainDuringExit(ludoBoardState)
+            val shownSnakesUiState = retainDuringExit(snakesUiState)
+            val shownInActiveLudoMatch = retainDuringExit(inActiveLudoMatch)
+            val shownIsSnakesBoardActive = retainDuringExit(isSnakesBoardActive)
+            if (shownChessUiState.activeRoomCode != null) {
                 com.example.chess.ChessGameScreen(
-                    uiState = chessUiState,
+                    uiState = shownChessUiState,
                     currentUserId = viewModel.currentUserId,
                     currentUserName = currentUserDisplayName.ifBlank { "Player" },
                     availableChats = allChats,
@@ -1570,9 +1577,9 @@ fun MorganWorkspaceScreen(
                     onPrepFinished = chessViewModel::resetTurnClockAfterPrep,
                     modifier = Modifier.fillMaxSize()
                 )
-            } else if (dotsUiState.activeRoomCode != null) {
-                val dotsCode = dotsUiState.activeRoomCode.orEmpty()
-                val dotsRoom = dotsUiState.room
+            } else if (shownDotsUiState.activeRoomCode != null) {
+                val dotsCode = shownDotsUiState.activeRoomCode.orEmpty()
+                val dotsRoom = shownDotsUiState.room
                 val dotsIsPlaying = dotsRoom?.meta?.statusEnum == com.example.dots.DotsRoomStatus.PLAYING
                 var dotsPrepDone by remember(dotsCode, dotsRoom?.meta?.createdAt) { mutableStateOf(false) }
                 DisposableEffect(dotsCode) {
@@ -1582,7 +1589,7 @@ fun MorganWorkspaceScreen(
                 }
                 Box(modifier = Modifier.fillMaxSize()) {
                     com.example.dots.DotsGameScreen(
-                        uiState = dotsUiState,
+                        uiState = shownDotsUiState,
                         currentUserId = viewModel.currentUserId,
                         currentUserName = currentUserDisplayName.ifBlank { "Player" },
                         availableChats = allChats,
@@ -1634,9 +1641,9 @@ fun MorganWorkspaceScreen(
                         )
                     }
                 }
-            } else if (inActiveLudoMatch) {
+            } else if (shownInActiveLudoMatch) {
                 val ludoRivalryText by ludoViewModel.activeRivalryText.collectAsStateWithLifecycle()
-                val ludoCode = ludoBoardState.activeRoomCode.orEmpty()
+                val ludoCode = shownLudoBoardState.activeRoomCode.orEmpty()
                 var ludoPrepDone by remember(ludoCode) { mutableStateOf(false) }
                 DisposableEffect(ludoCode) {
                     onDispose {
@@ -1646,7 +1653,7 @@ fun MorganWorkspaceScreen(
                 Box(modifier = Modifier.fillMaxSize()) {
                     LudoGameScreen(
                         currentUserId = viewModel.currentUserId,
-                        boardState = ludoBoardState,
+                        boardState = shownLudoBoardState,
                         chatMessagesFlow = ludoViewModel.chatMessages,
                         isChatExpandedFlow = ludoViewModel.isChatExpanded,
                         unreadCountFlow = ludoViewModel.unreadChatCount,
@@ -1709,17 +1716,17 @@ fun MorganWorkspaceScreen(
                         com.example.games.GamePrepOverlay(
                             gameKind = com.example.games.MorganGameKind.LUDO,
                             myUid = viewModel.currentUserId,
-                            activePlayerUids = ludoBoardState.players.keys.toList(),
+                            activePlayerUids = shownLudoBoardState.players.keys.toList(),
                             rtdbReadyPath = "ludoRooms/$ludoCode/readyPlayers",
                             onPrepComplete = { ludoPrepDone = true },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
-            } else if (isSnakesBoardActive) {
-                val snakesRoom = snakesUiState.room
+            } else if (shownIsSnakesBoardActive) {
+                val snakesRoom = shownSnakesUiState.room
                 val snakesCode = snakesRoom?.meta?.roomCode.orEmpty()
-                val snakesKey = if (snakesUiState.isSoloMode) "solo_${snakesRoom?.meta?.createdAt ?: 0L}" else snakesCode
+                val snakesKey = if (shownSnakesUiState.isSoloMode) "solo_${snakesRoom?.meta?.createdAt ?: 0L}" else snakesCode
                 var snakesPrepDone by remember(snakesKey) { mutableStateOf(false) }
                 DisposableEffect(snakesKey) {
                     onDispose {
@@ -1729,7 +1736,7 @@ fun MorganWorkspaceScreen(
                 Box(modifier = Modifier.fillMaxSize()) {
                     com.example.snakes.SnakesGameScreen(
                         currentUserId = viewModel.currentUserId,
-                        uiState = snakesUiState,
+                        uiState = shownSnakesUiState,
                         onRollDice = {
                             snakesViewModel.rollDice(currentUser?.username.orEmpty())
                         },
@@ -1750,8 +1757,8 @@ fun MorganWorkspaceScreen(
                         com.example.games.GamePrepOverlay(
                             gameKind = com.example.games.MorganGameKind.SNAKES,
                             myUid = viewModel.currentUserId,
-                            activePlayerUids = if (snakesUiState.isSoloMode) emptyList() else snakesRoom?.players?.keys?.toList().orEmpty(),
-                            rtdbReadyPath = if (snakesUiState.isSoloMode || snakesCode.isBlank()) null else "snakesRooms/$snakesCode/readyPlayers",
+                            activePlayerUids = if (shownSnakesUiState.isSoloMode) emptyList() else snakesRoom?.players?.keys?.toList().orEmpty(),
+                            rtdbReadyPath = if (shownSnakesUiState.isSoloMode || snakesCode.isBlank()) null else "snakesRooms/$snakesCode/readyPlayers",
                             onPrepComplete = { snakesPrepDone = true },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -1770,18 +1777,14 @@ fun MorganWorkspaceScreen(
             BackHandler(enabled = LocalWarmOverlayActive.current) {
                 localLudoController.stopMatch()
             }
-            var localLudoPrepDone by remember(isLocalLudoActive, localLudoConfig) { mutableStateOf(false) }
-            DisposableEffect(isLocalLudoActive) {
-                onDispose {
-                    if (!isLocalLudoActive) {
-                        com.example.games.ScopedGameAssetLoader.release(com.example.games.MorganGameKind.LUDO)
-                    }
-                }
+            var localLudoPrepDone by remember(localLudoConfig) { mutableStateOf(false) }
+            DisposableEffect(Unit) {
+                onDispose { com.example.games.ScopedGameAssetLoader.release(com.example.games.MorganGameKind.LUDO) }
             }
             Box(modifier = Modifier.fillMaxSize()) {
                 LudoGameScreen(
                     currentUserId = viewModel.currentUserId,
-                    boardState = localLudoBoardState,
+                    boardState = retainDuringExit(localLudoBoardState),
                     chatMessagesFlow = localLudoController.chatMessages,
                     isChatExpandedFlow = localLudoController.isChatExpanded,
                     unreadCountFlow = localLudoController.unreadChatCount,
@@ -1867,6 +1870,7 @@ fun MorganWorkspaceScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             AdminPanelScreen(
+                updates = updates,
                 uid = viewModel.currentUserId,
                 adminHandle = currentUser?.handleLabel ?: "@aditya",
                 settings = adminSettings,
@@ -2767,4 +2771,5 @@ fun MorganWorkspaceScreen(
             }
         )
     }
+    com.example.admin.ReleaseNotices(updates, isCurrentUserAdmin, isAdminPanelOpen, handleOpenAdminPanel)
 }

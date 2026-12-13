@@ -336,9 +336,7 @@ class ConnectionRepository(
         }
 
         fun isCurrentUserAdmin(user: UserProfile?): Boolean {
-            if (com.example.admin.SuperAdminIdentity.isSuperAdminUser(user)) return true
-            if (user == null) return false
-            return user.isAdmin || user.username.trim().equals("aditya", ignoreCase = true)
+            return com.example.admin.SuperAdminIdentity.isSuperAdminUser(user)
         }
 
         fun canInteractWith(

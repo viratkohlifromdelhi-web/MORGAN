@@ -97,7 +97,7 @@ import com.example.ui.components.KineticStickerCategory
 import com.example.ui.components.KineticStickerMiniPill
 import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.rememberMorganGifImageLoader
-import com.example.ui.components.rememberShimmerBrush
+import com.example.ui.components.rememberShimmerModifier
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.Dispatchers
@@ -822,7 +822,7 @@ private fun LudoChatRow(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .background(rememberShimmerBrush())
+                                        .then(rememberShimmerModifier())
                                 )
                             },
                             error = {

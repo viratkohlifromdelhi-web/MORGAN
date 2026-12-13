@@ -117,6 +117,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -186,6 +191,9 @@ import com.example.data.VoiceNoteRecorder
 import com.example.data.VoiceParticipant
 import com.example.data.VoicePlaybackManager
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.catch
+import com.example.truthdare.TruthDareStatus
 import com.example.ludo.LudoInviteCodec
 import com.example.ludo.LudoTopBarEmblem
 import com.example.ui.components.AudioMessageBlock
@@ -324,6 +332,8 @@ fun ConversationPane(
         val isRealChat = chat.id.isNotBlank() && !chat.id.startsWith("__warm_")
         if (!isOverlayActive || !isRealChat) {
             onLifecycleResumedChanged(false)
+            FeedbackManager.setForegroundConversation(null)
+            FeedbackManager.setTypingDraftNonEmpty(false)
             if (isRealChat) {
                 com.example.data.ActiveChatTracker.clearActiveChatIfMatches(chat.id)
                 onClearTypingOnLeave()
@@ -332,6 +342,7 @@ fun ConversationPane(
         } else {
             val initiallyResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             onLifecycleResumedChanged(initiallyResumed)
+            FeedbackManager.setForegroundConversation(if (initiallyResumed) chat.id else null)
             if (initiallyResumed) {
                 com.example.data.ActiveChatTracker.setActiveChat(context, chat.id)
             }
@@ -339,10 +350,13 @@ fun ConversationPane(
                 when (event) {
                     Lifecycle.Event.ON_RESUME -> {
                         onLifecycleResumedChanged(true)
+                        FeedbackManager.setForegroundConversation(chat.id)
                         com.example.data.ActiveChatTracker.setActiveChat(context, chat.id)
                     }
                     Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                         onLifecycleResumedChanged(false)
+                        FeedbackManager.setForegroundConversation(null)
+                        FeedbackManager.setTypingDraftNonEmpty(false)
                         com.example.data.ActiveChatTracker.clearActiveChatIfMatches(chat.id)
                         onClearTypingOnLeave()
                     }
@@ -353,6 +367,8 @@ fun ConversationPane(
             onDispose {
                 lifecycleOwner.lifecycle.removeObserver(observer)
                 onLifecycleResumedChanged(false)
+                FeedbackManager.setForegroundConversation(null)
+                FeedbackManager.setTypingDraftNonEmpty(false)
                 com.example.data.ActiveChatTracker.clearActiveChatIfMatches(chat.id)
                 onClearTypingOnLeave()
             }
@@ -405,7 +421,8 @@ fun ConversationPane(
         }
     }
     val truthDareSession by truthDareFlow.collectAsStateWithLifecycle(initialValue = null)
-    val isTruthDareActive = canRunTruthDare && truthDareSession != null
+    val isTruthDareActive = canRunTruthDare && truthDareSession?.chatId == chat.id &&
+        truthDareSession?.status != TruthDareStatus.IDLE
     var isTruthDareCollapsed by remember(chat.id) { mutableStateOf(false) }
     var lastExpandedLeaderboardTs by remember(chat.id) { mutableStateOf(0L) }
     var lastPostedResultKey by remember(chat.id) { mutableStateOf("") }
@@ -426,6 +443,25 @@ fun ConversationPane(
                     photoUrl = info?.photoURL.orEmpty()
                 )
             }
+    }
+
+    // Settlement lives above the collapsible stage so keyboard and collapse transitions cannot cancel it.
+    LaunchedEffect(chat.id, truthDareSession?.status, truthDareSession?.currentRound?.spinStartAtMs, currentUserId) {
+        val active = truthDareSession ?: return@LaunchedEffect
+        val round = active.currentRound
+        if (currentUserId != active.hostUid && currentUserId != round.performerUid) return@LaunchedEffect
+        when (active.status) {
+            com.example.truthdare.TruthDareStatus.SPINNING_PLAYER -> {
+                delay((round.spinStartAtMs + round.spinDurationMs + 900L - System.currentTimeMillis())
+                    .coerceIn(0L, round.spinDurationMs + 900L))
+                truthDareRepo.finishSpin(active)
+            }
+            com.example.truthdare.TruthDareStatus.ROUND_RESULT -> if (active.allPlayersCompleted()) {
+                delay(2200L)
+                truthDareRepo.finishLeaderboard(active)
+            }
+            else -> Unit
+        }
     }
 
     LaunchedEffect(truthDareSession?.status, truthDareSession?.updatedAtMs) {
@@ -482,8 +518,10 @@ fun ConversationPane(
     var voiceAmplitude by remember { mutableFloatStateOf(0f) }
     val micDeniedMsg = stringResource(R.string.chats_voice_permission_denied)
 
-    DisposableEffect(chat.id) {
+    DisposableEffect(chat.id, isOverlayActive) {
         onDispose {
+            isRecordingVoice = false
+            isVoiceLocked = false
             voiceRecorder.cancelAndDelete()
             playbackManager.release()
         }
@@ -611,14 +649,24 @@ fun ConversationPane(
 
     val startVoiceRecording: (Boolean) -> Unit = { lockedImmediately ->
         playbackManager.release()
+        FeedbackManager.dispatchUi(
+            com.example.data.feedback.FeedbackEventKind.VOICE_RECORD_START,
+            id = "vn_rec_start"
+        )
         voiceRecorder.startRecording()
             .onSuccess {
+                FeedbackManager.setMicRecordingActive(true)
                 isRecordingVoice = true
                 isVoiceLocked = lockedImmediately
             }
             .onFailure { err ->
+                FeedbackManager.setMicRecordingActive(false)
                 onShowSnackbar(err.localizedMessage ?: "Unable to start microphone recording")
             }
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        FeedbackManager.setMicRecordingActive(isRecordingVoice)
     }
 
     var pendingVoiceLock by remember { mutableStateOf(true) }
@@ -676,10 +724,28 @@ fun ConversationPane(
     }
 
     val density = LocalDensity.current
-    val imeBottom = WindowInsets.ime.getBottom(density)
+    val ime = WindowInsets.ime
+    val keyboardVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    val draft by composerTextFlow.collectAsStateWithLifecycle()
+    val hasDraft by remember(composerTextFlow) { derivedStateOf { draft.isNotEmpty() } }
 
-    LaunchedEffect(imeBottom, messages.size) {
-        if (imeBottom > 0 && messages.isNotEmpty()) {
+    LaunchedEffect(isOverlayActive, hasDraft) {
+        FeedbackManager.setTypingDraftNonEmpty(isOverlayActive && hasDraft)
+    }
+    var peekDraft by remember(chat.id, isTruthDareActive) { mutableStateOf<String?>(null) }
+    LaunchedEffect(peekDraft, composerTextFlow) {
+        val original = peekDraft ?: return@LaunchedEffect
+        composerTextFlow.first { it != original }
+        peekDraft = null
+    }
+    val showTypingPill = hasDraft && peekDraft == null
+    val toggleStage: () -> Unit = {
+        if (hasDraft) peekDraft = if (peekDraft == null) composerTextFlow.value else null
+        else isTruthDareCollapsed = !isTruthDareCollapsed
+    }
+
+    LaunchedEffect(keyboardVisible, chat.id) {
+        if (keyboardVisible && isAtBottom && messages.isNotEmpty()) {
             unreadWhileScrolledUp = 0
             listState.animateScrollToItem(index = 0)
         }
@@ -1080,7 +1146,7 @@ fun ConversationPane(
                                         }
                                     }
                                 } else {
-                                    isTruthDareCollapsed = !isTruthDareCollapsed
+                                    toggleStage()
                                 }
                             },
                             modifier = Modifier
@@ -1414,14 +1480,40 @@ fun ConversationPane(
                         }
                     }
                 }
-                AnimatedVisibility(
-                    visible = isTruthDareActive,
-                    enter = expandVertically(animationSpec = MorganMotion.GentleBannerExpandSpring) + fadeIn(tween(170)),
-                    exit = shrinkVertically(animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)) + fadeOut(tween(130))
-                ) {
+                val promptDraft = androidx.compose.runtime.saveable.rememberSaveable(
+                    chat.id, truthDareSession?.currentRound?.spinStartAtMs, truthDareSession?.currentRound?.askerUid
+                ) { mutableStateOf("") }
+                val approvalSession = truthDareSession?.takeIf {
+                    isTruthDareActive && isOverlayActive && it.status == TruthDareStatus.PERFORMING_APPROVAL
+                }
+                val approvalRound = approvalSession?.currentRound
+                val responseId = androidx.compose.runtime.key(chat.id, approvalRound?.spinStartAtMs,
+                    approvalRound?.promptAtMs, approvalRound?.performerUid) {
+                    val responses = remember {
+                        when {
+                            approvalSession == null || approvalRound == null -> flowOf<String?>(null)
+                            approvalRound.promptAtMs <= 0L -> flowOf<String?>(null)
+                            else -> truthDareRepo.observeResponse(chat.id, approvalRound).catch {
+                                emit(null)
+                                onShowSnackbar("Could not verify replies. Reopen the chat to retry.")
+                            }
+                        }
+                    }
+                    LaunchedEffect(Unit) {
+                        if (approvalSession != null && approvalRound?.promptAtMs == 0L)
+                            truthDareRepo.initializePromptTime(approvalSession)
+                    }
+                    responses.collectAsStateWithLifecycle(initialValue = null).value
+                }
+                DockedStageHost(isTruthDareActive, showTypingPill, pill = {
+                    truthDareSession?.let { session ->
+                        com.example.truthdare.TruthDareTypingPill(session, responseId != null, toggleStage)
+                    }
+                }) {
                     truthDareSession?.let { activeTd ->
                         val tdPrepKey = "${activeTd.chatId}_${activeTd.hostUid}_${activeTd.participants.size}"
-                        val needsTdPrep = tdPrepCompletedForKey != tdPrepKey &&
+                        val needsTdPrep = activeTd.status == com.example.truthdare.TruthDareStatus.SPINNING_PLAYER &&
+                            tdPrepCompletedForKey != tdPrepKey &&
                             activeTd.completedPerformers.isEmpty() &&
                             activeTd.currentRound.roundNumber <= 1
                         if (needsTdPrep) {
@@ -1439,13 +1531,11 @@ fun ConversationPane(
                             com.example.truthdare.TruthDareDockedStageCard(
                                 session = activeTd,
                                 currentUserId = currentUserId,
-                                isCollapsed = isTruthDareCollapsed,
+                                promptDraft = promptDraft,
+                                isCollapsed = isTruthDareCollapsed && peekDraft == null,
                                 audioState = audioState,
                                 onToggleAudioPlay = { msgId, url -> playbackManager.togglePlay(msgId, url) },
-                                onToggleCollapsed = { isTruthDareCollapsed = !isTruthDareCollapsed },
-                                onFinishSpin = {
-                                    scope.launch { truthDareRepo.finishSpin(activeTd) }
-                                },
+                                onToggleCollapsed = toggleStage,
                             onSelectChoice = { choice ->
                                 val performerHandle = activeTd.playerByUid(activeTd.currentRound.performerUid)?.mentionHandle
                                     ?: currentUserDisplayName.substringBefore(" ").ifBlank { "Player" }
@@ -1454,8 +1544,11 @@ fun ConversationPane(
                                     performerName = performerHandle,
                                     choice = choice
                                 )
-                                scope.launch { truthDareRepo.selectChoice(activeTd, choice) }
-                                onSendTruthDareChallengeMessage(encodedChoice)
+                                scope.launch {
+                                    truthDareRepo.selectChoice(activeTd, choice)
+                                        .onSuccess { onSendTruthDareChallengeMessage(encodedChoice) }
+                                        .onFailure { onShowSnackbar(it.localizedMessage ?: "Choice failed") }
+                                }
                             },
                             onPickRandomAsker = {
                                 scope.launch {
@@ -1479,18 +1572,23 @@ fun ConversationPane(
                                 )
                                 scope.launch {
                                     truthDareRepo.submitAskerPrompt(
-                                        chatId = activeTd.chatId,
+                                        session = activeTd,
                                         promptText = promptText,
                                         promptAudioUrl = audioUrl,
                                         promptAudioDurationSec = durationSec
-                                    ).onFailure { err ->
+                                    ).onSuccess { onSendTruthDareChallengeMessage(encodedCard) }.onFailure { err ->
                                         onShowSnackbar(err.localizedMessage ?: "Couldn't send challenge")
                                     }
                                 }
-                                onSendTruthDareChallengeMessage(encodedCard)
                             },
+                            responseReady = responseId != null,
                             onApproveCompletion = {
-                                scope.launch { truthDareRepo.approveCompletion(activeTd, currentUserId) }
+                                responseId?.let { id ->
+                                    scope.launch {
+                                        truthDareRepo.approveCompletion(activeTd, currentUserId, id)
+                                            .onFailure { onShowSnackbar(it.localizedMessage ?: "Could not verify the reply.") }
+                                    }
+                                }
                             },
                             onSubmitRating = { rating ->
                                 scope.launch { truthDareRepo.submitRating(activeTd, currentUserId, rating) }
@@ -1563,7 +1661,7 @@ fun ConversationPane(
                     )
                 }
 
-                if (isTruthDareActive) {
+                if (isTruthDareActive && !hasDraft) {
                     com.example.truthdare.TruthDareBackgroundAura(
                         isDark = MorganTheme.colors.isDark,
                         modifier = Modifier.fillMaxSize()
@@ -1663,20 +1761,32 @@ fun ConversationPane(
                                 },
                                 onDoubleTapHeart = { msg ->
                                     if (!msg.isDeletedEffective && !msg.isSendingLocal && !msg.isFailedLocal) {
-                                        FeedbackManager.playEmojiPop()
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val alreadyHearted = msg.reactions["❤️"]?.contains(currentUserId) == true
+                                        FeedbackManager.dispatchUi(
+                                            if (alreadyHearted) com.example.data.feedback.FeedbackEventKind.MSG_REACTION_REMOVE
+                                            else com.example.data.feedback.FeedbackEventKind.MSG_REACTION_ADD,
+                                            id = "dbl_react_${msg.id}"
+                                        )
                                         latestOnToggleReaction(msg.id, "❤️")
                                     }
                                 },
                                 onReactionChipClick = { msg, emoji ->
                                     if (!msg.isDeletedEffective && !msg.isSendingLocal && !msg.isFailedLocal) {
-                                        FeedbackManager.playUiTap()
+                                        val alreadyReacted = msg.reactions[emoji]?.contains(currentUserId) == true
+                                        FeedbackManager.dispatchUi(
+                                            if (alreadyReacted) com.example.data.feedback.FeedbackEventKind.MSG_REACTION_REMOVE
+                                            else com.example.data.feedback.FeedbackEventKind.MSG_REACTION_ADD,
+                                            id = "chip_react_${msg.id}_$emoji"
+                                        )
                                         latestOnToggleReaction(msg.id, emoji)
                                     }
                                 },
                                 onLongPressActions = { msg ->
                                     if (!msg.isSendingLocal && !msg.isFailedLocal) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        FeedbackManager.dispatchUi(
+                                            com.example.data.feedback.FeedbackEventKind.UI_LONG_PRESS,
+                                            id = "msg_long_${msg.id}"
+                                        )
                                         actionTargetMessage = msg
                                     }
                                 },
@@ -1839,6 +1949,7 @@ fun ConversationPane(
                     color = chatColors.opaqueBarBg,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .testTag("dm_blocked_bottom_bar")
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1917,6 +2028,7 @@ fun ConversationPane(
                     color = chatColors.opaqueBarBg,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .testTag("dm_connection_lock_bar")
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -2059,6 +2171,7 @@ fun ConversationPane(
                     color = chatColors.opaqueBarBg,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .testTag("group_announcement_lock_bar")
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -2141,13 +2254,16 @@ fun ConversationPane(
                     onLockVoiceRecording = { isVoiceLocked = true },
                     onCancelVoiceRecording = {
                         voiceRecorder.cancelAndDelete()
+                        FeedbackManager.setMicRecordingActive(false)
                         isRecordingVoice = false
                         isVoiceLocked = false
                     },
                     onSendVoiceRecording = {
                         isRecordingVoice = false
                         isVoiceLocked = false
-                        voiceRecorder.stopAndCollect()
+                        val stopped = voiceRecorder.stopAndCollect()
+                        FeedbackManager.setMicRecordingActive(false)
+                        stopped
                             .onSuccess { (file, sec) -> onSendVoiceNote(file, sec) }
                             .onFailure { err ->
                                 onShowSnackbar(err.localizedMessage ?: "Recording was too short")
@@ -2796,35 +2912,36 @@ private fun SwipeableMessageBubbleRow(
     val dragOffsetX = remember { Animatable(0f) }
     var hapticTriggered by remember { mutableStateOf(false) }
 
-    // One-shot silky spring send-launch physics strictly for the single newly sent local bubble (never old bubbles)
-    val startTranslationPx = with(density) { 24.dp.toPx() }
+    // One-shot silky bubble entrance (Token B: +6dp, 0.985 scale, 0.35 alpha -> rest in 145ms)
+    val reducedMotion = com.example.ui.theme.LocalReducedMotion.current
+    val startTranslationPx = if (reducedMotion) 0f else with(density) { 6.dp.toPx() }
     val enterTranslationY = remember(item.stableId) {
-        Animatable(if (message.isSendingLocal) startTranslationPx else 0f)
+        Animatable(if (message.isSendingLocal && !reducedMotion) startTranslationPx else 0f)
     }
     val enterScale = remember(item.stableId) {
-        Animatable(if (message.isSendingLocal) 0.93f else 1f)
+        Animatable(if (message.isSendingLocal && !reducedMotion) 0.985f else 1f)
     }
     val enterAlpha = remember(item.stableId) {
-        Animatable(if (message.isSendingLocal) 0.35f else 1f)
+        Animatable(if (message.isSendingLocal && !reducedMotion) 0.35f else 1f)
     }
     LaunchedEffect(item.stableId) {
-        if (enterScale.value < 0.99f) {
+        if (enterScale.value < 0.999f || enterAlpha.value < 0.999f) {
             launch {
                 enterTranslationY.animateTo(
                     targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)
+                    animationSpec = MorganMotion.BubbleInsertTween
                 )
             }
             launch {
                 enterScale.animateTo(
                     targetValue = 1f,
-                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)
+                    animationSpec = MorganMotion.BubbleInsertTween
                 )
             }
             launch {
                 enterAlpha.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 130)
+                    animationSpec = MorganMotion.BubbleInsertTween
                 )
             }
         }
@@ -2951,7 +3068,7 @@ private fun SwipeableMessageBubbleRow(
                     TransformOrigin(0.08f, 1f)
                 }
             }
-            .pointerInput(message.id, isDeleted) {
+            .pointerInput(message, isDeleted, currentUserId) {
                 if (isDeleted || message.isSendingLocal || message.isFailedLocal) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragEnd = {
@@ -2985,9 +3102,15 @@ private fun SwipeableMessageBubbleRow(
                         val resistance = if (dragOffsetX.value > triggerThresholdPx) 0.35f else 0.55f
                         val next = (dragOffsetX.value + dragAmount * resistance).coerceIn(0f, maxSwipePx)
                         scope.launch { dragOffsetX.snapTo(next) }
+                        val rearmThresholdPx = (triggerThresholdPx - 12.dp.toPx()).coerceAtLeast(0f)
                         if (next >= triggerThresholdPx && !hapticTriggered) {
                             hapticTriggered = true
-                            FeedbackManager.playUiTap()
+                            FeedbackManager.dispatchUi(
+                                com.example.data.feedback.FeedbackEventKind.UI_SWIPE_THRESHOLD,
+                                id = "swipe_${message.id}"
+                            )
+                        } else if (next < rearmThresholdPx && hapticTriggered) {
+                            hapticTriggered = false
                         }
                     }
                 )
@@ -3195,7 +3318,7 @@ private fun SwipeableMessageBubbleRow(
                             horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
                             modifier = Modifier
                                 .alpha(if (message.isSendingLocal) 0.84f else 1f)
-                                .pointerInput(message.id) {
+                                .pointerInput(message, isDeleted, currentUserId) {
                                     detectTapGestures(
                                         onDoubleTap = { triggerHeartBurst() },
                                         onLongPress = { onLongPressActions() }
@@ -3262,7 +3385,7 @@ private fun SwipeableMessageBubbleRow(
                                 .clip(bubbleShape)
                                 .then(bubbleBgModifier)
                                 .then(highlightBorderModifier)
-                                .pointerInput(message.id, isDeleted) {
+                                .pointerInput(message, isDeleted, currentUserId) {
                                     detectTapGestures(
                                         onDoubleTap = { if (!isDeleted) triggerHeartBurst() },
                                         onLongPress = { onLongPressActions() }
@@ -4572,3 +4695,20 @@ private fun createCameraTempUri(context: Context, isVideo: Boolean): Uri {
 
 
 
+
+
+/** Limit the live game to a scrollable part of the window, including on landscape devices. */
+@Composable
+internal fun DockedStageHost(
+    active: Boolean, hasDraft: Boolean, pill: @Composable () -> Unit = {}, content: @Composable () -> Unit
+) {
+    // Dispose the full stage immediately. Its exit animation must not occupy space above the pill.
+    if (!showDockedStage(active, hasDraft)) {
+        if (active) pill()
+        return
+    }
+    val limit = (LocalConfiguration.current.screenHeightDp * 0.38f).dp
+    Box(Modifier.fillMaxWidth().heightIn(max = limit).verticalScroll(rememberScrollState())) {
+        content()
+    }
+}

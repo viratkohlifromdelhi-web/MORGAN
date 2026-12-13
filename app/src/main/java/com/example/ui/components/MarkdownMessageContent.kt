@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.AnnotatedString
@@ -185,6 +186,7 @@ fun InlineChatTextWithMeta(
     val bubbleStyle = ChatMessageBodyStyle.copy(
         fontFamily = MorganThemeDefaults.chatColors.bubbleFontFamily
     )
+    val fontScale = LocalDensity.current.fontScale
 
     Layout(
         modifier = modifier,
@@ -202,7 +204,7 @@ fun InlineChatTextWithMeta(
         val metaPlaceable = measurables[1].measure(loose)
         val inlineGapPx = 8.dp.roundToPx()
         val stackedGapPx = 2.dp.roundToPx()
-        val singleLineMaxHeightPx = 30.dp.roundToPx()
+        val singleLineMaxHeightPx = (30.dp * fontScale).roundToPx()
 
         val fitsInline = textPlaceable.height <= singleLineMaxHeightPx &&
             (textPlaceable.width + inlineGapPx + metaPlaceable.width) <= constraints.maxWidth

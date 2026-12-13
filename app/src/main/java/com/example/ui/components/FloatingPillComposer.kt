@@ -171,9 +171,10 @@ fun FloatingPillComposer(
 ) {
     val colors = MorganTheme.colors
     val chatColors = MorganThemeDefaults.chatColors
-    val haptics = LocalHapticFeedback.current
+    val reducedMotion = com.example.ui.theme.LocalReducedMotion.current
     val scope = rememberCoroutineScope()
-    val sendLaunchBounce = remember { Animatable(1f) }
+    val planeLiftAnim = remember { Animatable(0f) }
+    val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
     val inputFocusRequester = remember { FocusRequester() }
     var textFieldValue by remember {
         mutableStateOf(TextFieldValue(text = composerText, selection = TextRange(composerText.length)))
@@ -205,13 +206,18 @@ fun FloatingPillComposer(
                 onSendMessage()
             }
         } else if (composerText.isNotBlank()) {
-            // Instant 0ms haptic + crisp send pop right on finger tap while keeping keyboard open
-            FeedbackManager.playMessageSent()
-            scope.launch {
-                sendLaunchBounce.snapTo(1f)
-                sendLaunchBounce.animateTo(0.85f, tween(50))
-                sendLaunchBounce.animateTo(1.06f, tween(70))
-                sendLaunchBounce.animateTo(1.0f, tween(60))
+            if (!reducedMotion) {
+                scope.launch {
+                    planeLiftAnim.snapTo(0f)
+                    planeLiftAnim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 85, easing = MorganMotion.ArriveEasing)
+                    )
+                    planeLiftAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 70, easing = MorganMotion.ExitEasing)
+                    )
+                }
             }
             onSendMessage()
         }
@@ -756,31 +762,31 @@ fun FloatingPillComposer(
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(dragX.coerceIn(-120f, 0f).roundToInt(), dragY.coerceIn(-80f, 0f).roundToInt()) }
-                        .pointerInput(composerText.isBlank(), isUploading, isVoiceLocked) {
+                        .pointerInput(composerText.isBlank(), isUploading) {
+                            var lockedDuringDrag = false
                             if (composerText.isBlank() && !isUploading) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
                                         dragX = 0f
                                         dragY = 0f
                                         gestureCancelled = false
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        lockedDuringDrag = false
                                         onStartVoiceHold()
                                     },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         dragX = (dragX + dragAmount.x).coerceAtMost(0f)
                                         dragY = (dragY + dragAmount.y).coerceAtMost(0f)
-                                        if (dragX < -150f && !gestureCancelled) {
+                                        if (dragX < -60.dp.toPx() && !gestureCancelled && !lockedDuringDrag) {
                                             gestureCancelled = true
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onCancelVoiceRecording()
-                                        } else if (dragY < -110f && !isVoiceLocked && !gestureCancelled) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        } else if (dragY < -44.dp.toPx() && !lockedDuringDrag && !gestureCancelled) {
+                                            lockedDuringDrag = true
                                             onLockVoiceRecording()
                                         }
                                     },
                                     onDragEnd = {
-                                        val wasLocked = isVoiceLocked
+                                        val wasLocked = lockedDuringDrag
                                         val wasCancelled = gestureCancelled
                                         dragX = 0f
                                         dragY = 0f
@@ -791,7 +797,7 @@ fun FloatingPillComposer(
                                     onDragCancel = {
                                         dragX = 0f
                                         dragY = 0f
-                                        if (!isVoiceLocked) {
+                                        if (!lockedDuringDrag && !gestureCancelled) {
                                             onCancelVoiceRecording()
                                         }
                                     }
@@ -804,7 +810,7 @@ fun FloatingPillComposer(
                     modifier = Modifier
                         .size(52.dp)
                         .graphicsLayer {
-                            val s = fabScale * sendLaunchBounce.value
+                            val s = fabScale
                             scaleX = s
                             scaleY = s
                             alpha = if (editingTarget != null && !canConfirmEdit) 0.42f else 1f
@@ -817,10 +823,7 @@ fun FloatingPillComposer(
                             indication = null
                         ) {
                             when {
-                                isRecordingVoice -> {
-                                    FeedbackManager.playMessageSent()
-                                    onSendVoiceRecording()
-                                }
+                                isRecordingVoice -> onSendVoiceRecording()
                                 editingTarget != null -> dispatchSend()
                                 composerText.isNotBlank() -> dispatchSend()
                                 else -> onStartVoiceTap()
@@ -867,7 +870,14 @@ fun FloatingPillComposer(
                                         stringResource(R.string.chats_send_desc)
                                     },
                                     tint = fabTint,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .graphicsLayer {
+                                            val lift = planeLiftAnim.value
+                                            val dir = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) -1f else 1f
+                                            translationX = 3.dp.toPx() * lift * dir
+                                            translationY = -3.dp.toPx() * lift
+                                        }
                                 )
                                 else -> Icon(
                                     imageVector = Icons.Rounded.Mic,
@@ -930,7 +940,7 @@ private fun VoiceRecordingPillBody(
 ) {
     val colors = MorganTheme.colors
     val pulseTransition = rememberInfiniteTransition(label = "rec_pulse")
-    val dotAlpha by pulseTransition.animateFloat(
+    val dotAlpha = pulseTransition.animateFloat(
         initialValue = 0.35f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -977,7 +987,7 @@ private fun VoiceRecordingPillBody(
             tint = colors.danger,
             modifier = Modifier
                 .size(12.dp)
-                .alpha(dotAlpha)
+                .graphicsLayer { alpha = dotAlpha.value }
         )
 
         Text(

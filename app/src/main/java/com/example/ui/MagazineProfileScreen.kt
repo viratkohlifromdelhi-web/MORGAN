@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -1650,6 +1651,8 @@ fun MagazineProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
                         .padding(bottom = 28.dp)
                         .testTag("blocked_users_sheet"),
                     verticalArrangement = Arrangement.spacedBy(12.dp)

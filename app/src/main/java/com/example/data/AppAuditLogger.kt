@@ -188,7 +188,7 @@ object AppAuditLogger {
         if (raw.isEmpty()) return emptyMap()
         val out = LinkedHashMap<String, Any>(raw.size)
         for ((key, value) in raw) {
-            if (key.isBlank()) continue
+            if (key.isBlank() || key.contains("password", ignoreCase = true)) continue
             val cleanKey = key.take(64)
             val cleanVal: Any = when (value) {
                 is String -> value.take(400)

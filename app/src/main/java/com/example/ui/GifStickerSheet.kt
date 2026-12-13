@@ -266,7 +266,7 @@ fun GifStickerSheet(
                     contentPadding = PaddingValues(bottom = 8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 260.dp, max = 390.dp)
+                        .heightIn(min = 260.dp)
                 ) {
                     items(filteredStickers, key = { it.id }) { sticker ->
                         KineticStickerCard(

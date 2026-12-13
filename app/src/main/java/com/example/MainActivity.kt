@@ -84,6 +84,7 @@ import com.example.ui.CompleteProfileScreen
 import com.example.ui.MorganWorkspaceScreen
 import com.example.ui.components.ScallopedStickerBadge
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.ProvideMorganFeedback
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -110,6 +111,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
 import com.example.data.AppNotificationManager
+import com.example.data.UpdateManager
 import com.example.data.AppPreloader
 import com.example.data.BackgroundDeliveryWorker
 import com.example.data.MorganBackgroundSyncWorker
@@ -168,6 +170,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         extractDeepLink(intent)
+        handleApprovedUpdateIntent(intent)
+    }
+
+    private fun handleApprovedUpdateIntent(source: Intent?) {
+        if (source?.getBooleanExtra(AppNotificationManager.EXTRA_OPEN_APPROVED_UPDATE, false) != true) return
+        source.removeExtra(AppNotificationManager.EXTRA_OPEN_APPROVED_UPDATE)
+        runCatching { UpdateManager.openFromNotification() }
     }
 
     private fun extractDeepLink(intent: Intent?) {
@@ -215,6 +224,7 @@ class MainActivity : ComponentActivity() {
 
         // Fast intent deep-link extraction only (in-memory); defer logger & channel setup off Main thread.
         runCatching { extractDeepLink(intent) }
+        runCatching { handleApprovedUpdateIntent(intent) }
         val appCtx = applicationContext
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { ActivityLogger.bind(appCtx) }
@@ -439,7 +449,8 @@ fun MorganAppRoot(
     var showStartupPermissionsSheet by rememberSaveable { mutableStateOf(false) }
 
     MorganTheme(themeSettings = themeSettings) {
-        Surface(modifier = Modifier.fillMaxSize()) {
+        ProvideMorganFeedback {
+            Surface(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.fillMaxSize()) {
                 when (firebaseState) {
                     is FirebaseStartupState.Unavailable -> {
@@ -581,11 +592,7 @@ fun MorganAppRoot(
                                                 MorganBackgroundSyncWorker.schedulePeriodicSync(appCtx)
 
                                                 // Auto-heal Super Admin role document in Firestore so rules checking role == 'super_admin' always pass
-                                                val emailLower = user.email?.trim()?.lowercase().orEmpty()
-                                                val isAdityaAuth = com.example.admin.SuperAdminIdentity.isPrimarySuperAdminAuth(user) ||
-                                                    emailLower == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_EMAIL ||
-                                                    emailLower.substringBefore("@") == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_USERNAME
-                                                if (isAdityaAuth) {
+                                                if (com.example.admin.SuperAdminIdentity.isPrimarySuperAdminAuth(user)) {
                                                     runCatching {
                                                         firestore.collection("users")
                                                             .document(uid)
@@ -689,6 +696,7 @@ fun MorganAppRoot(
                     )
                 }
             }
+        }
         }
     }
 }

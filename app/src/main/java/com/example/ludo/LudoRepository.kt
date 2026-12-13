@@ -1,5 +1,8 @@
 package com.example.ludo
 
+import com.example.data.commitSeat
+import com.example.data.commitIfCurrent
+
 import android.util.Log
 import com.example.data.DiagnosticErrorFormatter
 import com.example.data.FirebaseProvider
@@ -327,9 +330,9 @@ class LudoRepository(
             val assignedSeat = LudoEngine.nextAvailableSeat(maxPlayers, occupiedSeats)
                 ?: return Result.failure(IllegalStateException("No available seats left in room $roomCode."))
 
-            // Targeted leaf write on `players/$uid` + activity timestamp — never runs a transaction on root `ludoRooms/{code}`
+            // Reserve only if the lobby still has the seats we observed.
             withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.updateChildren(
+                targetRef.commitSeat(initialSnap,
                     mapOf(
                         "players/$uid" to mapOf(
                             "uid" to uid,
@@ -344,7 +347,7 @@ class LudoRepository(
                         "connected/$uid" to true,
                         "meta/lastActivityAt" to System.currentTimeMillis()
                     )
-                ).await()
+                )
             }
 
             attachPresence(roomCode, uid)
@@ -431,7 +434,7 @@ class LudoRepository(
             }
 
             withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.updateChildren(updates).await()
+                targetRef.commitSeat(snap, updates)
             }
 
             val updatedMeta = currentMeta.copy(
@@ -701,7 +704,7 @@ class LudoRepository(
             }
 
             withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.updateChildren(roomUpdates).await()
+                targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
             }
             Result.success(effectiveDice)
         } catch (t: Throwable) {
@@ -748,7 +751,7 @@ class LudoRepository(
             }
 
             withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.updateChildren(roomUpdates).await()
+                targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
             }
             Result.success(true)
         } catch (t: Throwable) {
@@ -882,7 +885,7 @@ class LudoRepository(
             }
 
             withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.updateChildren(roomUpdates).await()
+                targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
             }
 
             val attackerPlayer = players[movingUid] ?: players.values.firstOrNull { it.seat == seat }
@@ -1208,7 +1211,7 @@ class LudoRepository(
             }
 
             withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.updateChildren(roomUpdates).await()
+                targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
             }
             Result.success(true)
         } catch (t: Throwable) {
@@ -1255,7 +1258,7 @@ class LudoRepository(
                 roomUpdates["game/$k"] = v
             }
             withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.updateChildren(roomUpdates).await()
+                targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
             }
             Result.success(true)
         } catch (t: Throwable) {
@@ -1330,7 +1333,7 @@ class LudoRepository(
                 roomUpdates["meta/status"] = LudoRoomStatus.FINISHED.wire
             }
             withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.updateChildren(roomUpdates).await()
+                targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
             }
             Result.success(true)
         } catch (t: Throwable) {

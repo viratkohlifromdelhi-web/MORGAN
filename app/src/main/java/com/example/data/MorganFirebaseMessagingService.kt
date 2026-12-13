@@ -67,15 +67,20 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
             PushDispatcher.bindContext(appCtx)
             AppNotificationManager.init(appCtx)
 
+            if (type == "app_update" && (data["versionCode"]?.toIntOrNull() ?: 0) <= com.example.BuildConfig.VERSION_CODE) return
             val myUid = PushDiagnosticsStore.resolveCurrentUid(appCtx)
             if (myUid.isNullOrBlank()) {
+                if (type == "app_update" && data["versionCode"]?.toIntOrNull()?.let { it > 0 } == true) {
+                    AppNotificationManager.showAppUpdateNotification(appCtx, data["versionName"].orEmpty())
+                    return
+                }
                 PushDiagnosticsStore.recordDoubleTickResult(appCtx, "Skipped: no saved UID")
                 return
             }
 
             val senderId = data["senderId"]?.trim().orEmpty()
             // Ignore self-authored pushes UNLESS this is an explicit Push Diagnostics self-test
-            if (!isTest && senderId.isNotBlank() && senderId == myUid) return
+            if (!isTest && type != "app_update" && senderId.isNotBlank() && senderId == myUid) return
 
             val senderName = data["senderName"]?.trim().orEmpty()
                 .ifBlank { notif?.title?.trim().orEmpty() }
@@ -250,16 +255,8 @@ class MorganFirebaseMessagingService : FirebaseMessagingService() {
                 }
 
                 "app_update" -> {
-                    val title = data["title"]?.trim().orEmpty().ifBlank { "Morgan Update Available" }
-                    val body = previewRaw.ifBlank { "A fresh version of Morgan is ready to install." }
-                    AppNotificationManager.showMessageNotificationBlocking(
-                        context = appCtx,
-                        chatId = "morgan_app_update",
-                        senderName = title,
-                        previewText = body,
-                        senderUid = "morgan_system",
-                        forceSystemAlert = true
-                    )
+                    val versionName = data["versionName"]?.trim().orEmpty()
+                    AppNotificationManager.showAppUpdateNotification(appCtx, versionName)
                 }
             }
         } catch (t: Throwable) {

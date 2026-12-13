@@ -45,7 +45,7 @@ data class PushDispatchResult(
  *   with BOTH `fcmToken`, `fcmTokens = arrayUnion(token)`, and `fcmUpdatedAt = System.currentTimeMillis()`.
  * - Dispatches high-priority **data-only** FCM notifications via Supabase Edge Function
  *   `https://tjzgdzsasqrqukgmacho.supabase.co/functions/v1/send-push` with proper Supabase
- *   `apikey` + `Authorization: Bearer <supabase_key>` + optional `x-firebase-token` headers,
+ *   `apikey` + `Authorization: Bearer <supabase_key>` + required `x-firebase-token` headers,
  *   exponential backoff retries (`1s`, `3s`), strictly String-only `data` map values, and full
  *   live diagnostics persisted to [PushDiagnosticsStore].
  * - NEVER skips dispatching based on RTDB online presence (RTDB presence can remain stale for
@@ -661,6 +661,50 @@ object PushDispatcher {
         )
     }
 
+    /** Broadcasts an already approved release through the server-authorized send-push endpoint. */
+    suspend fun broadcastUpdate(versionCode: Int): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(versionCode > 0) { "versionCode must be positive" }
+            val appCtx = appContextRef ?: error("PushDispatcher is not initialized")
+            val uid = FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser?.uid
+                ?.trim()?.takeIf { it.isNotBlank() } ?: error("Sign in to broadcast an update")
+            val idToken = withTimeoutOrNull(5_000L) {
+                FirebaseProvider.getAuth(appCtx).getOrNull()?.currentUser?.getIdToken(false)?.await()?.token
+            }?.trim().orEmpty().ifBlank { error("Unable to authenticate update broadcast") }
+            val data = JSONObject().apply {
+                put("type", "app_update")
+                put("senderId", uid)
+                put("versionCode", versionCode.toString())
+                put("sentAtMs", System.currentTimeMillis().toString())
+            }
+            val payload = JSONObject().apply {
+                put("action", "broadcast_approved_update")
+                put("databaseId", FirebaseProvider.FIRESTORE_DATABASE_ID)
+                put("priority", "HIGH")
+                put("ttl", "60s")
+                put("android", JSONObject().put("priority", "HIGH").put("ttl", "60s"))
+                put("dataOnly", true)
+                put("title", "Morgan update available")
+                put("body", "A new approved version of Morgan is ready.")
+                put("data", data)
+            }.toString()
+            val request = Request.Builder()
+                .url(resolveDispatchUrl())
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .header("Content-Type", "application/json")
+                .header("apikey", resolveSupabaseKey())
+                .header("Authorization", "Bearer ${resolveSupabaseKey()}")
+                .header("x-firebase-token", idToken)
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val responseText = response.body?.string().orEmpty()
+                PushDiagnosticsStore.recordOutgoingPush(appCtx, response.code, responseText, 0,
+                    if (response.isSuccessful) "" else "HTTP ${response.code}: ${responseText.take(240)}")
+                check(response.isSuccessful) { "Update broadcast failed (HTTP ${response.code}): ${responseText.take(240)}" }
+            }
+        }
+    }
+
     private suspend fun collectRecipientTokens(
         recipientUids: List<String>,
         excludeSelfToken: Boolean,
@@ -767,9 +811,9 @@ object PushDispatcher {
         }
 
         val supabaseKey = resolveSupabaseKey()
-        // Keep optional Firebase ID token fetch tightly bounded so it never stalls push delivery
+        // Keep Firebase ID token fetch tightly bounded so it never stalls push delivery
         val firebaseIdToken = runCatching {
-            withTimeoutOrNull(600L) {
+            withTimeoutOrNull(5_000L) {
                 FirebaseProvider.getAuth(appContextRef).getOrNull()
                     ?.currentUser
                     ?.getIdToken(false)
@@ -777,6 +821,8 @@ object PushDispatcher {
                     ?.token
             }
         }.getOrNull()?.trim().orEmpty()
+
+        if (firebaseIdToken.isBlank()) return PushDispatchResult(false, 401, "", 0, "Sign in to send notifications")
 
         // Ensure every single value in `data` is strictly a String (FCM HTTP v1 rejects non-strings with 400)
         val cleanStringData = JSONObject()

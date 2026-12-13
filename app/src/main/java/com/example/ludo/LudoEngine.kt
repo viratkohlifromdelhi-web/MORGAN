@@ -270,14 +270,11 @@ object LudoEngine {
     fun getValidTokenIndices(game: LudoGameState, seat: Int, dice: Int): List<Int> =
         computeMovableTokens(game.tokensForSeat(seat), dice)
 
-    /**
-     * Returns a token index ONLY when the player has strictly 1 legal movable token.
-     * When multiple base tokens can unlock on a 6, leaves the choice interactive so the player
-     * can tap any glowing piece (or the Quick Unlock button) without racing an auto-mover.
-     */
+    /** Equivalent tokens have the same destination. Manual selection remains available in the UI. */
     fun findAutoMoveTokenIndex(game: LudoGameState, seat: Int, dice: Int): Int? {
         val valid = getValidTokenIndices(game, seat, dice)
-        return if (valid.size == 1) valid.first() else null
+        val steps = game.tokensForSeat(seat)
+        return valid.firstOrNull()?.takeIf { first -> valid.all { steps[it] == steps[first] } }
     }
 
     /**

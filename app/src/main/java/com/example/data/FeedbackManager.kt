@@ -8,19 +8,40 @@ import android.media.SoundPool
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.Process
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import android.util.Log
-import java.io.BufferedOutputStream
+import com.example.data.feedback.CooldownGroup
+import com.example.data.feedback.FeedbackCapabilities
+import com.example.data.feedback.FeedbackCategory
+import com.example.data.feedback.FeedbackDecision
+import com.example.data.feedback.FeedbackDiagnosticsRingBuffer
+import com.example.data.feedback.FeedbackEnvironment
+import com.example.data.feedback.FeedbackEvent
+import com.example.data.feedback.FeedbackEventKind
+import com.example.data.feedback.FeedbackEventRecord
+import com.example.data.feedback.FeedbackLevel
+import com.example.data.feedback.FeedbackOrigin
+import com.example.data.feedback.FeedbackPolicyEngine
+import com.example.data.feedback.FeedbackPreferencesState
+import com.example.data.feedback.HapticDecision
+import com.example.data.feedback.HapticKind
+import com.example.data.feedback.HapticStrength
+import com.example.data.feedback.MonotonicClock
+import com.example.data.feedback.ReduceMotionPreference
+import com.example.data.feedback.SoftEffectId
+import com.example.data.feedback.SoftEffects
+import com.example.data.feedback.SuppressionReason
 import java.io.File
+import java.io.BufferedOutputStream
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -61,16 +82,37 @@ object FeedbackManager {
     private const val PREFS_NAME = "morgan_feedback_prefs"
     private const val KEY_SOUND_ENABLED = "sound_enabled"
     private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
-    private const val SAMPLE_RATE = 48_000
-    private const val CACHE_DIR_NAME = "sfx_v7"
+    private const val KEY_UI_LEVEL = "ui_level"
+    private const val KEY_MESSAGE_LEVEL = "message_level"
+    private const val KEY_GAME_LEVEL = "game_level"
+    private const val KEY_SOUNDBOARD_ENABLED = "soundboard_enabled"
+    private const val KEY_SOUNDBOARD_CAP = "soundboard_volume_cap"
+    private const val KEY_HAPTIC_STRENGTH = "haptic_strength"
+    private const val KEY_REDUCE_MOTION = "reduce_motion"
+    private const val KEY_QUIET_WHILE_TYPING = "quiet_while_typing"
+    private const val SAMPLE_RATE = SoftEffects.SAMPLE_RATE
+    private const val CACHE_DIR_NAME = "sfx_v8"
 
     private enum class Sfx(
         val rawResName: String,
         val fileName: String,
         val volume: Float = 0.88f,
-        val preferProcedural: Boolean = false
+        val preferProcedural: Boolean = false,
+        val softEffect: SoftEffectId? = null
     ) {
         SILENT_WARMUP("sfx_silent_warmup", "sfx_silent_warmup.wav", 0.001f, preferProcedural = true),
+        UI_TAP("sfx_ui_tap", "sfx_ui_tap.wav", SoftEffectId.FELT.baseGain, preferProcedural = true, softEffect = SoftEffectId.FELT),
+        UI_LATCH("sfx_ui_latch", "sfx_ui_latch.wav", SoftEffectId.LATCH.baseGain, preferProcedural = true, softEffect = SoftEffectId.LATCH),
+        UI_CLOSE("sfx_ui_close", "sfx_ui_close.wav", SoftEffectId.CLOSE.baseGain, preferProcedural = true, softEffect = SoftEffectId.CLOSE),
+        MSG_SENT("sfx_msg_sent", "sfx_msg_sent.wav", SoftEffectId.PAPER.baseGain, preferProcedural = true, softEffect = SoftEffectId.PAPER),
+        MSG_RECEIVED("sfx_msg_received", "sfx_msg_received.wav", SoftEffectId.BRUSH.baseGain, preferProcedural = true, softEffect = SoftEffectId.BRUSH),
+        EMOJI_POP("sfx_emoji_pop", "sfx_emoji_pop.wav", SoftEffectId.BUBBLE.baseGain, preferProcedural = true, softEffect = SoftEffectId.BUBBLE),
+        UI_GRIP("sfx_ui_grip", "sfx_ui_grip.wav", SoftEffectId.GRIP.baseGain, preferProcedural = true, softEffect = SoftEffectId.GRIP),
+        BOARD_WOOD("sfx_board_wood", "sfx_board_wood.wav", SoftEffectId.WOOD.baseGain, preferProcedural = true, softEffect = SoftEffectId.WOOD),
+        BOARD_HEAVY("sfx_board_heavy", "sfx_board_heavy.wav", SoftEffectId.HEAVY.baseGain, preferProcedural = true, softEffect = SoftEffectId.HEAVY),
+        BOARD_GRAIN("sfx_board_grain", "sfx_board_grain.wav", SoftEffectId.GRAIN.baseGain, preferProcedural = true, softEffect = SoftEffectId.GRAIN),
+        ACTION_STOP("sfx_action_stop", "sfx_action_stop.wav", SoftEffectId.STOP.baseGain, preferProcedural = true, softEffect = SoftEffectId.STOP),
+        EVENT_PUFF("sfx_event_puff", "sfx_event_puff.wav", SoftEffectId.PUFF.baseGain, preferProcedural = true, softEffect = SoftEffectId.PUFF),
         DICE_ROLL_0("sfx_dice_roll_0", "sfx_dice_roll_0.wav", 0.92f, preferProcedural = true),
         DICE_ROLL_1("sfx_dice_roll_1", "sfx_dice_roll_1.wav", 0.92f, preferProcedural = true),
         DICE_ROLL_2("sfx_dice_roll_2", "sfx_dice_roll_2.wav", 0.92f, preferProcedural = true),
@@ -82,21 +124,17 @@ object FeedbackManager {
         HOME_REACHED("sfx_home_entry", "sfx_home_entry.wav", 0.95f),
         VICTORY_FANFARE("sfx_victory_fanfare", "sfx_victory_fanfare.wav", 0.98f),
         VICTORY_ENCORE("sfx_victory_confetti", "sfx_victory_confetti.wav", 0.95f),
-        EMOJI_POP("sfx_emoji_pop", "sfx_emoji_pop.wav", 0.78f),
-        INVALID_ACTION("sfx_invalid_tap", "sfx_invalid_tap.wav", 0.72f),
+        INVALID_ACTION("sfx_invalid_tap", "sfx_invalid_tap.wav", SoftEffectId.STOP.baseGain, preferProcedural = true, softEffect = SoftEffectId.STOP),
         TURN_ALERT("sfx_turn_alert", "sfx_turn_alert.wav", 0.78f),
-        UI_TAP("sfx_ui_tap", "sfx_ui_tap.wav", 0.42f),
-        MSG_SENT("sfx_msg_sent", "sfx_msg_sent.wav", 0.48f, preferProcedural = true),
-        MSG_RECEIVED("sfx_msg_received", "sfx_msg_received.wav", 0.42f, preferProcedural = true),
         LADDER_CLIMB("sfx_ladder_climb", "sfx_ladder_climb.wav", 0.94f),
         SNAKE_SLIDE("sfx_snake_slide", "sfx_snake_slide.wav", 0.94f),
-        CHESS_MOVE("sfx_chess_move", "sfx_chess_move.wav", 0.92f),
-        CHESS_CAPTURE("sfx_chess_capture", "sfx_chess_capture.wav", 0.96f),
-        CHESS_CASTLE("sfx_chess_castle", "sfx_chess_castle.wav", 0.94f),
-        CHESS_CHECK("sfx_chess_check", "sfx_chess_check.wav", 0.94f),
-        CHESS_PROMOTE("sfx_chess_promote", "sfx_chess_promote.wav", 0.95f),
-        DOTS_LINE_DRAW("sfx_dots_line", "sfx_dots_line.wav", 0.88f),
-        DOTS_BOX_CLAIM("sfx_dots_box", "sfx_dots_box.wav", 0.94f),
+        CHESS_MOVE("sfx_chess_move", "sfx_chess_move.wav", SoftEffectId.WOOD.baseGain, preferProcedural = true, softEffect = SoftEffectId.WOOD),
+        CHESS_CAPTURE("sfx_chess_capture", "sfx_chess_capture.wav", SoftEffectId.HEAVY.baseGain, preferProcedural = true, softEffect = SoftEffectId.HEAVY),
+        CHESS_CASTLE("sfx_chess_castle", "sfx_chess_castle.wav", SoftEffectId.WOOD.baseGain, preferProcedural = true, softEffect = SoftEffectId.WOOD),
+        CHESS_CHECK("sfx_chess_check", "sfx_chess_check.wav", SoftEffectId.STOP.baseGain, preferProcedural = true, softEffect = SoftEffectId.STOP),
+        CHESS_PROMOTE("sfx_chess_promote", "sfx_chess_promote.wav", SoftEffectId.PUFF.baseGain, preferProcedural = true, softEffect = SoftEffectId.PUFF),
+        DOTS_LINE_DRAW("sfx_dots_line", "sfx_dots_line.wav", SoftEffectId.GRAIN.baseGain, preferProcedural = true, softEffect = SoftEffectId.GRAIN),
+        DOTS_BOX_CLAIM("sfx_dots_box", "sfx_dots_box.wav", SoftEffectId.PUFF.baseGain, preferProcedural = true, softEffect = SoftEffectId.PUFF),
         STING_DRUMROLL("sfx_sting_drumroll", "sfx_sting_drumroll.wav", 0.94f),
         STING_SAD_TROMBONE("sfx_sting_sad_trombone", "sfx_sting_sad_trombone.wav", 0.94f),
         STING_SLOW_CLAP("sfx_sting_slow_clap", "sfx_sting_slow_clap.wav", 0.94f),
@@ -112,23 +150,30 @@ object FeedbackManager {
         STING_SIREN("sfx_sting_siren", "sfx_sting_siren.ogg", 0.95f),
         STING_COWBELL("sfx_sting_cowbell", "sfx_sting_cowbell.ogg", 0.96f),
         STING_POP("sfx_sting_pop", "sfx_sting_pop.ogg", 0.96f),
-        WHEEL_PEG_TICK("sfx_wheel_peg_tick", "sfx_wheel_peg_tick.wav", 0.86f, preferProcedural = true),
-        WHEEL_LAND_CHIME("sfx_wheel_land_chime", "sfx_wheel_land_chime.wav", 0.94f, preferProcedural = true)
+        WHEEL_PEG_TICK("sfx_wheel_peg_tick", "sfx_wheel_peg_tick.wav", SoftEffectId.GRAIN.baseGain, preferProcedural = true, softEffect = SoftEffectId.GRAIN),
+        WHEEL_LAND_CHIME("sfx_wheel_land_chime", "sfx_wheel_land_chime.wav", SoftEffectId.PUFF.baseGain, preferProcedural = true, softEffect = SoftEffectId.PUFF);
+
+        companion object {
+            fun forSoftEffect(effect: SoftEffectId): Sfx = when (effect) {
+                SoftEffectId.FELT -> UI_TAP
+                SoftEffectId.LATCH -> UI_LATCH
+                SoftEffectId.CLOSE -> UI_CLOSE
+                SoftEffectId.PAPER -> MSG_SENT
+                SoftEffectId.BRUSH -> MSG_RECEIVED
+                SoftEffectId.BUBBLE -> EMOJI_POP
+                SoftEffectId.GRIP -> UI_GRIP
+                SoftEffectId.WOOD -> BOARD_WOOD
+                SoftEffectId.HEAVY -> BOARD_HEAVY
+                SoftEffectId.GRAIN -> BOARD_GRAIN
+                SoftEffectId.STOP -> ACTION_STOP
+                SoftEffectId.PUFF -> EVENT_PUFF
+            }
+        }
     }
 
     private val hapticsInitialized = AtomicBoolean(false)
     private val soundPoolInitStarted = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val audioExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread({
-            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
-            runnable.run()
-        }, "MorganAudioDispatch").apply {
-            isDaemon = true
-            priority = Thread.MAX_PRIORITY
-        }
-    }
-
     @Volatile
     private var appContext: Context? = null
 
@@ -138,12 +183,24 @@ object FeedbackManager {
     @Volatile
     private var vibrator: Vibrator? = null
 
+    @Volatile private var deviceHasVibrator = false
+    @Volatile private var deviceHasAmplitudeControl = false
+    @Volatile private var supportedPrimitives: Set<Int> = emptySet()
+
     @Volatile
     private var soundPool: SoundPool? = null
+    private val poolGeneration = AtomicInteger(0)
 
     private val soundIds = ConcurrentHashMap<Sfx, Int>()
     private val loadedIds = ConcurrentHashMap<Int, Boolean>()
     private val stingLock = Any()
+    private val policyLock = Any()
+
+    private val policyEngine = FeedbackPolicyEngine(
+        clock = MonotonicClock { SystemClock.elapsedRealtimeNanos() }
+    )
+    val diagnostics = FeedbackDiagnosticsRingBuffer()
+    private val localActionSeq = AtomicLong(0L)
 
     @Volatile
     private var activeStingStreamId: Int = 0
@@ -152,22 +209,12 @@ object FeedbackManager {
     private var activeStingMediaPlayer: MediaPlayer? = null
 
     @Volatile
-    private var lastUiTapAtMs: Long = 0L
+    private var activeRoutineSlotUntilMs: Long = 0L
 
-    @Volatile
-    private var lastInvalidAtMs: Long = 0L
-
-    @Volatile
-    private var lastMsgSentAtMs: Long = 0L
-
-    @Volatile
-    private var lastMsgReceivedAtMs: Long = 0L
+    private val activeBoardSlotUntilMs = longArrayOf(0L, 0L)
 
     @Volatile
     private var lastAudioWarmUpAtMs: Long = 0L
-
-    @Volatile
-    private var lastWheelTickHapticAtMs: Long = 0L
 
     @Volatile
     private var voiceDuckingActive: Boolean = false
@@ -176,6 +223,12 @@ object FeedbackManager {
     private var lastDiceVariantIndex: Int = -1
 
     private val diceVariants = arrayOf(Sfx.DICE_ROLL_0, Sfx.DICE_ROLL_1, Sfx.DICE_ROLL_2)
+
+    private val _preferencesState = MutableStateFlow(FeedbackPreferencesState())
+    val preferencesState: StateFlow<FeedbackPreferencesState> = _preferencesState.asStateFlow()
+
+    private val _environment = MutableStateFlow(FeedbackEnvironment())
+    val environment: StateFlow<FeedbackEnvironment> = _environment.asStateFlow()
 
     private val _soundEnabled = MutableStateFlow(true)
     val soundEnabled: StateFlow<Boolean> = _soundEnabled.asStateFlow()
@@ -197,24 +250,56 @@ object FeedbackManager {
         }.getOrNull()
         prefs = sp
         if (sp != null) {
-            _soundEnabled.value = sp.getBoolean(KEY_SOUND_ENABLED, true)
-            _hapticsEnabled.value = sp.getBoolean(KEY_HAPTICS_ENABLED, true)
+            val masterSound = sp.getBoolean(KEY_SOUND_ENABLED, true)
+            val masterHaptics = sp.getBoolean(KEY_HAPTICS_ENABLED, true)
+            val restored = FeedbackPreferencesState(
+                soundEnabled = masterSound,
+                hapticsEnabled = masterHaptics,
+                uiLevel = FeedbackLevel.fromStored(sp.getString(KEY_UI_LEVEL, null)),
+                messageLevel = FeedbackLevel.fromStored(sp.getString(KEY_MESSAGE_LEVEL, null)),
+                gameLevel = FeedbackLevel.fromStored(sp.getString(KEY_GAME_LEVEL, null)),
+                soundboardEnabled = sp.getBoolean(KEY_SOUNDBOARD_ENABLED, masterSound),
+                soundboardVolumeCap = sp.getFloat(KEY_SOUNDBOARD_CAP, 1.0f).coerceIn(0f, 1f),
+                hapticStrength = HapticStrength.fromStored(sp.getString(KEY_HAPTIC_STRENGTH, null)),
+                reduceMotionOverride = ReduceMotionPreference.fromStored(sp.getString(KEY_REDUCE_MOTION, null)),
+                quietWhileTyping = sp.getBoolean(KEY_QUIET_WHILE_TYPING, true)
+            )
+            _preferencesState.value = restored
+            _soundEnabled.value = masterSound
+            _hapticsEnabled.value = masterHaptics
         }
         vibrator = resolveVibrator(app)
+        // Capability queries cross Binder; do them once during startup, never in click/tick paths.
+        val vib = vibrator
+        if (vib != null) runCatching {
+            deviceHasVibrator = vib.hasVibrator()
+            if (deviceHasVibrator) {
+                deviceHasAmplitudeControl = vib.hasAmplitudeControl()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val candidates = buildList {
+                        add(VibrationEffect.Composition.PRIMITIVE_TICK)
+                        add(VibrationEffect.Composition.PRIMITIVE_CLICK)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(VibrationEffect.Composition.PRIMITIVE_THUD)
+                        add(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
+                    }
+                    supportedPrimitives = candidates.filter { vib.areAllPrimitivesSupported(it) }.toSet()
+                }
+            }
+        }
     }
 
     /**
-     * Lazily initializes `SoundPool` and loads 48 kHz SFX banks on a low-priority background IO
-     * thread (`THREAD_PRIORITY_BACKGROUND`) — called either post-idle by [AssetVaultManager] or
-     * on-demand the first time audio playback is requested.
+     * Lazily initializes `SoundPool` and loads 48 kHz SFX banks on a background IO thread —
+     * called either at startup, by [ScopedGameAssetLoader], or on-demand when playback is requested.
      */
     fun ensureSoundPoolLoadedAsync(context: Context? = appContext) {
         val app = context?.applicationContext ?: appContext ?: return
         initHapticsOnly(app)
         if (!soundPoolInitStarted.compareAndSet(false, true)) return
 
+        val gen = poolGeneration.incrementAndGet()
         scope.launch {
-            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
             val pool = runCatching {
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_GAME)
@@ -228,15 +313,21 @@ object FeedbackManager {
                 Log.w(TAG, "SoundPool unavailable on this device", err)
             }.getOrNull()
 
+            if (pool == null) {
+                soundPoolInitStarted.set(false)
+                return@launch
+            }
             soundPool = pool
-            pool?.setOnLoadCompleteListener { _, sampleId, status ->
+            pool.setOnLoadCompleteListener { _, sampleId, status ->
+                if (poolGeneration.get() != gen) return@setOnLoadCompleteListener
                 if (status == 0) {
                     loadedIds[sampleId] = true
+                    if (soundIds[Sfx.SILENT_WARMUP] == sampleId) warmUpAudioMixer()
+                } else {
+                    Log.d(TAG, "SoundPool sample load failed (sampleId=$sampleId, status=$status)")
                 }
             }
-            if (pool != null) {
-                prepareAndLoadAllSounds(app, pool)
-            }
+            prepareAndLoadAllSounds(app, pool, gen)
         }
     }
 
@@ -246,32 +337,10 @@ object FeedbackManager {
     }
 
     /**
-     * Releases heavy 48 kHz game SoundPool buffers and active sting streams when exiting a game
-     * or Truth & Dare session. The next game launch reloads SoundPool cleanly on-demand.
+     * Stops game sting playback. The shared pool also serves chat and UI, so keep it alive.
      */
     fun releaseGameAudioStreams() {
-        synchronized(stingLock) {
-            runCatching {
-                activeStingMediaPlayer?.let { mp ->
-                    if (mp.isPlaying) mp.stop()
-                    mp.reset()
-                    mp.release()
-                }
-            }
-            activeStingMediaPlayer = null
-            activeStingStreamId = 0
-        }
-        val pool = soundPool
-        soundPool = null
-        soundIds.clear()
-        loadedIds.clear()
-        soundPoolInitStarted.set(false)
-        if (pool != null) {
-            scope.launch {
-                runCatching { pool.autoPause() }
-                runCatching { pool.release() }
-            }
-        }
+        synchronized(stingLock) { stopActiveStingLocked() }
     }
 
     fun get(context: Context): FeedbackManager {
@@ -279,19 +348,58 @@ object FeedbackManager {
         return this
     }
 
-    fun setSoundEnabled(enabled: Boolean) {
-        _soundEnabled.value = enabled
+    private fun updatePreferences(transform: (FeedbackPreferencesState) -> FeedbackPreferencesState) {
+        val next = transform(_preferencesState.value)
+        _preferencesState.value = next
+        _soundEnabled.value = next.soundEnabled
+        _hapticsEnabled.value = next.hapticsEnabled
         runCatching {
-            prefs?.edit()?.putBoolean(KEY_SOUND_ENABLED, enabled)?.apply()
+            prefs?.edit()?.apply {
+                putBoolean(KEY_SOUND_ENABLED, next.soundEnabled)
+                putBoolean(KEY_HAPTICS_ENABLED, next.hapticsEnabled)
+                putString(KEY_UI_LEVEL, next.uiLevel.name)
+                putString(KEY_MESSAGE_LEVEL, next.messageLevel.name)
+                putString(KEY_GAME_LEVEL, next.gameLevel.name)
+                putBoolean(KEY_SOUNDBOARD_ENABLED, next.soundboardEnabled)
+                putFloat(KEY_SOUNDBOARD_CAP, next.soundboardVolumeCap)
+                putString(KEY_HAPTIC_STRENGTH, next.hapticStrength.name)
+                putString(KEY_REDUCE_MOTION, next.reduceMotionOverride.name)
+                putBoolean(KEY_QUIET_WHILE_TYPING, next.quietWhileTyping)
+                apply()
+            }
+        }
+    }
+
+    fun setSoundEnabled(enabled: Boolean) {
+        updatePreferences { it.copy(soundEnabled = enabled) }
+        if (!enabled) {
+            synchronized(stingLock) { stopActiveStingLocked() }
         }
     }
 
     fun setHapticsEnabled(enabled: Boolean) {
-        _hapticsEnabled.value = enabled
-        runCatching {
-            prefs?.edit()?.putBoolean(KEY_HAPTICS_ENABLED, enabled)?.apply()
+        updatePreferences { it.copy(hapticsEnabled = enabled) }
+        if (!enabled) {
+            runCatching { vibrator?.cancel() }
         }
     }
+
+    fun setUiLevel(level: FeedbackLevel) = updatePreferences { it.copy(uiLevel = level) }
+    fun setMessageLevel(level: FeedbackLevel) = updatePreferences { it.copy(messageLevel = level) }
+    fun setGameLevel(level: FeedbackLevel) = updatePreferences { it.copy(gameLevel = level) }
+    fun setSoundboardEnabled(enabled: Boolean) {
+        updatePreferences { it.copy(soundboardEnabled = enabled) }
+        if (!enabled) synchronized(stingLock) { stopActiveStingLocked() }
+    }
+    fun setSoundboardVolumeCap(cap: Float) = updatePreferences {
+        it.copy(soundboardVolumeCap = cap.coerceIn(0f, 1f))
+    }
+    fun setHapticStrength(strength: HapticStrength) = updatePreferences { it.copy(hapticStrength = strength) }
+    fun setReduceMotionOverride(pref: ReduceMotionPreference) = updatePreferences {
+        it.copy(reduceMotionOverride = pref)
+    }
+    fun setQuietWhileTyping(enabled: Boolean) = updatePreferences { it.copy(quietWhileTyping = enabled) }
+    fun restoreGentleDefaults() = updatePreferences { it.withGentleDefaultsPreservingMasters() }
 
     fun toggleSound(): Boolean {
         val next = !_soundEnabled.value
@@ -303,22 +411,250 @@ object FeedbackManager {
         val next = !_hapticsEnabled.value
         setHapticsEnabled(next)
         if (next) {
-            vibratePrimitiveOrOneShot(
-                primitiveId = VibrationEffect.Composition.PRIMITIVE_CLICK,
-                primitiveScale = 0.65f,
-                fallbackDurationMs = 16L,
-                fallbackAmplitude = 120
-            )
+            dispatchUi(FeedbackEventKind.UI_SELECT, id = "toggle_haptics_${nextLocalId()}")
         }
         return next
     }
 
     /**
-     * Smoothly ducks SoundPool SFX volume to 30% while an Agora live voice channel is active
-     * so dice rolls, hops, and UI chimes never drown out voices.
+     * Smoothly ducks SoundPool SFX during an active Agora live voice channel.
      */
     fun setVoiceDucking(active: Boolean) {
         voiceDuckingActive = active
+        _environment.value = _environment.value.copy(inLiveVoiceCall = active)
+    }
+
+    fun setMicRecordingActive(active: Boolean) {
+        _environment.value = _environment.value.copy(isMicRecording = active)
+        if (active) synchronized(stingLock) { stopActiveStingLocked() }
+    }
+
+    fun setVoiceNotePlaying(active: Boolean) {
+        _environment.value = _environment.value.copy(isVoiceNotePlaying = active)
+    }
+
+    fun setTypingDraftNonEmpty(nonEmpty: Boolean) {
+        _environment.value = _environment.value.copy(isTypingDraftNonEmpty = nonEmpty)
+    }
+
+    fun setForegroundConversation(chatId: String?) {
+        _environment.value = _environment.value.copy(foregroundConversationId = chatId?.takeIf { it.isNotBlank() })
+    }
+
+    fun initializeRoomRevision(roomId: String, revision: Long) {
+        synchronized(policyLock) {
+            policyEngine.initializeRoomRevision(roomId, revision)
+        }
+    }
+
+    fun resetRoomRevision(roomId: String) {
+        synchronized(policyLock) {
+            policyEngine.resetRoomRevision(roomId)
+        }
+    }
+
+    fun nextLocalId(): String = localActionSeq.incrementAndGet().toString()
+
+    fun isSampleReady(effect: SoftEffectId): Boolean {
+        val sfx = Sfx.forSoftEffect(effect)
+        val id = soundIds[sfx] ?: return false
+        return loadedIds[id] == true
+    }
+
+    fun dispatchUi(kind: FeedbackEventKind, id: String = nextLocalId()) {
+        dispatch(
+            FeedbackEvent(
+                id = id,
+                kind = kind,
+                origin = FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun preview(kind: FeedbackEventKind) {
+        dispatch(
+            FeedbackEvent(
+                id = "preview_${kind.name}_${nextLocalId()}",
+                kind = kind,
+                origin = FeedbackOrigin.LOCAL,
+                isPreview = true
+            )
+        )
+    }
+
+    fun dispatch(
+        event: FeedbackEvent,
+        visualChangedAtNanos: Long = SystemClock.elapsedRealtimeNanos()
+    ) {
+        val acceptedAtNanos = SystemClock.elapsedRealtimeNanos()
+        val env = currentEnvironment()
+        val caps = currentCapabilities()
+        val decision = synchronized(policyLock) {
+            policyEngine.resolve(
+                event = event,
+                prefs = _preferencesState.value,
+                env = env,
+                caps = caps,
+                nowMs = acceptedAtNanos / 1_000_000L
+            )
+        }
+
+        var audioRequestedAtNanos = 0L
+        var hapticRequestedAtNanos = 0L
+        var sampleReady = false
+        var playbackFailed = false
+        var suppression = decision.suppressionReason
+
+        if (decision.audioAllowed && decision.soundEffect != null) {
+            val sfx = Sfx.forSoftEffect(decision.soundEffect)
+            val pool = soundPool
+            val sampleId = soundIds[sfx]
+            sampleReady = pool != null && sampleId != null && loadedIds[sampleId] == true
+            if (!sampleReady) {
+                ensureSoundPoolLoadedAsync()
+                if (suppression == SuppressionReason.NONE) {
+                    suppression = SuppressionReason.SAMPLE_NOT_READY
+                }
+            } else {
+                val nowMs = acceptedAtNanos / 1_000_000L
+                val slotAvailable = claimLogicalSlot(event.kind.boardSlot, decision.soundEffect.totalMs.toLong(), nowMs)
+                if (!slotAvailable) {
+                    if (suppression == SuppressionReason.NONE) {
+                        suppression = SuppressionReason.POOL_SLOT_SATURATED
+                    }
+                } else {
+                    audioRequestedAtNanos = SystemClock.elapsedRealtimeNanos()
+                    val streamId = runCatching {
+                        pool!!.play(
+                            sampleId!!,
+                            decision.gain,
+                            decision.gain,
+                            event.kind.cooldownGroup.priority,
+                            0,
+                            1.0f
+                        )
+                    }.getOrDefault(0)
+                    if (streamId == 0) {
+                        playbackFailed = true
+                        suppression = SuppressionReason.ZERO_STREAM_ID
+                    }
+                }
+            }
+        }
+
+        if (decision.haptic.allow) {
+            hapticRequestedAtNanos = SystemClock.elapsedRealtimeNanos()
+            performHapticDecision(decision.haptic)
+        }
+
+        diagnostics.record(
+            FeedbackEventRecord(
+                eventIdHash = event.id.hashCode(),
+                sourceKind = event.kind.sourceKind,
+                eventKind = event.kind,
+                acceptedAtNanos = acceptedAtNanos,
+                visualChangedAtNanos = visualChangedAtNanos,
+                audioRequestedAtNanos = audioRequestedAtNanos,
+                hapticRequestedAtNanos = hapticRequestedAtNanos,
+                firstObservedFrameNanos = acceptedAtNanos,
+                sampleReady = sampleReady,
+                playbackFailed = playbackFailed,
+                suppressionReason = suppression
+            )
+        )
+    }
+
+    private fun currentEnvironment(): FeedbackEnvironment {
+        val ctx = appContext
+        val sysHaptic = if (ctx != null) {
+            runCatching {
+                Settings.System.getInt(
+                    ctx.contentResolver,
+                    Settings.System.HAPTIC_FEEDBACK_ENABLED,
+                    1
+                ) != 0
+            }.getOrDefault(true)
+        } else {
+            true
+        }
+        return _environment.value.copy(systemTouchHapticsEnabled = sysHaptic)
+    }
+
+    private fun currentCapabilities(): FeedbackCapabilities = FeedbackCapabilities(
+        sdkInt = Build.VERSION.SDK_INT,
+        hasVibrator = deviceHasVibrator,
+        hasAmplitudeControl = deviceHasAmplitudeControl,
+        supportedPrimitives = supportedPrimitives
+    )
+
+    private fun claimLogicalSlot(isBoardSlot: Boolean, durationMs: Long, nowMs: Long): Boolean =
+        synchronized(policyLock) {
+            if (!isBoardSlot) {
+                if (nowMs < activeRoutineSlotUntilMs) return@synchronized false
+                activeRoutineSlotUntilMs = nowMs + durationMs.coerceAtMost(90L)
+                true
+            } else {
+                for (i in activeBoardSlotUntilMs.indices) {
+                    if (nowMs >= activeBoardSlotUntilMs[i]) {
+                        activeBoardSlotUntilMs[i] = nowMs + durationMs.coerceAtMost(140L)
+                        return@synchronized true
+                    }
+                }
+                false
+            }
+        }
+
+    private fun performHapticDecision(decision: HapticDecision) {
+        if (!decision.allow || decision.kind == HapticKind.H0) return
+        val vib = vibrator ?: return
+        if (!deviceHasVibrator) return
+        if (decision.useFrameworkFallbackOnly) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vib.vibrate(
+                        VibrationEffect.createOneShot(
+                            decision.durationMs.coerceAtLeast(1L),
+                            VibrationEffect.DEFAULT_AMPLITUDE
+                        )
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(decision.durationMs.coerceAtLeast(1L))
+                }
+            }
+            return
+        }
+
+        val primitiveId = when (decision.kind) {
+            HapticKind.H1, HapticKind.H2 -> VibrationEffect.Composition.PRIMITIVE_TICK
+            HapticKind.H3, HapticKind.H4, HapticKind.H5 -> VibrationEffect.Composition.PRIMITIVE_CLICK
+            HapticKind.H0 -> return
+        }
+        val usedPrimitive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primitiveId in supportedPrimitives) {
+            runCatching {
+                val comp = VibrationEffect.startComposition()
+                comp.addPrimitive(primitiveId, decision.primitiveScale.coerceIn(0.01f, 0.50f), 0)
+                vib.vibrate(comp.compose())
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!usedPrimitive && deviceHasAmplitudeControl) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vib.vibrate(
+                        VibrationEffect.createOneShot(
+                            decision.durationMs.coerceAtLeast(1L),
+                            decision.amplitude.coerceIn(1, 90)
+                        )
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(decision.durationMs.coerceAtLeast(1L))
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -327,443 +663,223 @@ object FeedbackManager {
 
     fun playDiceRoll(isRemote: Boolean = false) {
         playDiceRollInternal(
-            volumeScale = if (isRemote) 0.60f else 1.0f,
+            volumeScale = if (isRemote) 0.45f else 1.0f,
             isRemote = isRemote
         )
     }
 
     fun playDiceRoll(volumeScale: Float, remoteSubtleHaptic: Boolean = false) {
         playDiceRollInternal(
-            volumeScale = if (remoteSubtleHaptic) 0.60f else volumeScale,
+            volumeScale = if (remoteSubtleHaptic) 0.45f else volumeScale,
             isRemote = remoteSubtleHaptic
         )
     }
 
     private fun playDiceRollInternal(volumeScale: Float, isRemote: Boolean) {
-        // Pick one of 3 modal-synthesis variants cleanly without repeating consecutively
-        val prev = lastDiceVariantIndex
-        val nextIdx = if (prev in diceVariants.indices) {
-            (prev + 1 + Random.nextInt(diceVariants.size - 1)) % diceVariants.size
-        } else {
-            Random.nextInt(diceVariants.size)
-        }
-        lastDiceVariantIndex = nextIdx
-        val rate = 0.98f + Random.nextFloat() * 0.05f // 0.98f..1.03f
-        playSound(
-            sfx = diceVariants[nextIdx],
-            rate = rate,
-            volumeScale = volumeScale,
-            voiceDuckMultiplier = 0.30f
-        )
-
-        if (isRemote) {
-            vibrateOneShot(durationMs = 10L, amplitude = 75)
-        } else {
-            // Physics-matched decelerating bounce haptics ending with crisp settle click
-            val playedFull = vibrateCompositionIfSupported(
-                requiredPrimitives = intArrayOf(
-                    VibrationEffect.Composition.PRIMITIVE_TICK,
-                    VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
-                    VibrationEffect.Composition.PRIMITIVE_CLICK
-                ),
-                build = { comp ->
-                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.85f, 0)
-                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.65f, 105)
-                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.48f, 82)
-                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.35f, 62)
-                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.55f, 95)
-                }
+        dispatch(
+            FeedbackEvent(
+                id = "dice_roll_${nextLocalId()}",
+                kind = if (isRemote) FeedbackEventKind.GAME_BOARD_LAND else FeedbackEventKind.GAME_DICE_ROLL_REQUEST,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
             )
-            val playedApi30 = if (!playedFull) {
-                vibrateCompositionIfSupported(
-                    requiredPrimitives = intArrayOf(
-                        VibrationEffect.Composition.PRIMITIVE_TICK,
-                        VibrationEffect.Composition.PRIMITIVE_CLICK
-                    ),
-                    build = { comp ->
-                        comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.85f, 0)
-                        comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.65f, 105)
-                        comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.48f, 82)
-                        comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.35f, 62)
-                        comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.55f, 95)
-                    }
-                )
-            } else {
-                true
-            }
-            if (!playedApi30) {
-                vibrateWaveform(
-                    timings = longArrayOf(0L, 14L, 96L, 12L, 74L, 10L, 56L, 8L, 92L, 14L),
-                    amplitudes = intArrayOf(0, 165, 0, 125, 0, 95, 0, 70, 0, 130)
-                )
-            }
-        }
+        )
+        // Note: dice roll onset uses silent H1 on request; settled face plays WOOD / HEAVY via GAME_DICE_SETTLE*.
+        if (volumeScale <= 0f) return
     }
 
     fun playRollSix() {
-        playSound(Sfx.ROLL_SIX)
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(
-                VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
-                VibrationEffect.Composition.PRIMITIVE_CLICK
-            ),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.85f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.80f, 55)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 45)
-            }
-        )
-        if (!played) {
-            vibrateWaveform(
-                timings = longArrayOf(0L, 24L, 50L, 38L),
-                amplitudes = intArrayOf(0, 170, 0, 235)
+        dispatch(
+            FeedbackEvent(
+                id = "dice_six_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_DICE_SETTLE_SIX,
+                origin = FeedbackOrigin.LOCAL
             )
-        }
+        )
     }
 
-    /**
-     * Warm marimba/wooden-pawn tap with a musical +2.5% pitch rise per consecutive hop
-     * (`stepIndex = 0, 1, 2, 3, 4, 5`).
-     */
-    fun playTokenHop(stepIndex: Int = 0) {
-        val pitch = (1.0f + stepIndex.coerceIn(0, 10) * 0.025f).coerceIn(0.95f, 1.25f)
-        playTokenHop(pitchBoost = pitch)
+    fun playTokenHop(stepIndex: Int = 0, isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "hop_${stepIndex}_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_HOP_GRAIN,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
+            )
+        )
     }
 
     fun playTokenHop(pitchBoost: Float) {
-        playSound(Sfx.TOKEN_HOP, rate = pitchBoost.coerceIn(0.92f, 1.28f))
-        vibratePrimitiveOrOneShot(
-            primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
-            primitiveScale = 0.65f,
-            fallbackDurationMs = 16L,
-            fallbackAmplitude = 120
-        )
+        playTokenHop(stepIndex = ((pitchBoost - 1.0f) / 0.025f).toInt().coerceAtLeast(0), isRemote = false)
     }
 
-    fun playTokenUnlock() {
-        playSound(Sfx.TOKEN_UNLOCK)
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(
-                VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
-                VibrationEffect.Composition.PRIMITIVE_CLICK
-            ),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.72f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.88f, 55)
-            }
-        )
-        if (!played) {
-            vibrateOneShot(26L, 165)
-        }
-    }
-
-    fun playCaptureCut() {
-        playSound(Sfx.CAPTURE_CUT)
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(
-                VibrationEffect.Composition.PRIMITIVE_THUD,
-                VibrationEffect.Composition.PRIMITIVE_CLICK,
-                VibrationEffect.Composition.PRIMITIVE_LOW_TICK
-            ),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.9f, 45)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.7f, 90)
-            }
-        )
-        if (!played) {
-            vibrateWaveform(
-                timings = longArrayOf(0L, 50L, 35L, 75L, 110L, 30L),
-                amplitudes = intArrayOf(0, 235, 0, 255, 0, 140)
+    fun playTokenUnlock(isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "unlock_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_SPECIAL_LAND,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
             )
-        }
-    }
-
-    fun playSafeStar() {
-        playSound(Sfx.SAFE_STAR)
-        vibratePrimitiveOrOneShot(
-            primitiveId = VibrationEffect.Composition.PRIMITIVE_CLICK,
-            primitiveScale = 0.78f,
-            fallbackDurationMs = 24L,
-            fallbackAmplitude = 150
         )
     }
 
-    /**
-     * Dedicated exciting Home Entry celebration chime + rising triple-pop haptics.
-     */
-    fun playHomeReached() {
-        playSound(Sfx.HOME_REACHED)
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(
-                VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
-                VibrationEffect.Composition.PRIMITIVE_CLICK,
-                VibrationEffect.Composition.PRIMITIVE_THUD
-            ),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.82f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.90f, 70)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.95f, 50)
-            }
-        )
-        if (!played) {
-            vibrateWaveform(
-                timings = longArrayOf(0L, 28L, 52L, 34L, 48L, 64L),
-                amplitudes = intArrayOf(0, 155, 0, 195, 0, 245)
+    fun playCaptureCut(isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "capture_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_CAPTURE,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
             )
-        }
-    }
-
-    /**
-     * Grand celebratory Victory Fanfare + festive 4-beat haptic progression (Wave 1 confetti).
-     */
-    fun playVictoryFanfare() {
-        playSound(Sfx.VICTORY_FANFARE)
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(
-                VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
-                VibrationEffect.Composition.PRIMITIVE_CLICK,
-                VibrationEffect.Composition.PRIMITIVE_THUD
-            ),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.75f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.85f, 95)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.92f, 95)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 110)
-            }
         )
-        if (!played) {
-            vibrateWaveform(
-                timings = longArrayOf(0L, 35L, 70L, 40L, 70L, 48L, 80L, 95L),
-                amplitudes = intArrayOf(0, 170, 0, 195, 0, 220, 0, 255)
-            )
-        }
     }
 
-    /** Backward-compatible alias delegating to [playVictoryFanfare]. */
+    fun playSafeStar(isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "safe_star_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_SPECIAL_LAND,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun playHomeReached(isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "home_reached_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_SPECIAL_LAND,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun playVictoryFanfare(matchResultId: String = "match_${nextLocalId()}", isLocalWin: Boolean = true) {
+        if (!isLocalWin) return
+        dispatch(
+            FeedbackEvent(
+                id = "win_$matchResultId",
+                kind = FeedbackEventKind.GAME_MATCH_WIN,
+                origin = FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
     fun playVictory() = playVictoryFanfare()
 
-    /**
-     * Festive confetti-cannon pop burst + shimmering cascade chime (Wave 2 podium reveal).
-     */
     fun playVictoryEncore() {
-        playSound(Sfx.VICTORY_ENCORE)
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(
-                VibrationEffect.Composition.PRIMITIVE_THUD,
-                VibrationEffect.Composition.PRIMITIVE_TICK,
-                VibrationEffect.Composition.PRIMITIVE_CLICK
-            ),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.90f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.60f, 65)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.80f, 80)
-            }
-        )
-        if (!played) {
-            vibrateWaveform(
-                timings = longArrayOf(0L, 42L, 55L, 24L, 65L, 38L),
-                amplitudes = intArrayOf(0, 215, 0, 145, 0, 195)
+        // Section 7: "One result per match. No automatic encore."
+    }
+
+    fun playLadderClimb(isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "ladder_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_SNAKE_OR_LADDER,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
             )
-        }
+        )
     }
 
-    /**
-     * Snakes & Ladders: Joyful 6-note rising wooden marimba arpeggio (C5->D5->E5->G5->A5->C6)
-     * paired with 5 ascending PRIMITIVE_TICK rung haptics.
-     */
-    fun playLadderClimb() {
-        playSound(Sfx.LADDER_CLIMB)
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(
-                VibrationEffect.Composition.PRIMITIVE_TICK,
-                VibrationEffect.Composition.PRIMITIVE_CLICK
-            ),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.48f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.58f, 72)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.68f, 72)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.78f, 72)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.88f, 72)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.96f, 76)
-            }
-        )
-        if (!played) {
-            vibrateWaveform(
-                timings = longArrayOf(0L, 16L, 58L, 18L, 56L, 20L, 54L, 22L, 54L, 28L),
-                amplitudes = intArrayOf(0, 110, 0, 135, 0, 160, 0, 190, 0, 230)
+    fun playSnakeSlide(isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "snake_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_SNAKE_OR_LADDER,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
             )
-        }
+        )
     }
 
-    /**
-     * Snakes & Ladders: Expressive descending slide whistle (880Hz->175Hz) with subtle onset hiss
-     * and playful tail boing, paired with undulating haptic slide waveform.
-     */
-    fun playSnakeSlide() {
-        playSound(Sfx.SNAKE_SLIDE)
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(
-                VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
-                VibrationEffect.Composition.PRIMITIVE_THUD
-            ),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.65f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.52f, 110)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.60f, 110)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.45f, 110)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.82f, 120)
-            }
-        )
-        if (!played) {
-            vibrateWaveform(
-                timings = longArrayOf(0L, 65L, 45L, 85L, 45L, 95L, 50L, 70L),
-                amplitudes = intArrayOf(0, 150, 0, 180, 0, 135, 0, 215)
+    fun playChessMove(isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "chess_move_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_BOARD_LAND,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
             )
-        }
-    }
-
-    /** Chess: Crisp weighted wooden piece placement "tock" + PRIMITIVE_TICK. */
-    fun playChessMove() {
-        playSound(Sfx.CHESS_MOVE)
-        vibratePrimitiveOrOneShot(
-            primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
-            primitiveScale = 0.65f,
-            fallbackDurationMs = 12L,
-            fallbackAmplitude = 130
         )
     }
 
-    /** Chess: Two-piece wooden knock + firmer impact thud + PRIMITIVE_CLICK. */
-    fun playChessCapture() {
-        playSound(Sfx.CHESS_CAPTURE)
-        vibratePrimitiveOrOneShot(
-            primitiveId = VibrationEffect.Composition.PRIMITIVE_CLICK,
-            primitiveScale = 0.86f,
-            fallbackDurationMs = 20L,
-            fallbackAmplitude = 190
-        )
-    }
-
-    /** Chess: Double wooden placement (King tap + Rook tap 110ms later) + double-tick haptic. */
-    fun playChessCastle() {
-        playSound(Sfx.CHESS_CASTLE)
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(VibrationEffect.Composition.PRIMITIVE_TICK),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.72f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.82f, 110)
-            }
-        )
-        if (!played) {
-            vibrateWaveform(
-                timings = longArrayOf(0L, 16L, 94L, 18L),
-                amplitudes = intArrayOf(0, 155, 0, 180)
+    fun playChessCapture(isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "chess_capture_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_CAPTURE,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
             )
-        }
+        )
     }
 
-    /** Chess: Tense dual-harmonic check alert over wood placement + double sharp haptic nudge. */
-    fun playChessCheck() {
-        playSound(Sfx.CHESS_CHECK)
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(VibrationEffect.Composition.PRIMITIVE_CLICK),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.85f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.95f, 80)
-            }
-        )
-        if (!played) {
-            vibrateWaveform(
-                timings = longArrayOf(0L, 30L, 50L, 40L),
-                amplitudes = intArrayOf(0, 200, 0, 235)
+    fun playChessCastle(isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "chess_castle_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_BOARD_LAND,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
             )
-        }
-    }
-
-    /** Chess: Warm ascending 3-note promotion chime (C5->E5->G5) + celebratory click haptic. */
-    fun playChessPromote() {
-        playSound(Sfx.CHESS_PROMOTE)
-        vibratePrimitiveOrOneShot(
-            primitiveId = VibrationEffect.Composition.PRIMITIVE_CLICK,
-            primitiveScale = 0.92f,
-            fallbackDurationMs = 24L,
-            fallbackAmplitude = 210
         )
     }
 
-    /** Dots & Boxes: Tactile felt-pen / wooden peg snap + PRIMITIVE_TICK. */
-    fun playDotsLineDraw() {
-        playSound(Sfx.DOTS_LINE_DRAW)
-        vibratePrimitiveOrOneShot(
-            primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
-            primitiveScale = 0.62f,
-            fallbackDurationMs = 10L,
-            fallbackAmplitude = 120
-        )
-    }
-
-    /**
-     * Dots & Boxes: Warm marimba/chime double-pop whose pitch rises gently with [chainCount]
-     * (`1.0f + (chainCount.coerceIn(1, 6) - 1) * 0.07f`) + crisp PRIMITIVE_CLICK.
-     */
-    fun playDotsBoxClaim(chainCount: Int = 1) {
-        val rate = (1.0f + (chainCount.coerceIn(1, 6) - 1) * 0.07f).coerceIn(0.8f, 1.55f)
-        playSound(Sfx.DOTS_BOX_CLAIM, rate = rate)
-        vibratePrimitiveOrOneShot(
-            primitiveId = VibrationEffect.Composition.PRIMITIVE_CLICK,
-            primitiveScale = 0.84f,
-            fallbackDurationMs = 18L,
-            fallbackAmplitude = 185
-        )
-    }
-
-    /**
-     * Truth & Dare Physics Wheel: Crisp, low-latency wooden/plastic peg-flapper click
-     * synchronized to every slice boundary passing the top pointer, paired with subtle tick haptic.
-     */
-    fun playWheelPegTick(speedFraction: Float = 0.5f) {
-        val clampedSpeed = speedFraction.coerceIn(0f, 1f)
-        val pitchRate = (0.92f + clampedSpeed * 0.22f).coerceIn(0.90f, 1.20f)
-        val volScale = (0.78f + clampedSpeed * 0.22f).coerceIn(0.75f, 1.0f)
-        playSound(Sfx.WHEEL_PEG_TICK, rate = pitchRate, volumeScale = volScale, priority = 2)
-
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastWheelTickHapticAtMs >= 26L) {
-            lastWheelTickHapticAtMs = now
-            vibratePrimitiveOrOneShot(
-                primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
-                primitiveScale = (0.42f + (1f - clampedSpeed) * 0.28f).coerceIn(0.40f, 0.72f),
-                fallbackDurationMs = 8L,
-                fallbackAmplitude = 95
+    fun playChessCheck(isLocalKingInCheck: Boolean = true) {
+        if (!isLocalKingInCheck) return
+        dispatch(
+            FeedbackEvent(
+                id = "chess_check_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_CHESS_CHECK_LOCAL,
+                origin = FeedbackOrigin.LOCAL
             )
-        }
-    }
-
-    /**
-     * Truth & Dare Physics Wheel: Celebratory lock-in chime when the wheel settles on the selected player.
-     */
-    fun playWheelLandChime() {
-        playSound(Sfx.WHEEL_LAND_CHIME, priority = 3)
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(
-                VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
-                VibrationEffect.Composition.PRIMITIVE_CLICK
-            ),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.78f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.94f, 60)
-            }
         )
-        if (!played) {
-            vibrateWaveform(
-                timings = longArrayOf(0L, 20L, 48L, 34L),
-                amplitudes = intArrayOf(0, 160, 0, 225)
-            )
-        }
     }
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    fun playChessPromote(isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "chess_promote_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_SPECIAL_LAND,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun playDotsLineDraw(isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "dots_line_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_DOTS_LINE,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun playDotsBoxClaim(chainCount: Int = 1, isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "dots_box_${chainCount}_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_SPECIAL_LAND,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun playWheelPegTick(speedFraction: Float = 0.5f, segmentId: String = nextLocalId()) {
+        dispatch(
+            FeedbackEvent(
+                id = "wheel_peg_$segmentId",
+                kind = FeedbackEventKind.TD_WHEEL_PEG,
+                origin = FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun playWheelLandChime(isLocalParticipant: Boolean = true, spinId: String = nextLocalId()) {
+        dispatch(
+            FeedbackEvent(
+                id = "wheel_land_$spinId",
+                kind = FeedbackEventKind.TD_WHEEL_LAND,
+                origin = if (isLocalParticipant) FeedbackOrigin.LOCAL else FeedbackOrigin.REMOTE
+            )
+        )
+    }
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private fun runOnMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -808,52 +924,8 @@ object FeedbackManager {
     }
 
     private fun triggerSoundboardHaptic(sfx: Sfx) {
-        when (sfx) {
-            Sfx.STING_DRUMROLL -> vibrateWaveform(
-                timings = longArrayOf(0L, 18L, 38L, 18L, 36L, 20L, 34L, 28L),
-                amplitudes = intArrayOf(0, 75, 0, 105, 0, 145, 0, 210)
-            )
-            Sfx.STING_SLOW_CLAP -> vibrateWaveform(
-                timings = longArrayOf(0L, 22L, 388L, 22L, 388L, 24L),
-                amplitudes = intArrayOf(0, 140, 0, 150, 0, 165)
-            )
-            Sfx.STING_DRAMATIC -> vibrateWaveform(
-                timings = longArrayOf(0L, 38L, 145L, 38L, 145L, 95L),
-                amplitudes = intArrayOf(0, 175, 0, 185, 0, 245)
-            )
-            Sfx.STING_LAUGH, Sfx.STING_CHEER -> vibrateWaveform(
-                timings = longArrayOf(0L, 24L, 55L, 28L, 55L, 36L),
-                amplitudes = intArrayOf(0, 130, 0, 170, 0, 210)
-            )
-            Sfx.STING_BONK, Sfx.STING_CLOWN_HORN -> vibratePrimitiveOrOneShot(
-                primitiveId = VibrationEffect.Composition.PRIMITIVE_THUD,
-                primitiveScale = 0.85f,
-                fallbackDurationMs = 34L,
-                fallbackAmplitude = 210
-            )
-            Sfx.STING_CHARGE, Sfx.STING_SIREN -> vibrateWaveform(
-                timings = longArrayOf(0L, 30L, 60L, 30L, 60L, 55L),
-                amplitudes = intArrayOf(0, 145, 0, 165, 0, 220)
-            )
-            Sfx.STING_BOING, Sfx.STING_SLIDE_WHISTLE -> vibratePrimitiveOrOneShot(
-                primitiveId = VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
-                primitiveScale = 0.78f,
-                fallbackDurationMs = 26L,
-                fallbackAmplitude = 165
-            )
-            Sfx.STING_COWBELL, Sfx.STING_POP -> vibratePrimitiveOrOneShot(
-                primitiveId = VibrationEffect.Composition.PRIMITIVE_CLICK,
-                primitiveScale = 0.82f,
-                fallbackDurationMs = 16L,
-                fallbackAmplitude = 175
-            )
-            else -> vibratePrimitiveOrOneShot(
-                primitiveId = VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
-                primitiveScale = 0.72f,
-                fallbackDurationMs = 24L,
-                fallbackAmplitude = 150
-            )
-        }
+        if (!_hapticsEnabled.value || _environment.value.isMicRecording) return
+        dispatchUi(FeedbackEventKind.UI_SELECT, id = "sting_haptic_${sfx.name}_${nextLocalId()}")
     }
 
     private fun stopActiveStingLocked() {
@@ -878,12 +950,16 @@ object FeedbackManager {
      * and invokes [onStarted] right as `player.start()` fires so audio + emoji stay frame-locked.
      */
     private fun playSoundboardAudioReliable(sfx: Sfx, onStarted: () -> Unit) {
-        if (!_soundEnabled.value) {
+        val prefSnapshot = _preferencesState.value
+        val envSnapshot = _environment.value
+        if (!prefSnapshot.soundEnabled || !prefSnapshot.soundboardEnabled || envSnapshot.isMicRecording) {
             onStarted()
             return
         }
         val effectiveVolume = (
-            sfx.volume * if (voiceDuckingActive) 0.30f else 1.0f
+            sfx.volume *
+                prefSnapshot.soundboardVolumeCap.coerceIn(0f, 1f) *
+                if (envSnapshot.inLiveVoiceCall) 0.20f else 1.0f
             ).coerceIn(0f, 1f)
 
         var playedViaPool = false
@@ -931,9 +1007,7 @@ object FeedbackManager {
                 } else {
                     val file = File(sfxVaultDir(ctx), sfx.fileName)
                     if (!file.exists() || file.length() < 64L) {
-                        val dir = file.parentFile
-                        if (dir != null && !dir.exists()) dir.mkdirs()
-                        writeWavFile(file, synthesize(sfx))
+                        SoftEffects.writeWavAtomic(file, synthesize(sfx))
                     }
                     player.setDataSource(file.absolutePath)
                 }
@@ -974,59 +1048,102 @@ object FeedbackManager {
         }
     }
 
-    /** Cute soft bubbly water-pop + crisp micro-tick for 6-emoji reactions. */
-    fun playEmojiPop() {
-        playSound(Sfx.EMOJI_POP)
-        vibratePrimitiveOrOneShot(
-            primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
-            primitiveScale = 0.55f,
-            fallbackDurationMs = 10L,
-            fallbackAmplitude = 90
+    /** Soft rubber contact for reactions and positive votes. */
+    fun playEmojiPop(reactionId: String = nextLocalId()) {
+        dispatch(
+            FeedbackEvent(
+                id = "reaction_$reactionId",
+                kind = FeedbackEventKind.MSG_REACTION_ADD,
+                origin = FeedbackOrigin.LOCAL
+            )
         )
     }
 
-    /** Soft muted low double-thud + double low-tick for invalid moves / locked controls. */
-    fun playInvalidAction() {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastInvalidAtMs < 180L) return
-        lastInvalidAtMs = now
-        playSound(Sfx.INVALID_ACTION)
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(VibrationEffect.Composition.PRIMITIVE_LOW_TICK),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.65f, 0)
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.60f, 55)
-            }
-        )
-        if (!played) {
-            vibrateWaveform(
-                timings = longArrayOf(0L, 18L, 35L, 18L),
-                amplitudes = intArrayOf(0, 110, 0, 110)
+    /** Folded cloth against wood for explicit rejected actions / validation failure. */
+    fun playInvalidAction(actionId: String = nextLocalId()) {
+        dispatch(
+            FeedbackEvent(
+                id = "invalid_$actionId",
+                kind = FeedbackEventKind.UI_VALIDATION_FAIL,
+                origin = FeedbackOrigin.LOCAL
             )
+        )
+    }
+
+    fun playTurnAlert(turnId: String = nextLocalId()) {
+        dispatch(
+            FeedbackEvent(
+                id = "turn_$turnId",
+                kind = FeedbackEventKind.GAME_TURN_LOCAL,
+                origin = FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun playUiTap(haptic: Boolean = true, actionId: String = nextLocalId()) {
+        if (haptic) {
+            dispatchUi(FeedbackEventKind.UI_CONTACT, id = "tap_$actionId")
+        } else {
+            // Audio-only contact when haptic is owned or suppressed by caller
+            val acceptedAtNanos = SystemClock.elapsedRealtimeNanos()
+            val env = currentEnvironment()
+            val caps = currentCapabilities().copy(hasVibrator = false)
+            val event = FeedbackEvent(id = "tap_audio_$actionId", kind = FeedbackEventKind.UI_CONTACT)
+            val decision = synchronized(policyLock) {
+                policyEngine.resolve(event, _preferencesState.value, env, caps, acceptedAtNanos / 1_000_000L)
+            }
+            if (decision.audioAllowed && decision.soundEffect != null) {
+                val pool = soundPool
+                val sampleId = soundIds[Sfx.UI_TAP]
+                if (pool != null && sampleId != null && loadedIds[sampleId] == true) {
+                    if (claimLogicalSlot(false, decision.soundEffect.totalMs.toLong(), acceptedAtNanos / 1_000_000L)) {
+                        runCatching {
+                            pool.play(sampleId, decision.gain, decision.gain, 1, 0, 1.0f)
+                        }
+                    }
+                } else {
+                    ensureSoundPoolLoadedAsync()
+                }
+            }
         }
     }
 
-    fun playTurnAlert() {
-        playSound(Sfx.TURN_ALERT)
-        vibratePrimitiveOrOneShot(
-            primitiveId = VibrationEffect.Composition.PRIMITIVE_CLICK,
-            primitiveScale = 0.68f,
-            fallbackDurationMs = 22L,
-            fallbackAmplitude = 140
-        )
+    fun playUiHapticOnly(kind: HapticKind = HapticKind.H1, actionId: String = nextLocalId()) {
+        val acceptedAtNanos = SystemClock.elapsedRealtimeNanos()
+        val env = currentEnvironment()
+        val caps = currentCapabilities()
+        val eventKind = when (kind) {
+            HapticKind.H2 -> FeedbackEventKind.UI_LONG_PRESS
+            HapticKind.H3 -> FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM
+            HapticKind.H4 -> FeedbackEventKind.UI_VALIDATION_FAIL
+            HapticKind.H5 -> FeedbackEventKind.GAME_MATCH_WIN
+            else -> FeedbackEventKind.UI_CONTACT
+        }
+        val event = FeedbackEvent(id = "haptic_$actionId", kind = eventKind)
+        val decision = synchronized(policyLock) {
+            policyEngine.resolve(
+                event = event,
+                prefs = _preferencesState.value.copy(soundEnabled = false),
+                env = env,
+                caps = caps,
+                nowMs = acceptedAtNanos / 1_000_000L
+            )
+        }
+        if (decision.haptic.allow) {
+            performHapticDecision(decision.haptic)
+        }
     }
 
-    fun playUiTap() {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastUiTapAtMs < 35L) return
-        lastUiTapAtMs = now
-        playSound(Sfx.UI_TAP)
-        vibratePrimitiveOrOneShot(
-            primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
-            primitiveScale = 0.48f,
-            fallbackDurationMs = 10L,
-            fallbackAmplitude = 90
-        )
+    fun playUiSelect(actionId: String = nextLocalId()) {
+        dispatchUi(FeedbackEventKind.UI_SELECT, id = "select_$actionId")
+    }
+
+    fun playUiClose(actionId: String = nextLocalId()) {
+        dispatchUi(FeedbackEventKind.UI_BACK_CLOSE, id = "close_$actionId")
+    }
+
+    fun playUiGrip(actionId: String = nextLocalId()) {
+        dispatchUi(FeedbackEventKind.UI_LONG_PRESS, id = "grip_$actionId")
     }
 
     /**
@@ -1042,14 +1159,10 @@ object FeedbackManager {
             ensureSoundPoolLoadedAsync()
             return
         }
-        val id = soundIds[Sfx.SILENT_WARMUP] ?: soundIds[Sfx.UI_TAP] ?: soundIds[Sfx.MSG_SENT] ?: return
+        val id = soundIds[Sfx.SILENT_WARMUP] ?: return
         if (loadedIds[id] != true) return
         lastAudioWarmUpAtMs = now
-        audioExecutor.execute {
-            runCatching {
-                pool.play(id, 0.001f, 0.001f, 0, 0, 1.0f)
-            }
-        }
+        runCatching { pool.play(id, 0.001f, 0.001f, 0, 0, 1.0f) }
     }
 
     /**
@@ -1057,39 +1170,26 @@ object FeedbackManager {
      */
     fun warmUpChatAudio() = warmUpAudioMixer()
 
-    fun playMessageSent() {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastMsgSentAtMs < 110L) return
-        lastMsgSentAtMs = now
-        // Crisp, feather-light tactile tick paired with airy micro-pop
-        vibratePrimitiveOrOneShot(
-            primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
-            primitiveScale = 0.55f,
-            fallbackDurationMs = 10L,
-            fallbackAmplitude = 65
+    fun playMessageSent(clientMessageId: String = nextLocalId(), conversationId: String? = null) {
+        dispatch(
+            FeedbackEvent(
+                id = "send_$clientMessageId",
+                kind = FeedbackEventKind.MSG_LOCAL_SEND,
+                origin = FeedbackOrigin.LOCAL,
+                conversationId = conversationId
+            )
         )
-        playSound(Sfx.MSG_SENT, priority = 2)
     }
 
-    fun playMessageReceived() {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastMsgReceivedAtMs < 150L) return
-        lastMsgReceivedAtMs = now
-        val played = vibrateCompositionIfSupported(
-            requiredPrimitives = intArrayOf(VibrationEffect.Composition.PRIMITIVE_LOW_TICK),
-            build = { comp ->
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.52f, 0)
-            }
-        )
-        if (!played) {
-            vibratePrimitiveOrOneShot(
-                primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
-                primitiveScale = 0.45f,
-                fallbackDurationMs = 7L,
-                fallbackAmplitude = 85
+    fun playMessageReceived(serverMessageId: String = nextLocalId(), conversationId: String? = null) {
+        dispatch(
+            FeedbackEvent(
+                id = "recv_$serverMessageId",
+                kind = FeedbackEventKind.MSG_INCOMING,
+                origin = FeedbackOrigin.REMOTE,
+                conversationId = conversationId
             )
-        }
-        playSound(Sfx.MSG_RECEIVED, priority = 2)
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -1116,11 +1216,7 @@ object FeedbackManager {
                 volumeScale.coerceIn(0f, 1.5f) *
                 if (voiceDuckingActive) voiceDuckMultiplier else 1.0f
             ).coerceIn(0f, 1f)
-        audioExecutor.execute {
-            runCatching {
-                pool.play(id, effectiveVolume, effectiveVolume, priority, 0, rate)
-            }
-        }
+        runCatching { pool.play(id, effectiveVolume, effectiveVolume, priority, 0, rate) }
     }
 
     private fun vibratePrimitiveOrOneShot(
@@ -1148,7 +1244,7 @@ object FeedbackManager {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
         val vib = vibrator ?: return false
         return runCatching {
-            if (!vib.hasVibrator()) return@runCatching true
+            if (!deviceHasVibrator) return@runCatching true
             // PRIMITIVE_THUD and PRIMITIVE_LOW_TICK require API 31+
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 val needsApi31 = requiredPrimitives.any { p ->
@@ -1157,7 +1253,7 @@ object FeedbackManager {
                 }
                 if (needsApi31) return@runCatching false
             }
-            if (!vib.areAllPrimitivesSupported(*requiredPrimitives)) {
+            if (requiredPrimitives.any { it !in supportedPrimitives }) {
                 return@runCatching false
             }
             val comp = VibrationEffect.startComposition()
@@ -1171,9 +1267,9 @@ object FeedbackManager {
         if (!_hapticsEnabled.value) return
         val vib = vibrator ?: return
         runCatching {
-            if (!vib.hasVibrator()) return
+            if (!deviceHasVibrator) return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val amp = if (vib.hasAmplitudeControl()) {
+                val amp = if (deviceHasAmplitudeControl) {
                     amplitude.coerceIn(1, 255)
                 } else {
                     VibrationEffect.DEFAULT_AMPLITUDE
@@ -1190,9 +1286,9 @@ object FeedbackManager {
         if (!_hapticsEnabled.value) return
         val vib = vibrator ?: return
         runCatching {
-            if (!vib.hasVibrator()) return
+            if (!deviceHasVibrator) return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val effect = if (vib.hasAmplitudeControl()) {
+                val effect = if (deviceHasAmplitudeControl) {
                     VibrationEffect.createWaveform(timings, amplitudes, -1)
                 } else {
                     VibrationEffect.createWaveform(timings, -1)
@@ -1222,35 +1318,106 @@ object FeedbackManager {
     internal fun sfxVaultDir(context: Context): File =
         File(File(context.applicationContext.filesDir, "sfx_vault"), CACHE_DIR_NAME)
 
-    private fun prepareAndLoadAllSounds(context: Context, pool: SoundPool) {
-        // Clean up legacy cacheDir procedural SFX folders so persistent filesDir vault holds sfx_v7 once
-        listOf("sfx", "sfx_v2", "sfx_v3", "sfx_v4", "sfx_v5", "sfx_v6", CACHE_DIR_NAME).forEach { legacyDirName ->
-            runCatching {
-                val legacyDir = File(context.cacheDir, legacyDirName)
-                if (legacyDir.exists()) {
-                    legacyDir.deleteRecursively()
-                }
-            }
-        }
+    private fun prepareAndLoadAllSounds(context: Context, pool: SoundPool, gen: Int) {
         val dir = sfxVaultDir(context)
         if (!dir.exists()) {
             dir.mkdirs()
         }
-        // Load mixer warmup, instant chat/UI, core game movement/dice SFX, and soundboard clips FIRST
-        val instantPriority = setOf(
+        // Preload FELT, LATCH, CLOSE, PAPER, BRUSH (plus silent warmup) FIRST before dice, soundboard or game effects.
+        val instantPriority = listOf(
             Sfx.SILENT_WARMUP,
+            Sfx.UI_TAP,
+            Sfx.UI_LATCH,
+            Sfx.UI_CLOSE,
             Sfx.MSG_SENT,
             Sfx.MSG_RECEIVED,
-            Sfx.UI_TAP,
-            Sfx.DICE_ROLL_0,
-            Sfx.DICE_ROLL_1,
-            Sfx.DICE_ROLL_2,
-            Sfx.TOKEN_HOP,
-            Sfx.TOKEN_UNLOCK,
-            Sfx.CHESS_MOVE,
-            Sfx.CHESS_CAPTURE,
-            Sfx.DOTS_LINE_DRAW,
-            Sfx.DOTS_BOX_CLAIM,
+            Sfx.EMOJI_POP,
+            Sfx.UI_GRIP,
+            Sfx.BOARD_WOOD,
+            Sfx.BOARD_HEAVY,
+            Sfx.BOARD_GRAIN,
+            Sfx.ACTION_STOP,
+            Sfx.EVENT_PUFF
+        )
+        val prioritizedSfx = instantPriority + Sfx.entries.filterNot { it in instantPriority }
+        var allPrepared = true
+        prioritizedSfx.forEach { sfx ->
+            if (poolGeneration.get() != gen) return
+            runCatching {
+                val rawResId = if (sfx.preferProcedural) {
+                    0
+                } else {
+                    context.resources.getIdentifier(sfx.rawResName, "raw", context.packageName)
+                }
+                val loadedId = if (rawResId != 0) {
+                    pool.load(context, rawResId, 1)
+                } else {
+                    val file = File(dir, sfx.fileName)
+                    val soft = sfx.softEffect
+                    val validExisting = if (soft != null) {
+                        SoftEffects.isValidWavFile(file, soft.sampleCount)
+                    } else {
+                        file.exists() && file.length() >= 64L
+                    }
+                    if (!validExisting) {
+                        val samples = synthesize(sfx)
+                        SoftEffects.writeWavAtomic(file, samples)
+                    }
+                    pool.load(file.absolutePath, 1)
+                }
+                if (loadedId > 0) {
+                    soundIds[sfx] = loadedId
+                }
+            }.onFailure { err ->
+                allPrepared = false
+                Log.w(TAG, "Failed preparing SFX ${sfx.fileName}", err)
+            }
+        }
+        if (allPrepared && poolGeneration.get() == gen) {
+            cleanupObsoleteGeneratedSfxDirs(context)
+        }
+    }
+
+    internal fun cleanupObsoleteGeneratedSfxDirs(context: Context) {
+        val legacyNames = listOf("sfx", "sfx_v2", "sfx_v3", "sfx_v4", "sfx_v5", "sfx_v6", "sfx_v7")
+        legacyNames.forEach { legacyDirName ->
+            runCatching {
+                val cacheLegacy = File(context.cacheDir, legacyDirName)
+                if (cacheLegacy.exists()) cacheLegacy.deleteRecursively()
+                val vaultLegacy = File(File(context.applicationContext.filesDir, "sfx_vault"), legacyDirName)
+                if (vaultLegacy.exists()) vaultLegacy.deleteRecursively()
+            }
+        }
+        // Also clean any stray legacy cache dir matching current name in cacheDir (since vault lives in filesDir)
+        runCatching {
+            val cacheCurrent = File(context.cacheDir, CACHE_DIR_NAME)
+            if (cacheCurrent.exists()) cacheCurrent.deleteRecursively()
+        }
+    }
+
+    private fun synthesize(sfx: Sfx): FloatArray {
+        sfx.softEffect?.let { return SoftEffects.generate(it) }
+        return when (sfx) {
+            Sfx.SILENT_WARMUP -> FloatArray((SAMPLE_RATE * 0.010f).toInt())
+            Sfx.DICE_ROLL_0 -> synthesizeCleanDiceRollWav(0)
+            Sfx.DICE_ROLL_1 -> synthesizeCleanDiceRollWav(1)
+            Sfx.DICE_ROLL_2 -> synthesizeCleanDiceRollWav(2)
+            Sfx.ROLL_SIX -> synthRollSix()
+            Sfx.TOKEN_HOP -> synthTokenHop()
+            Sfx.TOKEN_UNLOCK -> synthTokenUnlock()
+            Sfx.CAPTURE_CUT -> synthCaptureCut()
+            Sfx.SAFE_STAR -> synthSafeStar()
+            Sfx.HOME_REACHED -> synthHomeReached()
+            Sfx.VICTORY_FANFARE -> synthVictoryFanfare()
+            Sfx.VICTORY_ENCORE -> synthVictoryEncore()
+            Sfx.TURN_ALERT -> synthTurnAlert()
+            Sfx.LADDER_CLIMB -> synthLadderClimb()
+            Sfx.SNAKE_SLIDE -> synthSnakeSlide()
+            Sfx.STING_DRUMROLL -> synthStingDrumroll()
+            Sfx.STING_SAD_TROMBONE -> synthStingSadTrombone()
+            Sfx.STING_SLOW_CLAP -> synthStingSlowClap()
+            Sfx.STING_DRAMATIC -> synthStingDramatic()
+            // Google Actions Sound Library clips are bundled in res/raw/*.ogg; fallback to clean pop if ever missing
             Sfx.STING_LAUGH,
             Sfx.STING_CHEER,
             Sfx.STING_CLOWN_HORN,
@@ -1260,89 +1427,9 @@ object FeedbackManager {
             Sfx.STING_CHARGE,
             Sfx.STING_SIREN,
             Sfx.STING_COWBELL,
-            Sfx.STING_POP,
-            Sfx.STING_DRUMROLL,
-            Sfx.STING_SAD_TROMBONE,
-            Sfx.STING_SLOW_CLAP,
-            Sfx.STING_DRAMATIC,
-            Sfx.WHEEL_PEG_TICK,
-            Sfx.WHEEL_LAND_CHIME
-        )
-        val prioritizedSfx = instantPriority.toList() +
-            Sfx.entries.filterNot { it in instantPriority }
-        prioritizedSfx.forEach { sfx ->
-            runCatching {
-                // 1. Prefer procedural modal-synthesis variants for dice rolls; otherwise pick up res/raw overrides first
-                val rawResId = if (sfx.preferProcedural) {
-                    0
-                } else {
-                    context.resources.getIdentifier(sfx.rawResName, "raw", context.packageName)
-                }
-                val loadedId = if (rawResId != 0) {
-                    pool.load(context, rawResId, 1)
-                } else {
-                    // 2. Studio-grade harmonic/modal DSP cached under cacheDir/sfx_v4/
-                    val file = File(dir, sfx.fileName)
-                    if (!file.exists() || file.length() < 64L) {
-                        val samples = synthesize(sfx)
-                        writeWavFile(file, samples)
-                    }
-                    pool.load(file.absolutePath, 1)
-                }
-                if (loadedId > 0) {
-                    soundIds[sfx] = loadedId
-                }
-            }.onFailure { err ->
-                Log.w(TAG, "Failed preparing SFX ${sfx.fileName}", err)
-            }
+            Sfx.STING_POP -> SoftEffects.generate(SoftEffectId.BUBBLE)
+            else -> SoftEffects.generate(SoftEffectId.FELT)
         }
-    }
-
-    private fun synthesize(sfx: Sfx): FloatArray = when (sfx) {
-        Sfx.SILENT_WARMUP -> FloatArray((SAMPLE_RATE * 0.010f).toInt())
-        Sfx.DICE_ROLL_0 -> synthesizeCleanDiceRollWav(0)
-        Sfx.DICE_ROLL_1 -> synthesizeCleanDiceRollWav(1)
-        Sfx.DICE_ROLL_2 -> synthesizeCleanDiceRollWav(2)
-        Sfx.ROLL_SIX -> synthRollSix()
-        Sfx.TOKEN_HOP -> synthTokenHop()
-        Sfx.TOKEN_UNLOCK -> synthTokenUnlock()
-        Sfx.CAPTURE_CUT -> synthCaptureCut()
-        Sfx.SAFE_STAR -> synthSafeStar()
-        Sfx.HOME_REACHED -> synthHomeReached()
-        Sfx.VICTORY_FANFARE -> synthVictoryFanfare()
-        Sfx.VICTORY_ENCORE -> synthVictoryEncore()
-        Sfx.EMOJI_POP -> synthEmojiPop()
-        Sfx.INVALID_ACTION -> synthInvalidAction()
-        Sfx.TURN_ALERT -> synthTurnAlert()
-        Sfx.UI_TAP -> synthUiTap()
-        Sfx.MSG_SENT -> synthMessageSent()
-        Sfx.MSG_RECEIVED -> synthMessageReceived()
-        Sfx.LADDER_CLIMB -> synthLadderClimb()
-        Sfx.SNAKE_SLIDE -> synthSnakeSlide()
-        Sfx.CHESS_MOVE -> synthChessMove()
-        Sfx.CHESS_CAPTURE -> synthChessCapture()
-        Sfx.CHESS_CASTLE -> synthChessCastle()
-        Sfx.CHESS_CHECK -> synthChessCheck()
-        Sfx.CHESS_PROMOTE -> synthChessPromote()
-        Sfx.DOTS_LINE_DRAW -> synthDotsLineDraw()
-        Sfx.DOTS_BOX_CLAIM -> synthDotsBoxClaim()
-        Sfx.STING_DRUMROLL -> synthStingDrumroll()
-        Sfx.STING_SAD_TROMBONE -> synthStingSadTrombone()
-        Sfx.STING_SLOW_CLAP -> synthStingSlowClap()
-        Sfx.STING_DRAMATIC -> synthStingDramatic()
-        // Google Actions Sound Library clips are bundled in res/raw/*.ogg; fallback to clean pop if ever missing
-        Sfx.STING_LAUGH,
-        Sfx.STING_CHEER,
-        Sfx.STING_CLOWN_HORN,
-        Sfx.STING_BOING,
-        Sfx.STING_BONK,
-        Sfx.STING_SLIDE_WHISTLE,
-        Sfx.STING_CHARGE,
-        Sfx.STING_SIREN,
-        Sfx.STING_COWBELL,
-        Sfx.STING_POP -> synthEmojiPop()
-        Sfx.WHEEL_PEG_TICK -> synthWheelPegTick()
-        Sfx.WHEEL_LAND_CHIME -> synthWheelLandChime()
     }
 
     /**

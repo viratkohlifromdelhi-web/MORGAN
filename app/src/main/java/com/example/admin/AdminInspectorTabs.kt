@@ -122,8 +122,6 @@ private val SHORT_LOG_TIMESTAMP_FORMAT: SimpleDateFormat
 internal fun AdminUsersDataTab(
     users: List<UserProfile>,
     onlineUserIds: Set<String>,
-    credentialsByUid: Map<String, AdminUserCredentialsRecord>,
-    credentialsError: String?,
     isLoading: Boolean,
     hasMore: Boolean,
     errorMessage: String?,
@@ -137,7 +135,6 @@ internal fun AdminUsersDataTab(
     onToggleHiddenFromWorld: (UserProfile) -> Unit,
     onDeleteUser: (UserProfile) -> Unit,
     onSpectateUserChats: (UserProfile) -> Unit,
-    onRefreshUserCredentials: (String) -> Unit,
     onCopyFeedback: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -243,13 +240,6 @@ internal fun AdminUsersDataTab(
                 onCopied = { onCopyFeedback("Error copied to clipboard") }
             )
         }
-        if (!credentialsError.isNullOrBlank()) {
-            AdminDiagnosticErrorCard(
-                pathLabel = "Firestore: users/{uid}/private/credentials",
-                message = credentialsError,
-                onCopied = { onCopyFeedback("Error copied to clipboard") }
-            )
-        }
 
         if (isLoading && users.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -273,7 +263,6 @@ internal fun AdminUsersDataTab(
                     val name = user.displayName.ifBlank { user.username.ifBlank { "Morgan User" } }
                     val isOnline = user.uid in onlineUserIds
                     val isExpanded = expandedUserUid == user.uid
-                    val creds = credentialsByUid[user.uid]
                     val isTargetSuperAdmin = SuperAdminIdentity.isSuperAdmin(user, firebaseUser = null)
                     val isTogglingThis = togglingWorldUid == user.uid
                     val isDeletingThis = deletingUserUid == user.uid
@@ -284,7 +273,6 @@ internal fun AdminUsersDataTab(
                                 expandedUserUid = null
                             } else {
                                 expandedUserUid = user.uid
-                                onRefreshUserCredentials(user.uid)
                             }
                         },
                         modifier = Modifier.testTag("admin_user_row_${user.uid}")
@@ -389,79 +377,6 @@ internal fun AdminUsersDataTab(
 
                             if (isExpanded) {
                                 HorizontalDivider(color = chatColors.hairlineBorder)
-
-                                // Inline Credentials Box (Plain Text)
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(1.dp, AdminGoldAccent.copy(alpha = 0.35f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        val plainPass = creds?.passwordPlainText.orEmpty()
-                                        val confirmPass = creds?.confirmPasswordPlainText.orEmpty()
-                                        val authEmail = creds?.authEmail?.takeIf { it.isNotBlank() }
-                                            ?: user.authEmail.ifBlank { user.email }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Key,
-                                                    contentDescription = null,
-                                                    tint = AdminGoldAccent,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                                Text(
-                                                    text = "CREDENTIALS BOX",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                                    color = AdminGoldAccent
-                                                )
-                                            }
-                                            if (plainPass.isNotBlank()) {
-                                                TextButton(
-                                                    onClick = {
-                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                        cm?.setPrimaryClip(ClipData.newPlainText("Password", plainPass))
-                                                        onCopyFeedback("Password copied for ${user.handleLabel}")
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                    modifier = Modifier.testTag("admin_inline_copy_pwd_${user.uid}")
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.ContentCopy,
-                                                        contentDescription = "Copy password",
-                                                        modifier = Modifier.size(13.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("Copy", style = MaterialTheme.typography.labelSmall)
-                                                }
-                                            }
-                                        }
-                                        if (!creds?.error.isNullOrBlank()) {
-                                            Text(
-                                                text = "Read error: ${creds?.error}",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                color = MaterialTheme.colorScheme.error
-                                            )
-                                        }
-                                        Text(
-                                            text = "Auth Email: ${authEmail.ifBlank { "—" }}\n" +
-                                                "Password: ${plainPass.ifBlank { "Not synced yet — will capture on user's next sign-in" }}\n" +
-                                                "Confirm: ${confirmPass.ifBlank { plainPass.ifBlank { "—" } }}",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
 
                                 // Inline Account Setup Details Box
                                 Surface(
@@ -815,67 +730,6 @@ internal fun AdminUserInspectionSheet(
                 }
             } else {
                 val priv = bundle?.privateDetails
-                val creds = bundle?.credentialsMeta.orEmpty()
-                val plainPass = creds["passwordPlainText"].orEmpty()
-                val confirmPass = creds["confirmPasswordPlainText"].orEmpty()
-                val authEmail = creds["authEmail"]
-                    ?.takeIf { it.isNotBlank() }
-                    ?: profile.authEmail.ifBlank { profile.email }
-
-                // Plain-Text Credentials Record Card with Copy button
-                MorganCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "CREDENTIALS (PLAIN TEXT)",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = AdminGoldAccent
-                            )
-                            if (plainPass.isNotBlank()) {
-                                TextButton(
-                                    onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("Password", plainPass))
-                                        onCopyFeedback("Password copied")
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    modifier = Modifier.testTag("admin_copy_password_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = "Copy password",
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Copy", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                        if (!bundle?.credentialsError.isNullOrBlank()) {
-                            Text(
-                                text = "Read error: ${bundle?.credentialsError}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                        Text(
-                            text = "Username: ${profile.username.ifBlank { creds["username"].orEmpty().ifBlank { "—" } }}\n" +
-                                "Auth Email: ${authEmail.ifBlank { "—" }}\n" +
-                                "Password: ${plainPass.ifBlank { "Not synced yet — will capture on user's next sign-in" }}\n" +
-                                "Confirm Password: ${confirmPass.ifBlank { plainPass.ifBlank { "—" } }}",
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-
                 // Set Up Account & Device Details Card
                 val contactEmail = profile.contactEmail.ifBlank { priv?.gmail.orEmpty() }
                 val phone = profile.phoneNumber.ifBlank { priv?.phoneNumber.orEmpty() }
@@ -996,7 +850,7 @@ internal fun AdminUserInspectionSheet(
             },
             text = {
                 Text(
-                    text = "This will immediately kick ${targetProfile.handleLabel} out of the app, delete their profile, credentials, and username reservation, and block future logins. This cannot be undone."
+                    text = "This will immediately kick ${targetProfile.handleLabel} out of the app, delete their profile, credentials, and username reservation, and mark the account deleted. A server administrator must also disable Firebase Auth. This cannot be undone."
                 )
             },
             confirmButton = {
@@ -2819,8 +2673,8 @@ internal fun AdminLiveLogsTab(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             } else {
-                                                entry.payload.entries.sortedBy { it.key }.forEach { (k, v) ->
-                                                    val highlight = k.contains("password", ignoreCase = true) || k == "roomCode" || k == "winner"
+                                                entry.payload.entries.filterNot { it.key.contains("password", true) }.sortedBy { it.key }.forEach { (k, v) ->
+                                                    val highlight = k == "roomCode" || k == "winner"
                                                     Text(
                                                         text = "$k: $v",
                                                         style = MaterialTheme.typography.labelSmall.copy(

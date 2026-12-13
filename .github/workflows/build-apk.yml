@@ -2,8 +2,10 @@ name: Build & Publish Morgan APK
 
 on:
   push:
-    branches:
-      - "**"
+    branches-ignore:
+      - main
+    paths-ignore:
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
@@ -17,6 +19,7 @@ jobs:
   build-apk:
     name: Build Android APK & Publish to Repo + Release
     runs-on: ubuntu-latest
+    if: github.ref != 'refs/heads/main'
 
     steps:
       - name: Checkout repository

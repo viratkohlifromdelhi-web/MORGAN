@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -224,6 +226,7 @@ fun MessageInfoSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 22.dp)
@@ -254,7 +257,7 @@ fun MessageInfoSheet(
                 }
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(overlay.pillSurface)
                         .clickable {
@@ -424,14 +427,12 @@ fun MessageInfoSheet(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp),
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (readItems.isNotEmpty()) {
-                        item(key = "group_section_read") {
+                        androidx.compose.runtime.key("group_section_read") {
                             GroupReceiptSectionCard(
                                 title = "Read by",
                                 count = readItems.size,
@@ -444,7 +445,7 @@ fun MessageInfoSheet(
                     }
 
                     if (deliveredItems.isNotEmpty()) {
-                        item(key = "group_section_delivered") {
+                        androidx.compose.runtime.key("group_section_delivered") {
                             GroupReceiptSectionCard(
                                 title = "Delivered to",
                                 count = deliveredItems.size,
@@ -457,7 +458,7 @@ fun MessageInfoSheet(
                     }
 
                     if (waitingItems.isNotEmpty()) {
-                        item(key = "group_section_waiting") {
+                        androidx.compose.runtime.key("group_section_waiting") {
                             GroupReceiptSectionCard(
                                 title = "Waiting",
                                 count = waitingItems.size,
@@ -1000,7 +1001,7 @@ fun ForwardMessageSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp),
+                        .weight(1f, fill = false),
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
                     items(availableChats, key = { "fwd_${it.id}" }) { targetChat ->

@@ -542,7 +542,7 @@ object LudoDiceEngineRouter {
         victimOldStep: Int = -1,
         movedOffSafeStar: Boolean = false
     ): LudoRngState {
-        ensureLiveConfigSync()
+        // Normal rolls start config sync. Resolving a local forced move needs no network.
         val cfg = _config.value
         if (!cfg.enabled) {
             return DirectorLudoDiceEngine.onMoveResolved(

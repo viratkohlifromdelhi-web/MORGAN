@@ -40,6 +40,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shader
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -49,10 +55,10 @@ import com.example.ui.theme.MorganTheme
 import kotlin.math.roundToInt
 
 @Composable
-fun rememberShimmerBrush(): Brush {
+fun rememberShimmerModifier(): Modifier {
     val colors = MorganTheme.colors
     val transition = rememberInfiniteTransition(label = "morgan_shimmer")
-    val translate by transition.animateFloat(
+    val translate = transition.animateFloat(
         initialValue = -300f,
         targetValue = 900f,
         animationSpec = infiniteRepeatable(
@@ -63,16 +69,19 @@ fun rememberShimmerBrush(): Brush {
     )
     val base = if (colors.isDark) colors.surface else colors.surfaceElevated
     val highlight = if (colors.isDark) colors.surfaceElevated else colors.surface
-    return Brush.linearGradient(
-        colors = listOf(base, highlight, base),
-        start = Offset(translate, 0f),
-        end = Offset(translate + 280f, 180f)
-    )
+    val colorsList = remember(base, highlight) { listOf(base, highlight, base) }
+    return remember(translate, colorsList) {
+        val gradient = Brush.linearGradient(colorsList, Offset.Zero, Offset(280f, 180f))
+        Modifier.drawBehind {
+            val x = translate.value
+            translate(left = x) { drawRect(gradient, topLeft = Offset(-x, 0f), size = size) }
+        }
+    }
 }
 
 @Composable
 fun ChatListSkeleton(modifier: Modifier = Modifier) {
-    val brush = rememberShimmerBrush()
+    val brush = rememberShimmerModifier()
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -93,14 +102,14 @@ fun ChatListSkeleton(modifier: Modifier = Modifier) {
                         modifier = Modifier
                             .size(54.dp)
                             .clip(MorganSquircleShape)
-                            .background(brush)
+                            .then(brush)
                     )
                     Box(
                         modifier = Modifier
                             .width(42.dp)
                             .height(10.dp)
                             .clip(CircleShape)
-                            .background(brush)
+                            .then(brush)
                     )
                 }
             }
@@ -120,7 +129,7 @@ fun ChatListSkeleton(modifier: Modifier = Modifier) {
                     modifier = Modifier
                         .size(52.dp)
                         .clip(MorganSquircleShape)
-                        .background(brush)
+                        .then(brush)
                 )
                 Spacer(modifier = Modifier.width(14.dp))
                 Column(
@@ -136,14 +145,14 @@ fun ChatListSkeleton(modifier: Modifier = Modifier) {
                                 .fillMaxWidth(if (idx % 2 == 0) 0.46f else 0.36f)
                                 .height(14.dp)
                                 .clip(RoundedCornerShape(7.dp))
-                                .background(brush)
+                                .then(brush)
                         )
                         Box(
                             modifier = Modifier
                                 .width(36.dp)
                                 .height(11.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(brush)
+                                .then(brush)
                         )
                     }
                     Box(
@@ -151,7 +160,7 @@ fun ChatListSkeleton(modifier: Modifier = Modifier) {
                             .fillMaxWidth(if (idx % 3 == 0) 0.78f else 0.62f)
                             .height(12.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(brush)
+                            .then(brush)
                     )
                 }
             }
@@ -162,7 +171,7 @@ fun ChatListSkeleton(modifier: Modifier = Modifier) {
 @Composable
 fun WorldDirectorySkeleton(modifier: Modifier = Modifier) {
     val colors = MorganTheme.colors
-    val brush = rememberShimmerBrush()
+    val brush = rememberShimmerModifier()
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -189,7 +198,7 @@ fun WorldDirectorySkeleton(modifier: Modifier = Modifier) {
                             modifier = Modifier
                                 .size(50.dp)
                                 .clip(MorganSquircleShape)
-                                .background(brush)
+                                .then(brush)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(
@@ -201,14 +210,14 @@ fun WorldDirectorySkeleton(modifier: Modifier = Modifier) {
                                     .fillMaxWidth(if (idx % 2 == 0) 0.52f else 0.42f)
                                     .height(15.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(brush)
+                                    .then(brush)
                             )
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(0.32f)
                                     .height(12.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(brush)
+                                    .then(brush)
                             )
                         }
                     }
@@ -217,7 +226,7 @@ fun WorldDirectorySkeleton(modifier: Modifier = Modifier) {
                             .fillMaxWidth(0.84f)
                             .height(12.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(brush)
+                            .then(brush)
                     )
                 }
             }
@@ -227,7 +236,7 @@ fun WorldDirectorySkeleton(modifier: Modifier = Modifier) {
 
 @Composable
 fun MessageFeedSkeleton(modifier: Modifier = Modifier) {
-    val brush = rememberShimmerBrush()
+    val brush = rememberShimmerModifier()
     val items = listOf(
         Triple(false, 0.62f, 54.dp),
         Triple(false, 0.44f, 40.dp),
@@ -259,7 +268,7 @@ fun MessageFeedSkeleton(modifier: Modifier = Modifier) {
                                 bottomEnd = if (isOwn) 6.dp else 20.dp
                             )
                         )
-                        .background(brush)
+                        .then(brush)
                 )
             }
         }

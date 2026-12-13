@@ -93,8 +93,8 @@ fun FlexCardPreviewSheet(
 
     var selectedPalette by remember(data) { mutableStateOf(initialPalette) }
     var showUsername by remember(data) { mutableStateOf(data.playerHandle.isNotBlank()) }
-    var renderedBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var isRendering by remember { mutableStateOf(true) }
+    var renderedBitmap by remember(data, selectedPalette, showUsername) { mutableStateOf<Bitmap?>(null) }
+    var isRendering by remember(data, selectedPalette, showUsername) { mutableStateOf(true) }
     var isSaving by remember { mutableStateOf(false) }
     var savedSuccess by remember { mutableStateOf(false) }
     var isSharingStory by remember { mutableStateOf(false) }
@@ -108,7 +108,7 @@ fun FlexCardPreviewSheet(
                 palette = selectedPalette,
                 showUsername = showUsername
             )
-        }.getOrNull()
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
         if (bmp != null) {
             renderedBitmap = bmp
         }
@@ -398,6 +398,7 @@ fun FlexCardPreviewSheet(
                                 .height(50.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .morganBounceClick(pressedScale = 0.94f) {
+                                    if (isRendering) return@morganBounceClick
                                     val bmp = renderedBitmap ?: return@morganBounceClick
                                     if (isSaving) return@morganBounceClick
                                     FeedbackManager.playUiTap()
@@ -463,6 +464,7 @@ fun FlexCardPreviewSheet(
                                 .height(50.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .morganBounceClick(pressedScale = 0.94f) {
+                                    if (isRendering) return@morganBounceClick
                                     val bmp = renderedBitmap ?: return@morganBounceClick
                                     if (isSharingStory) return@morganBounceClick
                                     FeedbackManager.playUiTap()
@@ -524,6 +526,7 @@ fun FlexCardPreviewSheet(
                                 .size(50.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .morganBounceClick(pressedScale = 0.92f) {
+                                    if (isRendering) return@morganBounceClick
                                     val bmp = renderedBitmap ?: return@morganBounceClick
                                     FeedbackManager.playUiTap()
                                     scope.launch {

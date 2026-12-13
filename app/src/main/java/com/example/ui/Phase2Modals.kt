@@ -381,9 +381,9 @@ fun GifPickerModalSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 380.dp, max = 560.dp)
                 .imePadding()
                 .navigationBarsPadding()
+                .heightIn(max = 560.dp)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 16.dp)
         ) {

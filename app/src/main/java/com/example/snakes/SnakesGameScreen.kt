@@ -225,7 +225,9 @@ fun SnakesGameScreen(
     val meta = room.meta
     val game = room.game
     val orderedPlayers = room.orderedPlayers
-    val effectiveTheme = uiState.effectiveTheme
+    // Multiplayer rules (snakes/ladders layout) are tied to the room theme. Keep
+    // artwork pinned to that same theme even if the device preference changes.
+    val effectiveTheme = if (uiState.isSoloMode) uiState.effectiveTheme else meta.boardTheme
     val preset = remember(meta.boardTheme, uiState.isSoloMode, effectiveTheme) {
         SnakesBoardPresets.forTheme(if (uiState.isSoloMode) effectiveTheme else meta.boardTheme)
     }
@@ -294,6 +296,7 @@ fun SnakesGameScreen(
     // Keep latest references available inside roll animation without restarting LaunchedEffect
     val latestRoom by rememberUpdatedState(room)
     val latestOnTurnAnimFinished by rememberUpdatedState(onTurnAnimationFinished)
+    val latestIsAnimatingTurn by rememberUpdatedState(isAnimatingTurn)
 
     // Voice permission launcher
     val startJoinVoice: () -> Unit = {
@@ -390,8 +393,13 @@ fun SnakesGameScreen(
     }
 
     // Victory fanfare + confetti once final animation lands
-    LaunchedEffect(isFinished, isAnimatingTurn) {
-        if (isFinished && !isAnimatingTurn && !showVictoryConfetti) {
+    val finalRollSettled = !isAnimatingTurn && (game.lastRoll == null || game.lastRoll.rollId == lastAnimatedRollId)
+    LaunchedEffect(isFinished, finalRollSettled) {
+        if (isFinished && finalRollSettled && !showVictoryConfetti) {
+            // The finishing roll listener may start its pawn animation in a sibling
+            // effect during this frame. Wait for that state update before celebrating.
+            withFrameNanos { }
+            if (latestIsAnimatingTurn) return@LaunchedEffect
             showVictoryConfetti = true
             if (game.winnerUid == currentUserId) {
                 FeedbackManager.playVictoryFanfare()
@@ -1489,7 +1497,7 @@ fun SnakesGameScreen(
         }
 
         // Victory Podium Overlay
-        if (isFinished && !isAnimatingTurn) {
+        if (isFinished && !isAnimatingTurn && showVictoryConfetti) {
             SnakesVictoryPodiumOverlay(
                 room = room,
                 currentUserId = currentUserId,

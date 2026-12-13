@@ -1,6 +1,13 @@
 package com.example.truthdare
 
 import android.util.Log
+import com.google.firebase.database.ServerValue
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
+import com.google.firebase.Timestamp
+import com.example.data.commitRoomChange
+import com.example.data.commitIfCurrent
 import com.example.data.FirebaseProvider
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
@@ -29,12 +36,8 @@ class TruthDareRepository {
     companion object {
         private const val TAG = "TruthDareRepository"
         private const val PRIMARY_ROOT = "truth_or_dare"
-        private const val FALLBACK_ROOT = "dotsRooms"
         const val MIN_SPIN_DURATION_MS = 5_200L
         const val MAX_SPIN_DURATION_MS = 6_000L
-
-        @Volatile
-        private var useFallbackRoot: Boolean = false
 
         private fun sanitizeKey(chatId: String): String =
             chatId.trim().replace(Regex("[.#$\\[\\]/]"), "_")
@@ -45,27 +48,23 @@ class TruthDareRepository {
     private fun primaryRef(chatId: String): DatabaseReference =
         rtdb().getReference(PRIMARY_ROOT).child(sanitizeKey(chatId))
 
-    private fun fallbackRef(chatId: String): DatabaseReference =
-        rtdb().getReference(FALLBACK_ROOT).child("td_${sanitizeKey(chatId)}")
-
-    private fun activeRef(chatId: String): DatabaseReference =
-        if (useFallbackRoot) fallbackRef(chatId) else primaryRef(chatId)
-
-    private suspend fun <T> withAdaptiveRef(
-        chatId: String,
-        block: suspend (DatabaseReference) -> T
-    ): Result<T> {
-        val firstRef = activeRef(chatId)
-        return runCatching { block(firstRef) }.recoverCatching { err ->
-            val msg = err.message.orEmpty()
-            if (!useFallbackRoot && msg.contains("Permission denied", ignoreCase = true)) {
-                Log.w(TAG, "truth_or_dare rule not deployed yet — switching to fallback RTDB path")
-                useFallbackRoot = true
-                block(fallbackRef(chatId))
-            } else {
-                throw err
-            }
+    private suspend fun <T> withSessionRef(chatId: String, block: suspend (DatabaseReference) -> T): Result<T> =
+        try {
+            Result.success(block(primaryRef(chatId)))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
         }
+
+    private suspend fun DatabaseReference.advance(session: TruthDareSession, updates: Map<String, Any>) =
+        commitIfCurrent(updates, "status" to session.status.wire,
+            "currentRound/spinStartAtMs" to session.currentRound.spinStartAtMs,
+            "currentRound/roundNumber" to session.currentRound.roundNumber)
+
+    suspend fun finishLeaderboard(session: TruthDareSession): Result<Unit> = withSessionRef(session.chatId) { ref ->
+        check(session.status == TruthDareStatus.ROUND_RESULT && session.allPlayersCompleted())
+        ref.advance(session, mapOf("status" to TruthDareStatus.LEADERBOARD.wire, "updatedAtMs" to System.currentTimeMillis()))
     }
 
     fun observeSession(chatId: String): Flow<TruthDareSession?> = callbackFlow {
@@ -82,46 +81,19 @@ class TruthDareRepository {
             return@callbackFlow
         }
 
-        var currentRef: DatabaseReference = activeRef(cleanId)
-        var activeListener: ValueEventListener? = null
-
-        fun attach(ref: DatabaseReference, allowFallbackOnDenied: Boolean) {
-            activeListener?.let { old -> runCatching { currentRef.removeEventListener(old) } }
-            currentRef = ref
-            val listener = object : ValueEventListener {
-                override fun onDataChange(snapshot: DataSnapshot) {
-                    if (!snapshot.exists()) {
-                        trySend(null)
-                    } else {
-                        val parsed = parseSession(cleanId, snapshot)
-                        if (parsed.status == TruthDareStatus.IDLE && parsed.participants.isEmpty()) {
-                            trySend(null)
-                        } else {
-                            trySend(parsed)
-                        }
-                    }
-                }
-
-                override fun onCancelled(error: DatabaseError) {
-                    if (allowFallbackOnDenied && error.code == DatabaseError.PERMISSION_DENIED) {
-                        Log.w(TAG, "observeSession permission denied on truth_or_dare — attaching fallback")
-                        useFallbackRoot = true
-                        attach(fallbackRef(cleanId), allowFallbackOnDenied = false)
-                    } else {
-                        Log.w(TAG, "observeSession cancelled: ${error.message}")
-                        trySend(null)
-                    }
-                }
+        val currentRef = primaryRef(cleanId)
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val session = if (snapshot.exists()) parseSession(cleanId, snapshot) else null
+                trySend(session?.takeUnless { it.status == TruthDareStatus.IDLE && it.participants.isEmpty() })
             }
-            activeListener = listener
-            ref.addValueEventListener(listener)
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "observeSession cancelled: ${error.message}")
+                trySend(null)
+            }
         }
-
-        attach(currentRef, allowFallbackOnDenied = !useFallbackRoot)
-
-        awaitClose {
-            activeListener?.let { old -> runCatching { currentRef.removeEventListener(old) } }
-        }
+        currentRef.addValueEventListener(listener)
+        awaitClose { currentRef.removeEventListener(listener) }
     }
 
     /**
@@ -132,7 +104,7 @@ class TruthDareRepository {
         chatId: String,
         hostUid: String,
         players: List<TruthDarePlayer>
-    ): Result<Unit> = withAdaptiveRef(chatId) { ref ->
+    ): Result<Unit> = withSessionRef(chatId) { ref ->
         val deduped = players.distinctBy { it.uid }.filter { it.uid.isNotBlank() }
         if (deduped.size < 2) {
             throw IllegalStateException("Need at least 2 group members to start Truth & Dare.")
@@ -153,6 +125,7 @@ class TruthDareRepository {
             "hostUid" to hostUid,
             "status" to TruthDareStatus.SPINNING_PLAYER.wire,
             "participants" to participantIds,
+            "members" to participantIds.associateWith { true },
             "players" to playersToMap(deduped),
             "completedPerformers" to emptyList<String>(),
             "usedAskers" to emptyList<String>(),
@@ -161,20 +134,39 @@ class TruthDareRepository {
             "leaderboardSaved" to false,
             "updatedAtMs" to nowMs
         )
-        ref.setValue(payload).await()
+        check(hostUid in participantIds)
+        val previous = ref.get().await()
+        check(!previous.exists() || previous.child("status").value in listOf(TruthDareStatus.LEADERBOARD.wire, TruthDareStatus.IDLE.wire)) {
+            "A game is already in progress."
+        }
+        val expected = previous.child("currentRound/spinStartAtMs").value
+        val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ref.runTransaction(object : com.google.firebase.database.Transaction.Handler {
+            override fun doTransaction(data: com.google.firebase.database.MutableData): com.google.firebase.database.Transaction.Result {
+                if (data.child("currentRound/spinStartAtMs").value != expected ||
+                    data.child("status").value != previous.child("status").value) return com.google.firebase.database.Transaction.abort()
+                data.value = payload
+                return com.google.firebase.database.Transaction.success(data)
+            }
+            override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
+                if (committed) done.complete(Unit)
+                else done.completeExceptionally(error?.toException() ?: IllegalStateException("Game already started."))
+            }
+        }, false)
+        done.await()
     }
 
     /**
      * Called once the synchronized 5–6s physics spin wheel finishes settling on the performer.
      */
-    suspend fun finishSpin(session: TruthDareSession): Result<Unit> = withAdaptiveRef(session.chatId) { ref ->
-        if (session.status != TruthDareStatus.SPINNING_PLAYER) return@withAdaptiveRef
-        ref.updateChildren(
+    suspend fun finishSpin(session: TruthDareSession): Result<Unit> = withSessionRef(session.chatId) { ref ->
+        if (session.status != TruthDareStatus.SPINNING_PLAYER) return@withSessionRef
+        ref.advance(session,
             mapOf(
                 "status" to TruthDareStatus.CHOOSING_TD.wire,
                 "updatedAtMs" to System.currentTimeMillis()
             )
-        ).await()
+        )
     }
 
     /**
@@ -184,15 +176,15 @@ class TruthDareRepository {
     suspend fun selectChoice(
         session: TruthDareSession,
         choice: TruthDareChoice
-    ): Result<Unit> = withAdaptiveRef(session.chatId) { ref ->
-        if (choice == TruthDareChoice.NONE) return@withAdaptiveRef
-        ref.updateChildren(
+    ): Result<Unit> = withSessionRef(session.chatId) { ref ->
+        if (choice == TruthDareChoice.NONE) return@withSessionRef
+        ref.advance(session,
             mapOf(
                 "status" to TruthDareStatus.DISCUSS_PICK_ASKER.wire,
                 "currentRound/choice" to choice.wire,
                 "updatedAtMs" to System.currentTimeMillis()
             )
-        ).await()
+        )
     }
 
     /**
@@ -200,14 +192,14 @@ class TruthDareRepository {
      * falling back cleanly to `participants - performer` only if empty on the final-pair edge case).
      * Adds chosen Asker to `usedAskers` so nobody gets two chances to ask.
      */
-    suspend fun pickRandomAsker(session: TruthDareSession): Result<String> = withAdaptiveRef(session.chatId) { ref ->
+    suspend fun pickRandomAsker(session: TruthDareSession): Result<String> = withSessionRef(session.chatId) { ref ->
         val eligible = session.eligibleAskerUids()
         if (eligible.isEmpty()) {
             throw IllegalStateException("No eligible asker available.")
         }
         val chosenAskerUid = eligible.random()
         val nextUsedAskers = (session.usedAskers + chosenAskerUid).distinct()
-        ref.updateChildren(
+        ref.advance(session,
             mapOf(
                 "status" to TruthDareStatus.ASKER_PROMPTING.wire,
                 "usedAskers" to nextUsedAskers,
@@ -217,7 +209,7 @@ class TruthDareRepository {
                 "currentRound/promptAudioDurationSec" to 0,
                 "updatedAtMs" to System.currentTimeMillis()
             )
-        ).await()
+        )
         chosenAskerUid
     }
 
@@ -226,20 +218,21 @@ class TruthDareRepository {
      * -> transitions to `PERFORMING_APPROVAL` while keeping chat 100% live underneath.
      */
     suspend fun submitAskerPrompt(
-        chatId: String,
+        session: TruthDareSession,
         promptText: String,
         promptAudioUrl: String = "",
         promptAudioDurationSec: Int = 0
-    ): Result<Unit> = withAdaptiveRef(chatId) { ref ->
+    ): Result<Unit> = withSessionRef(session.chatId) { ref ->
         val cleanText = promptText.trim()
         val cleanAudio = promptAudioUrl.trim()
         if (cleanText.isBlank() && cleanAudio.isBlank()) {
             throw IllegalArgumentException("Type a prompt or record a voice note first.")
         }
-        ref.updateChildren(
+        ref.advance(session,
             mapOf(
                 "status" to TruthDareStatus.PERFORMING_APPROVAL.wire,
                 "currentRound/promptText" to cleanText,
+                "currentRound/promptAtMs" to ServerValue.TIMESTAMP,
                 "currentRound/promptAudioUrl" to cleanAudio,
                 "currentRound/promptAudioDurationSec" to promptAudioDurationSec.coerceAtLeast(0),
                 "currentRound/approvals" to emptyMap<String, Boolean>(),
@@ -247,34 +240,71 @@ class TruthDareRepository {
                 "currentRound/avgRating" to 0.0,
                 "updatedAtMs" to System.currentTimeMillis()
             )
-        ).await()
+        )
+    }
+
+    private fun messages(chatId: String) = FirebaseProvider.getFirestore().getOrThrow()
+        .collection("chats").document(chatId).collection("messages")
+
+    private fun DocumentSnapshot.qualifies(round: TruthDareRound) = round.acceptsResponse(
+        sender = getString("senderId").orEmpty(),
+        sentAtMs = getTimestamp("createdAt")?.toDate()?.time ?: 0L,
+        type = getString("type").orEmpty(),
+        text = getString("text").orEmpty(),
+        media = !getString("mediaUrl").isNullOrBlank() ||
+            (get("mediaUrls") as? List<*>)?.any { it is String && it.isNotBlank() } == true,
+        deleted = getBoolean("deleted") == true || getBoolean("deletedForEveryone") == true,
+        pending = metadata.hasPendingWrites() || metadata.isFromCache,
+        hasPoll = get("poll") is Map<*, *>
+    )
+
+    // A legacy in-progress round has no reliable server cutoff. Require a fresh reply.
+    suspend fun initializePromptTime(session: TruthDareSession) = withSessionRef(session.chatId) { ref ->
+        require(session.status == TruthDareStatus.PERFORMING_APPROVAL)
+        ref.commitIfCurrent(mapOf("currentRound/promptAtMs" to ServerValue.TIMESTAMP),
+            "status" to session.status.wire, "currentRound/promptAtMs" to null,
+            "currentRound/spinStartAtMs" to session.currentRound.spinStartAtMs)
+    }
+
+    fun observeResponse(chatId: String, round: TruthDareRound): Flow<String?> = callbackFlow {
+        val listener = messages(chatId)
+            .whereGreaterThan("createdAt", Timestamp(java.util.Date(round.promptAtMs)))
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error != null) close(error)
+                else trySend(snapshot?.documents?.firstOrNull { it.qualifies(round) }?.id)
+            }
+        awaitClose { listener.remove() }
     }
 
     /**
-     * Step 5: Any non-performer approves completion whenever they feel the performer completed it.
+     * Step 5: Check a committed group response before allowing a participant to approve.
      * The instant ALL other players (`participants - performerUid`) approve, automatically unlocks `RATING`.
      */
     suspend fun approveCompletion(
         session: TruthDareSession,
-        approverUid: String
-    ): Result<Unit> = withAdaptiveRef(session.chatId) { ref ->
-        if (session.status != TruthDareStatus.PERFORMING_APPROVAL) return@withAdaptiveRef
-        if (approverUid.isBlank() || approverUid == session.currentRound.performerUid) return@withAdaptiveRef
+        approverUid: String,
+        responseId: String
+    ): Result<Unit> = withSessionRef(session.chatId) { ref ->
+        if (session.status != TruthDareStatus.PERFORMING_APPROVAL) return@withSessionRef
+        if (approverUid.isBlank() || approverUid == session.currentRound.performerUid) return@withSessionRef
 
-        val mergedApprovals = session.currentRound.approvals.toMutableMap().apply {
-            this[approverUid] = true
+        val required = session.otherPlayerUids().toSet()
+        require(approverUid in required && responseId.isNotBlank() && '/' !in responseId)
+        val round = session.currentRound
+        val response = messages(session.chatId).document(responseId).get(Source.SERVER).await()
+        check(response.exists() && response.qualifies(round)) { "Wait for a new message from the performer." }
+        ref.commitRoomChange { data ->
+            if (data.child("status").value != session.status.wire ||
+                data.child("currentRound/spinStartAtMs").value != session.currentRound.spinStartAtMs) return@commitRoomChange false
+            if (data.child("currentRound/promptAtMs").value != round.promptAtMs ||
+                data.child("currentRound/performerUid").value != round.performerUid ||
+                data.child("currentRound/roundNumber").value != round.roundNumber.toLong()) return@commitRoomChange false
+            val approvals = data.child("currentRound/approvals")
+            approvals.child(approverUid).value = true
+            if (required.all { approvals.child(it).value == true }) data.child("status").value = TruthDareStatus.RATING.wire
+            data.child("updatedAtMs").value = System.currentTimeMillis()
+            true
         }
-        val requiredApprovers = session.otherPlayerUids().toSet()
-        val allApproved = requiredApprovers.isNotEmpty() && requiredApprovers.all { mergedApprovals[it] == true }
-
-        val updates = mutableMapOf<String, Any>(
-            "currentRound/approvals/$approverUid" to true,
-            "updatedAtMs" to System.currentTimeMillis()
-        )
-        if (allApproved) {
-            updates["status"] = TruthDareStatus.RATING.wire
-        }
-        ref.updateChildren(updates).await()
     }
 
     /**
@@ -286,74 +316,49 @@ class TruthDareRepository {
         session: TruthDareSession,
         voterUid: String,
         rating: Int
-    ): Result<Unit> = withAdaptiveRef(session.chatId) { ref ->
-        if (session.status != TruthDareStatus.RATING) return@withAdaptiveRef
-        if (voterUid.isBlank() || voterUid == session.currentRound.performerUid) return@withAdaptiveRef
+    ): Result<Unit> = withSessionRef(session.chatId) { ref ->
+        if (session.status != TruthDareStatus.RATING) return@withSessionRef
+        if (voterUid.isBlank() || voterUid == session.currentRound.performerUid) return@withSessionRef
 
-        val clamped = rating.coerceIn(1, 10)
-        val mergedRatings = session.currentRound.ratings.toMutableMap().apply {
-            this[voterUid] = clamped
+        val required = session.otherPlayerUids().toSet()
+        require(voterUid in required)
+        ref.commitRoomChange { data ->
+            if (data.child("status").value != session.status.wire ||
+                data.child("currentRound/spinStartAtMs").value != session.currentRound.spinStartAtMs) return@commitRoomChange false
+            val ratings = data.child("currentRound/ratings")
+            ratings.child(voterUid).value = rating.coerceIn(1, 10)
+            val votes = required.mapNotNull { (ratings.child(it).value as? Number)?.toInt()?.takeIf { v -> v in 1..10 } }
+            if (votes.size == required.size) {
+                val uid = session.currentRound.performerUid
+                val avg = (votes.average() * 10.0).roundToInt() / 10.0
+                val score = data.child("scores/$uid")
+                val total = (score.child("totalPoints").value as? Number)?.toDouble() ?: 0.0
+                val played = (score.child("roundsPlayed").value as? Number)?.toInt() ?: 0
+                score.value = scoreToMap(PlayerTdScore(uid = uid, totalPoints = ((total + avg) * 10).roundToInt() / 10.0,
+                    roundsPlayed = played + 1, lastRating = avg, completed = true))
+                data.child("completedPerformers").value = (session.completedPerformers + uid).distinct()
+                data.child("currentRound/avgRating").value = avg
+                data.child("status").value = TruthDareStatus.ROUND_RESULT.wire
+            }
+            data.child("updatedAtMs").value = System.currentTimeMillis()
+            true
         }
-        val requiredVoters = session.otherPlayerUids().toSet()
-        val allRated = requiredVoters.isNotEmpty() && requiredVoters.all { it in mergedRatings }
-
-        if (!allRated) {
-            ref.updateChildren(
-                mapOf(
-                    "currentRound/ratings/$voterUid" to clamped,
-                    "updatedAtMs" to System.currentTimeMillis()
-                )
-            ).await()
-            return@withAdaptiveRef
-        }
-
-        val performerUid = session.currentRound.performerUid
-        val validValues = mergedRatings.filterKeys { it in requiredVoters }.values
-        val avg = if (validValues.isNotEmpty()) {
-            (validValues.average() * 10.0).roundToInt() / 10.0
-        } else {
-            clamped.toDouble()
-        }
-
-        val prevScore = session.scores[performerUid] ?: PlayerTdScore(uid = performerUid)
-        val updatedTotal = ((prevScore.totalPoints + avg) * 10.0).roundToInt() / 10.0
-        val updatedScore = prevScore.copy(
-            totalPoints = updatedTotal,
-            roundsPlayed = prevScore.roundsPlayed + 1,
-            lastRating = avg,
-            completed = true
-        )
-        val updatedCompleted = (session.completedPerformers + performerUid).distinct()
-        val updatedRound = session.currentRound.copy(
-            ratings = mergedRatings,
-            avgRating = avg
-        )
-
-        ref.updateChildren(
-            mapOf(
-                "status" to TruthDareStatus.ROUND_RESULT.wire,
-                "completedPerformers" to updatedCompleted,
-                "scores/$performerUid" to scoreToMap(updatedScore),
-                "currentRound" to roundToMap(updatedRound),
-                "updatedAtMs" to System.currentTimeMillis()
-            )
-        ).await()
     }
 
     /**
      * Spins the wheel for the next remaining player (excluding all `completedPerformers` who are crossed out).
      * Automatically transitions to `LEADERBOARD` once every participant has had 1 turn.
      */
-    suspend fun spinNextPlayer(session: TruthDareSession): Result<Unit> = withAdaptiveRef(session.chatId) { ref ->
+    suspend fun spinNextPlayer(session: TruthDareSession): Result<Unit> = withSessionRef(session.chatId) { ref ->
         val remaining = session.remainingPerformerUids()
         if (remaining.isEmpty()) {
-            ref.updateChildren(
+            ref.advance(session,
                 mapOf(
                     "status" to TruthDareStatus.LEADERBOARD.wire,
                     "updatedAtMs" to System.currentTimeMillis()
                 )
-            ).await()
-            return@withAdaptiveRef
+            )
+            return@withSessionRef
         }
 
         val prevAngle = ((session.currentRound.spinTargetAngle % 360f) + 360f) % 360f
@@ -363,16 +368,16 @@ class TruthDareRepository {
             completedPerformers = session.completedPerformers,
             startAngle = prevAngle
         )
-        ref.updateChildren(
+        ref.advance(session,
             mapOf(
                 "status" to TruthDareStatus.SPINNING_PLAYER.wire,
                 "currentRound" to roundToMap(nextRound),
                 "updatedAtMs" to System.currentTimeMillis()
             )
-        ).await()
+        )
     }
 
-    suspend fun openLeaderboard(chatId: String): Result<Unit> = withAdaptiveRef(chatId) { ref ->
+    suspend fun openLeaderboard(chatId: String): Result<Unit> = withSessionRef(chatId) { ref ->
         ref.updateChildren(
             mapOf(
                 "status" to TruthDareStatus.LEADERBOARD.wire,
@@ -381,7 +386,7 @@ class TruthDareRepository {
         ).await()
     }
 
-    suspend fun markLeaderboardSaved(chatId: String): Result<Unit> = withAdaptiveRef(chatId) { ref ->
+    suspend fun markLeaderboardSaved(chatId: String): Result<Unit> = withSessionRef(chatId) { ref ->
         ref.updateChildren(
             mapOf(
                 "leaderboardSaved" to true,
@@ -390,7 +395,7 @@ class TruthDareRepository {
         ).await()
     }
 
-    suspend fun closeSession(chatId: String): Result<Unit> = withAdaptiveRef(chatId) { ref ->
+    suspend fun closeSession(chatId: String): Result<Unit> = withSessionRef(chatId) { ref ->
         ref.removeValue().await()
     }
 
@@ -558,6 +563,7 @@ class TruthDareRepository {
             performerUid = rSnap.child("performerUid").getValue(String::class.java).orEmpty(),
             choice = TruthDareChoice.fromWire(rSnap.child("choice").getValue(String::class.java)),
             askerUid = rSnap.child("askerUid").getValue(String::class.java).orEmpty(),
+            promptAtMs = rSnap.child("promptAtMs").getValue(Long::class.java) ?: 0L,
             promptText = rSnap.child("promptText").getValue(String::class.java).orEmpty(),
             promptAudioUrl = rSnap.child("promptAudioUrl").getValue(String::class.java).orEmpty(),
             promptAudioDurationSec = rSnap.child("promptAudioDurationSec").getValue(Long::class.java)?.toInt() ?: 0,

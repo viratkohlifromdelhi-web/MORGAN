@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -110,16 +111,17 @@ import java.io.File
  */
 @Composable
 fun TruthDareDockedStageCard(
+    promptDraft: androidx.compose.runtime.MutableState<String>,
     session: TruthDareSession,
     currentUserId: String,
     isCollapsed: Boolean,
     audioState: AudioPlaybackUiState,
     onToggleAudioPlay: (String, String) -> Unit,
     onToggleCollapsed: () -> Unit,
-    onFinishSpin: () -> Unit,
     onSelectChoice: (TruthDareChoice) -> Unit,
     onPickRandomAsker: () -> Unit,
     onSubmitAskerPrompt: (promptText: String, audioUrl: String, durationSec: Int) -> Unit,
+    responseReady: Boolean,
     onApproveCompletion: () -> Unit,
     onSubmitRating: (Int) -> Unit,
     onSpinNextPlayer: () -> Unit,
@@ -394,9 +396,6 @@ fun TruthDareDockedStageCard(
                             }
 
                             TruthDareStatus.SPINNING_PLAYER -> {
-                                var spinCallbackFired by remember(round.spinStartAtMs, round.roundNumber) {
-                                    mutableStateOf(false)
-                                }
                                 TruthDarePhysicsWheel(
                                     participants = session.orderedPlayers(),
                                     completedPerformers = session.completedPerformers.toSet(),
@@ -405,15 +404,7 @@ fun TruthDareDockedStageCard(
                                     spinDurationMs = round.spinDurationMs,
                                     spinStartAngle = round.spinStartAngle,
                                     spinTargetAngle = round.spinTargetAngle,
-                                    onSpinSettled = {
-                                        if (!spinCallbackFired) {
-                                            spinCallbackFired = true
-                                            // Host or selected performer advances cleanly (idempotent in RTDB)
-                                            if (isHost || isPerformer) {
-                                                onFinishSpin()
-                                            }
-                                        }
-                                    }
+                                    onSpinSettled = {}
                                 )
                             }
 
@@ -437,6 +428,7 @@ fun TruthDareDockedStageCard(
 
                             TruthDareStatus.ASKER_PROMPTING -> {
                                 Step3AskerPromptingBody(
+                                    promptDraft = promptDraft,
                                     chatId = session.chatId,
                                     round = round,
                                     isAsker = isAsker,
@@ -459,6 +451,7 @@ fun TruthDareDockedStageCard(
                                     asker = asker,
                                     audioState = audioState,
                                     onToggleAudioPlay = onToggleAudioPlay,
+                                    responseReady = responseReady,
                                     onApproveCompletion = onApproveCompletion
                                 )
                             }
@@ -831,6 +824,7 @@ private fun Step2DiscussPickAskerBody(
  */
 @Composable
 private fun Step3AskerPromptingBody(
+    promptDraft: androidx.compose.runtime.MutableState<String>,
     chatId: String,
     round: TruthDareRound,
     isAsker: Boolean,
@@ -847,7 +841,7 @@ private fun Step3AskerPromptingBody(
     val scope = rememberCoroutineScope()
     val choiceAccent = if (round.choice == TruthDareChoice.DARE) TdDareEmber else TdTruthTeal
 
-    var draftPrompt by remember(round.roundNumber, round.askerUid) { mutableStateOf("") }
+    var draftPrompt by promptDraft
     val stageRecorder = remember(context) { VoiceNoteRecorder(context) }
     val storageService = remember { MediaStorageService() }
 
@@ -1295,6 +1289,7 @@ private fun Step4PerformingApprovalBody(
     asker: TruthDarePlayer?,
     audioState: AudioPlaybackUiState,
     onToggleAudioPlay: (String, String) -> Unit,
+    responseReady: Boolean,
     onApproveCompletion: () -> Unit
 ) {
     val colors = MorganTheme.colors
@@ -1455,7 +1450,8 @@ private fun Step4PerformingApprovalBody(
 
         if (isPerformer) {
             Text(
-                text = "Do it in the group chat below (text, VN, photo/video, or Agora Live Voice). Rating unlocks once everyone approves!",
+                text = if (responseReady) "Message received. Waiting for everyone to approve."
+                    else "Send a message, voice note or photo in this chat to unlock approval.",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                 color = colors.textSecondary
             )
@@ -1480,7 +1476,15 @@ private fun Step4PerformingApprovalBody(
                 }
             }
         } else {
+            if (!responseReady) {
+                Text(
+                    text = "Waiting for ${performer?.mentionHandle ?: "the performer"} to send a message in this chat.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
             Button(
+                enabled = responseReady && currentUserId in others,
                 onClick = {
                     FeedbackManager.playUiTap()
                     onApproveCompletion()
@@ -1490,7 +1494,7 @@ private fun Step4PerformingApprovalBody(
                 contentPadding = PaddingValues(vertical = 10.dp, horizontal = 14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("td_approve_completion_btn")
             ) {
                 Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1686,13 +1690,6 @@ private fun Step5RoundResultBody(
     val allDone = session.allPlayersCompleted()
     val remainingCount = session.remainingPerformerUids().size
 
-    // Auto-advance cleanly to Final Leaderboard once the last participant has completed their turn
-    LaunchedEffect(allDone, round.roundNumber) {
-        if (allDone && (isHost || isPerformer)) {
-            delay(2_200L)
-            onOpenLeaderboard()
-        }
-    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1971,6 +1968,47 @@ private fun Step6FinalLeaderboardBody(
                     .testTag("td_stage_close_mode_btn")
             ) {
                 Text("Close", color = colors.textSecondary, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TruthDareTypingPill(session: TruthDareSession, responseReady: Boolean, onOpen: () -> Unit) {
+    val colors = MorganTheme.colors
+    val round = session.currentRound
+    val performer = session.playerByUid(round.performerUid)?.shortFirstName ?: "Player"
+    val state = when (session.status) {
+        TruthDareStatus.SPINNING_PLAYER -> "Spinning"
+        TruthDareStatus.CHOOSING_TD -> "$performer choosing"
+        TruthDareStatus.DISCUSS_PICK_ASKER -> "Picking asker"
+        TruthDareStatus.ASKER_PROMPTING -> "Writing challenge"
+        TruthDareStatus.PERFORMING_APPROVAL -> if (responseReady)
+            "Approved ${session.approvedPlayerUids().size}/${session.otherPlayerUids().size}" else "Waiting for $performer"
+        TruthDareStatus.RATING -> "Rating"
+        TruthDareStatus.ROUND_RESULT -> "Round result"
+        TruthDareStatus.LEADERBOARD -> "Leaderboard"
+        TruthDareStatus.IDLE -> return
+    }
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.testTag("td_typing_pill")
+                .clickable(onClickLabel = "Expand Truth or Dare", onClick = onOpen)
+                .heightIn(min = 48.dp).padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(shape = CircleShape, color = colors.surfaceElevated,
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f))) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(7.dp).background(colors.primary, CircleShape))
+                    Text("Truth & Dare \u00b7 R${round.roundNumber} \u00b7 $state",
+                        style = MaterialTheme.typography.labelMedium, color = colors.textPrimary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false))
+                    Text("\u2304", color = colors.textPrimary)
+                }
             }
         }
     }

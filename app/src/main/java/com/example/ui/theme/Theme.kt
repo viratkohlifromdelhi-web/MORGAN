@@ -13,7 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -57,8 +57,12 @@ data class MorganColors(
     val dangerContainer: Color,
     val textPrimary: Color,
     val textSecondary: Color,
-    val hairline: Color
-)
+    val hairline: Color,
+    val success: Color = secondary,
+    val focus: Color = accentGold
+) {
+    val gold: Color get() = accentGold
+}
 
 val EspressoDarkMorganColors = MorganColors(
     isDark = true,
@@ -77,7 +81,9 @@ val EspressoDarkMorganColors = MorganColors(
     dangerContainer = EspressoDangerContainer,
     textPrimary = EspressoTextPrimary,
     textSecondary = EspressoTextSecondary,
-    hairline = EspressoHairline
+    hairline = EspressoHairline,
+    success = EspressoSecondary,
+    focus = EspressoFocus
 )
 
 val OatLightMorganColors = MorganColors(
@@ -97,7 +103,9 @@ val OatLightMorganColors = MorganColors(
     dangerContainer = OatDangerContainer,
     textPrimary = OatTextPrimary,
     textSecondary = OatTextSecondary,
-    hairline = OatHairline
+    hairline = OatHairline,
+    success = OatSecondary,
+    focus = OatFocus
 )
 
 val MidnightCarnivalMorganColors = MorganColors(
@@ -117,7 +125,9 @@ val MidnightCarnivalMorganColors = MorganColors(
     dangerContainer = CarnivalDangerContainer,
     textPrimary = CarnivalTextPrimary,
     textSecondary = CarnivalTextSecondary,
-    hairline = CarnivalHairline
+    hairline = CarnivalHairline,
+    success = CarnivalSecondary,
+    focus = CarnivalFocus
 )
 
 @Immutable
@@ -520,16 +530,39 @@ fun MorganTheme(
 ) {
     val isOatLight = themeSettings.themeMode == ThemeMode.OAT_LIGHT
 
-    val morganColors = if (isOatLight) {
+    val baseMorganColors = if (isOatLight) {
         OatLightMorganColors
     } else {
         EspressoDarkMorganColors
     }
-    val colorScheme = if (isOatLight) {
+    val baseColorScheme = if (isOatLight) {
         buildOatLightColorScheme()
     } else {
         buildEspressoDarkColorScheme()
     }
+    val accent = accentSwatchColor(themeSettings.accentPalette, !isOatLight)
+    val onAccent = resolveContrastForeground(
+        background = accent,
+        darkInk = Color(0xFF141210),
+        lightCream = Color(0xFFFAF8F4)
+    )
+    val oledActive = themeSettings.oledPureBlack && !isOatLight
+    val morganColors = baseMorganColors.copy(
+        canvas = if (oledActive) Color.Black else baseMorganColors.canvas,
+        surface = if (oledActive) Color.Black else baseMorganColors.surface,
+        surfaceElevated = if (oledActive) Color(0xFF080808) else baseMorganColors.surfaceElevated,
+        hairline = if (oledActive) EspressoTextPrimary.copy(alpha = 0.16f) else baseMorganColors.hairline,
+        primary = accent,
+        onPrimary = onAccent
+    )
+    val colorScheme = baseColorScheme.copy(
+        primary = accent,
+        onPrimary = onAccent,
+        background = morganColors.canvas,
+        surface = morganColors.surface,
+        surfaceContainer = morganColors.surface,
+        surfaceContainerHigh = morganColors.surfaceElevated
+    )
     // Outer app chat-color tokens strictly match the global App Theme (never Midnight Carnival)
     val outerChatColors = buildChatColors(
         if (isOatLight) MorganChatTheme.OAT_LIGHT else MorganChatTheme.ESPRESSO_DARK
@@ -537,8 +570,8 @@ fun MorganTheme(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
-        SideEffect {
-            val window = view.context.findActivity()?.window ?: return@SideEffect
+        LaunchedEffect(isOatLight, view) {
+            val window = view.context.findActivity()?.window ?: return@LaunchedEffect
             val insetsController = WindowCompat.getInsetsController(window, view)
             insetsController.isAppearanceLightStatusBars = isOatLight
             insetsController.isAppearanceLightNavigationBars = isOatLight

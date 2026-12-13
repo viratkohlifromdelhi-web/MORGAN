@@ -126,6 +126,7 @@ private enum class AdminSectionTab {
 
 @Composable
 fun AdminPanelScreen(
+    updates: com.example.data.UpdateManager,
     uid: String,
     adminHandle: String,
     settings: AdminSettings,
@@ -171,8 +172,6 @@ fun AdminPanelScreen(
     var adminUsers by remember {
         mutableStateOf(com.example.data.AppPreloader.usersById.value.values.toList())
     }
-    var credentialsByUid by remember { mutableStateOf<Map<String, AdminUserCredentialsRecord>>(emptyMap()) }
-    var credentialsError by remember { mutableStateOf<String?>(null) }
     var usersCursor by remember { mutableStateOf<DocumentSnapshot?>(null) }
     var usersHasMore by remember { mutableStateOf(false) }
     var isLoadingUsers by remember { mutableStateOf(false) }
@@ -227,14 +226,6 @@ fun AdminPanelScreen(
     var logSearchQuery by remember { mutableStateOf("") }
     var expandedLogId by remember { mutableStateOf<String?>(null) }
 
-    fun refreshSingleUserCredentials(targetUid: String) {
-        val repo = inspectorRepo ?: return
-        if (targetUid.isBlank()) return
-        scope.launch {
-            val rec = repo.fetchUserCredentialsSafe(targetUid)
-            credentialsByUid = credentialsByUid + (targetUid to rec)
-        }
-    }
 
     fun forceCloseLudoRoom(roomCode: String) {
         val repo = inspectorRepo ?: return
@@ -523,7 +514,7 @@ fun AdminPanelScreen(
         }
     }
 
-    // 1. Live Firestore stream of all users + per-user safe credentials loading
+    // 1. Live Firestore stream of all users
     LaunchedEffect(gateMode, refreshNonce) {
         if (gateMode == PinGateMode.NONE && inspectorRepo != null) {
             isLoadingUsers = adminUsers.isEmpty()
@@ -534,11 +525,6 @@ fun AdminPanelScreen(
                     adminUsers = list
                     usersError = null
                     usersHasMore = false
-                    scope.launch {
-                        val (credMap, credErr) = inspectorRepo.fetchCredentialsMapForUsers(list.map { it.uid })
-                        credentialsByUid = credMap
-                        credentialsError = credErr
-                    }
                 }.onFailure { err ->
                     usersError = err.localizedMessage ?: err.message ?: "Firestore users listener failed."
                 }
@@ -803,6 +789,7 @@ fun AdminPanelScreen(
                         .fillMaxWidth()
                 )
             } else {
+                AdminUpdateApprovalCard(updates)
                 val liveRoomsCount = remember(ludoRooms) { ludoRooms.count { it.isLiveNow() } }
 
                 // 5-Tab Horizontal Scrollable Switcher with GentleDeckSpring sliding base
@@ -832,8 +819,6 @@ fun AdminPanelScreen(
                         AdminUsersDataTab(
                             users = adminUsers,
                             onlineUserIds = onlineUserIds,
-                            credentialsByUid = credentialsByUid,
-                            credentialsError = credentialsError,
                             isLoading = isLoadingUsers,
                             hasMore = usersHasMore,
                             errorMessage = usersError,
@@ -850,9 +835,6 @@ fun AdminPanelScreen(
                                 chatUserFilterUid = selected.uid
                                 chatUserFilterLabel = selected.handleLabel
                                 selectedTab = AdminSectionTab.CHATS
-                            },
-                            onRefreshUserCredentials = { targetUid ->
-                                refreshSingleUserCredentials(targetUid)
                             },
                             onCopyFeedback = onShowSnackbar,
                             modifier = Modifier
@@ -1295,7 +1277,7 @@ private fun AdminControlsAndSecurityTab(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Re-authenticates, updates your Firebase Auth password, and syncs credentials to Firestore.",
+                            text = "Re-authenticates and updates your Firebase Auth password.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )

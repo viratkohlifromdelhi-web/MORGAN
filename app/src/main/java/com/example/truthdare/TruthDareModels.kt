@@ -107,7 +107,8 @@ data class TruthDareRound(
     val spinTargetAngle: Float = 0f,
     val approvals: Map<String, Boolean> = emptyMap(),
     val ratings: Map<String, Int> = emptyMap(),
-    val avgRating: Double = 0.0
+    val avgRating: Double = 0.0,
+    val promptAtMs: Long = 0L
 ) {
     val hasVoicePrompt: Boolean
         get() = promptAudioUrl.isNotBlank()
@@ -292,6 +293,10 @@ object TruthDareChallengeCodec {
     private const val PREFIX_V2 = "🔥TD_CARD2::"
     private const val RESULT_PREFIX = "🏆TD_RESULT::"
     private const val LEADERBOARD_PREFIX = "🏅TD_LEADERBOARD::"
+
+    fun isGameAnnouncement(text: String): Boolean =
+        text.startsWith(CHOICE_PREFIX) || text.startsWith(PREFIX) || text.startsWith(PREFIX_V2) ||
+            text.startsWith(RESULT_PREFIX) || text.startsWith(LEADERBOARD_PREFIX)
 
     fun isVoiceChallengePayload(raw: String?): Boolean = raw?.startsWith(PREFIX_V2) == true
 

@@ -2,8 +2,12 @@ package com.example.ui.theme
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.KeyframesSpec
 import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -12,15 +16,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,11 +34,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,19 +51,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
@@ -71,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.data.FeedbackManager
+import com.example.data.feedback.FeedbackEventKind
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -78,40 +84,102 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Unified hardware-accelerated spring-physics motion language across Morgan.
- * All scale/translation/alpha/indicator animations are strictly deferred to
+ * Unified hardware-accelerated motion language across Morgan.
+ * All scale/translation/alpha/indicator animations are deferred to
  * `Modifier.graphicsLayer {}`, `Modifier.drawBehind {}`, or `Modifier.offset { IntOffset(...) }`
  * so Compose never re-runs Composition or layout reflow on animation frames.
  */
 object MorganMotion {
-    /** Crisp tactile press-down and release rebound for buttons, pills, tiles, and rows. */
+    val ArriveEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+    val ExitEasing = CubicBezierEasing(0.4f, 0f, 1f, 1f)
+
+    /** Token P: small control press-down & rebound (damping 0.86, stiffness 780, overshoot <= 1.008). */
     val TactilePressSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.62f,
-        stiffness = 900f
+        dampingRatio = 0.86f,
+        stiffness = 780f
     )
+    val ControlDownTween: TweenSpec<Float> = tween(durationMillis = 55, easing = ArriveEasing)
+    val RowOverlayFadeInTween: TweenSpec<Float> = tween(durationMillis = 65, easing = ArriveEasing)
+    val RowOverlayFadeOutTween: TweenSpec<Float> = tween(durationMillis = 95, easing = ExitEasing)
+
+    /** Token T: tab and selected chip indicator travel. */
+    val TabIndicatorTween: TweenSpec<Float> = tween(durationMillis = 185, easing = ArriveEasing)
+    val ChipIndicatorTween: TweenSpec<Float> = tween(durationMillis = 140, easing = ArriveEasing)
+    val TabContentShiftTween: TweenSpec<Float> = tween(durationMillis = 160, easing = ArriveEasing)
+
+    /** Token N: navigation transitions (+18dp in / -6dp out). */
+    val NavigationArriveTween: TweenSpec<Float> = tween(durationMillis = 210, easing = ArriveEasing)
+    val NavigationPopTween: TweenSpec<Float> = tween(durationMillis = 175, easing = ExitEasing)
+
+    /** Token S: sheets (+24dp in, 205ms arrive / 155ms exit). */
+    val SheetEnterTween: TweenSpec<Float> = tween(durationMillis = 205, easing = ArriveEasing)
+    val SheetExitTween: TweenSpec<Float> = tween(durationMillis = 155, easing = ExitEasing)
+    val ScrimFadeTween: TweenSpec<Float> = tween(durationMillis = 160, easing = ArriveEasing)
+
+    /** Token B: new chat bubble entrance (145ms). */
+    val BubbleInsertTween: TweenSpec<Float> = tween(durationMillis = 145, easing = ArriveEasing)
+
+    /** Token Q: quiet change (90ms). */
+    val QuietChangeTween: TweenSpec<Float> = tween(durationMillis = 90, easing = ArriveEasing)
+
+    /** Token F: match result card reveal (230ms). */
+    val ResultRevealTween: TweenSpec<Float> = tween(durationMillis = 230, easing = ArriveEasing)
+
+    /** Token E: reaction pop keyframes (0.82 -> 1.07 @ 90ms -> 1.0 @ 190ms). */
+    val ReactionScaleKeyframes: KeyframesSpec<Float> = keyframes {
+        durationMillis = 190
+        0.82f at 0 using ArriveEasing
+        1.07f at 90 using ArriveEasing
+        1.0f at 190
+    }
+
+    /** Token V: validation icon nudge keyframes (0 -> -2 -> +2 -> 0 dp in 145ms). */
+    val ValidationNudgeKeyframes: KeyframesSpec<Float> = keyframes {
+        durationMillis = 145
+        0f at 0
+        -2f at 48
+        2f at 96
+        0f at 145
+    }
+
+    /** Token G: board contact squash scaleX (1.0 -> 1.035 @ 40ms -> 1.0 @ 130ms). */
+    val BoardContactSquashXKeyframes: KeyframesSpec<Float> = keyframes {
+        durationMillis = 130
+        1.0f at 0
+        1.035f at 40 using ArriveEasing
+        1.0f at 130 using ArriveEasing
+    }
+
+    /** Token G: board contact squash scaleY (1.0 -> 0.965 @ 40ms -> 1.0 @ 130ms). */
+    val BoardContactSquashYKeyframes: KeyframesSpec<Float> = keyframes {
+        durationMillis = 130
+        1.0f at 0
+        0.965f at 40 using ArriveEasing
+        1.0f at 130 using ArriveEasing
+    }
 
     /** Gentle, velvety spring for sliding pill bases across bottom nav, upper filter tabs, and segmented controls. */
     val GentleDeckSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.80f,
-        stiffness = 380f
-    )
-
-    /** GPU-only directional alpha & translationX spring for Keep-Alive pre-mounted root tab layers. */
-    val GentleTabLayerSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.84f,
-        stiffness = 420f
-    )
-
-    /** Subtle directional glide spring for bottom-tab content transitions (zero layout resize). */
-    val GentleContentSlideSpring: SpringSpec<IntOffset> = spring(
         dampingRatio = 0.86f,
         stiffness = 460f
     )
 
-    /** Smooth zero-overshoot spring for full-screen push/pop panels (Chat, Admin, Group Info, Contact Profile). */
-    val GentlePanelPushSpring: SpringSpec<IntOffset> = spring(
+    /** GPU-only directional alpha & translationX spring for Keep-Alive pre-mounted root tab layers. */
+    val GentleTabLayerSpring: SpringSpec<Float> = spring(
         dampingRatio = 0.88f,
         stiffness = 480f
+    )
+
+    /** Subtle directional glide spring for bottom-tab content transitions (zero layout resize). */
+    val GentleContentSlideSpring: SpringSpec<IntOffset> = spring(
+        dampingRatio = 0.88f,
+        stiffness = 480f
+    )
+
+    /** Smooth zero-overshoot spring for full-screen push/pop panels (Chat, Admin, Group Info, Contact Profile). */
+    val GentlePanelPushSpring: SpringSpec<IntOffset> = spring(
+        dampingRatio = 0.90f,
+        stiffness = 520f
     )
 
     /** Fast, zero-overshoot glide for screen push/pop transitions and overlays. */
@@ -119,32 +187,32 @@ object MorganMotion {
 
     /** Crisp GPU-only directional micro-glide spring for upper filter list switches. */
     val GentleFilterGlideSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.85f,
-        stiffness = 500f
+        dampingRatio = 0.88f,
+        stiffness = 520f
     )
 
     /** Smooth vertical spring for in-chat Live Voice banners. */
     val GentleBannerExpandSpring: SpringSpec<IntSize> = spring(
-        dampingRatio = 0.82f,
-        stiffness = 420f
+        dampingRatio = 0.86f,
+        stiffness = 440f
     )
 
     /** Smooth horizontal pill spring for Bottom Nav & Rail active indicator glides. */
     val TabIndicatorSpring: SpringSpec<Dp> = spring(
-        dampingRatio = 0.80f,
-        stiffness = 380f
+        dampingRatio = 0.86f,
+        stiffness = 460f
     )
 
     /** Elastic pop spring for double-tap hearts, reaction chips, legal chess dots, and captured boxes. */
     val ReactionPopSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.52f,
+        dampingRatio = 0.68f,
         stiffness = 680f
     )
 
     /** Weighty physical spring for 3D dice landings, pawn hops, ladder climbs, and ink line snaps. */
     val GamePhysicsSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.68f,
-        stiffness = 420f
+        dampingRatio = 0.78f,
+        stiffness = 480f
     )
 }
 
@@ -203,25 +271,22 @@ fun KeepAliveTabHost(
     modifier: Modifier = Modifier,
     prewarmDelayMs: Long? = null,
     perTabStaggerMs: Long = 90L,
-    slideDistance: Dp = 16.dp,
+    slideDistance: Dp = 8.dp,
     content: @Composable (tabIndex: Int) -> Unit
 ) {
     val safeSelected = selectedIndex.coerceIn(0, (tabCount - 1).coerceAtLeast(0))
+    val reducedMotion = LocalReducedMotion.current
     val mountedTabs = remember(tabCount) {
         mutableStateListOf<Boolean>().apply {
             repeat(tabCount) { idx -> add(idx == safeSelected || idx == 0) }
         }
     }
-    var previousSelected by remember { mutableIntStateOf(safeSelected) }
-    var transitionDirection by remember { mutableIntStateOf(1) }
 
     // On-demand override: tapping any tab mounts it immediately and keeps it alive in RAM afterwards.
-    if (safeSelected in mountedTabs.indices && !mountedTabs[safeSelected]) {
-        mountedTabs[safeSelected] = true
-    }
-    if (safeSelected != previousSelected) {
-        transitionDirection = if (safeSelected > previousSelected) 1 else -1
-        previousSelected = safeSelected
+    SideEffect {
+        if (safeSelected in mountedTabs.indices && !mountedTabs[safeSelected]) {
+            mountedTabs[safeSelected] = true
+        }
     }
 
     // Optional post-first-frame-idle staggered pre-mount (disabled when prewarmDelayMs == null).
@@ -242,22 +307,23 @@ fun KeepAliveTabHost(
 
     Box(modifier = modifier.fillMaxSize()) {
         for (idx in 0 until tabCount) {
-            if (idx in mountedTabs.indices && mountedTabs[idx]) {
+            if ((idx in mountedTabs.indices && mountedTabs[idx]) || idx == safeSelected) {
                 key(idx) {
                     val isSelected = idx == safeSelected
                     val targetOffsetPx = when {
+                        reducedMotion -> 0f
                         isSelected -> 0f
-                        idx < safeSelected -> -slideDistancePx * 0.65f
-                        else -> slideDistancePx * 0.65f
+                        idx < safeSelected -> -slideDistancePx
+                        else -> slideDistancePx
                     }
                     val alphaState: State<Float> = animateFloatAsState(
                         targetValue = if (isSelected) 1f else 0f,
-                        animationSpec = MorganMotion.GentleTabLayerSpring,
+                        animationSpec = if (reducedMotion) tween(0) else MorganMotion.TabContentShiftTween,
                         label = "keep_alive_tab_alpha_$idx"
                     )
                     val offsetPxState: State<Float> = animateFloatAsState(
                         targetValue = targetOffsetPx,
-                        animationSpec = MorganMotion.GentleTabLayerSpring,
+                        animationSpec = if (reducedMotion) tween(0) else MorganMotion.TabContentShiftTween,
                         label = "keep_alive_tab_offset_$idx"
                     )
 
@@ -293,6 +359,7 @@ private fun KeepAliveTabLayer(
             .then(
                 if (!isSelected) {
                     Modifier
+                        .focusProperties { canFocus = false }
                         .semantics { invisibleToUser() }
                         .pointerInput(Unit) {
                             awaitPointerEventScope {
@@ -489,11 +556,11 @@ fun SlidingFilterPillBar(
             val selected = index == safeSelected
             val fg by animateColorAsState(
                 targetValue = when {
-                    selected -> Color(0xFFFFF8F2)
+                    selected -> colors.onPrimary
                     colors.isDark -> Color(0xFFC9BEB2)
                     else -> Color(0xFF52473E)
                 },
-                animationSpec = tween(durationMillis = 180),
+                animationSpec = tween(durationMillis = 120),
                 label = "sliding_filter_fg_${item.key}"
             )
             Box(
@@ -502,9 +569,18 @@ fun SlidingFilterPillBar(
                     .height(pillHeight)
                     .clip(RoundedCornerShape(999.dp))
                     .morganBounceClick(
-                        pressedScale = 0.96f,
-                        playSound = true,
-                        onClick = { onSelect(index) }
+                        pressedScale = 0.968f,
+                        haptic = false,
+                        playSound = false,
+                        onClick = {
+                            if (!selected) {
+                                FeedbackManager.dispatchUi(
+                                    FeedbackEventKind.UI_FILTER_SELECT,
+                                    id = "filter_${item.key}"
+                                )
+                            }
+                            onSelect(index)
+                        }
                     )
                     .then(if (item.testTag.isNotBlank()) Modifier.testTag(item.testTag) else Modifier),
                 contentAlignment = Alignment.Center
@@ -519,7 +595,7 @@ fun SlidingFilterPillBar(
                             modifier = Modifier
                                 .size(6.dp)
                                 .clip(CircleShape)
-                                .background(if (selected) Color(0xFFFFF8F2) else item.leadingDotColor)
+                                .background(if (selected) colors.onPrimary else item.leadingDotColor)
                         )
                     }
                     // Constant FontWeight.SemiBold prevents any pixel-width shift on selection
@@ -543,38 +619,71 @@ fun SlidingFilterPillBar(
 
 /**
  * Tactile spring bounce click modifier.
- * Animates scale strictly in the Draw/GPU `graphicsLayer` phase (zero composition overhead).
+ * Shares one [MutableInteractionSource] between visual press/focus states and [clickable],
+ * renders scale + neutral Ink press overlay in GPU/Draw phases, and dispatches a single
+ * commit feedback event on accepted activation (with zero audio/haptic on scroll cancel).
  */
 fun Modifier.morganBounceClick(
-    pressedScale: Float = 0.94f,
+    pressedScale: Float = 0.968f,
     haptic: Boolean = true,
     playSound: Boolean = false,
     enabled: Boolean = true,
+    feedbackEvent: FeedbackEventKind? = null,
+    interactionSource: MutableInteractionSource? = null,
     onClick: () -> Unit
 ): Modifier = composed {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val haptics = LocalHapticFeedback.current
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) pressedScale else 1f,
-        animationSpec = MorganMotion.TactilePressSpring,
+    val sharedSource = interactionSource ?: remember { MutableInteractionSource() }
+    val isPressed by sharedSource.collectIsPressedAsState()
+    val isFocused by sharedSource.collectIsFocusedAsState()
+    val reducedMotion = LocalReducedMotion.current
+    val colors = MorganTheme.colors
+
+    val scaleState = animateFloatAsState(
+        targetValue = if (isPressed && enabled && !reducedMotion) pressedScale else 1f,
+        animationSpec = if (reducedMotion) tween(0) else if (isPressed) MorganMotion.ControlDownTween else MorganMotion.TactilePressSpring,
         label = "morgan_bounce_scale"
     )
+    val pressAlphaState = animateFloatAsState(
+        targetValue = if (isPressed && enabled) (if (colors.isDark) 0.06f else 0.05f) else 0f,
+        animationSpec = if (reducedMotion) tween(0) else MorganMotion.ControlDownTween,
+        label = "morgan_bounce_overlay"
+    )
+    val focusColor = colors.focus
+    val inkColor = colors.textPrimary
+
     this
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+        }
+        .drawWithContent {
+            drawContent()
+            val overlayAlpha = pressAlphaState.value
+            if (overlayAlpha > 0.001f) {
+                drawRect(color = inkColor.copy(alpha = overlayAlpha))
+            }
+            if (isFocused && enabled) {
+                val strokePx = 2.dp.toPx()
+                val gapPx = 2.dp.toPx()
+                drawRoundRect(
+                    color = focusColor,
+                    topLeft = Offset(-gapPx, -gapPx),
+                    size = Size(size.width + gapPx * 2f, size.height + gapPx * 2f),
+                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                    style = Stroke(width = strokePx)
+                )
+            }
         }
         .clickable(
-            interactionSource = interactionSource,
+            interactionSource = sharedSource,
             indication = null,
             enabled = enabled,
             onClick = {
-                if (haptic) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-                if (playSound) {
-                    FeedbackManager.playUiTap()
+                when {
+                    feedbackEvent != null -> FeedbackManager.dispatchUi(feedbackEvent)
+                    playSound -> FeedbackManager.playUiTap(haptic = haptic)
+                    haptic -> FeedbackManager.playUiHapticOnly()
                 }
                 onClick()
             }
@@ -582,40 +691,78 @@ fun Modifier.morganBounceClick(
 }
 
 /**
- * Combined click + long-click tactile spring bounce modifier (for chat rows and cards).
+ * Combined click + long-click tactile modifier (for chat rows and cards).
+ * Uses neutral Ink press overlay (Token R) + single commit feedback owner,
+ * and suppresses short click when long press activates.
  */
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.morganBounceCombinedClick(
-    pressedScale: Float = 0.985f,
+    pressedScale: Float = 1f,
     haptic: Boolean = false,
+    playSound: Boolean = false,
     enabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val haptics = LocalHapticFeedback.current
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) pressedScale else 1f,
-        animationSpec = MorganMotion.TactilePressSpring,
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val reducedMotion = LocalReducedMotion.current
+    val colors = MorganTheme.colors
+
+    val scaleState = animateFloatAsState(
+        targetValue = if (isPressed && enabled && !reducedMotion) pressedScale else 1f,
+        animationSpec = if (reducedMotion) tween(0) else MorganMotion.TactilePressSpring,
         label = "morgan_combined_bounce_scale"
     )
+    val pressAlphaState = animateFloatAsState(
+        targetValue = if (isPressed && enabled) (if (colors.isDark) 0.06f else 0.05f) else 0f,
+        animationSpec = if (reducedMotion) tween(0) else if (isPressed) MorganMotion.RowOverlayFadeInTween else MorganMotion.RowOverlayFadeOutTween,
+        label = "morgan_combined_overlay"
+    )
+    val focusColor = colors.focus
+    val inkColor = colors.textPrimary
+
     this
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+        }
+        .drawWithContent {
+            drawContent()
+            val overlayAlpha = pressAlphaState.value
+            if (overlayAlpha > 0.001f) {
+                drawRect(color = inkColor.copy(alpha = overlayAlpha))
+            }
+            if (isFocused && enabled) {
+                val strokePx = 2.dp.toPx()
+                drawRoundRect(
+                    color = focusColor,
+                    topLeft = Offset.Zero,
+                    size = size,
+                    cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                    style = Stroke(width = strokePx)
+                )
+            }
         }
         .combinedClickable(
             interactionSource = interactionSource,
             indication = null,
             enabled = enabled,
             onClick = {
-                if (haptic) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                when {
+                    playSound -> FeedbackManager.dispatchUi(FeedbackEventKind.UI_ROW_OPEN)
+                    haptic -> FeedbackManager.playUiHapticOnly()
                 }
                 onClick()
             },
-            onLongClick = onLongClick
+            onLongClick = onLongClick?.let { longHandler ->
+                {
+                    FeedbackManager.dispatchUi(FeedbackEventKind.UI_LONG_PRESS)
+                    longHandler()
+                }
+            }
         )
 }
 
@@ -624,18 +771,20 @@ fun Modifier.morganBounceCombinedClick(
  */
 fun Modifier.morganPressScale(
     interactionSource: MutableInteractionSource,
-    pressedScale: Float = 0.94f,
+    pressedScale: Float = 0.968f,
     enabled: Boolean = true
 ): Modifier = composed {
     val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) pressedScale else 1f,
-        animationSpec = MorganMotion.TactilePressSpring,
+    val reducedMotion = LocalReducedMotion.current
+    val scaleState = animateFloatAsState(
+        targetValue = if (isPressed && enabled && !reducedMotion) pressedScale else 1f,
+        animationSpec = if (reducedMotion) tween(0) else if (isPressed) MorganMotion.ControlDownTween else MorganMotion.TactilePressSpring,
         label = "morgan_press_scale"
     )
     this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        val s = scaleState.value
+        scaleX = s
+        scaleY = s
     }
 }
 

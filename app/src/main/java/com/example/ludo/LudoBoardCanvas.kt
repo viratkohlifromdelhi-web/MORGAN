@@ -76,6 +76,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
+import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -238,6 +240,7 @@ fun LudoBoardCanvas(
     boardTheme: LudoBoardTheme = LudoBoardTheme.ROYAL_CLASSIC,
     roomKey: String = game.matchId,
     diceTumbleUntilElapsedMs: Long = 0L,
+    onMotionChanged: (Boolean) -> Unit = {},
     pauseIdleAnimations: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -246,13 +249,13 @@ fun LudoBoardCanvas(
     val rotationSteps = mySeatCorner.mod(4)
 
     // Smooth pulse, slow ring rotation & 1.8s gemstone sheen sweep (paused cleanly while chat sheet is open)
-    val pulseProgress: Float
-    val ringRotationDeg: Float
-    val shimmerProgress: Float
+    val pulseProgress: androidx.compose.runtime.State<Float>
+    val ringRotationDeg: androidx.compose.runtime.State<Float>
+    val shimmerProgress: androidx.compose.runtime.State<Float>
     if (pauseIdleAnimations) {
-        pulseProgress = 0.5f
-        ringRotationDeg = 0f
-        shimmerProgress = 1f
+        pulseProgress = remember { mutableStateOf(0.5f) }
+        ringRotationDeg = remember { mutableStateOf(0f) }
+        shimmerProgress = remember { mutableStateOf(1f) }
     } else {
         val pulseTransition = rememberInfiniteTransition(label = "ludo_token_pulse")
         pulseProgress = pulseTransition.animateFloat(
@@ -263,7 +266,7 @@ fun LudoBoardCanvas(
                 repeatMode = RepeatMode.Reverse
             ),
             label = "movable_pulse"
-        ).value
+        )
         ringRotationDeg = pulseTransition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
@@ -272,7 +275,7 @@ fun LudoBoardCanvas(
                 repeatMode = RepeatMode.Restart
             ),
             label = "movable_ring_spin"
-        ).value
+        )
         shimmerProgress = pulseTransition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
@@ -281,7 +284,7 @@ fun LudoBoardCanvas(
                 repeatMode = RepeatMode.Restart
             ),
             label = "classic_arena_shimmer"
-        ).value
+        )
     }
 
     val serverTokens = remember(game.tokens) { snapshotTokensMap(game) }
@@ -292,6 +295,7 @@ fun LudoBoardCanvas(
     }
     val canonicalActionSeq = maxOf(game.seq, game.actionSeq)
     val animScope = rememberCoroutineScope()
+    androidx.compose.runtime.DisposableEffect(roomKey) { onDispose { onMotionChanged(false) } }
 
     // Decoupled visual token positions + per-step hop & 3-stage capture animation states keyed per room/match
     var displayedTokens by remember(roomKey) { mutableStateOf(serverTokens) }
@@ -485,6 +489,7 @@ fun LudoBoardCanvas(
         val startingTokens = displayedTokens
         committedTargetTokens = targetTokens
 
+        onMotionChanged(true)
         hopJob = animScope.launch {
             try {
                 val isCanonicalMoveAction = action.seq > lastAnimatedSeq &&
@@ -749,15 +754,19 @@ fun LudoBoardCanvas(
                     }
                 }
             } finally {
-                // Guarantee visual tokens can NEVER stay frozen or desynced from RTDB
-                displayedTokens = targetTokens
-                activeHop = null
-                activeCaptureReturn = null
-                activeVictimFlash = null
-                activeAttackerStomp = null
-                activeVictimBounce = null
-                captureImpact = null
-                boardShakeProgress.snapTo(1f)
+                // A cancelled previous action must not overwrite the state owned by
+                // the replacement hop that is already animating.
+                if (coroutineContext.isActive) {
+                    onMotionChanged(false)
+                    displayedTokens = targetTokens
+                    activeHop = null
+                    activeCaptureReturn = null
+                    activeVictimFlash = null
+                    activeAttackerStomp = null
+                    activeVictimBounce = null
+                    captureImpact = null
+                    boardShakeProgress.snapTo(1f)
+                }
             }
         }
     }
@@ -980,7 +989,7 @@ fun LudoBoardCanvas(
                             val center = transformGridOffset(pt.colF, pt.rowF, rotationSteps, cell)
                             val isHighDanger = minThreatDist <= 3
                             val auraColor = if (isHighDanger) Color(0xFFFF4D5A) else Color(0xFFF59E0B)
-                            val auraAlpha = (if (isHighDanger) 0.28f else 0.20f) + 0.14f * pulseProgress
+                            val auraAlpha = (if (isHighDanger) 0.28f else 0.20f) + 0.14f * pulseProgress.value
                             val rectSize = cell * 0.90f
                             val topLeft = Offset(center.x - rectSize / 2f, center.y - rectSize / 2f)
 
@@ -991,7 +1000,7 @@ fun LudoBoardCanvas(
                                 cornerRadius = CornerRadius(cell * 0.20f, cell * 0.20f)
                             )
                             drawRoundRect(
-                                color = auraColor.copy(alpha = 0.72f + 0.22f * pulseProgress),
+                                color = auraColor.copy(alpha = 0.72f + 0.22f * pulseProgress.value),
                                 topLeft = topLeft,
                                 size = Size(rectSize, rectSize),
                                 cornerRadius = CornerRadius(cell * 0.20f, cell * 0.20f),
@@ -1031,7 +1040,7 @@ fun LudoBoardCanvas(
                     val seatTokens = game.tokensForSeat(mySeat)
                     val drawnTargetSteps = HashSet<Int>()
                     val dashEffect = PathEffect.dashPathEffect(floatArrayOf(cell * 0.18f, cell * 0.14f), 0f)
-                    val ghostAlpha = 0.30f + 0.28f * pulseProgress
+                    val ghostAlpha = 0.30f + 0.28f * pulseProgress.value
 
                     for (tokenIdx in validSet) {
                         val fromStep = seatTokens.getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
@@ -1066,7 +1075,7 @@ fun LudoBoardCanvas(
                             }
                             drawPath(
                                 path = arcPath,
-                                color = arcColor.copy(alpha = 0.52f + 0.22f * pulseProgress),
+                                color = arcColor.copy(alpha = 0.52f + 0.22f * pulseProgress.value),
                                 style = Stroke(
                                     width = cell * 0.065f,
                                     cap = StrokeCap.Round,
@@ -1077,7 +1086,7 @@ fun LudoBoardCanvas(
 
                         // Predator Sense gleam ring on the attacking pawn itself when this move scores a capture
                         if (willCapture) {
-                            val gleamR = cell * (0.48f + 0.06f * pulseProgress)
+                            val gleamR = cell * (0.48f + 0.06f * pulseProgress.value)
                             drawCircle(
                                 color = Color(0xFFFF4D5A).copy(alpha = 0.26f),
                                 radius = gleamR,
@@ -1105,7 +1114,7 @@ fun LudoBoardCanvas(
                             willCapture -> {
                                 // Predator Sense: rotating crimson crosshair ring (#FF4D5A) around capturable rival square
                                 val targetRed = Color(0xFFFF4D5A)
-                                val ringRadius = cell * (0.45f + 0.06f * pulseProgress)
+                                val ringRadius = cell * (0.45f + 0.06f * pulseProgress.value)
                                 drawCircle(
                                     color = targetRed.copy(alpha = 0.25f),
                                     radius = ringRadius,
@@ -1127,7 +1136,7 @@ fun LudoBoardCanvas(
                                 val tickOuter = ringRadius * 1.26f
                                 val strokeW = cell * 0.08f
                                 for (k in 0 until 4) {
-                                    val rad = ((ringRotationDeg + k * 90f) * PI / 180.0)
+                                    val rad = ((ringRotationDeg.value + k * 90f) * PI / 180.0)
                                     val c = cos(rad).toFloat()
                                     val s = sin(rad).toFloat()
                                     drawLine(
@@ -1143,9 +1152,9 @@ fun LudoBoardCanvas(
                                 // Golden Crown / Star Burst Beacon in Home sanctuary
                                 val homeCenter = Offset(7.5f * cell, 7.5f * cell)
                                 val goldMain = Color(0xFFFFD166)
-                                val beaconR = cell * (0.64f + 0.14f * pulseProgress)
+                                val beaconR = cell * (0.64f + 0.14f * pulseProgress.value)
                                 drawCircle(
-                                    color = goldMain.copy(alpha = 0.28f + 0.12f * pulseProgress),
+                                    color = goldMain.copy(alpha = 0.28f + 0.12f * pulseProgress.value),
                                     radius = beaconR,
                                     center = homeCenter
                                 )
@@ -1158,7 +1167,7 @@ fun LudoBoardCanvas(
                                 val beaconStar = buildStarPath(
                                     centerX = homeCenter.x,
                                     centerY = homeCenter.y,
-                                    outerR = cell * (0.42f + 0.06f * pulseProgress),
+                                    outerR = cell * (0.42f + 0.06f * pulseProgress.value),
                                     innerR = cell * 0.19f
                                 )
                                 drawPath(path = beaconStar, color = Color(0xFFFFF8DC))
@@ -1171,7 +1180,7 @@ fun LudoBoardCanvas(
                             willLandSafeStar -> {
                                 // Warm Golden Star Shimmer Ring on Safe Star landing square
                                 val shieldGold = Color(0xFFFFD166)
-                                val shieldR = cell * (0.44f + 0.05f * pulseProgress)
+                                val shieldR = cell * (0.44f + 0.05f * pulseProgress.value)
                                 drawCircle(
                                     color = shieldGold.copy(alpha = 0.24f),
                                     radius = shieldR,
@@ -1188,7 +1197,7 @@ fun LudoBoardCanvas(
                                 // Normal Move: Dashed team rounded-square border
                                 val sq = cell * 0.84f
                                 drawRoundRect(
-                                    color = seatPal.primary.copy(alpha = 0.16f + 0.10f * pulseProgress),
+                                    color = seatPal.primary.copy(alpha = 0.16f + 0.10f * pulseProgress.value),
                                     topLeft = Offset(targetCenter.x - sq / 2f, targetCenter.y - sq / 2f),
                                     size = Size(sq, sq),
                                     cornerRadius = CornerRadius(cell * 0.20f, cell * 0.20f)
@@ -1651,35 +1660,35 @@ private fun LudoPawnPiece(
     isSelectable: Boolean,
     cellPx: Float,
     placement: TokenVisualPlacement,
-    pulseProgress: Float,
-    ringRotationDeg: Float,
+    pulseProgress: androidx.compose.runtime.State<Float>,
+    ringRotationDeg: androidx.compose.runtime.State<Float>,
     hoverBobMaxPx: Float,
     modifier: Modifier = Modifier
 ) {
-    val hoverBobPx = if (isSelectable && !placement.isAnimating) hoverBobMaxPx * pulseProgress else 0f
-    val totalLiftPx = placement.liftPx + hoverBobPx
-    val effectiveLiftFraction = (placement.liftFraction + if (isSelectable && !placement.isAnimating) 0.14f * pulseProgress else 0f)
+    fun hoverBobPx() = if (isSelectable && !placement.isAnimating) hoverBobMaxPx * pulseProgress.value else 0f
+    fun totalLiftPx() = placement.liftPx + hoverBobPx()
+    fun effectiveLiftFraction() = (placement.liftFraction + if (isSelectable && !placement.isAnimating) 0.14f * pulseProgress.value else 0f)
         .coerceIn(0f, 1f)
 
     Box(modifier = modifier) {
         // Ground Layer: Rotating/pulsing selection ring + dynamic shrinking ground shadow anchored at tile floor
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            val movableLiftScale = if (isSelectable) 1.05f + 0.03f * pulseProgress else 1f
+            val movableLiftScale = if (isSelectable) 1.05f + 0.03f * pulseProgress.value else 1f
             val radius = cellPx * 0.45f * placement.scale * movableLiftScale
 
             if (isSelectable) {
-                val haloRadius = radius * (1.28f + 0.18f * pulseProgress)
+                val haloRadius = radius * (1.28f + 0.18f * pulseProgress.value)
                 val ringColor = if (isClassicArena) Color(0xFFFFD54F) else Color.White
                 drawCircle(
                     color = (if (isClassicArena) Color(0xFFFFD54F) else palette.primary).copy(
-                        alpha = 0.22f + 0.10f * (1f - pulseProgress)
+                        alpha = 0.22f + 0.10f * (1f - pulseProgress.value)
                     ),
                     radius = haloRadius * 0.96f,
                     center = center
                 )
                 drawCircle(
-                    color = ringColor.copy(alpha = 0.88f - 0.24f * pulseProgress),
+                    color = ringColor.copy(alpha = 0.88f - 0.24f * pulseProgress.value),
                     radius = haloRadius,
                     center = center,
                     style = Stroke(width = cellPx * 0.092f)
@@ -1687,7 +1696,7 @@ private fun LudoPawnPiece(
                 // 3 crisp rotating orbital ticks around the selection ring
                 val tickR = haloRadius + cellPx * 0.04f
                 for (arcIdx in 0 until 3) {
-                    val startAngle = ringRotationDeg + arcIdx * 120f
+                    val startAngle = ringRotationDeg.value + arcIdx * 120f
                     drawArc(
                         color = if (isClassicArena) Color(0xFFFFF8DC) else palette.highlight,
                         startAngle = startAngle,
@@ -1701,9 +1710,9 @@ private fun LudoPawnPiece(
             }
 
             // Dynamic Ground Shadow: shrinks 1.0f -> 0.65f, softens alpha, and shifts slightly downward on jump
-            val shadowScale = (1.0f - 0.35f * effectiveLiftFraction).coerceIn(0.65f, 1f)
-            val shadowAlphaMul = (1.0f - 0.56f * effectiveLiftFraction).coerceIn(0.32f, 1f)
-            val shadowShiftY = (totalLiftPx * 0.14f).coerceAtMost(cellPx * 0.26f)
+            val shadowScale = (1.0f - 0.35f * effectiveLiftFraction()).coerceIn(0.65f, 1f)
+            val shadowAlphaMul = (1.0f - 0.56f * effectiveLiftFraction()).coerceIn(0.32f, 1f)
+            val shadowShiftY = (totalLiftPx() * 0.14f).coerceAtMost(cellPx * 0.26f)
 
             if (isClassicArena) {
                 drawOval(
@@ -1741,14 +1750,14 @@ private fun LudoPawnPiece(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    translationY = -totalLiftPx
+                    translationY = -totalLiftPx()
                     rotationZ = placement.rotationZ
                     scaleX = placement.squashX
                     scaleY = placement.squashY
                 }
         ) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            val movableLiftScale = if (isSelectable) 1.05f + 0.03f * pulseProgress else 1f
+            val movableLiftScale = if (isSelectable) 1.05f + 0.03f * pulseProgress.value else 1f
             val radius = cellPx * 0.45f * placement.scale * movableLiftScale
 
             if (isClassicArena) {

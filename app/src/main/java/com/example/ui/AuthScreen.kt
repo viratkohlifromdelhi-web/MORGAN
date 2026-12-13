@@ -102,18 +102,18 @@ fun AuthScreen(
 
     // Sign In state
     var signInUsername by rememberSaveable { mutableStateOf("") }
-    var signInPassword by rememberSaveable { mutableStateOf("") }
-    var signInPasswordVisible by rememberSaveable { mutableStateOf(false) }
+    var signInPassword by androidx.compose.runtime.remember { mutableStateOf("") }
+    var signInPasswordVisible by androidx.compose.runtime.remember { mutableStateOf(false) }
 
     // Create Account state
     var signUpUsername by rememberSaveable { mutableStateOf("") }
     var signUpDisplayName by rememberSaveable { mutableStateOf("") }
-    var signUpPassword by rememberSaveable { mutableStateOf("") }
-    var signUpConfirmPassword by rememberSaveable { mutableStateOf("") }
-    var signUpPasswordVisible by rememberSaveable { mutableStateOf(false) }
-    var signUpConfirmVisible by rememberSaveable { mutableStateOf(false) }
+    var signUpPassword by androidx.compose.runtime.remember { mutableStateOf("") }
+    var signUpConfirmPassword by androidx.compose.runtime.remember { mutableStateOf("") }
+    var signUpPasswordVisible by androidx.compose.runtime.remember { mutableStateOf(false) }
+    var signUpConfirmVisible by androidx.compose.runtime.remember { mutableStateOf(false) }
 
-    var isSubmitting by rememberSaveable { mutableStateOf(false) }
+    var isSubmitting by androidx.compose.runtime.remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun submitSignIn() {
@@ -175,7 +175,6 @@ fun AuthScreen(
             .fillMaxSize()
             .background(colors.canvas)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .imePadding()
             .testTag("auth_screen"),
         contentAlignment = Alignment.TopCenter
     ) {

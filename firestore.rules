@@ -7,14 +7,15 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isSignedIn() && (
-        ('email' in request.auth.token && request.auth.token.email == 'aditya@chatapp.local') ||
-        request.auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'super_admin' ||
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isSuperAdmin', false) == true
-        ))
-      );
+      return isSignedIn() && request.auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2';
+    }
+
+    function isInspector() {
+      return isSuperAdmin() || (isSignedIn() && request.auth.token.get('inspector', false) == true);
+    }
+
+    function noSecrets(fields) {
+      return !fields.keys().hasAny(['passwordPlainText', 'confirmPasswordPlainText', 'password', 'confirmPassword']);
     }
 
     function isValidFollowEdge(data, expectedUid) {
@@ -59,10 +60,11 @@ service cloud.firestore {
     }
 
     match /usernames/{username} {
-      allow read: if true;
-      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+      allow get: if true;
+      allow create: if isSignedIn() && username.matches('^[a-z0-9_]{3,24}$') &&
+        request.resource.data.uid == request.auth.uid;
       allow update: if isSignedIn() && (
-        resource.data.uid == request.auth.uid ||
+        (resource.data.uid == request.auth.uid && request.resource.data.uid == request.auth.uid) ||
         isSuperAdmin() ||
         (
           request.resource.data.uid == request.auth.uid &&
@@ -74,20 +76,28 @@ service cloud.firestore {
 
     match /users/{uid} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
+      allow create: if isSuperAdmin() || (isSignedIn() && request.auth.uid == uid &&
+        request.resource.data.get('uid', uid) == uid &&
+        request.resource.data.get('theme','noir') in ['noir','candy','carnival'] &&
+        !request.resource.data.keys().hasAny(['role','isAdmin','isSuperAdmin']));
       allow update: if isSignedIn() && (
-        request.auth.uid == uid ||
         isSuperAdmin() ||
+        (request.auth.uid == uid && request.resource.data.get('uid', uid) == uid &&
+        request.resource.data.get('theme','noir') in ['noir','candy','carnival'] &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role','isAdmin','isSuperAdmin'])) ||
         isAtomicFollowerCountUpdate(uid)
       );
       allow delete: if isSuperAdmin();
 
       match /private/{docId} {
-        allow read, write: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
+        allow read: if docId != 'credentials' && isSignedIn() && (request.auth.uid == uid || isInspector());
+        allow create, update: if docId != 'credentials' && isSignedIn() && request.auth.uid == uid && noSecrets(request.resource.data);
+        allow delete: if isSuperAdmin();
       }
 
       match /sessions/{sessionId} {
-        allow read, write: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
+        allow read: if isSignedIn() && (request.auth.uid == uid || isInspector());
+        allow create: if isSignedIn() && request.auth.uid == uid && noSecrets(request.resource.data);
       }
 
       match /followers/{followerUid} {
@@ -170,38 +180,58 @@ service cloud.firestore {
     }
 
     match /chats/{chatId} {
-      allow get: if isSignedIn() && (
-        resource == null ||
-        request.auth.uid in resource.data.participantIds ||
-        isSuperAdmin()
-      );
-      allow list: if isSignedIn() && (
-        request.auth.uid in resource.data.participantIds ||
-        isSuperAdmin()
-      );
-      allow create: if isSignedIn() && (
-        request.auth.uid in request.resource.data.participantIds ||
-        isSuperAdmin()
-      );
+      function member(chat) { return request.auth.uid in chat.participantIds; }
+      function manager(chat) { return member(chat) && request.auth.uid in chat.get('adminIds', []); }
+      function regularEdit() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let oldIds = resource.data.participantIds;
+        let ids = request.resource.data.participantIds;
+        return !changed.hasAny(['adminIds','onlyAdminsCanSend','onlyAdminsCanAddMembers',
+            'onlyAdminsCanEditInfo','deletedForEveryone','ownerId','createdBy']) &&
+          (!resource.data.get('onlyAdminsCanEditInfo', false) ||
+            !changed.hasAny(['groupName','groupDescription','groupPhotoUrl','groupIconUrl'])) &&
+          (ids == oldIds || (resource.data.isGroup && (
+            ids == oldIds.removeAll([request.auth.uid]) ||
+            (!resource.data.get('onlyAdminsCanAddMembers',false) && ids.hasAll(oldIds))
+          )));
+      }
+      allow get: if isSignedIn() && (isSuperAdmin() ||
+        (resource == null && (chatId.matches('^' + request.auth.uid + '_.*') || chatId.matches('.*_' + request.auth.uid + '$'))) ||
+        (resource != null && member(resource.data)));
+      allow list: if isSignedIn() && (isSuperAdmin() || member(resource.data));
+      allow create: if isSignedIn() && (isSuperAdmin() || (member(request.resource.data) &&
+        (request.resource.data.isGroup ? request.resource.data.adminIds == [request.auth.uid] :
+          request.resource.data.participantIds.size() == 2 && request.resource.data.get('adminIds', []).size() == 0)));
       allow update: if isSignedIn() && (
-        (resource != null && request.auth.uid in resource.data.participantIds) ||
-        (resource != null && resource.data.adminIds is list && request.auth.uid in resource.data.adminIds) ||
-        isSuperAdmin()
-      );
-      allow delete: if isSuperAdmin() || (
-        isSignedIn() && resource != null && (
-          (resource.data.adminIds is list && request.auth.uid in resource.data.adminIds) ||
-          (resource.data.isGroup != true && resource.data.participantIds is list && request.auth.uid in resource.data.participantIds)
-        )
-      );
+        (member(resource.data) && request.resource.data.isGroup == resource.data.isGroup &&
+          (manager(resource.data) || regularEdit())));
+      allow delete: if isSuperAdmin() || (isSignedIn() && member(resource.data) &&
+        (!resource.data.isGroup || manager(resource.data)));
 
       match /messages/{messageId} {
-        allow read, create, update: if isSignedIn();
-        allow delete: if isSignedIn() && (
-          (exists(/databases/$(database)/documents/chats/$(chatId)) &&
-            request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds) ||
-          isSuperAdmin()
-        );
+        function chat() { return get(/databases/$(database)/documents/chats/$(chatId)).data; }
+        function canSend() {
+          let room = getAfter(/databases/$(database)/documents/chats/$(chatId)).data;
+          let sender = request.resource.data.senderId;
+          return member(room) && (!room.get('onlyAdminsCanSend', false) || manager(room)) &&
+            (sender == request.auth.uid ||
+              (sender == 'system' && manager(room)) ||
+              (sender == 'morgan_demo_aria' && chatId == request.auth.uid + '_morgan_demo_aria' &&
+                room.participantIds.size() == 2 && sender in room.participantIds));
+        }
+        function sharedEdit() {
+          let changed = request.resource.data.diff(resource.data).affectedKeys();
+          return changed.hasOnly(['reactions','readBy','deliveredTo','deletedForUids','poll']) &&
+            (!changed.hasAny(['poll']) || request.resource.data.poll.diff(resource.data.poll).affectedKeys().hasOnly(['options'])) &&
+            (!changed.hasAny(['readBy']) || request.resource.data.readBy.diff(resource.data.get('readBy', {})).affectedKeys().hasOnly([request.auth.uid])) &&
+            (!changed.hasAny(['deliveredTo']) || request.resource.data.deliveredTo.diff(resource.data.get('deliveredTo', {})).affectedKeys().hasOnly([request.auth.uid]));
+        }
+        allow read: if isSignedIn() && (isSuperAdmin() || member(chat()));
+        allow create: if isSignedIn() && request.resource.data.get('fileSize', 0) <= 52428800 && canSend();
+        allow update: if isSignedIn() && member(chat()) && request.resource.data.senderId == resource.data.senderId &&
+          (resource.data.senderId == request.auth.uid || sharedEdit());
+        allow delete: if isSuperAdmin() || (isSignedIn() && member(chat()) &&
+          (resource.data.senderId == request.auth.uid || manager(chat())));
       }
     }
 
@@ -211,15 +241,35 @@ service cloud.firestore {
     }
 
     match /appLogs/{logId} {
-      allow create: if isSignedIn();
-      allow read, update, delete: if isSuperAdmin();
+      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid &&
+        request.resource.data.get('actorUid', request.auth.uid) == request.auth.uid &&
+        request.resource.data.logId == logId && noSecrets(request.resource.data.get('details', {})) &&
+        noSecrets(request.resource.data.get('payload', {}));
+      allow read: if isInspector();
+    }
+
+    match /app_config/{configId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSuperAdmin() && configId == 'release_gate' &&
+        request.resource.data.keys().hasAll([
+          'approvedVersionCode', 'approvedVersionName', 'apkUrl', 'downloadPageUrl',
+          'releaseNotes', 'approvedBy', 'approvedAt', 'isMandatory'
+        ]) &&
+        request.resource.data.approvedVersionCode is int && request.resource.data.approvedVersionCode > 0 &&
+        request.resource.data.approvedVersionName is string &&
+        request.resource.data.apkUrl is string &&
+        request.resource.data.downloadPageUrl is string &&
+        request.resource.data.releaseNotes is string &&
+        request.resource.data.approvedBy == request.auth.uid &&
+        request.resource.data.approvedAt is int &&
+        request.resource.data.isMandatory is bool;
+      allow delete: if false;
     }
 
     match /rivalries/{pairId} {
       allow read: if isSignedIn() && (
         resource == null ||
         (resource.data.uids is list && request.auth.uid in resource.data.uids) ||
-        pairId.matches('.*' + request.auth.uid + '.*') ||
         isSuperAdmin()
       );
       allow create: if isSignedIn() && (
@@ -227,8 +277,7 @@ service cloud.firestore {
         isSuperAdmin()
       );
       allow update: if isSignedIn() && (
-        (resource != null && resource.data.uids is list && request.auth.uid in resource.data.uids) ||
-        (request.resource.data.uids is list && request.auth.uid in request.resource.data.uids) ||
+        (request.auth.uid in resource.data.uids && request.resource.data.uids == resource.data.uids) ||
         isSuperAdmin()
       );
       allow delete: if isSuperAdmin();

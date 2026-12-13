@@ -158,7 +158,9 @@ fun MessageContextOverlay(
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(120))
     ) {
-        val message = target ?: return@AnimatedVisibility
+        val retained = remember { androidx.compose.runtime.mutableStateOf(target) }
+        if (target != null) androidx.compose.runtime.SideEffect { retained.value = target }
+        val message = target ?: retained.value ?: return@AnimatedVisibility
         val isOwn = message.senderId == currentUserId
         val isDeleted = message.isDeletedEffective
 
@@ -247,8 +249,12 @@ fun MessageContextOverlay(
                                                 Modifier
                                             }
                                         )
-                                        .morganBounceClick(pressedScale = 0.88f) {
-                                            FeedbackManager.playEmojiPop()
+                                        .morganBounceClick(pressedScale = 0.88f, haptic = false, playSound = false) {
+                                            FeedbackManager.dispatchUi(
+                                                if (userReacted) com.example.data.feedback.FeedbackEventKind.MSG_REACTION_REMOVE
+                                                else com.example.data.feedback.FeedbackEventKind.MSG_REACTION_ADD,
+                                                id = "ctx_react_${message.id}_$emoji"
+                                            )
                                             onReact(message, emoji)
                                             onDismiss()
                                         }
@@ -316,7 +322,11 @@ fun MessageContextOverlay(
                                                 }
                                             )
                                             .clickable {
-                                                FeedbackManager.playEmojiPop()
+                                                FeedbackManager.dispatchUi(
+                                                    if (userReacted) com.example.data.feedback.FeedbackEventKind.MSG_REACTION_REMOVE
+                                                    else com.example.data.feedback.FeedbackEventKind.MSG_REACTION_ADD,
+                                                    id = "ctx_more_react_${message.id}_$emoji"
+                                                )
                                                 onReact(message, emoji)
                                                 onDismiss()
                                             },
@@ -578,7 +588,10 @@ fun MessageContextOverlay(
                                                 badgeBg = badgeBg,
                                                 textColor = textPrimary,
                                                 onClick = {
-                                                    FeedbackManager.playUiTap()
+                                                    FeedbackManager.dispatchUi(
+                                                        com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
+                                                        id = "del_me_${message.id}"
+                                                    )
                                                     onDismiss()
                                                     onDeleteForMe(message)
                                                 },
@@ -593,7 +606,10 @@ fun MessageContextOverlay(
                                                 textColor = destructive,
                                                 isBold = true,
                                                 onClick = {
-                                                    FeedbackManager.playUiTap()
+                                                    FeedbackManager.dispatchUi(
+                                                        com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
+                                                        id = "del_all_${message.id}"
+                                                    )
                                                     onDismiss()
                                                     onDelete(message)
                                                 },
@@ -610,7 +626,10 @@ fun MessageContextOverlay(
                                         textColor = destructive,
                                         isBold = true,
                                         onClick = {
-                                            FeedbackManager.playUiTap()
+                                            FeedbackManager.dispatchUi(
+                                                com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
+                                                id = "del_me_single_${message.id}"
+                                            )
                                             onDismiss()
                                             onDeleteForMe(message)
                                         },
@@ -642,7 +661,7 @@ private fun SpotlightQuickTile(
         modifier = modifier
             .clip(RoundedCornerShape(13.dp))
             .background(tileBg)
-            .morganBounceClick(pressedScale = 0.91f, onClick = onClick)
+            .morganBounceClick(pressedScale = 0.91f, haptic = false, playSound = false, onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 4.dp)
     ) {
         Icon(
@@ -683,7 +702,7 @@ private fun SpotlightDetailRow(
         modifier = modifier
             .fillMaxWidth()
             .height(44.dp)
-            .morganBounceClick(pressedScale = 0.96f, onClick = onClick)
+            .morganBounceClick(pressedScale = 0.968f, haptic = false, playSound = false, onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

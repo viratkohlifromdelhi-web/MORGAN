@@ -489,9 +489,9 @@ fun AudioMessageBlock(
                 repeatMode = RepeatMode.Reverse
             ),
             label = "pulse_scale"
-        ).value
+        )
     } else {
-        1f
+        null
     }
 
     Row(
@@ -569,7 +569,7 @@ fun AudioMessageBlock(
                 barHeights.forEachIndexed { idx, normalizedHeight ->
                     val isPlayed = idx <= activeCutoff && (isActive && positionMs > 0)
                     val isCurrentHead = isPlaying && idx == activeCutoff
-                    val dynamicScale = if (isCurrentHead) livePulse else 1f
+                    val dynamicScale = if (isCurrentHead) livePulse?.value ?: 1f else 1f
                     val h = (size.height * normalizedHeight * dynamicScale).coerceIn(6f, size.height)
                     val top = (size.height - h) / 2f
                     val left = idx * slotWidth + (slotWidth - barWidth) / 2f
@@ -877,12 +877,12 @@ fun GifMessageBlock(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxWidth(),
                 loading = {
-                    val shimmer = rememberShimmerBrush()
+                    val shimmer = rememberShimmerModifier()
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(150.dp)
-                            .background(shimmer)
+                            .then(shimmer)
                     )
                 }
             )

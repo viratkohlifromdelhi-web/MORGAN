@@ -235,7 +235,24 @@ object LudoUniversalFairnessGuard {
         val nextRollsSinceSix = if (finalDice == 6) 0 else (preRng.rollsSinceSix[uid] ?: 0) + 1
         val nextRecent = (preRng.recentRolls[uid].orEmpty() + finalDice).takeLast(4)
 
+        // A forced face must consume that card, not the original draw. A full bag has
+        // already crossed a reshuffle boundary. If the face is exhausted, start a new bag.
+        val bags = baseResult.nextRngState.bags
+        val remaining = bags[uid].orEmpty()
+        val correctedBags = if (profile == GuardrailProfile.ANTI_SOFTLOCK_ONLY &&
+            finalDice != baseResult.dice && remaining.size in 1..23) {
+            val corrected = remaining.toMutableList()
+            val index = corrected.indexOf(finalDice)
+            if (index >= 0) corrected[index] = baseResult.dice
+            else {
+                corrected.clear()
+                corrected.addAll(FairDiceDeckEngine.createShuffledDeck(rng ?: Xoshiro256PlusPlus()))
+                corrected.remove(finalDice)
+            }
+            bags + (uid to corrected.toList())
+        } else bags
         val synchronizedRng = baseResult.nextRngState.copy(
+            bags = correctedBags,
             totalMatchRolls = nextTotalMatchRolls,
             playerRollCount = baseResult.nextRngState.playerRollCount + (uid to nextPlayerRolls),
             sixCount = baseResult.nextRngState.sixCount + (uid to nextSixCount),

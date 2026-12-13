@@ -1279,8 +1279,11 @@ fun ContactProfileScreen(
                                                     .size(70.dp)
                                                     .clip(RoundedCornerShape(13.dp))
                                                     .background(colors.surfaceElevated)
-                                                    .morganBounceClick(pressedScale = 0.94f) {
-                                                        FeedbackManager.playUiTap()
+                                                    .morganBounceClick(
+                                                        pressedScale = 0.968f,
+                                                        haptic = false,
+                                                        playSound = true
+                                                    ) {
                                                         viewerStartIndex = idx
                                                     }
                                                     .testTag("contact_shared_media_thumb_$idx")

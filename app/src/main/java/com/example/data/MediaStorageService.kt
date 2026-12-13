@@ -33,6 +33,13 @@ data class GifItem(
 )
 
 class MediaStorageService {
+    private suspend fun storageToken(): String = if (!BuildConfig.FIREBASE_STORAGE_AUTH) supabasePublishableKey else FirebaseProvider.getAuth().getOrThrow()
+        .currentUser?.getIdToken(false)?.await()?.token?.takeIf { it.isNotBlank() }
+        ?: error("Sign in to manage media")
+
+    private fun ownerFolder(): String = FirebaseProvider.getAuth().getOrThrow().currentUser?.uid
+        ?: error("Sign in to upload media")
+
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -62,7 +69,7 @@ class MediaStorageService {
         }
 
     val isBackblazeConfigured: Boolean
-        get() = b2PresignUrl.startsWith("http://") || b2PresignUrl.startsWith("https://")
+        get() = b2PresignUrl.startsWith("https://")
 
     val isGiphyConfigured: Boolean
         get() = false
@@ -141,7 +148,7 @@ class MediaStorageService {
     ): Result<UploadResult> = withContext(Dispatchers.IO) {
         try {
             val safeId = chatId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "group" }
-            val objectPath = "group_icons/${safeId}_${System.currentTimeMillis()}.jpg"
+            val objectPath = "${ownerFolder()}/group_icons/${safeId}_${System.currentTimeMillis()}.jpg"
             val encodedPath = objectPath.split("/").joinToString("/") { segment ->
                 URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
             }
@@ -158,9 +165,9 @@ class MediaStorageService {
                 .url(uploadEndpoint)
                 .post(body)
                 .addHeader("apikey", supabasePublishableKey)
-                .addHeader("Authorization", "Bearer $supabasePublishableKey")
+                .addHeader("Authorization", "Bearer ${storageToken()}")
                 .addHeader("Content-Type", contentType)
-                .addHeader("x-upsert", "true")
+                .addHeader("x-upsert", "false")
                 .build()
 
             client.newCall(request).execute().use { response ->
@@ -235,7 +242,7 @@ class MediaStorageService {
                     .url(bulkEndpoint)
                     .delete(payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
                     .addHeader("apikey", supabasePublishableKey)
-                    .addHeader("Authorization", "Bearer $supabasePublishableKey")
+                    .addHeader("Authorization", "Bearer ${storageToken()}")
                     .addHeader("Content-Type", "application/json")
                     .build()
 
@@ -265,7 +272,7 @@ class MediaStorageService {
                             .url(singleUrl)
                             .delete()
                             .addHeader("apikey", supabasePublishableKey)
-                            .addHeader("Authorization", "Bearer $supabasePublishableKey")
+                            .addHeader("Authorization", "Bearer ${storageToken()}")
                             .build()
                         client.newCall(req).execute().use { res ->
                             if (res.isSuccessful || res.code == 404) {
@@ -299,7 +306,7 @@ class MediaStorageService {
                 .url(listEndpoint)
                 .post(body)
                 .addHeader("apikey", supabasePublishableKey)
-                .addHeader("Authorization", "Bearer $supabasePublishableKey")
+                .addHeader("Authorization", "Bearer ${storageToken()}")
                 .addHeader("Content-Type", "application/json")
                 .build()
 
@@ -334,7 +341,7 @@ class MediaStorageService {
         bytes: ByteArray,
         onProgress: (Float) -> Unit
     ): Result<UploadResult> {
-        val objectPath = "$chatId/${System.currentTimeMillis()}-$safeFileName"
+        val objectPath = "${ownerFolder()}/$chatId/${System.currentTimeMillis()}-$safeFileName"
         val encodedPath = objectPath.split("/").joinToString("/") { segment ->
             URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
         }
@@ -351,9 +358,9 @@ class MediaStorageService {
             .url(uploadEndpoint)
             .post(body)
             .addHeader("apikey", supabasePublishableKey)
-            .addHeader("Authorization", "Bearer $supabasePublishableKey")
+            .addHeader("Authorization", "Bearer ${storageToken()}")
             .addHeader("Content-Type", contentType)
-            .addHeader("x-upsert", "true")
+            .addHeader("x-upsert", "false")
             .build()
 
         client.newCall(request).execute().use { response ->

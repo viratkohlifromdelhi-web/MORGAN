@@ -311,6 +311,23 @@ fun ChessGameScreen(
         return
     }
 
+    if (room.game.phaseEnum == ChessRoomStatus.CLOSED) {
+        Box(
+            modifier = modifier.fillMaxSize().background(colors.canvas).statusBarsPadding().navigationBarsPadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    room.meta.closedReason.ifBlank { "Chess room is closed." },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary
+                )
+                MorganPillButton(text = "Back to Games", onClick = onLeaveRoom)
+            }
+        }
+        return
+    }
+
     // Waiting Room — shared GameWaitingRoomView + live Host Time Control chips
     if (room.game.phaseEnum == ChessRoomStatus.WAITING) {
         val hostPlayer = room.players[room.meta.hostUid] ?: room.players.values.firstOrNull()
@@ -580,14 +597,16 @@ fun ChessGameScreen(
             val to = game.lastMoveUci.substring(2, 4)
             val moveEvent = game.lastMoveEvent
             val movedPiece = livePieces[to]
-            val victimPiece = prevSnapshot[to]?.takeIf { it.side != movedPiece?.side }
+            val victimSquare = if (movedPiece?.type == ChessPieceType.PAWN && from[0] != to[0] &&
+                prevSnapshot[to] == null) "${to[0]}${from[1]}" else to
+            val victimPiece = prevSnapshot[victimSquare]?.takeIf { it.side != movedPiece?.side }
             glideFromSq = from
             glideToSq = to
             glidePiece = movedPiece
             settleSq = null
 
             if (victimPiece != null) {
-                capturedGhostSq = to
+                capturedGhostSq = victimSquare
                 capturedGhostPiece = victimPiece
             } else {
                 capturedGhostSq = null
@@ -613,7 +632,7 @@ fun ChessGameScreen(
 
             fun playArrivalSound() {
                 when (moveEvent) {
-                    "CHECKMATE" -> FeedbackManager.playVictoryFanfare()
+                    "CHECKMATE" -> if (game.winnerUid == currentUserId) FeedbackManager.playVictoryFanfare() else FeedbackManager.playChessCheck()
                     "CHECK" -> FeedbackManager.playChessCheck()
                     "PROMOTION" -> FeedbackManager.playChessPromote()
                     "CASTLE" -> FeedbackManager.playChessCastle()
@@ -665,6 +684,7 @@ fun ChessGameScreen(
 
     var lastCelebratedResult by remember(roomCode) { mutableStateOf("") }
     LaunchedEffect(game.phase, game.winnerUid, game.resultReason) {
+        if (game.phaseEnum != ChessRoomStatus.FINISHED) lastCelebratedResult = ""
         val sig = "${game.phase}:${game.winnerUid}:${game.resultReason}"
         if (game.phaseEnum == ChessRoomStatus.FINISHED && sig != lastCelebratedResult) {
             lastCelebratedResult = sig

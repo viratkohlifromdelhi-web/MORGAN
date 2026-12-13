@@ -45,12 +45,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -91,33 +93,36 @@ fun MorganInAppNotificationBanner(
 ) {
     val colors = MorganTheme.colors
     var dragOffsetY by remember(banner?.id) { mutableFloatStateOf(0f) }
+    var isDragging by remember(banner?.id) { mutableStateOf(false) }
 
     LaunchedEffect(banner?.id) {
+        dragOffsetY = 0f
+        isDragging = false
         if (banner != null) {
-            delay(4_800L)
-            onDismiss(banner.id)
+            var visibleMs = 0L
+            while (visibleMs < 4_800L) {
+                delay(100L)
+                if (!isDragging) visibleMs += 100L
+            }
+            if (!isDragging) onDismiss(banner.id)
         }
     }
 
     AnimatedVisibility(
         visible = banner != null,
         enter = slideInVertically(
-            initialOffsetY = { -it - 40 },
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            )
-        ) + fadeIn(tween(180)) + scaleIn(
-            initialScale = 0.94f,
-            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)
-        ),
+            initialOffsetY = { -10.dp.value.toInt() - 24 },
+            animationSpec = tween(175, easing = com.example.ui.theme.MorganMotion.ArriveEasing)
+        ) + fadeIn(tween(140)),
         exit = slideOutVertically(
-            targetOffsetY = { -it - 36 },
-            animationSpec = tween(220, easing = FastOutSlowInEasing)
-        ) + fadeOut(tween(180)),
+            targetOffsetY = { -it - 24 },
+            animationSpec = tween(155, easing = com.example.ui.theme.MorganMotion.ExitEasing)
+        ) + fadeOut(tween(130)),
         modifier = modifier
     ) {
-        val item = banner ?: return@AnimatedVisibility
+        val retained = remember { androidx.compose.runtime.mutableStateOf(banner) }
+        if (banner != null) androidx.compose.runtime.SideEffect { retained.value = banner }
+        val item = banner ?: retained.value ?: return@AnimatedVisibility
         val isLudo = item.kind == InAppBannerKind.LUDO_INVITE
         val isSnakes = item.kind == InAppBannerKind.SNAKES_INVITE
         val isChess = item.kind == InAppBannerKind.CHESS_INVITE
@@ -141,7 +146,7 @@ fun MorganInAppNotificationBanner(
         val cardBgEnd = if (colors.isDark) Color(0xF5151210) else Color(0xFA171311)
 
         val pulseTransition = rememberInfiniteTransition(label = "notif_pulse")
-        val pulseAlpha by pulseTransition.animateFloat(
+        val pulseAlpha = pulseTransition.animateFloat(
             initialValue = 0.45f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
@@ -171,16 +176,21 @@ fun MorganInAppNotificationBanner(
                 .pointerInput(item.id) {
                     detectVerticalDragGestures(
                         onVerticalDrag = { _, dragAmount ->
+                            isDragging = true
                             dragOffsetY = (dragOffsetY + dragAmount).coerceAtMost(0f)
                         },
                         onDragEnd = {
-                            if (dragOffsetY < -44f) {
+                            isDragging = false
+                            if (dragOffsetY < -44.dp.toPx()) {
                                 onDismiss(item.id)
                             } else {
                                 dragOffsetY = 0f
                             }
                         },
-                        onDragCancel = { dragOffsetY = 0f }
+                        onDragCancel = {
+                            isDragging = false
+                            dragOffsetY = 0f
+                        }
                     )
                 }
                 .clip(RoundedCornerShape(22.dp))
@@ -197,8 +207,8 @@ fun MorganInAppNotificationBanner(
                         brush = Brush.horizontalGradient(
                             listOf(
                                 Color.Transparent,
-                                accentStart.copy(alpha = 0.70f * pulseAlpha),
-                                accentEnd.copy(alpha = 0.70f * pulseAlpha),
+                                accentStart.copy(alpha = 0.70f * pulseAlpha.value),
+                                accentEnd.copy(alpha = 0.70f * pulseAlpha.value),
                                 Color.Transparent
                             )
                         ),
@@ -207,7 +217,13 @@ fun MorganInAppNotificationBanner(
                         cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
                     )
                 }
-                .clickable { onOpen(item) }
+                .clickable {
+                    com.example.data.FeedbackManager.dispatchUi(
+                        com.example.data.feedback.FeedbackEventKind.UI_ROW_OPEN,
+                        id = "banner_open_${item.id}"
+                    )
+                    onOpen(item)
+                }
                 .testTag("in_app_notification_banner")
         ) {
             Row(
@@ -310,11 +326,12 @@ fun MorganInAppNotificationBanner(
                             .size(11.dp)
                             .clip(CircleShape)
                             .background(Color(0xFF171311))
+                            .graphicsLayer { alpha = pulseAlpha.value }
                             .padding(2.dp)
                             .clip(CircleShape)
                             .background(
                                 (if (isLudo) Color(0xFFF5B041) else Color(0xFF22C55E))
-                                    .copy(alpha = pulseAlpha)
+                                    .copy(alpha = 1f)
                             )
                     )
                 }
@@ -381,7 +398,13 @@ fun MorganInAppNotificationBanner(
 
                 // Quick Open / Join Pill CTA
                 Surface(
-                    onClick = { onOpen(item) },
+                    onClick = {
+                        com.example.data.FeedbackManager.dispatchUi(
+                            com.example.data.feedback.FeedbackEventKind.UI_ROW_OPEN,
+                            id = "banner_cta_${item.id}"
+                        )
+                        onOpen(item)
+                    },
                     shape = RoundedCornerShape(100.dp),
                     color = accentStart,
                     modifier = Modifier
@@ -406,7 +429,13 @@ fun MorganInAppNotificationBanner(
                 }
 
                 IconButton(
-                    onClick = { onDismiss(item.id) },
+                    onClick = {
+                        com.example.data.FeedbackManager.dispatchUi(
+                            com.example.data.feedback.FeedbackEventKind.UI_BACK_CLOSE,
+                            id = "banner_dismiss_${item.id}"
+                        )
+                        onDismiss(item.id)
+                    },
                     modifier = Modifier
                         .size(36.dp)
                         .testTag("in_app_notification_dismiss")

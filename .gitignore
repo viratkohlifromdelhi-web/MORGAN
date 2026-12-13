@@ -19,3 +19,8 @@ debug.keystore
 *-debug.log
 .build-outputs/
 public/assets/aistudio/
+
+/app/google-services.json
+/app/release.keystore
+/app/build/
+/node_modules/

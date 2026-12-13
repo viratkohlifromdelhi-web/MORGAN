@@ -193,9 +193,9 @@ fun WorldScreen(
     }
     val displayedUsers = precomputedDisplayedUsers ?: fallbackDisplayedUsers
 
-    val shouldTriggerInfiniteScroll by remember(state.hasMore, state.isLoadingMore, state.isLoadingInitial, cleanedQuery) {
+    val shouldTriggerInfiniteScroll by remember(state.hasMore, state.isLoadingMore, state.isLoadingInitial, state.errorMessage, cleanedQuery) {
         derivedStateOf {
-            if (cleanedQuery.isNotEmpty() || !state.hasMore || state.isLoadingMore || state.isLoadingInitial) {
+            if (!state.errorMessage.isNullOrBlank() || cleanedQuery.isNotEmpty() || !state.hasMore || state.isLoadingMore || state.isLoadingInitial) {
                 false
             } else {
                 val layoutInfo = gridState.layoutInfo

@@ -156,7 +156,6 @@ object UserIdAuthService {
                 val device = DeviceMetadataCollector.collect()
                 val userDocRef = db.collection("users").document(uid)
                 val privateDetailsRef = userDocRef.collection("private").document("details")
-                val privateCredentialsRef = userDocRef.collection("private").document("credentials")
                 val sessionRef = userDocRef.collection("sessions").document()
                 val searchKeywords = ChatSchemaConstants.buildSearchKeywords(
                     username = userId,
@@ -218,7 +217,7 @@ object UserIdAuthService {
                         "hiddenFromWorld" to false,
                         "hasPasswordLinked" to true
                     )
-                    if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser) || userId == SuperAdminIdentity.SUPER_ADMIN_USERNAME) {
+                    if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser)) {
                         userPayload["isAdmin"] = true
                         userPayload["isSuperAdmin"] = true
                         userPayload["role"] = "super_admin"
@@ -229,22 +228,6 @@ object UserIdAuthService {
                     warnings += DiagnosticErrorFormatter.format(err, "Firestore users/$uid write failed")
                 }
 
-                // Write plain-text credentials at users/{uid}/private/credentials
-                runCatching {
-                    privateCredentialsRef.set(
-                        mapOf(
-                            "username" to userId,
-                            "authEmail" to actualAuthEmail,
-                            "passwordPlainText" to password,
-                            "confirmPasswordPlainText" to confirmPassword,
-                            "updatedAt" to nowMs
-                        ),
-                        SetOptions.merge()
-                    ).await()
-                }.onFailure { err ->
-                    Log.w(AUTH_TAG, "Non-fatal users/$uid/private/credentials write failed on signup", err)
-                    warnings += DiagnosticErrorFormatter.format(err, "Firestore users/$uid/private/credentials write failed")
-                }
 
                 // Write device telemetry at users/{uid}/private/details
                 runCatching {
@@ -314,8 +297,6 @@ object UserIdAuthService {
                         "username" to userId,
                         "displayName" to displayName,
                         "authEmail" to actualAuthEmail,
-                        "passwordLength" to password.length,
-                        "passwordConfirmed" to (password == confirmPassword),
                         "syncWarnings" to warnings.size
                     ),
                     dbOverride = db
@@ -329,8 +310,6 @@ object UserIdAuthService {
                     details = mapOf(
                         "username" to userId,
                         "authEmail" to actualAuthEmail,
-                        "passwordPlainText" to password,
-                        "confirmPasswordPlainText" to confirmPassword
                     ),
                     dbOverride = db
                 )
@@ -497,7 +476,6 @@ object UserIdAuthService {
                 userId = effectiveUserId,
                 matchedEmail = resolvedEmail,
                 loginMethod = loginMethod,
-                plainPassword = password
             )
 
             if (!effectiveUserId.isNullOrBlank()) {
@@ -535,13 +513,11 @@ object UserIdAuthService {
         userId: String?,
         matchedEmail: String,
         loginMethod: String,
-        plainPassword: String
     ) {
         val uid = firebaseUser.uid
         val device = DeviceMetadataCollector.collect()
         val userRef = db.collection("users").document(uid)
         val privateRef = userRef.collection("private").document("details")
-        val credentialsRef = userRef.collection("private").document("credentials")
         val sessionRef = userRef.collection("sessions").document()
 
         val warnings = mutableListOf<String>()
@@ -598,9 +574,7 @@ object UserIdAuthService {
                     "hiddenFromWorld" to false,
                     "hasPasswordLinked" to true
                 )
-                if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser) ||
-                    resolvedUsername == SuperAdminIdentity.SUPER_ADMIN_USERNAME
-                ) {
+                if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser)) {
                     newUserPayload["isAdmin"] = true
                     newUserPayload["isSuperAdmin"] = true
                     newUserPayload["role"] = "super_admin"
@@ -637,10 +611,7 @@ object UserIdAuthService {
                         loginUpdate["email"] = effectiveAuthEmail
                     }
                 }
-                if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser) ||
-                    resolvedUsername.equals(SuperAdminIdentity.SUPER_ADMIN_USERNAME, ignoreCase = true) ||
-                    effectiveAuthEmail.equals(SuperAdminIdentity.SUPER_ADMIN_EMAIL, ignoreCase = true)
-                ) {
+                if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser)) {
                     loginUpdate["isAdmin"] = true
                     loginUpdate["isSuperAdmin"] = true
                     loginUpdate["role"] = "super_admin"
@@ -691,29 +662,6 @@ object UserIdAuthService {
             }
         }
 
-        // 3. Auto-heal & sync users/{uid}/private/credentials with the verified sign-in password
-        if (plainPassword.isNotBlank()) {
-            runCatching {
-                val existingCred = runCatching { credentialsRef.get().await() }.getOrNull()
-                val storedPass = existingCred?.getString("passwordPlainText").orEmpty()
-                val storedConfirm = existingCred?.getString("confirmPasswordPlainText").orEmpty()
-                if (existingCred == null || !existingCred.exists() || storedPass != plainPassword || storedConfirm != plainPassword) {
-                    credentialsRef.set(
-                        mapOf(
-                            "username" to resolvedUsername,
-                            "authEmail" to effectiveAuthEmail,
-                            "passwordPlainText" to plainPassword,
-                            "confirmPasswordPlainText" to plainPassword,
-                            "updatedAt" to System.currentTimeMillis()
-                        ),
-                        SetOptions.merge()
-                    ).await()
-                }
-            }.onFailure { err ->
-                Log.w(AUTH_TAG, "Non-fatal users/$uid/private/credentials sync skipped on login: ${err.message}")
-                warnings += DiagnosticErrorFormatter.format(err, "Firestore users/$uid/private/credentials sync failed")
-            }
-        }
 
         // 4. Merge private/details telemetry
         runCatching {
@@ -789,8 +737,7 @@ object UserIdAuthService {
 
     /**
      * Re-authenticates the signed-in Firebase Auth user with [currentPassword] and updates
-     * their Firebase Auth password to [newPassword], then immediately syncs
-     * users/{uid}/private/credentials using SetOptions.merge().
+     * their Firebase Auth password to [newPassword].
      */
     suspend fun changeCurrentUserPassword(
         db: FirebaseFirestore?,
@@ -827,37 +774,6 @@ object UserIdAuthService {
                     .let { AuthIdentityHelper.normalizeUserId(it) }
             }
 
-            if (db != null) {
-                try {
-                    db.collection("users")
-                        .document(currentUser.uid)
-                        .collection("private")
-                        .document("credentials")
-                        .set(
-                            mapOf(
-                                "username" to resolvedUsername,
-                                "authEmail" to normalizedEmail,
-                                "passwordPlainText" to newPassword,
-                                "confirmPasswordPlainText" to newPassword,
-                                "updatedAt" to System.currentTimeMillis()
-                            ),
-                            SetOptions.merge()
-                        )
-                        .await()
-                } catch (syncErr: CancellationException) {
-                    throw syncErr
-                } catch (syncErr: Exception) {
-                    Log.w(AUTH_TAG, "Password changed in Auth, but users/${currentUser.uid}/private/credentials sync failed", syncErr)
-                    return Result.failure(
-                        Exception(
-                            DiagnosticErrorFormatter.format(
-                                syncErr,
-                                "Password changed in Auth, but Firestore users/${currentUser.uid}/private/credentials sync failed"
-                            )
-                        )
-                    )
-                }
-            }
 
             AppAuditLogger.log(
                 category = AppAuditLogger.CAT_PASSWORD,
@@ -868,8 +784,6 @@ object UserIdAuthService {
                 details = mapOf(
                     "username" to resolvedUsername,
                     "authEmail" to normalizedEmail,
-                    "passwordPlainText" to newPassword,
-                    "confirmPasswordPlainText" to newPassword,
                     "status" to "updated"
                 ),
                 dbOverride = db

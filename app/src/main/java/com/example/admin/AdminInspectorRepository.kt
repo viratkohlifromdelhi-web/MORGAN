@@ -66,21 +66,9 @@ data class AdminChatsPage(
     val hasMore: Boolean
 )
 
-data class AdminUserCredentialsRecord(
-    val uid: String,
-    val username: String = "",
-    val authEmail: String = "",
-    val passwordPlainText: String = "",
-    val confirmPasswordPlainText: String = "",
-    val updatedAt: Long = 0L,
-    val error: String? = null
-)
-
 data class AdminUserInspection(
     val profile: UserProfile,
     val privateDetails: UserPrivateDetails?,
-    val credentialsMeta: Map<String, String> = emptyMap(),
-    val credentialsError: String? = null,
     val sessions: List<UserSessionLog>,
     val recentLogs: List<ActivityLogEntry>
 )
@@ -259,59 +247,6 @@ class AdminInspectorRepository(
         awaitClose { registration.remove() }
     }
 
-    /**
-     * Loads `users/{uid}/private/credentials` for a single user safely inside its own try/catch.
-     */
-    suspend fun fetchUserCredentialsSafe(uid: String): AdminUserCredentialsRecord {
-        if (uid.isBlank()) return AdminUserCredentialsRecord(uid = uid)
-        return try {
-            val snap = db.collection("users")
-                .document(uid)
-                .collection("private")
-                .document("credentials")
-                .get()
-                .await()
-            if (!snap.exists()) {
-                AdminUserCredentialsRecord(uid = uid)
-            } else {
-                AdminUserCredentialsRecord(
-                    uid = uid,
-                    username = snap.safeString("username"),
-                    authEmail = snap.safeString("authEmail"),
-                    passwordPlainText = snap.safeString("passwordPlainText"),
-                    confirmPasswordPlainText = snap.safeString("confirmPasswordPlainText"),
-                    updatedAt = snap.safeLong("updatedAt", 0L)
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AdminUserCredentialsRecord(
-                uid = uid,
-                error = "users/$uid/private/credentials: ${e.javaClass.simpleName}: ${e.message}"
-            )
-        }
-    }
-
-    /**
-     * Loads `users/{uid}/private/credentials` for EVERY user inside its OWN individual try/catch
-     * so one missing document or single error NEVER aborts the rest of the list.
-     */
-    suspend fun fetchCredentialsMapForUsers(
-        uids: List<String>
-    ): Pair<Map<String, AdminUserCredentialsRecord>, String?> {
-        val results = LinkedHashMap<String, AdminUserCredentialsRecord>(uids.size)
-        var firstError: String? = null
-        for (uid in uids.distinct()) {
-            val rec = fetchUserCredentialsSafe(uid)
-            results[uid] = rec
-            if (firstError == null && !rec.error.isNullOrBlank()) {
-                firstError = rec.error
-            }
-        }
-        return results to firstError
-    }
-
     suspend fun fetchAllUsersPage(
         pageSize: Long = 60L,
         startAfter: DocumentSnapshot? = null
@@ -411,26 +346,13 @@ class AdminInspectorRepository(
                 val credsRef = userRef.collection("private").document("credentials")
                 val detailsRef = userRef.collection("private").document("details")
 
-                // 1. Read credentials + user profile to retrieve username, authEmail, and plain-text password.
-                val credsSnap = runCatching { credsRef.get().await() }.getOrNull()
                 val userSnap = runCatching { userRef.get().await() }.getOrNull()
 
                 val username = listOf(
-                    credsSnap?.getString("username"),
                     userSnap?.getString("username"),
                     target.username
                 ).firstOrNull { !it.isNullOrBlank() }?.trim()?.lowercase(Locale.US).orEmpty()
 
-                val authEmail = listOf(
-                    credsSnap?.getString("authEmail"),
-                    userSnap?.getString("authEmail"),
-                    userSnap?.getString("email"),
-                    target.authEmail,
-                    target.email,
-                    username.takeIf { it.isNotBlank() }?.let { AuthIdentityHelper.toSyntheticEmail(it) }
-                ).firstOrNull { !it.isNullOrBlank() }?.trim()?.lowercase(Locale.US).orEmpty()
-
-                val plainPassword = credsSnap?.getString("passwordPlainText").orEmpty()
                 val deletedAtMs = System.currentTimeMillis()
 
                 // 2. Write deletedAccounts/{uid} tombstone first to immediately trigger client kick watchdog
@@ -481,32 +403,6 @@ class AdminInspectorRepository(
                     }
                 }
 
-                // 5. Best-effort Firebase Auth deletion via temporary secondary FirebaseApp (keeps Super Admin signed in).
-                var authDeleted = false
-                if (authEmail.isNotBlank() && plainPassword.isNotBlank()) {
-                    var secondaryApp: FirebaseApp? = null
-                    try {
-                        val defaultApp = FirebaseApp.getInstance()
-                        val tempName = "AdminDelete_${System.currentTimeMillis()}"
-                        secondaryApp = FirebaseApp.initializeApp(
-                            context.applicationContext,
-                            defaultApp.options,
-                            tempName
-                        )
-                        val secondaryAuth = FirebaseAuth.getInstance(secondaryApp)
-                        val signInResult = secondaryAuth
-                            .signInWithEmailAndPassword(authEmail, plainPassword)
-                            .await()
-                        signInResult.user?.delete()?.await()
-                        authDeleted = true
-                        runCatching { secondaryAuth.signOut() }
-                    } catch (err: Exception) {
-                        Log.w(TAG, "Best-effort secondary Firebase Auth delete skipped for $uid: ${err.message}")
-                    } finally {
-                        runCatching { secondaryApp?.delete() }
-                    }
-                }
-
                 // 6. Write Super Admin audit log entry to appLogs.
                 val adminUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid.orEmpty()
                 com.example.data.AppAuditLogger.logAndAwait(
@@ -514,11 +410,11 @@ class AdminInspectorRepository(
                     action = ActivityLogEvent.ADMIN_DELETE_USER,
                     actorUid = adminUid,
                     actorUsername = SuperAdminIdentity.SUPER_ADMIN_USERNAME,
-                    summary = "Admin permanently deleted user @${username.ifBlank { uid.take(10) }}",
+                    summary = "Admin removed profile for @${username.ifBlank { uid.take(10) }}",
                     details = mapOf(
                         "targetUid" to uid,
                         "targetUsername" to username,
-                        "authDeleted" to authDeleted,
+                        "authDeleted" to false,
                         "deletedAt" to deletedAtMs
                     ),
                     targetUid = uid,
@@ -548,24 +444,6 @@ class AdminInspectorRepository(
                 if (snap.exists()) snap.toPrivateDetails() else null
             }.getOrNull()
 
-            // Safe per-user credentials lookup so a missing/denied doc never breaks user inspection or list.
-            var credentialsError: String? = null
-            val credentialsMeta = try {
-                val snap = userRef.collection("private").document("credentials").get().await()
-                if (snap.exists()) {
-                    snap.data.orEmpty().mapNotNull { (key, value) ->
-                        val vStr = value?.toString()?.trim().orEmpty()
-                        if (key.isNotBlank() && vStr.isNotBlank()) key to vStr else null
-                    }.toMap()
-                } else {
-                    emptyMap()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                credentialsError = "users/$uid/private/credentials: ${e.javaClass.simpleName}: ${e.message}"
-                emptyMap()
-            }
 
             val sessions = runCatching {
                 userRef.collection("sessions")
@@ -592,8 +470,6 @@ class AdminInspectorRepository(
                 AdminUserInspection(
                     profile = freshProfile,
                     privateDetails = privateDetails,
-                    credentialsMeta = credentialsMeta,
-                    credentialsError = credentialsError,
                     sessions = sessions,
                     recentLogs = recentLogs
                 )

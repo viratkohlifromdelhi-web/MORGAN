@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FeedbackManager
+import com.example.data.feedback.FeedbackEventKind
 
 /**
  * Strict 8.dp design rhythm tokens for Morgan.
@@ -159,7 +161,7 @@ fun MorganHeaderIconButton(
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = modifier
-            .size(38.dp)
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(CircleShape)
             .morganBounceClick(
                 pressedScale = 0.90f,
@@ -209,7 +211,7 @@ fun MorganHeaderIconButton(
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = modifier
-            .size(38.dp)
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(CircleShape)
             .morganBounceClick(
                 pressedScale = 0.90f,
@@ -278,9 +280,15 @@ fun MorganFilterChip(
             .height(34.dp)
             .clip(pillShape)
             .morganBounceClick(
-                pressedScale = 0.96f,
-                playSound = true,
-                onClick = onClick
+                pressedScale = 0.968f,
+                haptic = false,
+                playSound = false,
+                onClick = {
+                    if (!selected) {
+                        FeedbackManager.dispatchUi(FeedbackEventKind.UI_FILTER_SELECT, id = "chip_$label")
+                    }
+                    onClick()
+                }
             )
     ) {
         Row(
@@ -399,7 +407,7 @@ fun MorganEmptyState(
             Spacer(modifier = Modifier.height(MorganSpacing.xl))
             Surface(
                 onClick = {
-                    FeedbackManager.playUiTap()
+                    FeedbackManager.dispatchUi(FeedbackEventKind.UI_PRIMARY_CTA, id = "empty_primary")
                     onPrimaryAction()
                 },
                 shape = CircleShape,
@@ -428,7 +436,7 @@ fun MorganEmptyState(
             Spacer(modifier = Modifier.height(MorganSpacing.md))
             Surface(
                 onClick = {
-                    FeedbackManager.playUiTap()
+                    FeedbackManager.dispatchUi(FeedbackEventKind.UI_CONTACT, id = "empty_secondary")
                     onSecondaryAction()
                 },
                 shape = CircleShape,

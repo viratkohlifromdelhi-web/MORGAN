@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -37,6 +38,23 @@ fun resolveBuildSecret(name: String): String? {
   return null
 }
 
+val versionPropertiesFile = rootProject.file("version.properties")
+require(versionPropertiesFile.isFile) { "Missing version.properties at ${versionPropertiesFile.absolutePath}" }
+val appVersions = Properties().apply {
+  versionPropertiesFile.inputStream().use { load(it) }
+}
+val appVersionCode = appVersions.getProperty("VERSION_CODE")?.trim()?.toIntOrNull()
+  ?: error("VERSION_CODE must be an integer in version.properties")
+val appVersionName = appVersions.getProperty("VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+  ?: error("VERSION_NAME must be set in version.properties")
+val updatePageUrl = resolveBuildSecret("UPDATE_PAGE_URL")
+  ?: System.getenv("GITHUB_REPOSITORY")?.let { repository ->
+    val owner = repository.substringBefore('/')
+    val name = repository.substringAfter('/', "")
+    if (owner.isNotBlank() && name.isNotBlank()) "https://${owner}.github.io/${name}/" else ""
+  }.orEmpty()
+val escapedUpdatePageUrl = updatePageUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -45,14 +63,16 @@ android {
     applicationId = "com.aistudio.morganchat.kmpzqx"
     minSdk = 26
     targetSdk = 36
-    versionCode = 87
-    versionName = "1.86"
+    versionCode = appVersionCode
+    versionName = appVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
-      abiFilters += listOf("arm64-v8a")
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
     }
     resourceConfigurations += listOf("en")
+    buildConfigField("boolean", "FIREBASE_STORAGE_AUTH", (resolveBuildSecret("FIREBASE_STORAGE_AUTH") == "true").toString())
+    buildConfigField("String", "UPDATE_PAGE_URL", "\"$escapedUpdatePageUrl\"")
     buildConfigField(
       "String",
       "PUSH_DISPATCH_URL",
@@ -64,11 +84,11 @@ android {
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      val permanentKeystore = rootProject.file("app/release.keystore")
+      storeFile = if (permanentKeystore.exists()) permanentKeystore else rootProject.file("my-upload-key.jks")
+      storePassword = resolveBuildSecret("KEYSTORE_PASSWORD") ?: resolveBuildSecret("STORE_PASSWORD")
+      keyAlias = resolveBuildSecret("KEY_ALIAS") ?: "upload"
+      keyPassword = resolveBuildSecret("KEY_PASSWORD")
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -81,20 +101,20 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
-      isShrinkResources = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      isMinifyEnabled = true
+      isMinifyEnabled = false
       isShrinkResources = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
-      signingConfig = signingConfigs.getByName("debugConfig")
+      if (rootProject.file("debug.keystore").exists()) signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
   compileOptions {

@@ -1,5 +1,8 @@
 package com.example.dots
 
+import com.example.data.commitSeat
+import com.example.data.commitIfCurrent
+
 import android.util.Log
 import com.example.data.AppAuditLogger
 import com.example.data.FirebaseProvider
@@ -203,7 +206,7 @@ class DotsRepository {
                     "timestamp" to nowMs
                 )
             )
-            roomRef.updateChildren(updates).await()
+            roomRef.commitSeat(snap, updates)
             attachPresence(roomCode, uid)
             Result.success(roomCode)
         } catch (e: CancellationException) {
@@ -334,7 +337,10 @@ class DotsRepository {
                 updates["game/rematchReady"] = emptyMap<String, Boolean>()
             }
 
-            rtdb().reference.child(ROOT_ROOMS).child(room.meta.roomCode).updateChildren(updates).await()
+            rtdb().reference.child(ROOT_ROOMS).child(room.meta.roomCode).commitIfCurrent(
+                updates, "game/moveSeq" to game.moveSeq, "game/roundNumber" to game.roundNumber,
+                "game/currentTurnUid" to myUid, "game/phase" to DotsRoomStatus.PLAYING.wire,
+                "game/edges/$edgeKey" to null)
 
             if (isFinished) {
                 val me = room.players[myUid]
@@ -562,7 +568,7 @@ class DotsRepository {
     }
 
     fun observeOpenRooms(): Flow<List<DotsOpenRoomSummary>> = callbackFlow {
-        val ref = runCatching { rtdb().reference.child(ROOT_ROOMS) }.getOrNull()
+        val ref = runCatching { rtdb().reference.child(ROOT_ROOMS).orderByChild("meta/status").equalTo("waiting") }.getOrNull()
         if (ref == null) {
             trySend(emptyList())
             close()

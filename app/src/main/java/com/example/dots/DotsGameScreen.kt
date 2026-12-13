@@ -290,6 +290,23 @@ fun DotsGameScreen(
         return
     }
 
+    if (room.game.phaseEnum == DotsRoomStatus.CLOSED) {
+        Box(
+            modifier = modifier.fillMaxSize().background(colors.canvas).statusBarsPadding().navigationBarsPadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    room.meta.closedReason.ifBlank { "Dots & Boxes room is closed." },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary
+                )
+                MorganPillButton(text = "Back to Games", onClick = onLeaveRoom)
+            }
+        }
+        return
+    }
+
     // Waiting Room — uses shared GameWaitingRoomView with live room chat + Agora voice
     if (room.game.phaseEnum == DotsRoomStatus.WAITING) {
         val hostPlayer = room.players[room.meta.hostUid] ?: room.orderedPlayers.firstOrNull()
@@ -435,15 +452,30 @@ fun DotsGameScreen(
     var animatedEdgeKey by remember(roomCode) { mutableStateOf("") }
     var animatedBoxes by remember(roomCode) { mutableStateOf<List<String>>(emptyList()) }
     var lastAnimatedSeq by remember(roomCode) { mutableIntStateOf(game.moveSeq) }
+    var lastRound by remember(roomCode) { mutableIntStateOf(game.roundNumber) }
+    var isMoveAnimationSettled by remember(roomCode) { mutableStateOf(true) }
 
     // Warm Android audio HAL on room entry so Turn 1 stroke & pop sound with 0ms cold-start delay
     LaunchedEffect(roomCode) {
         FeedbackManager.warmUpAudioMixer()
     }
 
-    LaunchedEffect(game.moveSeq) {
+    LaunchedEffect(game.roundNumber, game.moveSeq) {
+        // A rematch starts a fresh sequence at zero. Discard the prior round's cursor
+        // and animation payload so moves in the new round can animate normally.
+        if (game.roundNumber != lastRound || game.moveSeq < lastAnimatedSeq) {
+            lastRound = game.roundNumber
+            lastAnimatedSeq = 0
+            animatedEdgeKey = ""
+            animatedBoxes = emptyList()
+            edgeDrawAnim.snapTo(1f)
+            boxPopAnim.snapTo(1f)
+            sparkAnim.snapTo(1f)
+            isMoveAnimationSettled = true
+        }
         if (game.moveSeq > lastAnimatedSeq && game.lastEdgeKey.isNotBlank()) {
             lastAnimatedSeq = game.moveSeq
+            isMoveAnimationSettled = false
             animatedEdgeKey = game.lastEdgeKey
             animatedBoxes = game.lastClaimedBoxes
 
@@ -454,27 +486,33 @@ fun DotsGameScreen(
                 FeedbackManager.playDotsLineDraw()
             }
 
-            launch {
-                edgeDrawAnim.snapTo(0f)
-                edgeDrawAnim.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring)
-            }
-            if (game.lastClaimedBoxes.isNotEmpty()) {
-                launch {
+            kotlinx.coroutines.coroutineScope {
+                val edgeJob = launch {
+                    edgeDrawAnim.snapTo(0f)
+                    edgeDrawAnim.animateTo(1f, com.example.ui.theme.MorganMotion.GamePhysicsSpring)
+                }
+                val boxJob = if (game.lastClaimedBoxes.isNotEmpty()) launch {
                     boxPopAnim.snapTo(0.35f)
                     boxPopAnim.animateTo(1f, com.example.ui.theme.MorganMotion.ReactionPopSpring)
-                }
-                launch {
+                } else null
+                val sparkJob = if (game.lastClaimedBoxes.isNotEmpty()) launch {
                     sparkAnim.snapTo(0f)
                     sparkAnim.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
-                }
+                } else null
+                edgeJob.join()
+                boxJob?.join()
+                sparkJob?.join()
             }
+            isMoveAnimationSettled = true
         }
     }
 
     // Victory fanfare when match ends
     var celebratedFinishRound by remember(roomCode) { mutableIntStateOf(-1) }
-    LaunchedEffect(game.phase, game.roundNumber) {
-        if (game.phaseEnum == DotsRoomStatus.FINISHED && celebratedFinishRound != game.roundNumber) {
+    val resultReady = isMoveAnimationSettled && lastRound == game.roundNumber &&
+        (game.lastEdgeKey.isBlank() || game.moveSeq == lastAnimatedSeq)
+    LaunchedEffect(game.phase, game.roundNumber, resultReady) {
+        if (game.phaseEnum == DotsRoomStatus.FINISHED && resultReady && celebratedFinishRound != game.roundNumber) {
             celebratedFinishRound = game.roundNumber
             FeedbackManager.playVictoryFanfare()
         }
@@ -951,7 +989,7 @@ fun DotsGameScreen(
         }
 
         // Victory Confetti & Ranked Podium Overlay
-        if (isFinished) {
+        if (isFinished && resultReady) {
             DotsConfettiOverlay(modifier = Modifier.fillMaxSize())
             val ranked = remember(orderedPlayers, game.scores) {
                 orderedPlayers.sortedByDescending { game.scores[it.uid] ?: 0 }

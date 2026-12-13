@@ -255,7 +255,7 @@ fun TruthDarePhysicsWheel(
         while (true) {
             val done = withFrameNanos { frameNanos ->
                 if (startNanos < 0L) {
-                    startNanos = frameNanos
+                    startNanos = frameNanos - (System.currentTimeMillis() - spinStartAtMs).coerceIn(0L, clampedDurationMs) * 1_000_000L
                     lastNanos = frameNanos
                 }
                 val elapsedSec = (frameNanos - startNanos) / 1_000_000_000.0
@@ -326,7 +326,6 @@ fun TruthDarePhysicsWheel(
             color = android.graphics.Color.argb(165, 226, 218, 210)
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-            flags = flags or Paint.STRIKE_THRU_TEXT_FLAG
         }
     }
     val strikeLinePaint = remember {

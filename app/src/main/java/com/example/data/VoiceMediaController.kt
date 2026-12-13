@@ -143,6 +143,8 @@ class VoicePlaybackManager(
                     .onFailure { Log.w(TAG, "Pause failed", it) }
                 tickerJob?.cancel()
                 _state.value = current.copy(isPlaying = false)
+                FeedbackManager.setVoiceNotePlaying(false)
+                FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.VOICE_NOTE_TOGGLE, id = "vn_pause_$messageId")
             } else {
                 val started = runCatching {
                     applyPlaybackSpeed(current.speed)
@@ -151,6 +153,8 @@ class VoicePlaybackManager(
                 if (started) {
                     startTicker()
                     _state.value = current.copy(isPlaying = true)
+                    FeedbackManager.setVoiceNotePlaying(true)
+                    FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.VOICE_NOTE_TOGGLE, id = "vn_play_$messageId")
                 } else {
                     Log.w(TAG, "Resume failed; resetting player")
                     release()
@@ -160,6 +164,7 @@ class VoicePlaybackManager(
         }
 
         release()
+        FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.VOICE_NOTE_TOGGLE, id = "vn_start_$messageId")
         currentUrl = url
         isPrepared = false
         _state.value = AudioPlaybackUiState(
@@ -218,6 +223,7 @@ class VoicePlaybackManager(
                             durationMs = duration,
                             positionMs = 0
                         )
+                        FeedbackManager.setVoiceNotePlaying(true)
                         startTicker()
                     } else {
                         Log.w(TAG, "Failed to start prepared MediaPlayer")
@@ -228,6 +234,7 @@ class VoicePlaybackManager(
                     if (mp !== mediaPlayer) return@setOnCompletionListener
                     tickerJob?.cancel()
                     _state.value = _state.value.copy(isPlaying = false, positionMs = 0)
+                    FeedbackManager.setVoiceNotePlaying(false)
                     runCatching { mp.seekTo(0) }
                 }
                 setOnErrorListener { mp, what, extra ->
@@ -265,7 +272,7 @@ class VoicePlaybackManager(
             else -> 1.0f
         }
         _state.value = current.copy(speed = nextSpeed)
-        if (current.activeMessageId == messageId && isPrepared) {
+        if (current.activeMessageId == messageId && isPrepared && current.isPlaying) {
             applyPlaybackSpeed(nextSpeed)
         }
     }
@@ -315,6 +322,7 @@ class VoicePlaybackManager(
         }
         mediaPlayer = null
         currentUrl = null
+        FeedbackManager.setVoiceNotePlaying(false)
         _state.value = AudioPlaybackUiState(speed = _state.value.speed)
     }
 

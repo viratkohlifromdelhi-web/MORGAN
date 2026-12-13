@@ -61,12 +61,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FeedbackManager
+import com.example.data.feedback.FeedbackEventKind
 import com.example.ui.theme.EspressoOnPrimary
 import com.example.ui.theme.EspressoPrimary
+import com.example.ui.theme.LocalReducedMotion
+import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.drawSlidingPillBase
 import com.example.ui.theme.measureSlidingPillTab
 import com.example.ui.theme.rememberSlidingPillDeckState
+import com.example.ui.theme.resolveContrastForeground
 
 /**
  * Squircle avatar shape (34% rounded square) for deliberate Material 3 Expressive shape contrast.
@@ -203,7 +207,7 @@ fun MorganTonalCard(
     if (onClick != null) {
         Surface(
             onClick = {
-                FeedbackManager.playUiTap()
+                FeedbackManager.dispatchUi(FeedbackEventKind.UI_ROW_OPEN, id = "tonal_card")
                 onClick()
             },
             shape = shape,
@@ -243,30 +247,38 @@ fun MorganPillButton(
     height: Dp = 52.dp
 ) {
     val colors = MorganTheme.colors
+    val reducedMotion = LocalReducedMotion.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled && !isLoading) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        targetValue = if (isPressed && enabled && !isLoading && !reducedMotion) 0.968f else 1f,
+        animationSpec = if (reducedMotion) tween(0) else if (isPressed) MorganMotion.ControlDownTween else MorganMotion.TactilePressSpring,
         label = "pill_btn_scale"
     )
 
-    val bg = when {
+    val solidFill = when {
         danger -> colors.danger
         secondary -> colors.surfaceElevated
         else -> colors.primary
-    }.copy(alpha = if (enabled && !isLoading) 1f else 0.45f)
+    }
+    val bg = solidFill.copy(alpha = if (enabled && !isLoading) 1f else 0.45f)
 
     val fg = when {
-        danger -> colors.onPrimary
         secondary -> colors.textPrimary
-        else -> colors.onPrimary
+        else -> resolveContrastForeground(
+            background = solidFill,
+            darkInk = Color(0xFF141210),
+            lightCream = Color(0xFFFAF8F4)
+        )
     }.copy(alpha = if (enabled && !isLoading) 1f else 0.72f)
 
     Surface(
         onClick = {
             if (enabled && !isLoading) {
-                FeedbackManager.playUiTap()
+                FeedbackManager.dispatchUi(
+                    if (danger) FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM else FeedbackEventKind.UI_PRIMARY_CTA,
+                    id = "pill_btn"
+                )
                 onClick()
             }
         },
@@ -482,7 +494,7 @@ fun MorganSegmentedPill(
                         .clip(CircleShape)
                         .clickable(enabled = enabled) {
                             if (!selected) {
-                                FeedbackManager.playUiTap()
+                                FeedbackManager.dispatchUi(FeedbackEventKind.UI_FILTER_SELECT, id = "seg_$idx")
                                 onSelect(idx)
                             }
                         },

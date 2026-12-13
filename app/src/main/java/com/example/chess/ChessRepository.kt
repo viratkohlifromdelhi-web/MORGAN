@@ -1,5 +1,8 @@
 package com.example.chess
 
+import com.example.data.commitSeat
+import com.example.data.commitIfCurrent
+
 import android.util.Log
 import com.example.data.AppAuditLogger
 import com.example.data.FirebaseProvider
@@ -208,7 +211,7 @@ class ChessRepository {
                     "timestamp" to nowMs
                 )
             )
-            roomRef.updateChildren(updates).await()
+            roomRef.commitSeat(snap, updates)
             attachPresence(roomCode, uid)
 
             AppAuditLogger.log(
@@ -398,8 +401,8 @@ class ChessRepository {
             }
 
             rtdb().reference.child(ROOT_ROOMS).child(room.meta.roomCode)
-                .updateChildren(updates)
-                .await()
+                .commitIfCurrent(updates, "game/moveSeq" to room.game.moveSeq,
+                    "game/phase" to ChessRoomStatus.PLAYING.wire, "game/turnStartedAt" to room.game.turnStartedAt)
 
             if (isFinished) {
                 AppAuditLogger.log(
@@ -434,6 +437,9 @@ class ChessRepository {
             if (room.game.phaseEnum != ChessRoomStatus.PLAYING) return Result.success(Unit)
             if (!room.meta.timeControlEnum.isTimed) return Result.success(Unit)
             val nowMs = System.currentTimeMillis()
+            val clock = if (timedOutSide == ChessSide.WHITE) room.game.whiteTimeMs else room.game.blackTimeMs
+            if (timedOutSide != room.game.turnSideEnum || room.game.effectiveTurnStartedAt <= 0L ||
+                ChessClockEngine.nowServerMs() - room.game.effectiveTurnStartedAt < clock) return Result.success(Unit)
             val winnerSide = timedOutSide.opposite
             val winner = room.playerForSide(winnerSide)
             val updates = mapOf<String, Any?>(
@@ -449,8 +455,8 @@ class ChessRepository {
                 "game/rematchReady" to emptyMap<String, Boolean>()
             )
             rtdb().reference.child(ROOT_ROOMS).child(room.meta.roomCode)
-                .updateChildren(updates)
-                .await()
+                .commitIfCurrent(updates, "game/moveSeq" to room.game.moveSeq,
+                    "game/phase" to ChessRoomStatus.PLAYING.wire, "game/turnStartedAt" to room.game.turnStartedAt)
 
             AppAuditLogger.log(
                 category = AppAuditLogger.CAT_CHESS,
@@ -785,7 +791,7 @@ class ChessRepository {
     }
 
     fun observeOpenRooms(): Flow<List<ChessOpenRoomSummary>> = callbackFlow {
-        val ref = runCatching { rtdb().reference.child(ROOT_ROOMS) }.getOrNull()
+        val ref = runCatching { rtdb().reference.child(ROOT_ROOMS).orderByChild("meta/status").equalTo("waiting") }.getOrNull()
         if (ref == null) {
             trySend(emptyList())
             close()

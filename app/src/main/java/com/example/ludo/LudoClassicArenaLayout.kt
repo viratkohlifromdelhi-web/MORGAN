@@ -90,7 +90,7 @@ import com.example.data.VoiceCallManager
 import com.example.ui.components.KineticStickerMiniPill
 import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.rememberMorganGifImageLoader
-import com.example.ui.components.rememberShimmerBrush
+import com.example.ui.components.rememberShimmerModifier
 import kotlinx.coroutines.launch
 
 /**
@@ -178,6 +178,7 @@ internal fun LudoClassicArenaPanel(
     lastRolledFaceBySeat: Map<Int, Int>,
     rollCalloutBySeat: Map<Int, LudoDiceCallout>,
     diceTumbleUntilElapsedMs: Long,
+    onMotionChanged: (Boolean) -> Unit,
     onRollDice: () -> Unit,
     onTokenTapped: (Int) -> Unit,
     onToggleChatExpanded: () -> Unit,
@@ -277,6 +278,7 @@ internal fun LudoClassicArenaPanel(
                 boardTheme = theme,
                 roomKey = "${boardState.activeRoomCode.orEmpty()}_${game.matchId}",
                 diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                onMotionChanged = onMotionChanged,
                 pauseIdleAnimations = isChatExpanded,
                 modifier = Modifier.size(boardSize)
             )
@@ -691,7 +693,7 @@ private fun ClassicArenaFloatingBubbleContent(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(rememberShimmerBrush())
+                                .then(rememberShimmerModifier())
                         )
                     },
                     error = {
@@ -1196,7 +1198,7 @@ private fun ClassicArenaCenterDiceTray(
     val squashX = remember { androidx.compose.animation.core.Animatable(1f) }
     val squashY = remember { androidx.compose.animation.core.Animatable(1f) }
 
-    androidx.compose.runtime.LaunchedEffect(isRolling, diceValue) {
+    androidx.compose.runtime.LaunchedEffect(isRolling, if (isRolling) null else diceValue) {
         if (isRolling) {
             kotlinx.coroutines.coroutineScope {
                 launch {

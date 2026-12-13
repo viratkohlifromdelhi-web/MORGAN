@@ -5,7 +5,7 @@
     "status": {
       ".read": "auth != null",
       "$uid": {
-        ".write": "auth != null && (auth.uid == $uid || auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
+        ".write": "auth != null && (auth.uid == $uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
         ".validate": "!newData.exists() || (newData.hasChildren(['online', 'lastChanged']) && newData.child('online').isBoolean() && newData.child('lastChanged').isNumber())"
       }
     },
@@ -18,58 +18,32 @@
       }
     },
     "ludoRooms": {
-      ".read": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
+      ".read": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || (query.orderByChild == 'meta/status' && query.equalTo == 'waiting'))",
       "$roomCode": {
-        ".read": "auth != null",
-        ".write": "auth != null",
-        "meta": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
-        "players": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
-        "connected": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
-        "game": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
-        "tokens": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
-        "reactions": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
-        "soundboard": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
+        ".read": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || !data.exists() || data.child('meta/status').val() == 'waiting' || data.child('players').hasChild(auth.uid))",
+        ".write": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || (!data.exists() && newData.child('meta/hostUid').val() == auth.uid && newData.child('players').hasChild(auth.uid)) || (data.exists() && (data.child('players').hasChild(auth.uid) || (data.child('meta/status').val() == 'waiting' && newData.child('players').child(auth.uid).child('uid').val() == auth.uid)) && (newData.exists() || data.child('meta/hostUid').val() == auth.uid)))",
         "chat": {
-          ".indexOn": ["ts"],
-          ".read": "auth != null",
-          ".write": "auth != null"
+          ".indexOn": [
+            "ts"
+          ]
         },
         "adminOverrides": {
-          ".read": "auth != null",
-          ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
           "nextDice": {
             "$seat": {
-              ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 6"
+              ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 6 && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || data.val() == newData.val())"
             }
           },
           "shieldedSeats": {
             "$seat": {
-              ".validate": "newData.isBoolean()"
+              ".validate": "newData.isBoolean() && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || data.val() == newData.val())"
             }
           }
-        }
-      }
+        },
+        ".validate": "newData.hasChildren(['meta', 'game']) && (!data.exists() || newData.child('meta/hostUid').val() == data.child('meta/hostUid').val() || data.child('meta/hostUid').val() == auth.uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')"
+      },
+      ".indexOn": [
+        "meta/status"
+      ]
     },
     "voicePresence": {
       ".read": "auth != null",
@@ -88,40 +62,20 @@
       }
     },
     "snakesRooms": {
-      ".read": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
+      ".read": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || (query.orderByChild == 'meta/status' && query.equalTo == 'waiting'))",
       "$roomCode": {
-        ".read": "auth != null",
-        ".write": "auth != null",
-        "meta": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
-        "players": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
-        "positions": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
-        "connected": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
-        "game": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
-        "reactions": {
-          ".read": "auth != null",
-          ".write": "auth != null"
-        },
+        ".read": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || !data.exists() || data.child('meta/status').val() == 'waiting' || data.child('players').hasChild(auth.uid))",
+        ".write": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || (!data.exists() && newData.child('meta/hostUid').val() == auth.uid && newData.child('players').hasChild(auth.uid)) || (data.exists() && (data.child('players').hasChild(auth.uid) || (data.child('meta/status').val() == 'waiting' && newData.child('players').child(auth.uid).child('uid').val() == auth.uid)) && (newData.exists() || data.child('meta/hostUid').val() == auth.uid)))",
         "chat": {
-          ".indexOn": ["timestamp"],
-          ".read": "auth != null",
-          ".write": "auth != null"
-        }
-      }
+          ".indexOn": [
+            "timestamp"
+          ]
+        },
+        ".validate": "newData.hasChildren(['meta', 'game']) && (!data.exists() || newData.child('meta/hostUid').val() == data.child('meta/hostUid').val() || data.child('meta/hostUid').val() == auth.uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')"
+      },
+      ".indexOn": [
+        "meta/status"
+      ]
     },
     "snakesInvites": {
       "$targetUid": {
@@ -132,16 +86,20 @@
       }
     },
     "chessRooms": {
-      ".read": "auth != null",
+      ".read": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || (query.orderByChild == 'meta/status' && query.equalTo == 'waiting'))",
       "$roomCode": {
-        ".read": "auth != null",
-        ".write": "auth != null",
+        ".read": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || !data.exists() || data.child('meta/status').val() == 'waiting' || data.child('players').hasChild(auth.uid))",
+        ".write": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || (!data.exists() && newData.child('meta/hostUid').val() == auth.uid && newData.child('players').hasChild(auth.uid)) || (data.exists() && (data.child('players').hasChild(auth.uid) || (data.child('meta/status').val() == 'waiting' && newData.child('players').child(auth.uid).child('uid').val() == auth.uid)) && (newData.exists() || data.child('meta/hostUid').val() == auth.uid)))",
         "chat": {
-          ".indexOn": ["timestamp"],
-          ".read": "auth != null",
-          ".write": "auth != null"
-        }
-      }
+          ".indexOn": [
+            "timestamp"
+          ]
+        },
+        ".validate": "newData.hasChildren(['meta', 'game']) && (!data.exists() || newData.child('meta/hostUid').val() == data.child('meta/hostUid').val() || data.child('meta/hostUid').val() == auth.uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')"
+      },
+      ".indexOn": [
+        "meta/status"
+      ]
     },
     "chessInvites": {
       "$targetUid": {
@@ -152,16 +110,20 @@
       }
     },
     "dotsRooms": {
-      ".read": "auth != null",
+      ".read": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || (query.orderByChild == 'meta/status' && query.equalTo == 'waiting'))",
       "$roomCode": {
-        ".read": "auth != null",
-        ".write": "auth != null",
+        ".read": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || !data.exists() || data.child('meta/status').val() == 'waiting' || data.child('players').hasChild(auth.uid))",
+        ".write": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2' || (!data.exists() && newData.child('meta/hostUid').val() == auth.uid && newData.child('players').hasChild(auth.uid)) || (data.exists() && (data.child('players').hasChild(auth.uid) || (data.child('meta/status').val() == 'waiting' && newData.child('players').child(auth.uid).child('uid').val() == auth.uid)) && (newData.exists() || data.child('meta/hostUid').val() == auth.uid)))",
         "chat": {
-          ".indexOn": ["timestamp"],
-          ".read": "auth != null",
-          ".write": "auth != null"
-        }
-      }
+          ".indexOn": [
+            "timestamp"
+          ]
+        },
+        ".validate": "newData.hasChildren(['meta', 'game']) && (!data.exists() || newData.child('meta/hostUid').val() == data.child('meta/hostUid').val() || data.child('meta/hostUid').val() == auth.uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')"
+      },
+      ".indexOn": [
+        "meta/status"
+      ]
     },
     "dotsInvites": {
       "$targetUid": {
@@ -173,16 +135,16 @@
     },
     "truth_or_dare": {
       "$chatId": {
-        ".read": "auth != null",
-        ".write": "auth != null"
+        ".read": "auth != null && (!data.exists() || data.child('members').hasChild(auth.uid) || data.child('hostUid').val() == auth.uid)",
+        ".write": "auth != null && ((!data.exists() && newData.child('hostUid').val() == auth.uid && newData.child('members').hasChild(auth.uid)) || data.child('hostUid').val() == auth.uid || (data.child('members').hasChild(auth.uid) && newData.child('hostUid').val() == data.child('hostUid').val()))"
       }
     },
     "adminOverrides": {
       ".read": "auth != null",
-      ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
+      ".write": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
       "ludoDiceEngine": {
         ".read": "auth != null",
-        ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
+        ".write": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
         "enabled": {
           ".validate": "newData.isBoolean()"
         },
@@ -198,7 +160,7 @@
       },
       "snakesDiceEngine": {
         ".read": "auth != null",
-        ".write": "auth != null && (auth.token.email == 'aditya@chatapp.local' || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
+        ".write": "auth != null && (auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')",
         "enabled": {
           ".validate": "newData.isBoolean()"
         },

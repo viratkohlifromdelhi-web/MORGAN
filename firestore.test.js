@@ -712,7 +712,7 @@ test("Clients cannot self-promote isAdmin on create/update, while Console-set ad
 test("appLogs allows signed-in self-attributed append, blocks spoofing/mutation, and restricts reads strictly to Admins", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const adminDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(BOB_UID, { inspector: true }).firestore();
 
   // Seed Bob as Admin
   await testEnv.withSecurityRulesDisabled(async (context) => {
@@ -790,7 +790,7 @@ test("Admins can read-only inspect another user's private/details and sessions, 
     });
   });
 
-  const adminDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(BOB_UID, { inspector: true }).firestore();
   const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
 
   // Admin Bob can read Alice's private details & sessions
@@ -1039,3 +1039,40 @@ test("Follow Graph: atomic follow/unfollow batch updates and strict anti-tamper 
 
 
 
+
+test("Legacy profile fields and email aliases grant no access to credentials or logs", async () => {
+  const db = testEnv.authenticatedContext(ALICE_UID, {email:"aditya@chatapp.local"}).firestore();
+  const user = db.collection("users").doc(ALICE_UID);
+  await assertFails(user.set({role:"super_admin"}));
+  await assertFails(user.collection("private").doc("credentials").set({passwordPlainText:"fixture"}));
+  await assertFails(db.collection("appLogs").get());
+  await assertFails(db.collection("appLogs").doc("x").set({uid:ALICE_UID,logId:"x",details:{passwordPlainText:"fixture"}}));
+});
+
+test("Group members cannot change admins, spoof senders, or bypass send restrictions", async () => {
+  const group = db => db.collection("chats").doc("group");
+  const owner = group(testEnv.authenticatedContext(ALICE_UID).firestore());
+  const member = group(testEnv.authenticatedContext(BOB_UID).firestore());
+  await assertSucceeds(owner.set({isGroup:true,participantIds:[ALICE_UID, BOB_UID],adminIds:[ALICE_UID]}));
+  await assertFails(member.update({adminIds:[BOB_UID]}));
+  await assertFails(member.collection("messages").doc("x").set({senderId:ALICE_UID}));
+  await assertSucceeds(owner.update({onlyAdminsCanSend:true}));
+  await assertFails(member.collection("messages").doc("y").set({senderId:BOB_UID}));
+});
+
+test("Only the super admin publishes approved releases and members can read them", async () => {
+  const uid = "jbycNE0K3rT07ZJvW8fksmkRyUz2";
+  const path = "app_config/release_gate";
+  const admin = testEnv.authenticatedContext(uid).firestore().doc(path);
+  const member = testEnv.authenticatedContext(ALICE_UID).firestore().doc(path);
+  const release = { approvedVersionCode: 89, approvedVersionName: "1.88",
+    apkUrl: "https://github.com/team/Morgan/releases/download/v1.88-89/Morgan-v1.88.apk",
+    downloadPageUrl: "https://team.github.io/Morgan/", releaseNotes: "UI fixes",
+    approvedBy: uid, approvedAt: Date.now(), isMandatory: false };
+  await assertFails(member.set(release));
+  await assertFails(admin.set({...release, approvedBy: ALICE_UID}));
+  await assertSucceeds(admin.set(release));
+  await assertSucceeds(member.get());
+  await assertFails(member.update({ isMandatory: true }));
+  await assertFails(testEnv.unauthenticatedContext().firestore().doc(path).get());
+});

@@ -50,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -167,7 +168,7 @@ fun GlowingVoiceOrb(
 ) {
     val colors = MorganTheme.colors
     val transition = rememberInfiniteTransition(label = "voice_orb")
-    val orbitAngle by transition.animateFloat(
+    val orbitAngle = transition.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -176,7 +177,7 @@ fun GlowingVoiceOrb(
         ),
         label = "orb_orbit"
     )
-    val breathe by transition.animateFloat(
+    val breathe = transition.animateFloat(
         initialValue = 0.92f,
         targetValue = 1.08f,
         animationSpec = infiniteRepeatable(
@@ -185,7 +186,7 @@ fun GlowingVoiceOrb(
         ),
         label = "orb_breathe"
     )
-    val smoothAmp by animateFloatAsState(
+    val smoothAmp = animateFloatAsState(
         targetValue = if (isActive) amplitudeFraction.coerceIn(0f, 1f) else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -194,66 +195,46 @@ fun GlowingVoiceOrb(
         label = "orb_amp"
     )
 
-    Canvas(modifier = modifier.size(size)) {
-        val center = Offset(this.size.width / 2f, this.size.height / 2f)
-        val baseRadius = this.size.minDimension * 0.34f * breathe * (1f + smoothAmp * 0.24f)
-        val orbitDist = this.size.minDimension * (0.11f + smoothAmp * 0.06f)
-
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    colors.primary.copy(alpha = 0.38f + smoothAmp * 0.24f),
-                    colors.accentGold.copy(alpha = 0.22f),
-                    Color.Transparent
-                ),
-                center = center,
-                radius = this.size.minDimension * 0.54f
-            ),
-            radius = this.size.minDimension * 0.54f,
-            center = center
-        )
-
-        val blobs = listOf(
+    val blobSpecs = remember(colors) {
+        listOf(
             Triple(colors.primary, 0f, 0.96f),
             Triple(colors.accentGold, (PI * 0.66).toFloat(), 0.88f),
             Triple(colors.secondary, (PI * 1.33).toFloat(), 0.94f),
             Triple(colors.primary.copy(alpha = 0.85f), (PI * 1.8).toFloat(), 0.90f)
         )
-        blobs.forEach { (color, phase, radiusFactor) ->
-            val angle = orbitAngle + phase
-            val blobCenter = Offset(
-                x = center.x + cos(angle) * orbitDist,
-                y = center.y + sin(angle) * orbitDist
-            )
-            val blobRadius = baseRadius * radiusFactor
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        color.copy(alpha = 0.85f),
-                        color.copy(alpha = 0.28f),
-                        Color.Transparent
-                    ),
-                    center = blobCenter,
-                    radius = blobRadius * 1.25f
-                ),
-                radius = blobRadius * 1.25f,
-                center = blobCenter
-            )
-        }
+    }
+
+    Canvas(modifier = modifier.size(size)) {
+        val angle = orbitAngle.value
+        val breath = breathe.value
+        val amp = smoothAmp.value
+        val center = Offset(this.size.width / 2f, this.size.height / 2f)
+        val baseRadius = this.size.minDimension * 0.34f * breath * (1f + amp * 0.24f)
+        val orbitDist = this.size.minDimension * (0.11f + amp * 0.06f)
 
         drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    colors.onPrimary.copy(alpha = 0.88f),
-                    colors.accentGold.copy(alpha = 0.52f),
-                    colors.primary.copy(alpha = 0.25f),
-                    Color.Transparent
-                ),
-                center = Offset(center.x - baseRadius * 0.14f, center.y - baseRadius * 0.14f),
-                radius = baseRadius * 0.92f
-            ),
-            radius = baseRadius * 0.92f,
+            color = colors.primary.copy(alpha = 0.09f + amp * 0.07f),
+            radius = this.size.minDimension * 0.54f,
             center = center
+        )
+
+        blobSpecs.forEach { (color, phase, radiusFactor) ->
+            val blobAngle = angle + phase
+            val blobCenter = Offset(
+                x = center.x + cos(blobAngle) * orbitDist,
+                y = center.y + sin(blobAngle) * orbitDist
+            )
+            val blobRadius = baseRadius * radiusFactor
+            drawCircle(color = color.copy(alpha = 0.18f), radius = blobRadius * 1.25f, center = blobCenter)
+            drawCircle(color = color.copy(alpha = 0.56f), radius = blobRadius * 0.78f, center = blobCenter)
+        }
+
+        drawCircle(color = colors.primary.copy(alpha = 0.34f), radius = baseRadius * 1.12f, center = center)
+        drawCircle(color = colors.accentGold.copy(alpha = 0.64f), radius = baseRadius * 0.70f, center = center)
+        drawCircle(
+            color = colors.onPrimary.copy(alpha = 0.88f),
+            radius = baseRadius * 0.42f,
+            center = Offset(center.x - baseRadius * 0.14f, center.y - baseRadius * 0.14f)
         )
     }
 }
@@ -272,7 +253,7 @@ fun FloatingPillNavDock(
     val colors = MorganTheme.colors
     val selectWithHaptic: (WorkspaceNavTab) -> Unit = { tab ->
         if (tab != activeTab) {
-            FeedbackManager.playUiTap()
+            FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.UI_SELECT, id = "dock_${tab.name}")
         }
         onSelectTab(tab)
     }
@@ -374,7 +355,7 @@ fun MorganNavigationRail(
     val colors = MorganTheme.colors
     val selectWithHaptic: (WorkspaceNavTab) -> Unit = { tab ->
         if (tab != activeTab) {
-            FeedbackManager.playUiTap()
+            FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.UI_SELECT, id = "rail_${tab.name}")
         }
         onSelectTab(tab)
     }
@@ -499,7 +480,7 @@ private fun RailNavItem(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = modifier
             .fillMaxWidth()
-            .morganBounceClick(pressedScale = 0.92f, haptic = true, onClick = onClick)
+            .morganBounceClick(pressedScale = 0.968f, haptic = false, playSound = false, onClick = onClick)
             .clip(RoundedCornerShape(16.dp))
             .padding(vertical = 4.dp)
     ) {
@@ -559,7 +540,7 @@ private fun DockTabChip(
     Column(
         modifier = modifier
             .fillMaxHeight()
-            .morganBounceClick(pressedScale = 0.94f, haptic = true, onClick = onClick)
+            .morganBounceClick(pressedScale = 0.968f, haptic = false, playSound = false, onClick = onClick)
             .clip(CircleShape)
             .padding(horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

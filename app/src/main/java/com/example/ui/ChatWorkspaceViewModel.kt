@@ -1026,6 +1026,7 @@ class ChatWorkspaceViewModel(
             } else {
                 kotlinx.coroutines.flow.flow<LiveMessagesStream> {
                     val ramCached = com.example.data.AppPreloader.cachedMessagesByChatId.value[chatId].orEmpty()
+                    if (ramCached.isEmpty()) emit(LiveMessagesStream.Loading)
                     if (ramCached.isNotEmpty()) {
                         emit(
                             LiveMessagesStream.Ready(
@@ -1049,10 +1050,6 @@ class ChatWorkspaceViewModel(
                         )
                     }
                     var localMessages = diskSnapshot.messages
-                    val lastSyncedTs = maxOf(
-                        diskSnapshot.lastSyncedMessageTimestamp,
-                        com.example.data.AppPreloader.lastSyncedTimestampFor(chatId)
-                    )
                     if (localMessages.isNotEmpty() && localMessages.size != ramCached.size) {
                         emit(
                             LiveMessagesStream.Ready(
@@ -1066,43 +1063,8 @@ class ChatWorkspaceViewModel(
                     var seededIncomingIds = localMessages.isNotEmpty()
                     var lastSeenIncomingId: String? = localMessages.lastOrNull()?.id
 
-                    val streamFlow = if (localMessages.isNotEmpty() && lastSyncedTs > 0L) {
-                        repository.observeDeltaMessages(chatId, currentUserId, lastSyncedTs)
-                            .map<_, LiveMessagesStream> { deltaWindow ->
-                                val deltaMessages = deltaWindow.messages
-                                val merged = com.example.data.AppPreloader.mergeMessagesById(
-                                    base = localMessages,
-                                    incoming = deltaMessages
-                                )
-                                localMessages = merged
-                                val latest = merged.lastOrNull()
-                                if (!seededIncomingIds) {
-                                    seededIncomingIds = true
-                                    lastSeenIncomingId = latest?.id
-                                } else if (
-                                    latest != null &&
-                                    latest.id != lastSeenIncomingId &&
-                                    latest.senderId.isNotBlank() &&
-                                    latest.senderId != currentUserId &&
-                                    !latest.deleted
-                                ) {
-                                    lastSeenIncomingId = latest.id
-                                    if (_isChatForegroundResumed.value) {
-                                        FeedbackManager.playMessageReceived()
-                                    }
-                                } else if (latest != null) {
-                                    lastSeenIncomingId = latest.id
-                                }
-                                if (deltaMessages.isNotEmpty()) {
-                                    com.example.data.AppPreloader.updateCachedMessages(chatId, merged)
-                                }
-                                LiveMessagesStream.Ready(
-                                    messages = merged,
-                                    oldestSnapshot = oldestLoadedCursor ?: deltaWindow.oldestSnapshot,
-                                    mightHaveMore = oldestLoadedCursor != null
-                                )
-                            }
-                    } else {
+                    // A bounded live window also refreshes edits and restores a real pagination cursor.
+                    val streamFlow =
                         repository.observeLatestMessages(chatId, currentUserId)
                             .map<_, LiveMessagesStream> { window ->
                                 if (oldestLoadedCursor == null) {
@@ -1121,7 +1083,10 @@ class ChatWorkspaceViewModel(
                                 ) {
                                     lastSeenIncomingId = latest.id
                                     if (_isChatForegroundResumed.value) {
-                                        FeedbackManager.playMessageReceived()
+                                        FeedbackManager.playMessageReceived(
+                                            serverMessageId = latest.id,
+                                            conversationId = chatId
+                                        )
                                     }
                                 } else if (latest != null) {
                                     lastSeenIncomingId = latest.id
@@ -1134,7 +1099,6 @@ class ChatWorkspaceViewModel(
                                     mightHaveMore = window.mightHaveMore
                                 )
                             }
-                    }
 
                     streamFlow
                         .catch { error ->
@@ -1148,6 +1112,12 @@ class ChatWorkspaceViewModel(
                         }
                         .collect { emit(it) }
                 }
+            }
+        }
+        .onEach { live ->
+            if (live is LiveMessagesStream.Ready && _pendingMessages.value.isNotEmpty()) {
+                val liveIds = live.messages.mapTo(hashSetOf()) { it.id }
+                _pendingMessages.update { list -> list.filterNot { it.id in liveIds } }
             }
         }
         .stateIn(
@@ -1178,10 +1148,6 @@ class ChatWorkspaceViewModel(
             LiveMessagesStream.Loading -> ActiveMessagesState(isLoading = true)
             is LiveMessagesStream.Failed -> ActiveMessagesState(errorMessage = live.message)
             is LiveMessagesStream.Ready -> {
-                val liveIds = live.messages.asSequence().map { it.id }.toHashSet()
-                if (pending.any { it.id in liveIds }) {
-                    _pendingMessages.update { list -> list.filterNot { it.id in liveIds } }
-                }
                 val mergedMessages = OptimisticMessageMerger.merge(
                     older = older,
                     live = live.messages,
@@ -1784,6 +1750,12 @@ class ChatWorkspaceViewModel(
         if (previousChatId != null) {
             clearTypingStatus(previousChatId)
         }
+        activeUploadJob?.cancel()
+        activeUploadJob = null
+        lastFailedMediaBatch = null
+        _uploadState.value = MediaUploadState()
+        olderPageJob?.cancel()
+        oldestLoadedCursor = null
         _selectedChatId.value = chatId
         if (!chatId.isNullOrBlank()) {
             FeedbackManager.warmUpChatAudio()
@@ -1795,7 +1767,6 @@ class ChatWorkspaceViewModel(
         _replyTarget.value = null
         _editingTarget.value = null
         _composerText.value = ""
-        oldestLoadedCursor = null
     }
 
     suspend fun prepareForSignOut() {
@@ -1995,14 +1966,17 @@ class ChatWorkspaceViewModel(
         }
     }
 
+    private var olderPageJob: Job? = null
+
     fun loadOlderMessages() {
         val chatId = _selectedChatId.value ?: return
         val cursor = oldestLoadedCursor ?: return
         if (_isLoadingOlder.value || _exhaustedOlder.value) return
 
-        viewModelScope.launch {
+        olderPageJob = viewModelScope.launch {
             _isLoadingOlder.value = true
             val result = repository.loadOlderMessages(chatId, cursor)
+            if (chatId != _selectedChatId.value) return@launch
             result.onSuccess { page ->
                 if (page.messages.isEmpty()) {
                     _exhaustedOlder.value = true
@@ -2025,12 +1999,14 @@ class ChatWorkspaceViewModel(
         val currentRoom = activeChat.value
         val isSuperAdmin = com.example.admin.SuperAdminIdentity.isSuperAdminUser(currentUserProfile.value)
         if (currentRoom != null && !currentRoom.canSendMessages(currentUserId, isSuperAdmin)) {
+            FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.UI_VALIDATION_FAIL, id = "send_perm_denied")
             _snackbarEvents.tryEmit("Only group admins can send messages.")
             return
         }
         if (currentRoom != null && !currentRoom.isGroup && !currentRoom.isDemoChat) {
             val otherUid = currentRoom.participantIds.firstOrNull { it != currentUserId }.orEmpty()
             if (otherUid.isNotBlank() && isBlockedWith(otherUid)) {
+                FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.UI_VALIDATION_FAIL, id = "send_blocked")
                 _snackbarEvents.tryEmit("You can't send messages to this user.")
                 return
             }
@@ -2050,11 +2026,10 @@ class ChatWorkspaceViewModel(
             val isLatest = activeMessagesState.value.messages.lastOrNull { !it.isSendingLocal && !it.isFailedLocal }?.id == editing.id
             _editingTarget.value = null
             _composerText.value = ""
+            FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.MSG_EDIT_COMMIT, id = "edit_${editing.id}")
             val isOnlineNow = com.example.data.NetworkMonitor.isOnline.value
             if (isOnlineNow) {
                 _isSending.value = true
-            } else {
-                FeedbackManager.playUiTap()
             }
             viewModelScope.launch {
                 repository.editMessage(
@@ -2063,7 +2038,6 @@ class ChatWorkspaceViewModel(
                     newText = text,
                     isLatestMessage = isLatest
                 ).onSuccess {
-                    if (isOnlineNow) FeedbackManager.playUiTap()
                     ActivityLogger.log(
                         eventType = ActivityLogEvent.MESSAGE_EDITED,
                         screen = "Conversation",
@@ -2105,6 +2079,7 @@ class ChatWorkspaceViewModel(
         )
 
         _pendingMessages.update { it + optimisticMessage }
+        FeedbackManager.playMessageSent(clientMessageId = messageId, conversationId = chatId)
         _recentlySentMessageIds.update { it + messageId }
         viewModelScope.launch {
             delay(750L)
@@ -2371,6 +2346,10 @@ class ChatWorkspaceViewModel(
             .orEmpty()
 
         activeUploadJob = viewModelScope.launch {
+            FeedbackManager.playMessageSent(
+                clientMessageId = "media_${capped.first().uri.toString().hashCode()}_${FeedbackManager.nextLocalId()}",
+                conversationId = chatId
+            )
             val total = capped.size
             val completedCount = AtomicInteger(0)
             val totalBytesCounter = java.util.concurrent.atomic.AtomicLong(0L)
@@ -2421,7 +2400,7 @@ class ChatWorkspaceViewModel(
                                         bytes = prepared.videoBytes,
                                         preferHeavyStorage = true,
                                         onProgress = { p ->
-                                            if (total == 1) {
+                                            if (total == 1 && chatId == _selectedChatId.value) {
                                                 _uploadState.value = MediaUploadState(
                                                     isUploading = true,
                                                     progress = (0.18f + p * 0.78f).coerceIn(0.18f, 0.96f),
@@ -2470,7 +2449,7 @@ class ChatWorkspaceViewModel(
                                         bytes = binary.bytes,
                                         preferHeavyStorage = false,
                                         onProgress = { p ->
-                                            if (total == 1) {
+                                            if (total == 1 && chatId == _selectedChatId.value) {
                                                 _uploadState.value = MediaUploadState(
                                                     isUploading = true,
                                                     progress = (0.12f + p * 0.84f).coerceIn(0.12f, 0.96f),
@@ -2505,8 +2484,6 @@ class ChatWorkspaceViewModel(
                     }.awaitAll()
                 }
             } catch (ce: CancellationException) {
-                _uploadState.value = MediaUploadState()
-                activeUploadJob = null
                 throw ce
             }
 
@@ -2609,7 +2586,7 @@ class ChatWorkspaceViewModel(
         val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
         val reply = buildCurrentReplyPreview()
 
-        viewModelScope.launch {
+        activeUploadJob = viewModelScope.launch {
             _uploadState.value = MediaUploadState(true, 0.05f, "Reading file…")
             val prepared = MediaProcessor.prepareDocumentFile(
                 context = context,
@@ -2629,6 +2606,7 @@ class ChatWorkspaceViewModel(
                 bytes = prepared.bytes,
                 preferHeavyStorage = prepared.bytes.size > MediaStorageService.HEAVY_FILE_THRESHOLD_BYTES,
                 onProgress = { p ->
+                    if (chatId != _selectedChatId.value) return@uploadMedia
                     _uploadState.value = MediaUploadState(true, 0.15f + p * 0.82f, "Uploading file…")
                 }
             ).getOrElse { err ->
@@ -2665,7 +2643,7 @@ class ChatWorkspaceViewModel(
         val reply = buildCurrentReplyPreview()
         closeDoodleModal()
 
-        viewModelScope.launch {
+        activeUploadJob = viewModelScope.launch {
             _uploadState.value = MediaUploadState(true, 0.1f, "Exporting doodle…")
             val prepared = MediaProcessor.compressDoodleBitmap(bitmap).getOrElse { err ->
                 _uploadState.value = MediaUploadState()
@@ -2681,6 +2659,7 @@ class ChatWorkspaceViewModel(
                 bytes = prepared.bytes,
                 preferHeavyStorage = false,
                 onProgress = { p ->
+                    if (chatId != _selectedChatId.value) return@uploadMedia
                     _uploadState.value = MediaUploadState(true, 0.2f + p * 0.78f, "Uploading doodle…")
                 }
             ).getOrElse { err ->
@@ -2716,7 +2695,11 @@ class ChatWorkspaceViewModel(
         val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
         val reply = buildCurrentReplyPreview()
 
-        viewModelScope.launch {
+        activeUploadJob = viewModelScope.launch {
+            FeedbackManager.playMessageSent(
+                clientMessageId = "voice_${audioFile.name}",
+                conversationId = chatId
+            )
             try {
                 _uploadState.value = MediaUploadState(true, 0.1f, "Uploading voice note…")
                 val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -2737,6 +2720,7 @@ class ChatWorkspaceViewModel(
                     bytes = bytes,
                     preferHeavyStorage = false,
                     onProgress = { p ->
+                    if (chatId != _selectedChatId.value) return@uploadMedia
                         _uploadState.value = MediaUploadState(true, 0.1f + p * 0.85f, "Uploading voice note…")
                     }
                 ).getOrElse { err ->
@@ -2764,6 +2748,8 @@ class ChatWorkspaceViewModel(
                 }.onFailure { err ->
                     reportExactError("Save voice note failed", err)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (err: Exception) {
                 _uploadState.value = MediaUploadState()
                 reportExactError("Voice note failed", err)
@@ -2793,7 +2779,10 @@ class ChatWorkspaceViewModel(
         )
         closePollModal()
         _replyTarget.value = null
-        FeedbackManager.playMessageSent()
+        FeedbackManager.playMessageSent(
+            clientMessageId = "poll_${FeedbackManager.nextLocalId()}",
+            conversationId = chatId
+        )
 
         viewModelScope.launch {
             val sendRes = repository.sendRichMessage(
@@ -2865,7 +2854,7 @@ class ChatWorkspaceViewModel(
             deliveryStatus = MessageDeliveryStatus.SENDING
         )
         _pendingMessages.update { it + optimisticGif }
-        FeedbackManager.playMessageSent()
+        FeedbackManager.playMessageSent(clientMessageId = messageId, conversationId = chatId)
 
         commitOptimisticMessage(
             chatId = chatId,
@@ -2899,6 +2888,7 @@ class ChatWorkspaceViewModel(
                     } ?: throw IllegalStateException("Unable to open selected GIF.")
                 }
             }.getOrElse { err ->
+                if (err is CancellationException) throw err
                 _uploadState.value = MediaUploadState()
                 reportExactError("Read GIF failed", err)
                 return@launch
@@ -2911,6 +2901,7 @@ class ChatWorkspaceViewModel(
                 bytes = bytes,
                 preferHeavyStorage = false,
                 onProgress = { p ->
+                    if (chatId != _selectedChatId.value) return@uploadMedia
                     _uploadState.value = MediaUploadState(
                         isUploading = true,
                         progress = (0.15f + p * 0.8f).coerceIn(0.15f, 0.98f),

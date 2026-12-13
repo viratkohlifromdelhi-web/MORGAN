@@ -1263,9 +1263,7 @@ class ChatRepository(
             )
             val existingOwnUsername = cleanPrevUsername.ifBlank { firestoreOwnUsername }
             val isKeepingOwnUsername = existingOwnUsername.isNotBlank() && cleanUsername == existingOwnUsername
-            val isCallerSuperAdmin = uid == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_UID ||
-                existingUserSnap?.getBoolean("isSuperAdmin") == true ||
-                existingUserSnap?.getString("role")?.equals("super_admin", ignoreCase = true) == true
+            val isCallerSuperAdmin = uid == com.example.admin.SuperAdminIdentity.SUPER_ADMIN_UID
 
             val usernameRef = db.collection("usernames").document(cleanUsername)
             val existingHandle = runCatching { usernameRef.get().await() }.getOrNull()
@@ -2743,6 +2741,7 @@ class ChatRepository(
             }.take(ChatSchemaConstants.MAX_MESSAGE_LENGTH)
 
             val cachedRoom = AppPreloader.cachedChats.value.firstOrNull { it.id == chatId }
+                ?: if (otherParticipantIds.isEmpty()) db.collection("chats").document(chatId).get().await().toChatRoom() else null
             val resolvedRecipients = (
                 otherParticipantIds.ifEmpty { cachedRoom?.participantIds.orEmpty() }
                 ).filter { it.isNotBlank() && it != senderId && it != ChatSchemaConstants.DEMO_ARIA_UID }
@@ -2758,7 +2757,6 @@ class ChatRepository(
                 "unreadCount.$senderId" to 0
             )
             resolvedRecipients
-                .take(24)
                 .forEach { otherUid ->
                     chatUpdates["unreadCount.$otherUid"] = FieldValue.increment(1L)
                 }
@@ -2767,8 +2765,8 @@ class ChatRepository(
             batch.set(messageRef, messagePayload)
             batch.update(chatRef, chatUpdates)
 
-            // Fire high-priority push notification IN PARALLEL with the Firestore write
-            // (eliminates multi-second round-trip delay before FCM leaves the device).
+            // Failed or pending writes must never generate a notification.
+            batch.commit().await()
             if (uid == senderId) {
                 ActiveChatTracker.markMessageSeen(
                     chatId = chatId,
@@ -2790,7 +2788,6 @@ class ChatRepository(
                 }
             }
 
-            batch.commit().await()
             if (uid == senderId) {
                 // When Admin sends a direct message to any user, ensure chat_requests/{pairId}
                 // is auto-upserted as "accepted" so the recipient can reply back seamlessly.

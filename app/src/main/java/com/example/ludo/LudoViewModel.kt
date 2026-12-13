@@ -1671,7 +1671,6 @@ class LudoViewModel(
                 if (newRank == 1) {
                     showBanner("🏆 $winnerName TOPPED THE GAME!", kind = LudoBannerKind.HOME, durationMs = 2_400L)
                 } else if (newRank == 2 && game.phase != LudoGamePhase.FINISHED) {
-                    FeedbackManager.playHomeReached()
                     showBanner("🥈 $winnerName locked #2!", kind = LudoBannerKind.HOME, durationMs = 1_800L)
                 }
             }

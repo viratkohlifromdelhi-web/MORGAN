@@ -1,5 +1,8 @@
 package com.example.snakes
 
+import com.example.data.commitSeat
+import com.example.data.commitIfCurrent
+
 import android.util.Log
 import com.example.data.AppAuditLogger
 import com.example.data.FirebaseProvider
@@ -486,7 +489,7 @@ class SnakesRepository(
                     "connected/$uid" to true,
                     "meta/lastActivityAt" to nowMs
                 )
-                roomRef.updateChildren(updates).await()
+                roomRef.commitSeat(snap, updates)
             } else {
                 roomRef.updateChildren(
                     mapOf(
@@ -606,7 +609,9 @@ class SnakesRepository(
                 "game/turnNumber" to nextTurnNumber,
                 "game/lastRoll" to lastRollMap
             )
-            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).updateChildren(updates).await()
+            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).commitIfCurrent(
+                updates, "game/turnNumber" to room.game.turnNumber,
+                "game/turnStartedAt" to room.game.turnStartedAt, "meta/status" to room.meta.status.wire)
             SnakesLaddersDiceEngine.recordOutcome(roomCode, rollerUid, nextTurnNumber, res.lastRoll)
 
             // Log notable audit milestones (ladder climbs, snake bites, match finish)

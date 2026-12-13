@@ -61,8 +61,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                 text = replyText
                             )
                             if (sendRes.isSuccess) {
-                                FeedbackManager.init(appCtx)
-                                FeedbackManager.playMessageSent()
+                                // Notification shade inline reply stays independent of foreground UI effects.
                                 AppNotificationManager.appendOwnReplyToNotificationSuspend(
                                     chatId = chatId,
                                     replyText = replyText

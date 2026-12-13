@@ -299,7 +299,10 @@ fun ChatListPane(
                                         lastTitleTapMs = now
                                         if (titleTapCount >= 3) {
                                             titleTapCount = 0
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            FeedbackManager.dispatchUi(
+                                                com.example.data.feedback.FeedbackEventKind.UI_LONG_PRESS,
+                                                id = "admin_title_3tap"
+                                            )
                                             onOpenAdminPanel()
                                         }
                                     }
@@ -366,7 +369,10 @@ fun ChatListPane(
                                             if (releasedEarly == null) {
                                                 heldForAdmin = true
                                                 isGamesPressed = false
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                FeedbackManager.dispatchUi(
+                                                    com.example.data.feedback.FeedbackEventKind.UI_LONG_PRESS,
+                                                    id = "admin_games_hold"
+                                                )
                                                 onOpenAdminPanel()
                                                 waitForUpOrCancellation()
                                             }
@@ -758,10 +764,7 @@ private fun FilterChatListPage(
                     liveVoiceCount = row.liveVoiceCount,
                     typingMembers = typingByChatId[row.chatId].orEmpty(),
                     onClick = { onSelectChat(row.chatId) },
-                    onLongClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onLongPressChat(chat)
-                    }
+                    onLongClick = { onLongPressChat(chat) }
                 )
             }
         }
@@ -829,8 +832,10 @@ private fun ActiveFriendsRail(
                         .widthIn(min = 58.dp, max = 62.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .morganBounceClick(
-                            pressedScale = 0.94f,
-                            playSound = true,
+                            pressedScale = 0.968f,
+                            haptic = false,
+                            playSound = false,
+                            feedbackEvent = com.example.data.feedback.FeedbackEventKind.UI_ROW_OPEN,
                             onClick = { onSelectChat(chat.id) }
                         )
                         .padding(vertical = 2.dp)
@@ -1035,11 +1040,10 @@ private fun MorganChatThreadRow(
             .background(tileBg)
             .border(1.dp, tileBorder, ChatTileShape)
             .morganBounceCombinedClick(
-                pressedScale = 0.985f,
-                onClick = {
-                    FeedbackManager.playUiTap()
-                    onClick()
-                },
+                pressedScale = 1f,
+                haptic = false,
+                playSound = true,
+                onClick = onClick,
                 onLongClick = onLongClick
             )
             .padding(horizontal = 12.dp, vertical = 10.dp)

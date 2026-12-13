@@ -8,6 +8,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -877,7 +878,8 @@ fun ProfileModalSheet(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { onSelectAccentPalette(palette) }
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .padding(horizontal = 5.dp, vertical = 5.dp)
                             .testTag("accent_palette_${palette.name.lowercase()}")
                     ) {
                         Box(

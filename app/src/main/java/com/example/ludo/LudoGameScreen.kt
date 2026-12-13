@@ -1,5 +1,7 @@
 package com.example.ludo
 
+import kotlinx.coroutines.flow.first
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -257,6 +259,7 @@ fun LudoGameScreen(
     var tumblingDisplayFace by remember(diceRoomKey) { mutableIntStateOf(1) }
     var lastRolledFaceBySeat by remember(diceRoomKey) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     var rollCalloutBySeat by remember(diceRoomKey) { mutableStateOf<Map<Int, LudoDiceCallout>>(emptyMap()) }
+    var boardMoving by remember(diceRoomKey) { mutableStateOf(false) }
     var diceTumbleUntilElapsedMs by remember(diceRoomKey) { mutableLongStateOf(0L) }
 
     val latestLastRoll by rememberUpdatedState(game.lastRoll)
@@ -364,6 +367,8 @@ fun LudoGameScreen(
             game.phase == LudoGamePhase.ROLL
         if (isLocalRollNow && key != lastTurnAlertKey) {
             lastTurnAlertKey = key
+            androidx.compose.runtime.withFrameNanos { }
+            androidx.compose.runtime.snapshotFlow { !boardMoving && tumblingSeat == null }.first { it }
             FeedbackManager.playTurnAlert()
         } else if (game.turnSeat != mySeat) {
             lastTurnAlertKey = key
@@ -388,17 +393,19 @@ fun LudoGameScreen(
     }
 
     val isMatchFinished = meta?.status == LudoRoomStatus.FINISHED || game.phase == LudoGamePhase.FINISHED
-    val hasFirstPlaceWinner = game.finishOrder.isNotEmpty() || isMatchFinished
     val showAdminTopTrigger = isAdmin && adminSettings.masterEnabled && !isMatchFinished
 
     // 2-Wave Physics Victory Confetti Cannon + Layered Fanfare / Encore Sound Sequence
     var victoryWaveStage by remember(diceRoomKey) { mutableIntStateOf(0) }
-    LaunchedEffect(diceRoomKey, hasFirstPlaceWinner) {
-        if (!hasFirstPlaceWinner) {
+    LaunchedEffect(diceRoomKey, isMatchFinished) {
+        if (!isMatchFinished) {
             victoryWaveStage = 0
             return@LaunchedEffect
         }
         if (victoryWaveStage == 0) {
+            // Give the board effect a frame to start, then wait for the actual last hop.
+            androidx.compose.runtime.withFrameNanos { }
+            androidx.compose.runtime.snapshotFlow { !boardMoving && tumblingSeat == null }.first { it }
             victoryWaveStage = 1
             FeedbackManager.playVictoryFanfare()
             delay(650L)
@@ -573,6 +580,7 @@ fun LudoGameScreen(
                         lastRolledFaceBySeat = lastRolledFaceBySeat,
                         rollCalloutBySeat = rollCalloutBySeat,
                         diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                        onMotionChanged = { boardMoving = it },
                         isNoirDark = chatColors.isNoirDark,
                         pauseIdleAnimations = isChatExpanded,
                         maxHudWidth = 660.dp,
@@ -700,6 +708,7 @@ fun LudoGameScreen(
                     lastRolledFaceBySeat = lastRolledFaceBySeat,
                     rollCalloutBySeat = rollCalloutBySeat,
                     diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                    onMotionChanged = { boardMoving = it },
                     onRollDice = { onRollDice(null) },
                     onTokenTapped = onTokenTapped,
                     onToggleChatExpanded = onToggleChatExpanded,
@@ -879,6 +888,7 @@ fun LudoGameScreen(
                     lastRolledFaceBySeat = lastRolledFaceBySeat,
                     rollCalloutBySeat = rollCalloutBySeat,
                     diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                    onMotionChanged = { boardMoving = it },
                     isNoirDark = chatColors.isNoirDark,
                     pauseIdleAnimations = isChatExpanded,
                     maxHudWidth = 580.dp,
@@ -1553,6 +1563,7 @@ private fun LudoArenaContent(
     lastRolledFaceBySeat: Map<Int, Int> = emptyMap(),
     rollCalloutBySeat: Map<Int, LudoDiceCallout> = emptyMap(),
     diceTumbleUntilElapsedMs: Long = 0L,
+    onMotionChanged: (Boolean) -> Unit,
     isNoirDark: Boolean,
     pauseIdleAnimations: Boolean = false,
     maxHudWidth: Dp,
@@ -1755,6 +1766,7 @@ private fun LudoArenaContent(
                 boardTheme = boardTheme,
                 roomKey = "${boardState.activeRoomCode.orEmpty()}_${game.matchId}",
                 diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                onMotionChanged = onMotionChanged,
                 pauseIdleAnimations = pauseIdleAnimations,
                 modifier = Modifier.size(boardSize)
             )
@@ -2024,7 +2036,7 @@ private fun LudoOutOfBoardStatusTicker(
 
     Box(
         modifier = modifier
-            .height(30.dp)
+            .height(36.dp)
             .padding(horizontal = 6.dp)
             .testTag("ludo_status_ticker_bar"),
         contentAlignment = Alignment.Center
@@ -2371,7 +2383,7 @@ private fun PlayerCornerHudCard(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .background(com.example.ui.components.rememberShimmerBrush())
+                                        .then(com.example.ui.components.rememberShimmerModifier())
                                 )
                             },
                             error = {
@@ -2759,7 +2771,7 @@ private fun TumblingDiceBox(
     val squashY = remember { Animatable(1f) }
     val sixGlowAlpha = remember { Animatable(0f) }
 
-    LaunchedEffect(isRolling, diceValue) {
+    LaunchedEffect(isRolling, if (isRolling) null else diceValue) {
         if (isRolling) {
             sixGlowAlpha.snapTo(0f)
             kotlinx.coroutines.coroutineScope {

@@ -66,7 +66,7 @@ class LocalLudoController(
     private val _reactionBubbles = MutableStateFlow<Map<Int, LudoReactionBubble>>(emptyMap())
     val reactionBubbles: StateFlow<Map<Int, LudoReactionBubble>> = _reactionBubbles.asStateFlow()
 
-    private val _isMuted = MutableStateFlow(!FeedbackManager.soundEnabled.value)
+    private val _isMuted = MutableStateFlow(!enableSound || !FeedbackManager.soundEnabled.value)
     val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
 
     private val _queuedDice = MutableStateFlow<Int?>(null)
@@ -99,7 +99,7 @@ class LocalLudoController(
     private var msgCounter: Int = 0
 
     fun triggerSoundboardSting(sting: LudoSoundboardSting) {
-        val now = SystemClock.elapsedRealtime()
+        val now = (System.nanoTime() / 1_000_000L)
         if (now - lastSoundboardSentAtMs < 1_200L) return
         lastSoundboardSentAtMs = now
         val handle = humanUsername.ifBlank { humanDisplayName.ifBlank { "You" } }
@@ -712,7 +712,7 @@ class LocalLudoController(
         val hops = if (isUnlock) 1 else (landedAction.toStep - landedAction.fromStep).coerceAtLeast(1)
         val moveAnimMs = (if (isUnlock) 340L else hops * 310L) +
             (if (outcome.captured) 640L else 0L) + 250L
-        estimatedAnimEndAtMs = SystemClock.elapsedRealtime() + moveAnimMs
+        estimatedAnimEndAtMs = (System.nanoTime() / 1_000_000L) + moveAnimMs
 
         val playersSnapshot = _boardState.value.players
         val resolvedWinners = outcome.nextState.finishOrder.mapNotNull { s ->
@@ -773,7 +773,7 @@ class LocalLudoController(
 
         botTurnJob = scope.launch {
             if (botDelayMs > 0L) {
-                val animRemaining = (estimatedAnimEndAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                val animRemaining = (estimatedAnimEndAtMs - (System.nanoTime() / 1_000_000L)).coerceAtLeast(0L)
                 delay(maxOf(botDelayMs, animRemaining))
             }
             val current = _boardState.value
