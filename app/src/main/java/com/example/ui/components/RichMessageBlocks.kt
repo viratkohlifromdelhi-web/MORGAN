@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -74,6 +75,7 @@ import com.example.data.ChatMessage
 import com.example.data.ChatSchemaConstants
 import com.example.data.MediaStorageService
 import com.example.data.PollData
+import com.example.ui.theme.MorganTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -98,8 +100,9 @@ fun ImageMessageBlock(
                     textColor = textColor,
                     onClick = { onOpenLightbox(urls.first()) },
                     modifier = Modifier
+                        .widthIn(max = 240.dp)
                         .fillMaxWidth()
-                        .heightIn(min = 148.dp, max = 256.dp)
+                        .heightIn(min = 140.dp, max = 300.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .testTag("image_message_${message.id}")
                 )
@@ -290,8 +293,9 @@ private fun SinglePhotoTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val placeholderColor = MorganTheme.colors.surfaceElevated
     Surface(
-        color = Color.Black.copy(alpha = 0.08f),
+        color = placeholderColor,
         modifier = modifier.clickable(enabled = url.isNotBlank(), onClick = onClick)
     ) {
         MorganCachedImage(
@@ -305,8 +309,8 @@ private fun SinglePhotoTile(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .heightIn(min = 120.dp)
-                        .background(Color.Black.copy(alpha = 0.14f)),
+                        .heightIn(min = 140.dp)
+                        .background(placeholderColor),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(

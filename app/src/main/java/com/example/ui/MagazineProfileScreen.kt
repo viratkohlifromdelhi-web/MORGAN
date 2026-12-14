@@ -1,6 +1,7 @@
 package com.example.ui
 
 import com.example.ui.theme.morganArrival
+import com.example.ui.theme.MorganTabHeaderBackdrop
 import com.example.ui.theme.morganEngraving
 import com.example.ui.theme.morganHorizon
 import android.app.DatePickerDialog
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +66,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Vibration
@@ -202,6 +205,7 @@ fun MagazineProfileScreen(
     followingCount: Int = userProfile?.followingCount ?: 0,
     onOpenFollowersSheet: (initialTab: Int) -> Unit = {},
     onUpdateQuickBio: (String, () -> Unit) -> Unit = { _, done -> done() },
+    onToggleShowInWorld: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -292,17 +296,22 @@ fun MagazineProfileScreen(
             .background(colors.canvas),
         contentAlignment = Alignment.TopCenter
     ) {
+        MorganTabHeaderBackdrop(
+            colors = colors,
+            height = 160.dp,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
                 .testTag("magazine_profile_screen")
         ) {
-            // 1. Pinned Opaque Editorial Header (never scrolls underneath Android's status bar)
+            // 1. Pinned Editorial Header: "Profile" on left, compact Admin (34dp) + Theme Toggle (38dp) on right
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.canvas).morganHorizon(colors)
                     .statusBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(top = 12.dp, bottom = 10.dp),
@@ -317,7 +326,8 @@ fun MagazineProfileScreen(
                         fontSize = 32.sp,
                         letterSpacing = (-0.5).sp
                     ),
-                    color = colors.textPrimary
+                    color = colors.textPrimary,
+                    maxLines = 1
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -349,7 +359,8 @@ fun MagazineProfileScreen(
                             border = BorderStroke(1.dp, adminPillBorder),
                             shadowElevation = 0.dp,
                             modifier = Modifier
-                                .height(36.dp)
+                                .height(34.dp)
+                                .wrapContentWidth()
                                 .clip(RoundedCornerShape(999.dp))
                                 .morganBounceClick(
                                     pressedScale = 0.92f,
@@ -359,7 +370,7 @@ fun MagazineProfileScreen(
                                 .testTag("profile_header_admin_pill")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
@@ -367,27 +378,21 @@ fun MagazineProfileScreen(
                                     imageVector = Icons.Rounded.VerifiedUser,
                                     contentDescription = stringResource(R.string.admin_panel_title),
                                     tint = adminPillFg,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                                 Text(
                                     text = "Admin",
                                     style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 12.5.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold
                                     ),
                                     color = adminPillFg,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
                     }
-
-                    com.example.ui.flex.FlexCardActionButton(
-                        text = "Flex Card",
-                        compact = true,
-                        onClick = { showCareerFlexCard = true },
-                        modifier = Modifier.testTag("profile_header_flex_card_pill")
-                    )
 
                     if (showCareerFlexCard) {
                         val careerData = remember(userProfile, friendsCount, rankLabel) {
@@ -407,17 +412,12 @@ fun MagazineProfileScreen(
                         icon = if (colors.isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
                         contentDescription = stringResource(R.string.chats_theme_toggle_desc),
                         tint = if (colors.isDark) Color(0xFFF3D18E) else colors.primary,
+                        buttonSize = 38.dp,
+                        iconSize = 18.dp,
                         onClick = {
                             onSelectThemeMode(if (colors.isDark) ThemeMode.OAT_LIGHT else ThemeMode.ESPRESSO_DARK)
                         },
                         modifier = Modifier.testTag("profile_header_theme_toggle")
-                    )
-
-                    MorganHeaderIconButton(
-                        icon = Icons.Outlined.Edit,
-                        contentDescription = stringResource(R.string.profile_edit_cta),
-                        onClick = onEditProfile,
-                        modifier = Modifier.testTag("magazine_edit_profile_button")
                     )
                 }
             }
@@ -1486,6 +1486,32 @@ fun MagazineProfileScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // 6.5 Inset Grouped Settings Block: Privacy & Discovery
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionLabel("Privacy")
+                MorganTonalCard(
+                    containerColor = colors.surface,
+                    cornerRadius = 20.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_privacy_settings_card")
+                ) {
+                    val showInWorldEnabled = userProfile?.showInWorld ?: true
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.Public,
+                        iconTint = colors.primary,
+                        title = "Show profile in World",
+                        subtitle = "Allow other users to discover you in the World tab",
+                        checked = showInWorldEnabled,
+                        onCheckedChange = { enabled ->
+                            FeedbackManager.playUiSelect()
+                            onToggleShowInWorld(enabled)
+                        },
+                        switchTag = "profile_show_in_world_switch"
+                    )
                 }
             }
 

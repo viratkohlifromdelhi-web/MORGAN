@@ -99,11 +99,21 @@ class ChessViewModel(
         }
     }
 
-    fun joinRoom(rawCode: String, user: UserProfile?) {
+    fun joinRoom(
+        rawCode: String,
+        user: UserProfile?,
+        onResult: (Result<String>) -> Unit = {}
+    ) {
         ensureRealtimeConnected()
         val code = rawCode.trim().uppercase()
         if (code.length < 4) {
-            _lobbyState.update { it.copy(errorMessage = "Enter a valid 6-character room code.") }
+            val msg = "Enter a valid 6-character room code."
+            _lobbyState.update { it.copy(errorMessage = msg) }
+            onResult(Result.failure(IllegalArgumentException(msg)))
+            return
+        }
+        if (_uiState.value.activeRoomCode == code && _uiState.value.room != null && !_uiState.value.roomMissingConfirmed) {
+            onResult(Result.success(code))
             return
         }
         viewModelScope.launch {
@@ -118,6 +128,7 @@ class ChessViewModel(
             result.onSuccess { joinedCode ->
                 _lobbyState.update { it.copy(isBusy = false, joinCodeInput = "", errorMessage = null) }
                 observeRoom(joinedCode)
+                onResult(Result.success(joinedCode))
             }.onFailure { err ->
                 _lobbyState.update {
                     it.copy(
@@ -125,6 +136,7 @@ class ChessViewModel(
                         errorMessage = err.message ?: "Unable to join Chess room."
                     )
                 }
+                onResult(Result.failure(err))
             }
         }
     }

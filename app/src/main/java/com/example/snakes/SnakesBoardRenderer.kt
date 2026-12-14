@@ -82,10 +82,10 @@ object SnakesBoardGeometry {
     /** Exact center pixel coordinate of square `1..100` inside a square canvas of `boardSizePx`. */
     fun squareCenterPx(square: Int, boardSizePx: Float): Offset {
         val cell = boardSizePx / 10f
-        val (row, col) = squareToGridCell(square)
+        val (rowFromTop, col) = squareToRowCol(square)
         return Offset(
             x = (col + 0.5f) * cell,
-            y = (row + 0.5f) * cell
+            y = (rowFromTop + 0.5f) * cell
         )
     }
 
@@ -124,7 +124,7 @@ object SnakesBoardGeometry {
     }
 
     /**
-     * Exact ladder rail endpoints for rendering and climb animation.
+     * Exact ladder rail endpoints anchored strictly to [squareCenterPx] of `startSq` and `endSq`.
      */
     internal fun ladderEndpointsPx(
         startSq: Int,
@@ -132,26 +132,9 @@ object SnakesBoardGeometry {
         boardSizePx: Float,
         theme: SnakesBoardTheme
     ): Pair<Offset, Offset> {
-        val cell = boardSizePx / 10f
         val a = squareCenterPx(startSq, boardSizePx)
         val b = squareCenterPx(endSq, boardSizePx)
-        return if (theme == SnakesBoardTheme.CLASSIC_MINT) {
-            // Keep ladder 79 -> 100 clear of the Golden Trophy Cup in the upper half of Square 100
-            val startPt = if (startSq == 79 && endSq == 100) {
-                Offset(a.x - cell * 0.08f, a.y + cell * 0.14f)
-            } else {
-                a
-            }
-            val endPt = if (endSq == 100) {
-                Offset(b.x + cell * 0.42f, b.y + cell * 0.34f)
-            } else {
-                b
-            }
-            startPt to endPt
-        } else {
-            // Offset slightly toward bottom-center on start square so top-left tile numerals stay unobstructed
-            Offset(a.x, a.y + cell * 0.12f) to Offset(b.x, b.y + cell * 0.04f)
-        }
+        return a to b
     }
 
     /** Exact point along ladder centerline from `startSq` (`t = 0f`) to `endSq` (`t = 1f`). */
@@ -171,113 +154,15 @@ object SnakesBoardGeometry {
     }
 
     /**
-     * Dedicated bottom-left `(col, row)` waypoints in `0..10` grid coordinates for the 8 iconic
-     * snakes of [SnakesBoardTheme.CLASSIC_MINT].
+     * Smooth double-S sinusoidal serpent spine anchored STRICTLY to:
+     * - `t = 0f` -> exact [squareCenterPx] of `headSq`
+     * - `t = 1f` -> exact [squareCenterPx] of `tailSq`
+     *
+     * Because `sin(u * PI)` is `0` at both `u = 0f` and `u = 1f`, every snake's head sits
+     * centered strictly inside `headSq` and its tail tip ends strictly inside `tailSq`,
+     * guaranteeing 100% visual-to-engine alignment across all 4 board themes.
      */
-    internal fun classicMintSnakeWaypoints(headSq: Int): List<Pair<Float, Float>>? = when (headSq) {
-        98 -> listOf(
-            2.10f to 9.20f,
-            2.85f to 9.22f,
-            3.32f to 8.62f,
-            3.02f to 8.12f,
-            3.15f to 7.35f
-        )
-        95 -> listOf(
-            5.18f to 9.20f,
-            5.05f to 8.65f,
-            5.28f to 8.08f,
-            5.00f to 7.55f,
-            5.18f to 7.20f
-        )
-        92 -> listOf(
-            7.92f to 9.20f,
-            8.28f to 8.70f,
-            7.80f to 8.00f,
-            8.00f to 7.40f,
-            7.82f to 6.85f,
-            8.25f to 6.80f
-        )
-        87 -> listOf(
-            6.15f to 8.15f,
-            5.72f to 7.70f,
-            5.95f to 6.72f,
-            5.68f to 6.02f,
-            5.85f to 5.32f,
-            5.00f to 4.92f,
-            4.85f to 4.20f,
-            4.02f to 3.92f,
-            3.85f to 3.25f
-        )
-        67 -> listOf(
-            6.80f to 6.20f,
-            6.95f to 5.52f,
-            7.10f to 4.82f,
-            6.85f to 4.10f,
-            7.05f to 3.30f,
-            7.82f to 3.15f,
-            8.65f to 3.00f,
-            9.65f to 2.95f
-        )
-        63 -> listOf(
-            2.75f to 6.15f,
-            3.05f to 5.42f,
-            2.95f to 4.70f,
-            3.08f to 4.18f,
-            2.22f to 3.80f,
-            2.06f to 2.82f,
-            1.92f to 1.75f
-        )
-        60 -> listOf(
-            1.12f to 5.20f,
-            0.95f to 4.70f,
-            1.16f to 4.10f,
-            0.96f to 3.50f,
-            1.12f to 2.70f,
-            1.38f to 2.15f,
-            2.32f to 2.05f,
-            3.55f to 1.98f
-        )
-        16 -> listOf(
-            4.85f to 1.85f,
-            5.10f to 1.32f,
-            5.52f to 1.10f,
-            6.02f to 0.92f,
-            6.55f to 1.05f
-        )
-        else -> null
-    }
-
-    private fun evaluateCatmullRom(points: List<Offset>, t: Float): Offset {
-        if (points.size < 2) return points.firstOrNull() ?: Offset.Zero
-        val n = points.size
-        val clamped = t.coerceIn(0f, 1f)
-        val scaled = clamped * (n - 1)
-        val seg = scaled.toInt().coerceIn(0, n - 2)
-        val u = scaled - seg
-        val u2 = u * u
-        val u3 = u2 * u
-
-        val p0 = points[(seg - 1).coerceAtLeast(0)]
-        val p1 = points[seg]
-        val p2 = points[seg + 1]
-        val p3 = points[(seg + 2).coerceAtMost(n - 1)]
-
-        val x = 0.5f * (
-            (2f * p1.x) +
-                (-p0.x + p2.x) * u +
-                (2f * p0.x - 5f * p1.x + 4f * p2.x - p3.x) * u2 +
-                (-p0.x + 3f * p1.x - 3f * p2.x + p3.x) * u3
-            )
-        val y = 0.5f * (
-            (2f * p1.y) +
-                (-p0.y + p2.y) * u +
-                (2f * p0.y - 5f * p1.y + 4f * p2.y - p3.y) * u2 +
-                (-p0.y + 3f * p1.y - 3f * p2.y + p3.y) * u3
-            )
-        return Offset(x, y)
-    }
-
-    private fun evaluateEditorialDoubleSPoint(
+    private fun evaluateAnchoredSnakePoint(
         headSq: Int,
         tailSq: Int,
         t: Float,
@@ -285,9 +170,7 @@ object SnakesBoardGeometry {
     ): Offset {
         val u = t.coerceIn(0f, 1f)
         val cell = boardSizePx / 10f
-        val rawHead = squareCenterPx(headSq, boardSizePx)
-        // Anchor head slightly below-right of tile center so top-left tile number stays 100% clear
-        val head = Offset(rawHead.x + cell * 0.08f, rawHead.y + cell * 0.10f)
+        val head = squareCenterPx(headSq, boardSizePx)
         val tail = squareCenterPx(tailSq, boardSizePx)
 
         val dx = tail.x - head.x
@@ -297,11 +180,11 @@ object SnakesBoardGeometry {
         val ny = dx / length
 
         val lengthCells = length / cell
-        val waves = if (lengthCells >= 3.2f) 1.85f else 1.35f
+        val waves = if (lengthCells >= 3.2f) 1.75f else 1.25f
         val chirality = if ((headSq + tailSq) % 2 == 0) 1f else -1f
 
-        val envelope = sin(u * PI).coerceAtLeast(0.0).pow(0.75).toFloat()
-        val sway = (cell * 0.46f) * envelope * sin(u * PI * 2.0 * waves).toFloat() * chirality
+        val envelope = sin(u * PI).coerceAtLeast(0.0).pow(0.85).toFloat()
+        val sway = (cell * 0.38f) * envelope * sin(u * PI * 2.0 * waves).toFloat() * chirality
 
         return Offset(
             x = head.x + dx * u + nx * sway,
@@ -311,7 +194,7 @@ object SnakesBoardGeometry {
 
     /**
      * Exact serpent spine point for `(headSq -> tailSq)` under the active [theme].
-     * `t = 0f` is the serpent's head, `t = 1f` is the pointed whip tail tip.
+     * `t = 0f` is the exact center of `headSq`, `t = 1f` is the exact center of `tailSq`.
      */
     fun evaluateSnakePoint(
         headSq: Int,
@@ -319,19 +202,7 @@ object SnakesBoardGeometry {
         t: Float,
         boardSizePx: Float,
         theme: SnakesBoardTheme = SnakesBoardTheme.CLASSIC_MINT
-    ): Offset {
-        if (theme == SnakesBoardTheme.CLASSIC_MINT) {
-            val waypoints = classicMintSnakeWaypoints(headSq)
-            if (waypoints != null) {
-                val cell = boardSizePx / 10f
-                val pxPoints = waypoints.map { (col, rowFromBottom) ->
-                    Offset(col * cell, (10f - rowFromBottom) * cell)
-                }
-                return evaluateCatmullRom(pxPoints, t)
-            }
-        }
-        return evaluateEditorialDoubleSPoint(headSq, tailSq, t, boardSizePx)
-    }
+    ): Offset = evaluateAnchoredSnakePoint(headSq, tailSq, t, boardSizePx)
 
     /**
      * Unit normal vector perpendicular to the serpent spine tangent at parameter `t`.
@@ -784,15 +655,15 @@ object SnakesBoardCache {
         val cell = boardF / 10f
         val preset = SnakesBoardPresets.classicMint
 
-        // 1. Flat Mint-Cream (#DAF2DF) & Ocean Teal (#469BA4) checkerboard + centered bold black numerals + Sq 100 Trophy
-        drawClassicMintGridAndNumerals(cell)
+        // 1. Crisp 10×10 Mint-Cream (#DAF2DF) & Ocean Teal (#469BA4) grid with subtle cell borders + Sq 100 Trophy
+        drawClassicMintGridSurface(cell, preset.ladders.keys, preset.snakes.keys)
 
-        // 2. 8 Comic-Outlined White/Silver Ladders (drawn beneath serpents so 60->17 & 67->30 cross cleanly OVER ladders)
+        // 2. 8 Comic-Outlined White/Silver Ladders strictly anchored to squareCenterPx(startSq..endSq)
         preset.ladders.forEach { (startSq, endSq) ->
             drawClassicMintLadder(startSq, endSq, boardF, cell)
         }
 
-        // 3. 8 Illustrated Comic-Outlined Snakes using exact Catmull-Rom waypoints
+        // 3. 8 Illustrated Comic-Outlined Snakes strictly anchored to squareCenterPx(headSq..tailSq)
         preset.snakes.forEach { (headSq, tailSq) ->
             drawClassicMintSnake(
                 headSq = headSq,
@@ -803,7 +674,10 @@ object SnakesBoardCache {
             )
         }
 
-        // 4. Bold dark charcoal outer frame (#1A2126)
+        // 4. TOP LAYER: Legible corner numerals (1..100) rendered LAST via shared squareToRowCol(sq)
+        drawClassicMintCornerNumerals(cell)
+
+        // 5. Bold dark charcoal outer frame (#1A2126)
         val frameW = (cell * 0.135f).coerceIn(3.5f, 8.5f)
         drawRect(
             color = CLASSIC_MINT_INK,
@@ -813,58 +687,84 @@ object SnakesBoardCache {
         )
     }
 
-    private fun DrawScope.drawClassicMintGridAndNumerals(cell: Float) {
-        val centerNumPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = (cell * 0.36f).coerceIn(13f, 52f)
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
-            color = CLASSIC_MINT_NUM.toArgb()
-            fontFeatureSettings = "tnum"
-        }
-        val num100Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = (cell * 0.275f).coerceIn(11f, 40f)
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
-            color = CLASSIC_MINT_NUM.toArgb()
-            fontFeatureSettings = "tnum"
-        }
+    private fun DrawScope.drawClassicMintGridSurface(
+        cell: Float,
+        ladderStarts: Set<Int>,
+        snakeHeads: Set<Int>
+    ) {
+        val borderW = (cell * 0.022f).coerceIn(0.8f, 1.8f)
+        val seamColor = CLASSIC_MINT_INK.copy(alpha = 0.22f)
 
-        val fm = centerNumPaint.fontMetrics
-        val textCenterOffsetY = -(fm.ascent + fm.descent) * 0.5f
-
-        for (row in 0 until 10) {
+        for (sq in 1..100) {
+            val (row, col) = squareToRowCol(sq)
             val rowFromBottom = 9 - row
-            for (col in 0 until 10) {
-                val sq = gridCellToSquare(row, col)
-                val left = col * cell
-                val top = row * cell
-                // Sq 1 (rowFromBottom=0, col=0) is Mint-Cream; Sq 100 (rowFromBottom=9, col=0) is Ocean Teal
-                val isMint = (rowFromBottom + col) % 2 == 0
-                val tileColor = if (isMint) CLASSIC_MINT_LIGHT else CLASSIC_MINT_TEAL
+            val left = col * cell
+            val top = row * cell
+            // Sq 1 (rowFromBottom=0, col=0) is Mint-Cream; Sq 100 (rowFromBottom=9, col=0) is Ocean Teal
+            val isMint = (rowFromBottom + col) % 2 == 0
+            val tileColor = if (isMint) CLASSIC_MINT_LIGHT else CLASSIC_MINT_TEAL
 
-                drawRect(
-                    color = tileColor,
-                    topLeft = Offset(left, top),
-                    size = Size(cell + 0.5f, cell + 0.5f)
+            drawRect(
+                color = tileColor,
+                topLeft = Offset(left, top),
+                size = Size(cell, cell)
+            )
+
+            if (sq in ladderStarts) {
+                val center = Offset(left + cell * 0.50f, top + cell * 0.50f)
+                drawCircle(
+                    color = Color(0x281B8A5A),
+                    radius = cell * 0.42f,
+                    center = center
                 )
-
-                if (sq == 100) {
-                    drawClassicMintTrophy(left, top, cell)
-                    drawContext.canvas.nativeCanvas.drawText(
-                        "100",
-                        left + cell * 0.50f,
-                        top + cell * 0.90f,
-                        num100Paint
-                    )
-                } else {
-                    drawContext.canvas.nativeCanvas.drawText(
-                        sq.toString(),
-                        left + cell * 0.50f,
-                        top + cell * 0.50f + textCenterOffsetY,
-                        centerNumPaint
-                    )
-                }
+            } else if (sq in snakeHeads) {
+                val center = Offset(left + cell * 0.50f, top + cell * 0.50f)
+                drawCircle(
+                    color = Color(0x28D62828),
+                    radius = cell * 0.42f,
+                    center = center
+                )
             }
+
+            // Crisp subtle cell seam (~0.75dp) so every 10×10 box is cleanly delineated
+            drawRect(
+                color = seamColor,
+                topLeft = Offset(left, top),
+                size = Size(cell, cell),
+                style = Stroke(width = borderW)
+            )
+
+            if (sq == 100) {
+                drawClassicMintTrophy(left, top, cell)
+            }
+        }
+    }
+
+    private fun DrawScope.drawClassicMintCornerNumerals(cell: Float) {
+        val textSizePx = (cell * 0.255f).coerceIn(11f, 34f)
+        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = textSizePx
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            color = Color(0xD8FFFFFF).toArgb()
+            style = Paint.Style.FILL_AND_STROKE
+            strokeWidth = (cell * 0.055f).coerceIn(1.8f, 4.0f)
+            strokeJoin = Paint.Join.ROUND
+        }
+        val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = textSizePx
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            color = CLASSIC_MINT_NUM.toArgb()
+        }
+
+        for (sq in 1..100) {
+            val (row, col) = squareToRowCol(sq)
+            val x = col * cell + cell * 0.10f
+            val y = row * cell + cell * 0.285f
+            val label = sq.toString()
+            drawContext.canvas.nativeCanvas.drawText(label, x, y, haloPaint)
+            drawContext.canvas.nativeCanvas.drawText(label, x, y, numPaint)
         }
     }
 
@@ -1230,9 +1130,10 @@ object SnakesBoardCache {
         style: ClassicMintSnakeStyle
     ) {
         val dir = if (style.facesLeft) -1f else 1f
-        val headRx = cell * 0.275f
-        val headRy = cell * 0.215f
-        val hc = Offset(headPos.x + dir * cell * 0.04f, headPos.y - cell * 0.02f)
+        val headRx = cell * 0.225f
+        val headRy = cell * 0.175f
+        // Keep the cartoon head centered STRICTLY inside its headSq box so it never leaks into a neighbor
+        val hc = headPos
 
         // Crimson forked tongue flicking cleanly from the snout
         val tongueStart = Offset(hc.x + dir * headRx * 0.78f, hc.y + headRy * 0.38f)
@@ -1387,13 +1288,12 @@ object SnakesBoardCache {
             letterSpacing = 0.09f
         }
 
-        for (row in 0 until 10) {
-            for (col in 0 until 10) {
-                val sq = gridCellToSquare(row, col)
-                val left = col * cell
-                val top = row * cell
-                val isEven = (row + col) % 2 == 0
-                val baseFill = if (isEven) palette.tileA else palette.tileB
+        for (sq in 1..100) {
+            val (row, col) = squareToRowCol(sq)
+            val left = col * cell
+            val top = row * cell
+            val isEven = (row + col) % 2 == 0
+            val baseFill = if (isEven) palette.tileA else palette.tileB
 
                 drawRect(
                     color = baseFill,
@@ -1519,7 +1419,6 @@ object SnakesBoardCache {
                 }
             }
         }
-    }
 
     private fun DrawScope.drawEditorialCrownSanctuary(
         left: Float,
@@ -1966,27 +1865,25 @@ object SnakesBoardCache {
             fontFeatureSettings = "tnum"
         }
 
-        for (row in 0 until 10) {
-            for (col in 0 until 10) {
-                val sq = gridCellToSquare(row, col)
-                val x = col * cell + cell * 0.11f
-                val y = row * cell + cell * 0.295f
-                val label = sq.toString()
+        for (sq in 1..100) {
+            val (row, col) = squareToRowCol(sq)
+            val x = col * cell + cell * 0.11f
+            val y = row * cell + cell * 0.295f
+            val label = sq.toString()
 
-                drawContext.canvas.nativeCanvas.drawText(
-                    label,
-                    x + haloOffset,
-                    y + haloOffset,
-                    haloPaint
-                )
+            drawContext.canvas.nativeCanvas.drawText(
+                label,
+                x + haloOffset,
+                y + haloOffset,
+                haloPaint
+            )
 
-                numPaint.color = if (sq == 1 || sq == 100) {
-                    palette.numberOnAccent.toArgb()
-                } else {
-                    palette.numberColor.toArgb()
-                }
-                drawContext.canvas.nativeCanvas.drawText(label, x, y, numPaint)
+            numPaint.color = if (sq == 1 || sq == 100) {
+                palette.numberOnAccent.toArgb()
+            } else {
+                palette.numberColor.toArgb()
             }
+            drawContext.canvas.nativeCanvas.drawText(label, x, y, numPaint)
         }
     }
 

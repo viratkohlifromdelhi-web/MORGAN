@@ -32,7 +32,8 @@ enum class MessageType(val wireValue: String) {
     POLL("poll"),
     GIF("gif"),
     SYSTEM("system"),
-    TD_LEADERBOARD("td_leaderboard");
+    TD_LEADERBOARD("td_leaderboard"),
+    GAME_INVITE("game_invite");
 
     companion object {
         fun fromWire(raw: String?): MessageType =
@@ -153,6 +154,7 @@ data class UserProfile(
     @PropertyName("isSuperAdmin")
     val isSuperAdmin: Boolean = false,
     val hiddenFromWorld: Boolean = false,
+    val showInWorld: Boolean = true,
     val hasPasswordLinked: Boolean = false,
     val fcmToken: String = "",
     val fcmTokens: List<String> = emptyList(),
@@ -161,6 +163,10 @@ data class UserProfile(
     val followersCount: Int = 0,
     val followingCount: Int = 0
 ) {
+    @get:Exclude
+    val isVisibleInWorld: Boolean
+        get() = showInWorld && !hiddenFromWorld
+
     @get:Exclude
     val handleLabel: String
         get() = when {
@@ -654,6 +660,11 @@ data class ChatMessage(
     val fileSize: Long? = null,
     val durationSec: Long? = null,
     val poll: PollData? = null,
+    val gameType: String = "",
+    val roomCode: String = "",
+    val roomId: String = "",
+    val hostUid: String = "",
+    val metaLabel: String = "",
     val reactions: Map<String, List<String>> = emptyMap(),
     val edited: Boolean = false,
     val editedAt: Long? = null,
@@ -763,6 +774,28 @@ data class ChatMessage(
         }
     }
 
+    fun resolvedGameInvite(): ResolvedGameInvite? {
+        if (isDeletedEffective) return null
+        if (messageType == MessageType.GAME_INVITE) {
+            val code = roomCode.trim().uppercase().ifBlank { roomId.trim().uppercase() }
+            val rId = roomId.trim().uppercase().ifBlank { code }
+            if (code.isNotBlank()) {
+                return ResolvedGameInvite(
+                    gameType = GameInviteCodec.normalizeGameType(gameType),
+                    roomCode = code,
+                    roomId = rId,
+                    hostUid = hostUid.trim().ifBlank { senderId },
+                    metaLabel = metaLabel.trim()
+                )
+            }
+        }
+        // Backwards-compatible fallback for historical plain-text invites already in Firestore
+        if (messageType == MessageType.TEXT && text.isNotBlank()) {
+            return GameInviteCodec.parseLegacyTextInvite(text, senderId)
+        }
+        return null
+    }
+
     fun previewSnippet(): String {
         if (isDeletedEffective) return deletedDisplayText()
         return when (messageType) {
@@ -775,7 +808,95 @@ data class ChatMessage(
             MessageType.POLL -> "Poll: ${poll?.question ?: text}"
             MessageType.GIF -> text.ifBlank { "GIF" }
             MessageType.TD_LEADERBOARD -> "🏆 Truth & Dare Leaderboard"
+            MessageType.GAME_INVITE -> text.ifBlank {
+                GameInviteCodec.buildFallbackPreview(gameType, roomCode.ifBlank { roomId }, metaLabel)
+            }
         }
+    }
+}
+
+@Immutable
+data class ResolvedGameInvite(
+    val gameType: String, // "LUDO" | "CHESS" | "SNAKES" | "DOTS"
+    val roomCode: String,
+    val roomId: String,
+    val hostUid: String,
+    val metaLabel: String = ""
+) {
+    val normalizedType: String
+        get() = GameInviteCodec.normalizeGameType(gameType)
+
+    val rtdbRootNode: String
+        get() = when (normalizedType) {
+            GameInviteCodec.TYPE_CHESS -> "chessRooms"
+            GameInviteCodec.TYPE_SNAKES -> "snakesRooms"
+            GameInviteCodec.TYPE_DOTS -> "dotsRooms"
+            else -> "ludoRooms"
+        }
+
+    val cardHeaderTitle: String
+        get() {
+            val cleanMeta = metaLabel.trim()
+            return when (normalizedType) {
+                GameInviteCodec.TYPE_CHESS -> if (cleanMeta.isNotBlank()) "CHESS · $cleanMeta" else "CHESS ROOM"
+                GameInviteCodec.TYPE_SNAKES -> if (cleanMeta.isNotBlank()) "SNAKES & LADDERS · $cleanMeta" else "SNAKES & LADDERS"
+                GameInviteCodec.TYPE_DOTS -> if (cleanMeta.isNotBlank()) "DOTS & BOXES · $cleanMeta" else "DOTS & BOXES"
+                else -> if (cleanMeta.isNotBlank()) "LUDO · $cleanMeta" else "LUDO ROOM"
+            }
+        }
+}
+
+object GameInviteCodec {
+    const val TYPE_LUDO = "LUDO"
+    const val TYPE_CHESS = "CHESS"
+    const val TYPE_SNAKES = "SNAKES"
+    const val TYPE_DOTS = "DOTS"
+
+    private val LEGACY_LUDO_REGEX = Regex("""Join my Ludo Room:\s*\[?#?([A-Z0-9]{4,10})\]?""", RegexOption.IGNORE_CASE)
+    private val LEGACY_SNAKES_REGEX = Regex("""Join my Snakes\s*&\s*Ladders room:\s*#?([A-Z0-9]{4,10})""", RegexOption.IGNORE_CASE)
+    private val LEGACY_CHESS_REGEX = Regex("""Join my Chess match:\s*#?([A-Z0-9]{4,10})""", RegexOption.IGNORE_CASE)
+    private val LEGACY_DOTS_REGEX = Regex("""Join my Dots\s*&\s*Boxes room:\s*#?([A-Z0-9]{4,10})""", RegexOption.IGNORE_CASE)
+
+    fun normalizeGameType(raw: String?): String = when (raw?.trim()?.uppercase()) {
+        "CHESS" -> TYPE_CHESS
+        "SNAKES", "SNAKES_AND_LADDERS" -> TYPE_SNAKES
+        "DOTS", "DOTS_AND_BOXES" -> TYPE_DOTS
+        else -> TYPE_LUDO
+    }
+
+    fun displayNameFor(gameType: String): String = when (normalizeGameType(gameType)) {
+        TYPE_CHESS -> "Chess"
+        TYPE_SNAKES -> "Snakes & Ladders"
+        TYPE_DOTS -> "Dots & Boxes"
+        else -> "Ludo"
+    }
+
+    fun buildFallbackPreview(gameType: String, roomCode: String, metaLabel: String = ""): String {
+        val cleanCode = roomCode.trim().uppercase()
+        val label = displayNameFor(gameType)
+        val cleanMeta = metaLabel.trim()
+        return if (cleanMeta.isNotBlank()) {
+            "Invited you to $label ($cleanMeta) · Room $cleanCode"
+        } else {
+            "Invited you to $label · Room $cleanCode"
+        }
+    }
+
+    fun parseLegacyTextInvite(text: String, senderId: String): ResolvedGameInvite? {
+        val trimmed = text.trim()
+        LEGACY_LUDO_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.uppercase()?.let { code ->
+            return ResolvedGameInvite(TYPE_LUDO, code, code, senderId)
+        }
+        LEGACY_SNAKES_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.uppercase()?.let { code ->
+            return ResolvedGameInvite(TYPE_SNAKES, code, code, senderId)
+        }
+        LEGACY_CHESS_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.uppercase()?.let { code ->
+            return ResolvedGameInvite(TYPE_CHESS, code, code, senderId)
+        }
+        LEGACY_DOTS_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.uppercase()?.let { code ->
+            return ResolvedGameInvite(TYPE_DOTS, code, code, senderId)
+        }
+        return null
     }
 }
 

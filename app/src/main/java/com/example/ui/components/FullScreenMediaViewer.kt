@@ -318,6 +318,8 @@ private fun ZoomablePhotoPage(
             val key = MorganImageRequests.stableCacheKey(imageUrl, "full")
             ImageRequest.Builder(context)
                 .data(imageUrl)
+                .size(coil.size.Size.ORIGINAL)
+                .scale(coil.size.Scale.FIT)
                 .memoryCacheKey(key)
                 .diskCacheKey(key)
                 .memoryCachePolicy(coil.request.CachePolicy.ENABLED)

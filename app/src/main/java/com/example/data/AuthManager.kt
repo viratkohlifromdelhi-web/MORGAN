@@ -215,6 +215,7 @@ object UserIdAuthService {
                         "ludoMatchesPlayed" to 0,
                         "ludoWins" to 0,
                         "hiddenFromWorld" to false,
+                        "showInWorld" to true,
                         "hasPasswordLinked" to true
                     )
                     if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser)) {
@@ -572,6 +573,7 @@ object UserIdAuthService {
                     "ludoMatchesPlayed" to 0,
                     "ludoWins" to 0,
                     "hiddenFromWorld" to false,
+                    "showInWorld" to true,
                     "hasPasswordLinked" to true
                 )
                 if (SuperAdminIdentity.isPrimarySuperAdminAuth(firebaseUser)) {

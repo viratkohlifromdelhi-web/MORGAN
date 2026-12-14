@@ -23,6 +23,7 @@ import com.example.data.DiagnosticErrorFormatter
 import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
 import com.example.data.FollowRepository
+import com.example.data.GameInviteCodec
 import com.example.data.GifItem
 import com.example.data.GmailVerifyOutcome
 import com.example.data.MediaItem
@@ -304,6 +305,7 @@ class ChatWorkspaceViewModel(
     private val _profileGateTimeoutElapsed = MutableStateFlow(false)
     private val _optimisticBlockedAdded = MutableStateFlow<Set<String>>(emptySet())
     private val _optimisticBlockedRemoved = MutableStateFlow<Set<String>>(emptySet())
+    private val _optimisticShowInWorld = MutableStateFlow<Boolean?>(null)
 
     private val _worldState = MutableStateFlow(
         WorldDirectoryState(
@@ -442,7 +444,7 @@ class ChatWorkspaceViewModel(
             }
         }
         val filtered = merged.values.filter { user ->
-            if (user.hiddenFromWorld) return@filter false
+            if (user.hiddenFromWorld || (!user.showInWorld && user.uid != currentUserId)) return@filter false
             val matchesQuery = if (cleanedQuery.isEmpty()) {
                 true
             } else {
@@ -482,7 +484,7 @@ class ChatWorkspaceViewModel(
         _worldState,
         onlineUserIds
     ) { state, onlineIds ->
-        state.users.count { !it.hiddenFromWorld && it.uid in onlineIds }
+        state.users.count { !it.hiddenFromWorld && (it.showInWorld || it.uid == currentUserId) && it.uid in onlineIds }
     }
         .flowOn(Dispatchers.Default)
         .stateIn(
@@ -570,6 +572,12 @@ class ChatWorkspaceViewModel(
         } else {
             val effectiveBlocked = (merged.blockedUids.toSet() + blockedAdded - blockedRemoved).toList()
             merged.copy(blockedUids = effectiveBlocked)
+        }
+    }.combine(_optimisticShowInWorld) { profile, optShowInWorld ->
+        if (optShowInWorld != null && profile != null) {
+            profile.copy(showInWorld = optShowInWorld)
+        } else {
+            profile
         }
     }.stateIn(
         scope = viewModelScope,
@@ -916,6 +924,51 @@ class ChatWorkspaceViewModel(
             }.onFailure { err ->
                 reportExactError("update bio", err)
                 onDone()
+            }
+        }
+    }
+
+    fun updateWorldVisibility(context: Context, visible: Boolean) {
+        val appCtx = context.applicationContext
+        val previous = currentUserProfile.value?.showInWorld ?: true
+        _optimisticShowInWorld.value = visible
+        currentUserProfile.value?.let { current ->
+            com.example.data.AppPreloader.updateCachedProfile(current.copy(showInWorld = visible))
+        }
+        _worldState.update { state ->
+            state.copy(
+                users = state.users.map { u ->
+                    if (u.uid == currentUserId || u.id == currentUserId) u.copy(showInWorld = visible) else u
+                },
+                remoteSearchUsers = state.remoteSearchUsers.map { u ->
+                    if (u.uid == currentUserId || u.id == currentUserId) u.copy(showInWorld = visible) else u
+                }
+            )
+        }
+        viewModelScope.launch {
+            val result = repository.updateWorldVisibility(currentUserId, visible)
+            result.onSuccess {
+                com.example.data.OfflineSnapshotStore.updateUserWorldVisibility(appCtx, currentUserId, visible)
+                _snackbarEvents.tryEmit(
+                    if (visible) "Your profile is now visible in World"
+                    else "Your profile is now hidden from World"
+                )
+            }.onFailure { err ->
+                _optimisticShowInWorld.value = previous
+                currentUserProfile.value?.let { current ->
+                    com.example.data.AppPreloader.updateCachedProfile(current.copy(showInWorld = previous))
+                }
+                _worldState.update { state ->
+                    state.copy(
+                        users = state.users.map { u ->
+                            if (u.uid == currentUserId || u.id == currentUserId) u.copy(showInWorld = previous) else u
+                        },
+                        remoteSearchUsers = state.remoteSearchUsers.map { u ->
+                            if (u.uid == currentUserId || u.id == currentUserId) u.copy(showInWorld = previous) else u
+                        }
+                    )
+                }
+                reportExactError("update World visibility", err)
             }
         }
     }
@@ -2204,25 +2257,56 @@ class ChatWorkspaceViewModel(
         )
     }
 
-    fun sendLudoInviteToChat(chatId: String, roomCode: String) {
+    fun sendGameInviteToChat(
+        chatId: String,
+        gameType: String,
+        roomCode: String,
+        roomId: String = roomCode,
+        metaLabel: String = ""
+    ) {
+        val cleanCode = roomCode.trim().uppercase()
+        val cleanRoomId = roomId.trim().uppercase().ifBlank { cleanCode }
+        if (chatId.isBlank() || cleanCode.isBlank()) return
+        val normalizedGameType = GameInviteCodec.normalizeGameType(gameType)
+        val cleanMeta = metaLabel.trim()
         val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
         val targetChat = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
-        val inviteText = com.example.ludo.LudoInviteCodec.formatInviteMessage(roomCode)
+        val fallbackPreview = GameInviteCodec.buildFallbackPreview(
+            gameType = normalizedGameType,
+            roomCode = cleanCode,
+            metaLabel = cleanMeta
+        )
+        val gameName = GameInviteCodec.displayNameFor(normalizedGameType)
         viewModelScope.launch {
             repository.sendRichMessage(
                 chatId = chatId,
                 senderId = sender.uid,
                 senderName = sender.displayName,
-                type = MessageType.TEXT,
-                text = inviteText,
+                type = MessageType.GAME_INVITE,
+                text = fallbackPreview,
                 replyTo = null,
-                otherParticipantIds = targetChat?.participantIds.orEmpty()
+                otherParticipantIds = targetChat?.participantIds.orEmpty(),
+                gameType = normalizedGameType,
+                roomCode = cleanCode,
+                roomId = cleanRoomId,
+                hostUid = sender.uid,
+                metaLabel = cleanMeta.ifBlank { null }
             ).onSuccess {
-                _snackbarEvents.tryEmit("Ludo invite sent to ${targetChat?.displayTitle(currentUserId) ?: "chat"}!")
+                _snackbarEvents.tryEmit("$gameName invite sent to ${targetChat?.displayTitle(currentUserId) ?: "chat"}!")
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send Ludo invite")
+                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send $gameName invite")
             }
         }
+    }
+
+    fun sendLudoInviteToChat(chatId: String, roomCode: String, metaLabel: String = "") {
+        sendGameInviteToChat(
+            chatId = chatId,
+            gameType = GameInviteCodec.TYPE_LUDO,
+            roomCode = roomCode,
+            roomId = roomCode,
+            metaLabel = metaLabel
+        )
     }
 
     fun sendTruthDareChallengeMessage(chatId: String, encodedText: String) {
@@ -2267,70 +2351,34 @@ class ChatWorkspaceViewModel(
         }
     }
 
-    fun sendSnakesInviteToChat(chatId: String, roomCode: String) {
-        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
-        val targetChat = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
-        val normalized = roomCode.trim().uppercase()
-        val inviteText = "🐍 Join my Snakes & Ladders room: #$normalized"
-        viewModelScope.launch {
-            repository.sendRichMessage(
-                chatId = chatId,
-                senderId = sender.uid,
-                senderName = sender.displayName,
-                type = MessageType.TEXT,
-                text = inviteText,
-                replyTo = null,
-                otherParticipantIds = targetChat?.participantIds.orEmpty()
-            ).onSuccess {
-                _snackbarEvents.tryEmit("Snakes & Ladders invite sent to ${targetChat?.displayTitle(currentUserId) ?: "chat"}!")
-            }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send Snakes invite")
-            }
-        }
+    fun sendSnakesInviteToChat(chatId: String, roomCode: String, metaLabel: String = "") {
+        sendGameInviteToChat(
+            chatId = chatId,
+            gameType = GameInviteCodec.TYPE_SNAKES,
+            roomCode = roomCode,
+            roomId = roomCode,
+            metaLabel = metaLabel
+        )
     }
 
-    fun sendChessInviteToChat(chatId: String, roomCode: String) {
-        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
-        val targetChat = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
-        val normalized = roomCode.trim().uppercase()
-        val inviteText = "♟️ Join my Chess match: #$normalized"
-        viewModelScope.launch {
-            repository.sendRichMessage(
-                chatId = chatId,
-                senderId = sender.uid,
-                senderName = sender.displayName,
-                type = MessageType.TEXT,
-                text = inviteText,
-                replyTo = null,
-                otherParticipantIds = targetChat?.participantIds.orEmpty()
-            ).onSuccess {
-                _snackbarEvents.tryEmit("Chess invite sent to ${targetChat?.displayTitle(currentUserId) ?: "chat"}!")
-            }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send Chess invite")
-            }
-        }
+    fun sendChessInviteToChat(chatId: String, roomCode: String, metaLabel: String = "") {
+        sendGameInviteToChat(
+            chatId = chatId,
+            gameType = GameInviteCodec.TYPE_CHESS,
+            roomCode = roomCode,
+            roomId = roomCode,
+            metaLabel = metaLabel
+        )
     }
 
-    fun sendDotsInviteToChat(chatId: String, roomCode: String) {
-        val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
-        val targetChat = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
-        val normalized = roomCode.trim().uppercase()
-        val inviteText = "✏️ Join my Dots & Boxes room: #$normalized"
-        viewModelScope.launch {
-            repository.sendRichMessage(
-                chatId = chatId,
-                senderId = sender.uid,
-                senderName = sender.displayName,
-                type = MessageType.TEXT,
-                text = inviteText,
-                replyTo = null,
-                otherParticipantIds = targetChat?.participantIds.orEmpty()
-            ).onSuccess {
-                _snackbarEvents.tryEmit("Dots & Boxes invite sent to ${targetChat?.displayTitle(currentUserId) ?: "chat"}!")
-            }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't send Dots & Boxes invite")
-            }
-        }
+    fun sendDotsInviteToChat(chatId: String, roomCode: String, metaLabel: String = "") {
+        sendGameInviteToChat(
+            chatId = chatId,
+            gameType = GameInviteCodec.TYPE_DOTS,
+            roomCode = roomCode,
+            roomId = roomCode,
+            metaLabel = metaLabel
+        )
     }
 
     fun sendPhotoUri(context: Context, uri: Uri) {
@@ -2457,7 +2505,7 @@ class ChatWorkspaceViewModel(
                                     val binary = MediaProcessor.compressImageUri(
                                         context = context,
                                         uri = draft.uri,
-                                        maxDimension = 1600,
+                                        maxDimension = 1440,
                                         jpegQuality = 82
                                     ).getOrElse { err ->
                                         firstErrorRef.compareAndSet(null, err)
@@ -3556,7 +3604,8 @@ class ChatWorkspaceViewModel(
                 MessageType.GIF ->
                     "Haha, great reaction! $sentText ✨"
                 MessageType.SYSTEM,
-                MessageType.TD_LEADERBOARD -> return@launch
+                MessageType.TD_LEADERBOARD,
+                MessageType.GAME_INVITE -> return@launch
                 MessageType.TEXT -> when {
                     lower.contains("http://") || lower.contains("https://") ->
                         "Nice link! Notice the domain preview card rendered right below your bubble."

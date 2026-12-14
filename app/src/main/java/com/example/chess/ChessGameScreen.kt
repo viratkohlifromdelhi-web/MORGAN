@@ -194,6 +194,7 @@ fun ChessGameScreen(
     onSendDirectInvite: (targetUid: String) -> Unit,
     onSendInviteToChat: (chatId: String, roomCode: String) -> Unit,
     onLeaveRoom: () -> Unit,
+    onMinimizeToChat: () -> Unit = onLeaveRoom,
     onPrepFinished: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -379,7 +380,7 @@ fun ChessGameScreen(
             seats = seats,
             messages = waitingMessages,
             autoStartsOnFull = true,
-            onBack = onLeaveRoom,
+            onBack = onMinimizeToChat,
             onInviteFriends = { showInviteSheet = true },
             onSendMessage = { text, stickerId -> onSendChatMessage(text, stickerId, null) },
             onStartMatch = {},

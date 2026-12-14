@@ -3,7 +3,10 @@ package com.example.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -39,7 +42,7 @@ object MediaProcessor {
     suspend fun compressImageUri(
         context: Context,
         uri: Uri,
-        maxDimension: Int = 1600,
+        maxDimension: Int = 1440,
         jpegQuality: Int = 82
     ): Result<PreparedBinary> = withContext(Dispatchers.IO) {
         try {
@@ -48,14 +51,7 @@ object MediaProcessor {
                 ?.substringBeforeLast('.')
                 ?.ifBlank { "photo" } ?: "photo"
 
-            val exifOrientation = runCatching {
-                resolver.openInputStream(uri)?.use { stream ->
-                    ExifInterface(stream).getAttributeInt(
-                        ExifInterface.TAG_ORIENTATION,
-                        ExifInterface.ORIENTATION_NORMAL
-                    )
-                }
-            }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+            val exifOrientation = readExifOrientation(context, uri)
 
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             resolver.openInputStream(uri)?.use { stream ->
@@ -66,7 +62,10 @@ object MediaProcessor {
             }
 
             val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
             val decoded = resolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: return@withContext Result.failure(IllegalArgumentException("Unable to open selected image."))
@@ -75,12 +74,26 @@ object MediaProcessor {
             if (oriented !== decoded) decoded.recycle()
 
             val scaled = scaleBitmapToMax(oriented, maxDimension)
-            val finalW = scaled.width
-            val finalH = scaled.height
+            if (scaled !== oriented) oriented.recycle()
+
+            // Flatten any alpha channel onto an exact-size opaque white canvas before JPEG encoding
+            // so transparent pixels in PNG/WebP/screenshots never serialize as solid black areas.
+            val finalBitmap = if (scaled.hasAlpha()) {
+                Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888).also { opaque ->
+                    val canvas = Canvas(opaque)
+                    canvas.drawColor(Color.WHITE)
+                    canvas.drawBitmap(scaled, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+                    scaled.recycle()
+                }
+            } else {
+                scaled
+            }
+
+            val finalW = finalBitmap.width
+            val finalH = finalBitmap.height
             val output = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, output)
-            if (scaled !== oriented) scaled.recycle()
-            oriented.recycle()
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, output)
+            finalBitmap.recycle()
 
             Result.success(
                 PreparedBinary(
@@ -94,6 +107,29 @@ object MediaProcessor {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private fun readExifOrientation(context: Context, uri: Uri): Int {
+        val resolver = context.contentResolver
+        val fromFd = runCatching {
+            resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                ExifInterface(pfd.fileDescriptor).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_UNDEFINED
+                )
+            }
+        }.getOrNull()
+        if (fromFd != null && fromFd != ExifInterface.ORIENTATION_UNDEFINED) {
+            return fromFd
+        }
+        return runCatching {
+            resolver.openInputStream(uri)?.use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
     }
 
     suspend fun compressDoodleBitmap(

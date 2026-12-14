@@ -40,6 +40,9 @@ data class SnakesRollResolution(
  * [SnakesMode.CLASSIC] and [SnakesMode.RIVAL_CHAOS].
  */
 object SnakesRulesEngine {
+    val SNAKES: Map<Int, Int> get() = SnakesBoardPresets.SNAKES
+    val LADDERS: Map<Int, Int> get() = SnakesBoardPresets.LADDERS
+
     fun resolveRoll(
         room: SnakesRoom,
         rollerUid: String,

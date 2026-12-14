@@ -349,6 +349,7 @@ object OfflineSnapshotStore {
             old.isAdmin != fresh.isAdmin ||
             old.isSuperAdmin != fresh.isSuperAdmin ||
             old.hiddenFromWorld != fresh.hiddenFromWorld ||
+            old.showInWorld != fresh.showInWorld ||
             old.fcmToken != fresh.fcmToken ||
             old.fcmTokens != fresh.fcmTokens
     }
@@ -360,6 +361,34 @@ object OfflineSnapshotStore {
             usersById.values.take(MAX_DIRECTORY_USERS).forEach { arr.put(encodeUserProfile(it)) }
             atomicWriteText(usersDirectoryFile(context), arr.toString())
         }.onFailure { Log.w(TAG, "saveUsersDirectory failed: ${it.message}") }
+    }
+
+    suspend fun updateUserWorldVisibility(
+        context: Context,
+        uid: String,
+        visible: Boolean
+    ) = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return@withContext
+        runCatching {
+            val file = usersDirectoryFile(context)
+            if (!file.exists()) return@withContext
+            val raw = file.readText()
+            if (raw.isBlank()) return@withContext
+            val arr = JSONArray(raw)
+            var changed = false
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("uid").ifBlank { obj.optString("id") }.trim()
+                if (id == cleanUid) {
+                    obj.put("showInWorld", visible)
+                    changed = true
+                }
+            }
+            if (changed) {
+                atomicWriteText(file, arr.toString())
+            }
+        }.onFailure { Log.w(TAG, "updateUserWorldVisibility failed: ${it.message}") }
     }
 
     suspend fun saveRivalries(context: Context, uid: String, rivalries: Map<String, LudoRivalryRecord>) = withContext(Dispatchers.IO) {
@@ -496,6 +525,7 @@ object OfflineSnapshotStore {
                         "poll" -> MessageType.POLL.wireValue
                         "gif" -> MessageType.GIF.wireValue
                         "td_leaderboard" -> MessageType.TD_LEADERBOARD.wireValue
+                        "game_invite" -> MessageType.GAME_INVITE.wireValue
                         else -> MessageType.TEXT.wireValue
                     }
                     list.add(
@@ -821,6 +851,7 @@ object OfflineSnapshotStore {
             put("isAdmin", u.isAdmin)
             put("isSuperAdmin", u.isSuperAdmin)
             put("hiddenFromWorld", u.hiddenFromWorld)
+            put("showInWorld", u.showInWorld)
             put("hasPasswordLinked", u.hasPasswordLinked)
             put("blockedUids", JSONArray(u.blockedUids))
             put("blockedBy", JSONArray(u.blockedBy))
@@ -920,6 +951,7 @@ object OfflineSnapshotStore {
             isAdmin = obj.optBoolean("isAdmin", false),
             isSuperAdmin = obj.optBoolean("isSuperAdmin", false),
             hiddenFromWorld = obj.optBoolean("hiddenFromWorld", false),
+            showInWorld = obj.optBoolean("showInWorld", true),
             hasPasswordLinked = obj.optBoolean("hasPasswordLinked", false),
             blockedUids = decodeStringList(obj.optJSONArray("blockedUids")),
             blockedBy = decodeStringList(obj.optJSONArray("blockedBy")),
@@ -1042,6 +1074,11 @@ object OfflineSnapshotStore {
         m.fileName?.let { put("fn", it) }
         m.fileSize?.let { put("fs", it) }
         m.durationSec?.let { put("ds", it) }
+        if (m.gameType.isNotBlank()) put("gt", m.gameType)
+        if (m.roomCode.isNotBlank()) put("rc", m.roomCode)
+        if (m.roomId.isNotBlank()) put("ri", m.roomId)
+        if (m.hostUid.isNotBlank()) put("hu", m.hostUid)
+        if (m.metaLabel.isNotBlank()) put("ml", m.metaLabel)
         if (m.reactions.isNotEmpty()) {
             put(
                 "rx",
@@ -1146,6 +1183,11 @@ object OfflineSnapshotStore {
             fileName = obj.optString("fn").takeIf { it.isNotBlank() },
             fileSize = if (obj.has("fs")) obj.optLong("fs") else null,
             durationSec = if (obj.has("ds")) obj.optLong("ds") else null,
+            gameType = obj.optString("gt"),
+            roomCode = obj.optString("rc"),
+            roomId = obj.optString("ri"),
+            hostUid = obj.optString("hu"),
+            metaLabel = obj.optString("ml"),
             reactions = reactions,
             edited = obj.optBoolean("ed", false),
             editedAt = if (obj.has("ea")) obj.optLong("ea") else null,

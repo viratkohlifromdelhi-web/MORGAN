@@ -443,11 +443,19 @@ class LudoViewModel(
         }
     }
 
-    fun joinRoom(rawCode: String, username: String, displayName: String, photoUrl: String) {
+    fun joinRoom(
+        rawCode: String,
+        username: String,
+        displayName: String,
+        photoUrl: String,
+        onResult: (Result<String>) -> Unit = {}
+    ) {
         val code = LudoEngine.normalizeRoomCode(rawCode)
         _lobbyState.update { it.copy(joinCodeInput = code, errorMessage = null) }
         if (!LudoEngine.isValidRoomCode(code)) {
-            _lobbyState.update { it.copy(errorMessage = "Enter a valid 6-character room code.") }
+            val msg = "Enter a valid 6-character room code."
+            _lobbyState.update { it.copy(errorMessage = msg) }
+            onResult(Result.failure(IllegalArgumentException(msg)))
             return
         }
         val activeUid = FirebaseProvider.getAuth().getOrNull()?.currentUser?.uid
@@ -455,14 +463,21 @@ class LudoViewModel(
             val msg = "FirebaseAuthException: currentUser is null — sign in again before joining a Ludo room."
             _lobbyState.update { it.copy(errorMessage = msg) }
             _toastEvents.tryEmit(msg)
+            onResult(Result.failure(IllegalStateException(msg)))
             return
         }
         // Already inside this room and healthy
         if (_boardState.value.activeRoomCode == code &&
             _boardState.value.roomError == null &&
             _boardState.value.meta != null
-        ) return
-        if (_lobbyState.value.isBusy) return
+        ) {
+            onResult(Result.success(code))
+            return
+        }
+        if (_lobbyState.value.isBusy) {
+            onResult(Result.failure(IllegalStateException("Already joining a room.")))
+            return
+        }
         ensureRealtimeConnected()
 
         viewModelScope.launch {
@@ -496,6 +511,7 @@ class LudoViewModel(
                         roomCode = joinedCode
                     )
                     attachToRoom(joinedCode)
+                    onResult(Result.success(joinedCode))
                 }.onFailure { err ->
                     val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: DiagnosticErrorFormatter.format(err, "Could not join room $code")
@@ -507,6 +523,7 @@ class LudoViewModel(
                     )
                     _lobbyState.update { it.copy(errorMessage = msg) }
                     _toastEvents.tryEmit(msg)
+                    onResult(Result.failure(err))
                 }
             } finally {
                 _lobbyState.update { it.copy(isBusy = false) }

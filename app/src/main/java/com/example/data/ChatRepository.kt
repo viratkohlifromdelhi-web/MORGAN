@@ -559,6 +559,31 @@ class ChatRepository(
         }
     }
 
+    suspend fun updateWorldVisibility(uid: String, visible: Boolean): Result<Unit> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return Result.failure(IllegalArgumentException("User ID is required."))
+        val path = "users/$cleanUid"
+        return try {
+            requireUserId()
+            db.collection("users")
+                .document(cleanUid)
+                .set(
+                    mapOf(
+                        "showInWorld" to visible,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     /**
      * Paginated global user directory query for the "Connect with the World" tab.
      * Ordered newest-first by `createdAt` DESC with graceful fallback if legacy docs lack `createdAt`.
@@ -569,7 +594,7 @@ class ChatRepository(
     ): Result<WorldUsersPage> {
         val path = "users"
         return try {
-            requireUserId()
+            val meUid = requireUserId()
             val primarySnap = runCatching {
                 val baseQuery = db.collection("users")
                     .orderBy("createdAt", Query.Direction.DESCENDING)
@@ -589,6 +614,7 @@ class ChatRepository(
                         it.uid.isNotBlank() &&
                             it.uid != ChatSchemaConstants.DEMO_ARIA_UID &&
                             !it.hiddenFromWorld &&
+                            (it.showInWorld || it.uid == meUid) &&
                             it.uid !in deletedUids
                     }
                 return Result.success(
@@ -616,6 +642,7 @@ class ChatRepository(
                     it.uid.isNotBlank() &&
                         it.uid != ChatSchemaConstants.DEMO_ARIA_UID &&
                         !it.hiddenFromWorld &&
+                        (it.showInWorld || it.uid == meUid) &&
                         it.uid !in deletedUids
                 }
             Result.success(
@@ -658,7 +685,7 @@ class ChatRepository(
         if (cleaned.isEmpty()) return Result.success(emptyList())
         val path = "users"
         return try {
-            requireUserId()
+            val meUid = requireUserId()
             val endBound = "$cleaned\uf8ff"
             val snapshot = db.collection("users")
                 .orderBy("username")
@@ -674,6 +701,7 @@ class ChatRepository(
                     it.uid.isNotBlank() &&
                         it.uid != ChatSchemaConstants.DEMO_ARIA_UID &&
                         !it.hiddenFromWorld &&
+                        (it.showInWorld || it.uid == meUid) &&
                         it.uid !in deletedUids
                 }
             Result.success(results)
@@ -2612,7 +2640,12 @@ class ChatRepository(
         otherParticipantIds: List<String> = emptyList(),
         messageId: String? = null,
         forwarded: Boolean = false,
-        mentions: List<String> = emptyList()
+        mentions: List<String> = emptyList(),
+        gameType: String? = null,
+        roomCode: String? = null,
+        roomId: String? = null,
+        hostUid: String? = null,
+        metaLabel: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         var path = "chats/$chatId/messages"
         try {
@@ -2715,6 +2748,11 @@ class ChatRepository(
                 "fileSize" to fileSize?.coerceIn(0L, 52_428_800L),
                 "durationSec" to (durationSec ?: effectiveDurationMs?.let { (it + 500L) / 1000L })?.coerceIn(0L, 3600L),
                 "poll" to pollMap,
+                "gameType" to gameType?.trim()?.uppercase()?.take(24)?.takeIf { it.isNotBlank() },
+                "roomCode" to roomCode?.trim()?.uppercase()?.take(16)?.takeIf { it.isNotBlank() },
+                "roomId" to roomId?.trim()?.uppercase()?.take(32)?.takeIf { it.isNotBlank() },
+                "hostUid" to hostUid?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+                "metaLabel" to metaLabel?.trim()?.take(40)?.takeIf { it.isNotBlank() },
                 "createdAt" to FieldValue.serverTimestamp(),
                 "replyTo" to replyMap,
                 "deleted" to false,
@@ -2745,6 +2783,13 @@ class ChatRepository(
                 MessageType.GIF -> trimmed.ifBlank { "GIF" }
                 MessageType.SYSTEM -> trimmed.ifBlank { "System update" }
                 MessageType.TD_LEADERBOARD -> "🏆 Truth & Dare Leaderboard"
+                MessageType.GAME_INVITE -> trimmed.ifBlank {
+                    GameInviteCodec.buildFallbackPreview(
+                        gameType = gameType.orEmpty(),
+                        roomCode = roomCode.orEmpty().ifBlank { roomId.orEmpty() },
+                        metaLabel = metaLabel.orEmpty()
+                    )
+                }
             }.take(ChatSchemaConstants.MAX_MESSAGE_LENGTH)
 
             val cachedRoom = AppPreloader.cachedChats.value.firstOrNull { it.id == chatId }
@@ -3254,6 +3299,7 @@ class ChatRepository(
             isAdmin = safeBoolean("isAdmin"),
             isSuperAdmin = safeBoolean("isSuperAdmin"),
             hiddenFromWorld = safeBoolean("hiddenFromWorld"),
+            showInWorld = if (contains("showInWorld")) safeBoolean("showInWorld") else true,
             hasPasswordLinked = safeBoolean("hasPasswordLinked"),
             fcmToken = safeString("fcmToken"),
             fcmTokens = (get("fcmTokens") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() }.orEmpty(),
@@ -3489,6 +3535,11 @@ class ChatRepository(
             fileSize = safeNullableLong("fileSize"),
             durationSec = safeNullableLong("durationSec"),
             poll = pollData,
+            gameType = safeString("gameType"),
+            roomCode = safeString("roomCode"),
+            roomId = safeString("roomId"),
+            hostUid = safeString("hostUid"),
+            metaLabel = safeString("metaLabel"),
             reactions = reactions,
             edited = safeBoolean("edited") || safeBoolean("isEdited"),
             editedAt = safeNullableLong("editedAt")

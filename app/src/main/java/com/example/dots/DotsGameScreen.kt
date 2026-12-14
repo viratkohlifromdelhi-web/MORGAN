@@ -188,6 +188,7 @@ fun DotsGameScreen(
     onSendDirectInvite: (targetUid: String) -> Unit,
     onSendInviteToChat: (chatId: String, roomCode: String) -> Unit,
     onLeaveRoom: () -> Unit,
+    onMinimizeToChat: () -> Unit = onLeaveRoom,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -356,7 +357,7 @@ fun DotsGameScreen(
             seats = seats,
             messages = waitingMessages,
             autoStartsOnFull = false,
-            onBack = onLeaveRoom,
+            onBack = onMinimizeToChat,
             onInviteFriends = { showInviteSheet = true },
             onSendMessage = onSendChatMessage,
             onStartMatch = onStartMatch,

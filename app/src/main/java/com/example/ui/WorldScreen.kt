@@ -22,6 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -76,6 +79,7 @@ import com.example.data.ConnectionRepository
 import com.example.data.ConnectionStatus
 import com.example.data.FeedbackManager
 import com.example.data.UserProfile
+import com.example.data.feedback.FeedbackEventKind
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
@@ -87,8 +91,8 @@ import com.example.ui.theme.MorganFilterChip
 import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganSpacing
+import com.example.ui.theme.MorganTabHeaderBackdrop
 import com.example.ui.theme.MorganTheme
-import com.example.ui.theme.SlidingFilterPillBar
 import com.example.ui.theme.SlidingFilterPillItem
 import com.example.ui.theme.withTabularDigits
 
@@ -168,7 +172,7 @@ fun WorldScreen(
             state.remoteSearchUsers.forEach { merged[it.uid.ifBlank { it.id }] = it }
         }
         val filtered = merged.values.filter { user ->
-            if (user.hiddenFromWorld) return@filter false
+            if (user.hiddenFromWorld || (!user.showInWorld && user.uid != currentUserId)) return@filter false
             val matchesQuery = if (cleanedQuery.isEmpty()) {
                 true
             } else {
@@ -218,17 +222,30 @@ fun WorldScreen(
         }
     }
 
-    val onlineCount = precomputedOnlineCount ?: remember(state.users, onlineUserIds) {
-        state.users.count { !it.hiddenFromWorld && it.uid in onlineUserIds }
+    val onlineCount = precomputedOnlineCount ?: remember(state.users, onlineUserIds, currentUserId) {
+        state.users.count { !it.hiddenFromWorld && (it.showInWorld || it.uid == currentUserId) && it.uid in onlineUserIds }
+    }
+    val visibleDirectoryCount = remember(state.users, currentUserId) {
+        state.users.count { !it.hiddenFromWorld && (it.showInWorld || it.uid == currentUserId) }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvas).morganHorizon(colors)
-            .statusBarsPadding()
+            .background(colors.canvas)
             .testTag("world_screen")
     ) {
+        MorganTabHeaderBackdrop(
+            colors = colors,
+            height = 160.dp,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
         // 1. Editorial "World" Header
         Row(
             modifier = Modifier
@@ -255,9 +272,9 @@ fun WorldScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     val countText = when {
-                        state.totalRegisteredCount != null && state.totalRegisteredCount > 0L ->
-                            "${state.users.size} of ${state.totalRegisteredCount} members"
-                        state.users.isNotEmpty() -> "${state.users.size} members"
+                        state.hasMore && state.totalRegisteredCount != null && state.totalRegisteredCount > visibleDirectoryCount.toLong() && visibleDirectoryCount > 0 ->
+                            "$visibleDirectoryCount of ${state.totalRegisteredCount} members"
+                        visibleDirectoryCount > 0 -> "$visibleDirectoryCount members"
                         else -> stringResource(R.string.world_subtitle_fallback)
                     }
                     Text(
@@ -289,35 +306,49 @@ fun WorldScreen(
                 }
             }
 
-            MorganHeaderIconButton(
-                onClick = {
-                    searchOpen.value = !searchOpen.value
-                    if (!searchOpen.value) onSearchQueryChange("")
-                },
-                modifier = Modifier.testTag("world_toggle_search")
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    if (searchOpen.value) Icons.Rounded.Close else Icons.Rounded.Search,
-                    if (searchOpen.value) "Close search" else "Search members",
-                    tint = colors.textPrimary
-                )
-            }
-            MorganHeaderIconButton(
-                onClick = onNewChat,
-                modifier = Modifier.testTag("world_new_chat")
-            ) {
-                Icon(Icons.Rounded.PersonAdd, stringResource(R.string.chats_new_chat), tint = colors.textPrimary)
-            }
-            MorganHeaderIconButton(
-                onClick = onRefresh,
-                modifier = Modifier.testTag("world_refresh_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = stringResource(R.string.world_refresh_desc),
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
+                MorganHeaderIconButton(
+                    onClick = {
+                        searchOpen.value = !searchOpen.value
+                        if (!searchOpen.value) onSearchQueryChange("")
+                    },
+                    buttonSize = 38.dp,
+                    modifier = Modifier.testTag("world_toggle_search")
+                ) {
+                    Icon(
+                        imageVector = if (searchOpen.value) Icons.Rounded.Close else Icons.Rounded.Search,
+                        contentDescription = if (searchOpen.value) "Close search" else "Search members",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                MorganHeaderIconButton(
+                    onClick = onNewChat,
+                    buttonSize = 38.dp,
+                    modifier = Modifier.testTag("world_new_chat")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PersonAdd,
+                        contentDescription = stringResource(R.string.chats_new_chat),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                MorganHeaderIconButton(
+                    onClick = onRefresh,
+                    buttonSize = 38.dp,
+                    modifier = Modifier.testTag("world_refresh_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.world_refresh_desc),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
@@ -382,15 +413,71 @@ fun WorldScreen(
                 )
             )
         }
-        SlidingFilterPillBar(
-            items = worldFilterItems,
-            selectedIndex = state.activeFilter.ordinal,
-            onSelect = { idx ->
-                onSelectFilter(WorldFilter.entries.getOrElse(idx) { WorldFilter.ALL })
-            },
-            contentPadding = PaddingValues(horizontal = 18.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("world_filter_row"),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            itemsIndexed(
+                items = worldFilterItems,
+                key = { _, item -> item.key }
+            ) { idx, item ->
+                val isSelected = idx == state.activeFilter.ordinal
+                Surface(
+                    onClick = {
+                        if (!isSelected) {
+                            FeedbackManager.dispatchUi(FeedbackEventKind.UI_FILTER_SELECT, item.key)
+                            onSelectFilter(WorldFilter.entries.getOrElse(idx) { WorldFilter.ALL })
+                        }
+                    },
+                    shape = CircleShape,
+                    color = if (isSelected) {
+                        colors.primary
+                    } else {
+                        colors.surface.copy(alpha = if (colors.isDark) 0.88f else 0.94f)
+                    },
+                    border = if (isSelected) {
+                        null
+                    } else {
+                        BorderStroke(1.dp, colors.hairline.copy(alpha = 0.72f))
+                    },
+                    modifier = Modifier
+                        .height(34.dp)
+                        .wrapContentWidth()
+                        .testTag(item.testTag)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .wrapContentWidth()
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (item.leadingDotColor != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSelected) colors.onPrimary else item.leadingDotColor)
+                            )
+                        }
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                            ).withTabularDigits(),
+                            color = if (isSelected) colors.onPrimary else colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -568,7 +655,7 @@ fun WorldScreen(
                             start = 18.dp,
                             end = 18.dp,
                             top = 4.dp,
-                            bottom = 112.dp
+                            bottom = 120.dp
                         ),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -635,6 +722,7 @@ fun WorldScreen(
                     }
                 }
             }
+        }
         }
     }
 

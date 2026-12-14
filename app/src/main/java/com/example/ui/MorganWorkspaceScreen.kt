@@ -560,6 +560,7 @@ fun MorganWorkspaceScreen(
     val handleJoinLudoInvite: (String) -> Unit = { roomCode ->
         val normalizedCode = roomCode.trim().uppercase()
         val profile = currentUser
+        selectedGameHub = 0
         isLudoOverlayOpen = true
         ludoViewModel.joinRoom(
             rawCode = normalizedCode,
@@ -569,8 +570,78 @@ fun MorganWorkspaceScreen(
         )
     }
 
+    val handleJoinGameInvite: (com.example.data.ResolvedGameInvite, () -> Unit) -> Unit = { invite, onComplete ->
+        val roomId = invite.roomId.trim().uppercase()
+        val gameType = invite.normalizedType
+        val profile = currentUser
+
+        fun handleJoinResult(hubIndex: Int, result: Result<String>) {
+            result.onSuccess {
+                selectedGameHub = hubIndex
+                isLudoOverlayOpen = true
+                onComplete()
+            }.onFailure { err ->
+                val raw = err.localizedMessage.orEmpty()
+                val friendlyMsg = if (
+                    raw.contains("sign in", ignoreCase = true) ||
+                    raw.contains("auth", ignoreCase = true)
+                ) {
+                    raw
+                } else {
+                    "Room is full or has already ended"
+                }
+                viewModel.emitSnackbar(friendlyMsg)
+                onComplete()
+            }
+        }
+
+        if (roomId.isBlank()) {
+            viewModel.emitSnackbar("Room is full or has already ended")
+            onComplete()
+        } else {
+            when (gameType) {
+                com.example.data.GameInviteCodec.TYPE_SNAKES -> {
+                    snakesViewModel.joinOnlineRoom(
+                        rawCode = roomId,
+                        username = profile?.username.orEmpty(),
+                        displayName = profile?.displayName.orEmpty(),
+                        photoUrl = profile?.photoURL.orEmpty(),
+                        onResult = { res -> handleJoinResult(1, res) }
+                    )
+                }
+                com.example.data.GameInviteCodec.TYPE_CHESS -> {
+                    chessViewModel.joinRoom(
+                        rawCode = roomId,
+                        user = profile,
+                        onResult = { res -> handleJoinResult(2, res) }
+                    )
+                }
+                com.example.data.GameInviteCodec.TYPE_DOTS -> {
+                    dotsViewModel.joinRoom(
+                        rawCode = roomId,
+                        user = profile,
+                        onResult = { res -> handleJoinResult(3, res) }
+                    )
+                }
+                else -> {
+                    ludoViewModel.joinRoom(
+                        rawCode = roomId,
+                        username = profile?.username.orEmpty(),
+                        displayName = profile?.displayName.orEmpty(),
+                        photoUrl = profile?.photoURL.orEmpty(),
+                        onResult = { res -> handleJoinResult(0, res) }
+                    )
+                }
+            }
+        }
+    }
+
     val handleInviteActiveChatToLudo: () -> Unit = {
-        val currentRoomCode = ludoBoardState.activeRoomCode?.trim()?.uppercase()
+        val activeChessCode = chessUiState.activeRoomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val activeDotsCode = dotsUiState.activeRoomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val activeSnakesCode = snakesUiState.room?.meta?.roomCode?.trim()?.uppercase()
+            ?.takeIf { it.isNotBlank() && snakesUiState.room?.meta?.isSoloBot != true }
+        val activeLudoCode = ludoBoardState.activeRoomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val chat = activeChat
         val dmOtherUid = if (chat != null && !chat.isGroup && !chat.isDemoChat) {
             chat.participantIds.firstOrNull { it != viewModel.currentUserId }.orEmpty()
@@ -579,11 +650,41 @@ fun MorganWorkspaceScreen(
         }
         if (dmOtherUid.isNotBlank() && viewModel.isBlockedWith(dmOtherUid)) {
             viewModel.emitSnackbar("Action unavailable")
-        } else if (currentRoomCode != null && chat != null) {
-            viewModel.sendLudoInviteToChat(chat.id, currentRoomCode)
+        } else if (chat != null && activeChessCode != null) {
+            val chessMeta = chessUiState.room?.meta?.timeControlEnum?.label.orEmpty()
+            viewModel.sendChessInviteToChat(chat.id, activeChessCode, metaLabel = chessMeta)
+            chat.participantIds
+                .filter { it.isNotBlank() && it != viewModel.currentUserId }
+                .forEach { uid ->
+                    chessViewModel.sendDirectInvite(
+                        targetUid = uid,
+                        fromName = currentUserDisplayName.ifBlank { "Friend" }
+                    )
+                }
+        } else if (chat != null && activeDotsCode != null) {
+            val dotsMeta = dotsUiState.room?.meta?.let { "${it.gridSizeEnum.shortBadge} · ${it.maxPlayers}P" }.orEmpty()
+            viewModel.sendDotsInviteToChat(chat.id, activeDotsCode, metaLabel = dotsMeta)
+            chat.participantIds
+                .filter { it.isNotBlank() && it != viewModel.currentUserId }
+                .forEach { uid ->
+                    dotsViewModel.sendDirectInvite(
+                        targetUid = uid,
+                        fromName = currentUserDisplayName.ifBlank { "Friend" }
+                    )
+                }
+        } else if (chat != null && activeSnakesCode != null) {
+            val snakesMeta = snakesUiState.room?.meta?.let { "${it.mode.label} · ${it.maxPlayers}P" }.orEmpty()
+            viewModel.sendSnakesInviteToChat(chat.id, activeSnakesCode, metaLabel = snakesMeta)
+            snakesViewModel.sendInvites(
+                targetUids = chat.participantIds,
+                fromName = currentUserDisplayName.ifBlank { "Friend" }
+            )
+        } else if (chat != null && activeLudoCode != null) {
+            val ludoMeta = ludoBoardState.meta?.let { "${it.maxPlayers}P" }.orEmpty()
+            viewModel.sendLudoInviteToChat(chat.id, activeLudoCode, metaLabel = ludoMeta)
             ludoViewModel.sendDirectLudoInvites(
                 targetUids = chat.participantIds,
-                roomCode = currentRoomCode,
+                roomCode = activeLudoCode,
                 fromName = currentUserDisplayName.ifBlank { "Friend" }
             )
         } else {
@@ -800,6 +901,7 @@ fun MorganWorkspaceScreen(
                                         currentUser?.let { followersSheetTarget = it to tab }
                                     },
                                     onUpdateQuickBio = viewModel::updateQuickBio,
+                                    onToggleShowInWorld = { visible -> viewModel.updateWorldVisibility(context, visible) },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else if (activeTab == WorkspaceNavTab.GROUPS) {
@@ -919,6 +1021,7 @@ fun MorganWorkspaceScreen(
                                         onOpenVideoPlayer = { url -> activeVideoUrl = url },
                                         onShowSnackbar = viewModel::emitSnackbar,
                                         onJoinLudoInvite = handleJoinLudoInvite,
+                                        onJoinGameInvite = handleJoinGameInvite,
                                         dmPresence = activeDmPresence,
                                         typingMembers = activeChatTypingMembers,
                                         onLifecycleResumedChanged = viewModel::setChatScreenResumed,
@@ -1174,6 +1277,7 @@ fun MorganWorkspaceScreen(
                                             currentUser?.let { followersSheetTarget = it to tab }
                                         },
                                         onUpdateQuickBio = viewModel::updateQuickBio,
+                                        onToggleShowInWorld = { visible -> viewModel.updateWorldVisibility(context, visible) },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1284,6 +1388,7 @@ fun MorganWorkspaceScreen(
                                     onOpenVideoPlayer = { url -> activeVideoUrl = url },
                                     onShowSnackbar = viewModel::emitSnackbar,
                                     onJoinLudoInvite = handleJoinLudoInvite,
+                                    onJoinGameInvite = handleJoinGameInvite,
                                     dmPresence = activeDmPresence,
                                     typingMembers = activeChatTypingMembers,
                                     onLifecycleResumedChanged = viewModel::setChatScreenResumed,
@@ -1441,7 +1546,8 @@ fun MorganWorkspaceScreen(
                 },
                 onSnakesSendInviteToChat = { chatId, roomCode ->
                     val normalized = roomCode.trim().uppercase()
-                    viewModel.sendSnakesInviteToChat(chatId, normalized)
+                    val snakesMeta = snakesUiState.room?.meta?.let { "${it.mode.label} · ${it.maxPlayers}P" }.orEmpty()
+                    viewModel.sendSnakesInviteToChat(chatId, normalized, metaLabel = snakesMeta)
                     val targetChat = allChats.firstOrNull { it.id == chatId }
                     if (targetChat != null) {
                         snakesViewModel.sendInvites(
@@ -1500,7 +1606,8 @@ fun MorganWorkspaceScreen(
                 onLeaveRoom = ludoViewModel::leaveRoom,
                 onSendInviteToChat = { chatId, roomCode ->
                     val normalized = roomCode.trim().uppercase()
-                    viewModel.sendLudoInviteToChat(chatId, normalized)
+                    val ludoMeta = ludoBoardState.meta?.let { "${it.maxPlayers}P" }.orEmpty()
+                    viewModel.sendLudoInviteToChat(chatId, normalized, metaLabel = ludoMeta)
                     val targetChat = allChats.firstOrNull { it.id == chatId }
                     if (targetChat != null) {
                         ludoViewModel.sendDirectLudoInvites(
@@ -1570,7 +1677,8 @@ fun MorganWorkspaceScreen(
                     },
                     onSendInviteToChat = { chatId, roomCode ->
                         val normalized = roomCode.trim().uppercase()
-                        viewModel.sendChessInviteToChat(chatId, normalized)
+                        val chessMeta = chessUiState.room?.meta?.timeControlEnum?.label.orEmpty()
+                        viewModel.sendChessInviteToChat(chatId, normalized, metaLabel = chessMeta)
                         val targetChat = allChats.firstOrNull { it.id == chatId }
                         targetChat?.participantIds
                             ?.filter { it.isNotBlank() && it != viewModel.currentUserId }
@@ -1581,6 +1689,7 @@ fun MorganWorkspaceScreen(
                                 )
                             }
                     },
+                    onMinimizeToChat = { isLudoOverlayOpen = false },
                     onLeaveRoom = {
                         chessViewModel.leaveRoom(currentUserDisplayName.ifBlank { "Player" })
                     },
@@ -1624,7 +1733,8 @@ fun MorganWorkspaceScreen(
                         },
                         onSendInviteToChat = { chatId, roomCode ->
                             val normalized = roomCode.trim().uppercase()
-                            viewModel.sendDotsInviteToChat(chatId, normalized)
+                            val dotsMeta = dotsUiState.room?.meta?.let { "${it.gridSizeEnum.shortBadge} · ${it.maxPlayers}P" }.orEmpty()
+                            viewModel.sendDotsInviteToChat(chatId, normalized, metaLabel = dotsMeta)
                             val targetChat = allChats.firstOrNull { it.id == chatId }
                             targetChat?.participantIds
                                 ?.filter { it.isNotBlank() && it != viewModel.currentUserId }
@@ -1635,6 +1745,7 @@ fun MorganWorkspaceScreen(
                                     )
                                 }
                         },
+                        onMinimizeToChat = { isLudoOverlayOpen = false },
                         onLeaveRoom = {
                             dotsViewModel.leaveRoom(currentUserDisplayName.ifBlank { "Player" })
                         },

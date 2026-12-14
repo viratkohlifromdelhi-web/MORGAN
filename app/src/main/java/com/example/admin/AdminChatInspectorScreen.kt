@@ -493,6 +493,16 @@ fun AdminChatInspectorScreen(
                                                                 )
                                                             }
                                                         }
+                                                        MessageType.GAME_INVITE -> {
+                                                            val invite = msg.resolvedGameInvite()
+                                                            val label = invite?.let { "${it.cardHeaderTitle} · Room ${it.roomCode}" }
+                                                                ?: msg.text.ifBlank { "Game Room Invite" }
+                                                            Text(
+                                                                text = label,
+                                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                                color = textColor
+                                                            )
+                                                        }
                                                     }
                                                 }
 

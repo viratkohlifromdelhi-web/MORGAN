@@ -140,7 +140,9 @@ fun MorganHeaderIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     tint: Color = if (MorganTheme.colors.isDark) Color(0xFFF4EBDC) else MorganTheme.colors.textPrimary,
-    highlighted: Boolean = false
+    highlighted: Boolean = false,
+    buttonSize: Dp = 40.dp,
+    iconSize: Dp = 18.dp
 ) {
     val colors = MorganTheme.colors
     val bg = when {
@@ -161,7 +163,7 @@ fun MorganHeaderIconButton(
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .size(buttonSize)
             .clip(CircleShape)
             .morganBounceClick(
                 pressedScale = 0.96f,
@@ -174,7 +176,7 @@ fun MorganHeaderIconButton(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = effectiveTint,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.size(iconSize)
             )
         }
     }
@@ -189,6 +191,7 @@ fun MorganHeaderIconButton(
     modifier: Modifier = Modifier,
     highlighted: Boolean = false,
     accentFilled: Boolean = false,
+    buttonSize: Dp = 40.dp,
     content: @Composable () -> Unit
 ) {
     val colors = MorganTheme.colors
@@ -211,7 +214,7 @@ fun MorganHeaderIconButton(
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .size(buttonSize)
             .clip(CircleShape)
             .morganBounceClick(
                 pressedScale = 0.96f,

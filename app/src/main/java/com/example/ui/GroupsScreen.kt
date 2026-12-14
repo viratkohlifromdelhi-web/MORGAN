@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.ui.theme.MorganTabHeaderBackdrop
 import com.example.ui.theme.morganEngraving
 import com.example.ui.theme.morganHorizon
 import androidx.compose.foundation.BorderStroke
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -94,17 +96,23 @@ fun GroupsScreen(
         groupRows.count { it.liveVoiceCount > 0 }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas)
             .testTag("groups_screen")
     ) {
-        // Pinned Editorial Top Header ("Groups" + Terracotta "+ New Group" button)
+        MorganTabHeaderBackdrop(
+            colors = colors,
+            height = 160.dp,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+
+        Column(modifier = Modifier.fillMaxSize()) {
+        // Pinned Editorial Top Header ("Groups" + compact "+ New Group" button)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.canvas).morganHorizon(colors)
                 .statusBarsPadding()
                 .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)
         ) {
@@ -127,10 +135,11 @@ fun GroupsScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val subtitleText = when {
-                        groupRows.isEmpty() -> "Spaces for squads, study circles & game nights"
-                        liveGroupVoiceCount > 0 -> "${groupRows.size} ${if (groupRows.size == 1) "group" else "groups"} · $liveGroupVoiceCount live voice"
-                        else -> "${groupRows.size} ${if (groupRows.size == 1) "group" else "groups"}"
+                    val groupCountWord = if (groupRows.size == 1) "group" else "groups"
+                    val subtitleText = if (liveGroupVoiceCount > 0) {
+                        "${groupRows.size} $groupCountWord · $liveGroupVoiceCount live voice"
+                    } else {
+                        "${groupRows.size} $groupCountWord"
                     }
                     Text(
                         text = subtitleText,
@@ -141,13 +150,14 @@ fun GroupsScreen(
                     )
                 }
 
-                // Prominent Terracotta "+ New Group" pill CTA
+                // Compact Terracotta "+ New Group" pill CTA (never clips text)
                 Surface(
                     shape = CircleShape,
                     color = colors.primary,
                     shadowElevation = 0.dp,
                     modifier = Modifier
-                        .height(40.dp)
+                        .height(38.dp)
+                        .wrapContentWidth()
                         .clip(CircleShape)
                         .morganBounceClick(
                             pressedScale = 0.94f,
@@ -157,24 +167,27 @@ fun GroupsScreen(
                         .testTag("groups_screen_new_group_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp),
+                        modifier = Modifier
+                            .wrapContentWidth()
+                            .padding(horizontal = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = "New Group",
                             tint = colors.onPrimary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = "New Group",
                             style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 fontSize = 13.sp
                             ),
                             color = colors.onPrimary,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -213,7 +226,7 @@ fun GroupsScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 20.dp)
-                                .padding(bottom = 116.dp),
+                                .padding(bottom = 120.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             MorganEmptyState(
@@ -233,7 +246,7 @@ fun GroupsScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("groups_lazy_list"),
-                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 116.dp),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 120.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(
@@ -261,6 +274,7 @@ fun GroupsScreen(
                     }
                 }
             }
+        }
         }
     }
 }

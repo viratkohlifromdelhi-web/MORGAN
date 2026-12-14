@@ -157,96 +157,59 @@ data class SnakesBoardPreset(
 )
 
 /**
- * Curated 10×10 board presets:
- * - [classicMint]: Classic Mint & Teal iconic 8-ladder / 8-snake layout including instant-win 79 → 100.
- * - [espressoRoyal], [classicHeritage], [vipersDen]: Disjoint, zero-crossing corridors with unique endpoints.
+ * Single shared source of truth for 10×10 Snakes & Ladders endpoints (`1..100`) used across
+ * all 4 visual board themes AND [SnakesRulesEngine], so switching board palettes can NEVER
+ * desync visual snake/ladder positions from game logic or between players.
+ *
+ * Every endpoint across all 8 ladders and 8 snakes is strictly unique (32 distinct squares),
+ * every ladder strictly ascends (`startRow > endRow`), and every snake strictly descends
+ * (`headRow < tailRow`).
  */
 object SnakesBoardPresets {
+    val LADDERS: Map<Int, Int> = linkedMapOf(
+        8 to 27,
+        18 to 24,
+        25 to 54,
+        28 to 51,
+        56 to 64,
+        68 to 88,
+        76 to 97,
+        79 to 100
+    )
+
+    val SNAKES: Map<Int, Int> = linkedMapOf(
+        98 to 77,
+        95 to 75,
+        92 to 69,
+        87 to 37,
+        67 to 30,
+        63 to 19,
+        60 to 17,
+        16 to 7
+    )
+
     val classicMint = SnakesBoardPreset(
         theme = SnakesBoardTheme.CLASSIC_MINT,
-        ladders = linkedMapOf(
-            8 to 27,
-            18 to 24,
-            25 to 54,
-            28 to 51,
-            56 to 64,
-            68 to 88,
-            76 to 97,
-            79 to 100
-        ),
-        snakes = linkedMapOf(
-            98 to 77,
-            95 to 75,
-            92 to 69,
-            87 to 37,
-            67 to 30,
-            63 to 19,
-            60 to 17,
-            16 to 7
-        )
+        ladders = LADDERS,
+        snakes = SNAKES
     )
 
     val espressoRoyal = SnakesBoardPreset(
         theme = SnakesBoardTheme.ESPRESSO_ROYAL,
-        ladders = linkedMapOf(
-            4 to 25,
-            9 to 31,
-            21 to 42,
-            33 to 52,
-            45 to 66,
-            61 to 82,
-            71 to 92
-        ),
-        snakes = linkedMapOf(
-            38 to 3,
-            35 to 7,
-            72 to 51,
-            87 to 54,
-            95 to 76,
-            97 to 58
-        )
+        ladders = LADDERS,
+        snakes = SNAKES
     )
 
     val classicHeritage = SnakesBoardPreset(
         theme = SnakesBoardTheme.CLASSIC_HERITAGE,
-        ladders = linkedMapOf(
-            3 to 22,
-            8 to 26,
-            20 to 41,
-            28 to 53,
-            46 to 67,
-            62 to 81,
-            70 to 91
-        ),
-        snakes = linkedMapOf(
-            37 to 5,
-            48 to 12,
-            64 to 44,
-            74 to 55,
-            89 to 50,
-            98 to 78
-        )
+        ladders = LADDERS,
+        snakes = SNAKES
     )
 
     val vipersDen = SnakesBoardPreset(
         theme = SnakesBoardTheme.VIPERS_DEN,
-        ladders = linkedMapOf(
-            2 to 23,
-            10 to 32,
-            26 to 47,
-            42 to 63,
-            52 to 71,
-            65 to 86
-        ),
-        snakes = linkedMapOf(
-            39 to 4,
-            34 to 7,
-            58 to 21,
-            75 to 45,
-            82 to 61,
-            93 to 73,
-            99 to 78
-        )
+        ladders = LADDERS,
+        snakes = SNAKES
     )
 
     fun forTheme(theme: SnakesBoardTheme): SnakesBoardPreset = when (theme) {
@@ -258,22 +221,26 @@ object SnakesBoardPresets {
 }
 
 /**
- * Deterministic boustrophedon (zigzag) 10×10 board coordinate helper.
+ * Single source of truth for deterministic 10×10 boustrophedon (zig-zag) board coordinates.
+ * Shared by the board tile renderer, snake/ladder art, and player token positioning.
  *
- * - Square 1 -> bottom-left `(row = 9, col = 0)`
- * - Square 10 -> bottom-right `(row = 9, col = 9)`
- * - Square 11 -> `(row = 8, col = 9)` flowing leftward to Square 20 `(row = 8, col = 0)`
- * - Square 100 -> top-left `(row = 0, col = 0)`
+ * - Square 1   -> bottom-left `(rowFromTop = 9, col = 0)`
+ * - Square 10  -> bottom-right `(rowFromTop = 9, col = 9)`
+ * - Square 11  -> `(rowFromTop = 8, col = 9)` flowing leftward to Square 20 `(rowFromTop = 8, col = 0)`
+ * - Square 100 -> top-left `(rowFromTop = 0, col = 0)`
  */
-fun squareToGridCell(square: Int): Pair<Int, Int> {
+fun squareToRowCol(square: Int): Pair<Int, Int> {
     val clamped = square.coerceIn(1, 100)
     val zeroBased = clamped - 1
-    val rowFromBottom = zeroBased / 10
-    val row = 9 - rowFromBottom
+    val rowFromBottom = zeroBased / 10          // 0 = bottom (1..10), 9 = top (91..100)
+    val rowFromTop = 9 - rowFromBottom          // 0 = top, 9 = bottom
     val colInRow = zeroBased % 10
-    val col = if (rowFromBottom % 2 == 0) colInRow else 9 - colInRow
-    return row to col
+    val col = if (rowFromBottom % 2 == 0) colInRow else (9 - colInRow)
+    return rowFromTop to col
 }
+
+/** Alias delegating directly to [squareToRowCol] for backwards compatibility. */
+fun squareToGridCell(square: Int): Pair<Int, Int> = squareToRowCol(square)
 
 /**
  * Inverse lookup: visual `(row, col)` (0..9 from top-left) to board square `1..100`.

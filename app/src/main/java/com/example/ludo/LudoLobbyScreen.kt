@@ -1277,7 +1277,7 @@ fun LudoLobbyScreen(
                     color = colors.textPrimary
                 )
                 Text(
-                    text = LudoInviteCodec.formatInviteMessage(activeMeta.roomCode),
+                    text = "1-Tap Join Card · Room ${activeMeta.roomCode} (${activeMeta.maxPlayers}P)",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.primary
                 )

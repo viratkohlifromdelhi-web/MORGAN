@@ -4,9 +4,11 @@ import androidx.compose.runtime.Immutable
 import com.example.data.ChatMessage
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
+import com.example.data.GameInviteCodec
 import com.example.data.MediaItem
 import com.example.data.MessageDeliveryStatus
 import com.example.data.MessageType
+import com.example.data.ResolvedGameInvite
 import com.example.data.TypingMemberInfo
 import com.example.data.VoiceCallManager
 import com.example.data.VoiceParticipant
@@ -123,6 +125,7 @@ data class UiMessageItem(
     val emojiOnlyCount: Int,
     val emojiFontSizeSp: Int,
     val ludoInviteCode: String?,
+    val gameInvite: ResolvedGameInvite? = null,
     val contentType: String
 ) {
     val stableId: String
@@ -461,8 +464,9 @@ object UiDisplayModelMapper {
             }
 
             val isDeleted = msg.isDeletedEffective
-            val ludoCode = if (!isDeleted && msg.messageType == MessageType.TEXT) {
-                LudoInviteCodec.extractRoomCode(msg.text)
+            val resolvedGameInvite = if (!isDeleted) msg.resolvedGameInvite() else null
+            val ludoCode = if (resolvedGameInvite?.normalizedType == GameInviteCodec.TYPE_LUDO) {
+                resolvedGameInvite.roomCode
             } else {
                 null
             }
@@ -473,7 +477,7 @@ object UiDisplayModelMapper {
                 !msg.isSystemMessage &&
                 msg.messageType == MessageType.TEXT &&
                 msg.replyTo == null &&
-                ludoCode == null
+                resolvedGameInvite == null
             ) {
                 countEmojiOnlyGraphemesFast(msg.text)
             } else {
@@ -494,7 +498,7 @@ object UiDisplayModelMapper {
                 msg.isSystemMessage -> "system_pill"
                 entry.albumMediaItems != null -> if (isOwn) "media_album_out" else "media_album_in"
                 isEmojiOnly -> if (isOwn) "emoji_only_out" else "emoji_only_in"
-                ludoCode != null -> if (isOwn) "ludo_invite_out" else "ludo_invite_in"
+                resolvedGameInvite != null -> if (isOwn) "game_invite_out" else "game_invite_in"
                 else -> "${msg.type}_${if (isOwn) "out" else "in"}"
             }
 
@@ -528,6 +532,7 @@ object UiDisplayModelMapper {
                     emojiOnlyCount = emojiCount,
                     emojiFontSizeSp = emojiFontSizeSp,
                     ludoInviteCode = ludoCode,
+                    gameInvite = resolvedGameInvite,
                     contentType = contentType
                 )
             )
@@ -595,13 +600,17 @@ object UiDisplayModelMapper {
         val lower = raw.lowercase()
         val badgeKind: ChatPreviewBadgeKind? = when {
             LudoInviteCodec.extractRoomCode(raw) != null ||
-                lower.contains("join my ludo") -> ChatPreviewBadgeKind.LUDO
+                lower.contains("join my ludo") ||
+                lower.contains("invited you to ludo") -> ChatPreviewBadgeKind.LUDO
             lower.contains("join my snakes") ||
-                lower.contains("snakes & ladders room") -> ChatPreviewBadgeKind.SNAKES
+                lower.contains("snakes & ladders room") ||
+                lower.contains("invited you to snakes") -> ChatPreviewBadgeKind.SNAKES
             lower.contains("join my chess") ||
-                lower.contains("chess match:") -> ChatPreviewBadgeKind.CHESS
+                lower.contains("chess match:") ||
+                lower.contains("invited you to chess") -> ChatPreviewBadgeKind.CHESS
             lower.contains("join my dots") ||
-                lower.contains("dots & boxes room") -> ChatPreviewBadgeKind.DOTS
+                lower.contains("dots & boxes room") ||
+                lower.contains("invited you to dots") -> ChatPreviewBadgeKind.DOTS
             else -> null
         }
 

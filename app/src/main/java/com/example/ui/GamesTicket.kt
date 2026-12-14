@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.morganBounceCombinedClick
@@ -74,15 +75,16 @@ internal fun GamesTicket(active: Boolean, onOpen: () -> Unit, onAdmin: (() -> Un
                     onClick = onOpen,
                     onLongClick = onAdmin
                 )
-                .heightIn(min = 48.dp)
+                .height(38.dp)
+                .wrapContentWidth()
                 .clip(CircleShape)
                 .background(finish)
                 .border(1.dp, Color.White.copy(.22f), CircleShape)
-                .padding(horizontal = if (compact) 14.dp else 17.dp, vertical = 10.dp),
+                .padding(horizontal = if (compact) 12.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            Canvas(Modifier.size(20.dp).graphicsLayer {
+            Canvas(Modifier.size(16.dp).graphicsLayer {
                 rotationZ = -12f - 96f * (1f - turn.value)
             }) {
                 drawRoundRect(ink, cornerRadius = CornerRadius(size.width * .24f))
@@ -93,9 +95,17 @@ internal fun GamesTicket(active: Boolean, onOpen: () -> Unit, onAdmin: (() -> Un
                     drawCircle(pip, size.width * .075f, Offset(x * size.width, y * size.height))
                 }
             }
-            if (!compact) Text("Games", color = ink, style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold, maxLines = 1)
-            if (active) Box(Modifier.size(7.dp).background(ink, CircleShape))
+            if (!compact) Text(
+                text = "Games",
+                color = ink,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                maxLines = 1,
+                softWrap = false
+            )
+            if (active) Box(Modifier.size(6.dp).background(ink, CircleShape))
         }
     }
 }

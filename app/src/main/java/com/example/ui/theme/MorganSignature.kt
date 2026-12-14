@@ -235,3 +235,41 @@ fun Modifier.morganHorizon(c: MorganColors): Modifier = drawWithCache {
         drawRect(fade,size=bounds)
     }
 }
+
+/**
+ * Unified atmospheric mountain & sky header backdrop shared across Home, World, Groups, and Profile.
+ * Renders the cached [homeSky] artwork at a consistent height with a smooth bottom fade into [colors.canvas].
+ */
+@Composable
+fun MorganTabHeaderBackdrop(
+    colors: MorganColors = MorganTheme.colors,
+    height: Dp = 160.dp,
+    replayKey: Int = 0,
+    pagerProgress: () -> Float = { 0f },
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .graphicsLayer { clip = true }
+            .homeSky(colors, replayKey, pagerProgress)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            colors.canvas.copy(alpha = 0.72f),
+                            colors.canvas
+                        )
+                    )
+                )
+        )
+    }
+}
+

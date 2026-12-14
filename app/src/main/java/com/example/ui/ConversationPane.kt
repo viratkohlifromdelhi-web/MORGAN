@@ -86,8 +86,10 @@ import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.HeadsetMic
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -96,8 +98,10 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Stairs
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -122,6 +126,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -130,6 +135,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -177,6 +183,7 @@ import com.example.data.ChatMessage
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.FeedbackManager
+import com.example.data.FirebaseProvider
 import com.example.data.MediaItem
 import com.example.data.MessageDeliveryStatus
 import com.example.data.MessageType
@@ -193,6 +200,7 @@ import com.example.data.VoicePlaybackManager
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.tasks.await
 import com.example.truthdare.TruthDareStatus
 import com.example.ludo.LudoInviteCodec
 import com.example.ludo.LudoTopBarEmblem
@@ -272,6 +280,12 @@ fun ConversationPane(
     onOpenVideoPlayer: (String) -> Unit,
     onShowSnackbar: (String) -> Unit,
     onJoinLudoInvite: (String) -> Unit = {},
+    onJoinGameInvite: (com.example.data.ResolvedGameInvite, onComplete: () -> Unit) -> Unit = { invite, done ->
+        if (invite.normalizedType == com.example.data.GameInviteCodec.TYPE_LUDO) {
+            onJoinLudoInvite(invite.roomId)
+        }
+        done()
+    },
     dmPresence: UserPresenceInfo = UserPresenceInfo(),
     typingMembers: List<TypingMemberInfo> = emptyList(),
     onLifecycleResumedChanged: (Boolean) -> Unit = {},
@@ -712,23 +726,59 @@ fun ConversationPane(
         }
     }
     val reversedMessages = remember(filteredMessages) { filteredMessages.asReversed() }
-    val newestMessageKey = messages.lastOrNull()?.id
+    val latestMessageStableId = messages.lastOrNull()?.id
 
-    // ReverseLayout = true: index 0 is the bottom-most (newest) item!
-    val isAtBottom by remember(listState) {
+    val density = LocalDensity.current
+    val nearBottomThresholdPx = remember(density) { with(density) { 180.dp.roundToPx() } }
+
+    // ReverseLayout = true: index 0 is the bottom-most (newest) item.
+    // Pixel-aware near-bottom detector (180.dp tolerance) using LazyListState layoutInfo.
+    val isNearBottom by remember(listState, nearBottomThresholdPx) {
         derivedStateOf {
-            listState.firstVisibleItemIndex == 0
+            val layoutInfo = listState.layoutInfo
+            if (layoutInfo.totalItemsCount == 0) {
+                true
+            } else {
+                val firstIndex = listState.firstVisibleItemIndex
+                val firstOffsetPx = listState.firstVisibleItemScrollOffset
+                (firstIndex == 0 && firstOffsetPx <= nearBottomThresholdPx) ||
+                    (firstIndex == 1 && firstOffsetPx <= nearBottomThresholdPx / 2)
+            }
+        }
+    }
+    val showScrollToBottomButton by remember(listState, nearBottomThresholdPx) {
+        derivedStateOf {
+            !isNearBottom && listState.layoutInfo.totalItemsCount > 0
         }
     }
     val quietMotion = com.example.ui.theme.LocalReducedMotion.current
-    var unreadWhileScrolledUp by remember(chat.id) { mutableIntStateOf(0) }
-    var lastSeenMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
+    var unseenWhileScrolledUpCount by remember(chat.id) { mutableIntStateOf(0) }
+    var previousLatestMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(isAtBottom) {
-        if (isAtBottom) unreadWhileScrolledUp = 0
+    // Reliable true-bottom scroll helper for reverseLayout = true.
+    // Waits a frame so newly inserted/resized bubbles (tall text, photos, game invites)
+    // are measured, scrolls to (0, 0), and settles any residual offset on the next frame.
+    suspend fun scrollToTrueBottom(animated: Boolean) {
+        withFrameNanos { }
+        if (listState.layoutInfo.totalItemsCount <= 0) return
+        if (animated && !quietMotion) {
+            if (listState.firstVisibleItemIndex > 14) {
+                listState.scrollToItem(index = 14, scrollOffset = 0)
+            }
+            listState.animateScrollToItem(index = 0, scrollOffset = 0)
+        } else {
+            listState.scrollToItem(index = 0, scrollOffset = 0)
+        }
+        withFrameNanos { }
+        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+            listState.scrollToItem(index = 0, scrollOffset = 0)
+        }
     }
 
-    val density = LocalDensity.current
+    LaunchedEffect(isNearBottom) {
+        if (isNearBottom) unseenWhileScrolledUpCount = 0
+    }
+
     val ime = WindowInsets.ime
     val keyboardVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     val hasDraft by remember(composerTextFlow) {
@@ -751,43 +801,57 @@ fun ConversationPane(
     }
 
     LaunchedEffect(keyboardVisible, chat.id) {
-        if (keyboardVisible && isAtBottom && messages.isNotEmpty() &&
-            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
-        ) {
-            unreadWhileScrolledUp = 0
-            if (quietMotion) listState.scrollToItem(0) else listState.animateScrollToItem(index = 0)
+        if (keyboardVisible && isNearBottom && !listState.isScrollInProgress && messages.isNotEmpty()) {
+            unseenWhileScrolledUpCount = 0
+            scrollToTrueBottom(animated = true)
         }
     }
 
-    LaunchedEffect(chat.id, newestMessageKey, uploadState.isUploading) {
-        if (messages.isEmpty() || isSearchOpen || !isOverlayActive) return@LaunchedEffect
-        val latest = messages.lastOrNull()
-        val isNewArrival = latest != null && latest.id != lastSeenMessageId
-        val previousId = lastSeenMessageId
-        val wasFirstLoad = previousId == null
-        lastSeenMessageId = latest?.id
+    LaunchedEffect(chat.id, uploadState.isUploading) {
+        if (uploadState.isUploading && isOverlayActive && !isSearchOpen) {
+            unseenWhileScrolledUpCount = 0
+            scrollToTrueBottom(animated = true)
+        }
+    }
 
-        if (wasFirstLoad || (isNewArrival && latest?.senderId == currentUserId)) {
-            unreadWhileScrolledUp = 0
+    // Strict Smart Auto-Scroll Policy:
+    // Keyed strictly on chat.id + latestMessageStableId (NEVER messages.size or list reference).
+    // Never scrolls on read receipts (✓ -> ✓✓), reactions, status updates, or delta-sync re-emissions.
+    LaunchedEffect(chat.id, latestMessageStableId) {
+        if (messages.isEmpty() || isSearchOpen || !isOverlayActive) return@LaunchedEffect
+        val latest = messages.lastOrNull() ?: return@LaunchedEffect
+        val previousId = previousLatestMessageId
+        val wasFirstLoad = previousId == null
+        val isGenuineNewMessage = latest.id != previousId
+        previousLatestMessageId = latest.id
+
+        if (!isGenuineNewMessage) return@LaunchedEffect
+
+        if (wasFirstLoad) {
+            unseenWhileScrolledUpCount = 0
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
-                listState.scrollToItem(index = 0)
+                scrollToTrueBottom(animated = false)
             }
-        } else if (!listState.isScrollInProgress && (isAtBottom || uploadState.isUploading)) {
-            unreadWhileScrolledUp = 0
-            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
-                if (quietMotion) listState.scrollToItem(0) else listState.animateScrollToItem(index = 0)
-            }
-        } else if (isNewArrival) {
-            val previous = messages.indexOfLast { it.id == previousId }
-            unreadWhileScrolledUp += if (previous < 0) 1 else messages.size - previous - 1
+        } else if (latest.senderId == currentUserId) {
+            // Local user sent a message (text, photo, voice note, game invite): ALWAYS reach true bottom
+            unseenWhileScrolledUpCount = 0
+            scrollToTrueBottom(animated = true)
+        } else if (isNearBottom && !listState.isScrollInProgress) {
+            // Incoming message while within 180.dp of bottom: glide cleanly to the bottom edge
+            unseenWhileScrolledUpCount = 0
+            scrollToTrueBottom(animated = true)
+        } else {
+            // User is scrolled up reading older messages: pause auto-scroll and increment unread pill
+            val previousIndex = messages.indexOfLast { it.id == previousId }
+            unseenWhileScrolledUpCount += if (previousIndex < 0) 1 else (messages.size - previousIndex - 1).coerceAtLeast(1)
         }
     }
 
     LaunchedEffect(typingMembers.isNotEmpty()) {
-        if (!isSearchOpen && !listState.isScrollInProgress && typingMembers.isNotEmpty() && isAtBottom &&
-            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
+        if (!isSearchOpen && !listState.isScrollInProgress && typingMembers.isNotEmpty() && isNearBottom &&
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
         ) {
-            if (quietMotion) listState.scrollToItem(0) else listState.animateScrollToItem(index = 0)
+            scrollToTrueBottom(animated = true)
         }
     }
 
@@ -817,17 +881,17 @@ fun ConversationPane(
     }
     val uiItems = uiMessageList.items
     val latestRow = uiItems.firstOrNull()?.takeIf { row ->
-        newestMessageKey != null && row.containsMessageId(newestMessageKey)
+        latestMessageStableId != null && row.containsMessageId(latestMessageStableId)
     }
     val canSeeFeed = isOverlayActive && !isChatLocked && !isSearchOpen &&
         pendingMediaDrafts.isEmpty() && mediaViewerPayload == null && !isAttachSheetOpen
-    LaunchedEffect(listState, canSeeFeed, latestRow?.stableId, newestMessageKey) {
+    LaunchedEffect(listState, canSeeFeed, latestRow?.stableId, latestMessageStableId) {
         if (!canSeeFeed || latestRow == null) {
             onVisibleLatest(chat.id, null)
         } else {
             androidx.compose.runtime.snapshotFlow {
                 listState.layoutInfo.visibleItemsInfo.any { it.key == latestRow.stableId }
-            }.collect { visible -> onVisibleLatest(chat.id, newestMessageKey.takeIf { visible }) }
+            }.collect { visible -> onVisibleLatest(chat.id, latestMessageStableId.takeIf { visible }) }
         }
     }
 
@@ -1760,6 +1824,7 @@ fun ConversationPane(
                         val latestOnToggleReaction by rememberUpdatedState(onToggleReaction)
                         val latestOnRetryFailedMessage by rememberUpdatedState(onRetryFailedMessage)
                         val latestOnJoinLudoInvite by rememberUpdatedState(onJoinLudoInvite)
+                        val latestOnJoinGameInvite by rememberUpdatedState(onJoinGameInvite)
 
                         val stableMessageCallbacks = remember(playbackManager, listState, currentUserId, haptics, scope) {
                             MessageRowCallbacks(
@@ -1825,6 +1890,7 @@ fun ConversationPane(
                                 },
                                 onRetryFailed = { msgId -> latestOnRetryFailedMessage(msgId) },
                                 onJoinLudoInvite = { code -> latestOnJoinLudoInvite(code) },
+                                onJoinGameInvite = { invite, done -> latestOnJoinGameInvite(invite, done) },
                                 onShareTruthDareLeaderboardFlex = { parsedLb ->
                                     val myHandle = latestChat.participantInfo[currentUserId]?.username
                                         ?.takeIf { it.isNotBlank() }
@@ -1916,29 +1982,32 @@ fun ConversationPane(
                     }
                 }
 
-                // Compact 34dp Scroll-to-Bottom Pill anchored 12dp above the composer
+                // Floating 42dp Scroll-to-Bottom Arrow Button anchored cleanly above ChatComposerBar
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = !isAtBottom && messages.isNotEmpty(),
-                    enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
-                    exit = scaleOut() + fadeOut(),
+                    visible = showScrollToBottomButton && messages.isNotEmpty(),
+                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                    exit = fadeOut() + scaleOut(targetScale = 0.85f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 14.dp, bottom = 12.dp)
                 ) {
-                    Box(contentAlignment = Alignment.TopEnd) {
+                    Box(contentAlignment = Alignment.TopCenter) {
                         Surface(
                             onClick = {
                                 FeedbackManager.playUiTap()
+                                unseenWhileScrolledUpCount = 0
                                 scope.launch {
-                                    if (quietMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+                                    scrollToTrueBottom(animated = true)
                                 }
                             },
                             shape = CircleShape,
-                            color = MorganTheme.colors.surface,
-                            border = BorderStroke(0.5.dp, MorganTheme.colors.hairline),
-                            shadowElevation = 4.dp,
+                            color = chatColors.opaqueBarBg,
+                            border = BorderStroke(1.dp, chatColors.barHairline),
+                            shadowElevation = 6.dp,
+                            tonalElevation = 2.dp,
                             modifier = Modifier
-                                .size(46.dp)
+                                .minimumInteractiveComponentSize()
+                                .size(42.dp)
                                 .testTag("scroll_to_bottom_fab")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -1946,26 +2015,28 @@ fun ConversationPane(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = stringResource(R.string.chats_scroll_bottom_desc),
                                     tint = MorganTheme.colors.textPrimary,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
-                        if (unreadWhileScrolledUp > 0) {
+                        if (unseenWhileScrolledUpCount > 0) {
                             Surface(
                                 shape = CircleShape,
                                 color = MorganTheme.colors.primary,
+                                border = BorderStroke(1.5.dp, chatColors.opaqueBarBg),
+                                shadowElevation = 2.dp,
                                 modifier = Modifier
-                                    .offset(x = 4.dp, y = (-6).dp)
+                                    .offset(y = (-8).dp)
                                     .testTag("unread_count_badge")
                             ) {
                                 Text(
-                                    text = if (unreadWhileScrolledUp > 99) "99+" else unreadWhileScrolledUp.toString(),
+                                    text = if (unseenWhileScrolledUpCount > 99) "99+" else unseenWhileScrolledUpCount.toString(),
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold
                                     ).withTabularDigits(),
                                     color = MorganTheme.colors.onPrimary,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                 )
                             }
                         }
@@ -2274,7 +2345,14 @@ fun ConversationPane(
                     },
                     onOpenPhotoPreview = onOpenPhotoLightbox,
                     onComposerTextChanged = onComposerTextChanged,
-                    onSendMessage = onSendMessage,
+                    onSendMessage = {
+                        val isEditingExisting = editingTargetFlow.value != null
+                        onSendMessage()
+                        if (!isEditingExisting) {
+                            unseenWhileScrolledUpCount = 0
+                            scope.launch { scrollToTrueBottom(animated = true) }
+                        }
+                    },
                     onCancelReply = onCancelReply,
                     onCancelEditing = onCancelEditing,
                     onOpenAttachments = { isAttachSheetOpen = true },
@@ -2294,7 +2372,11 @@ fun ConversationPane(
                         val stopped = voiceRecorder.stopAndCollect()
                         FeedbackManager.setMicRecordingActive(false)
                         stopped
-                            .onSuccess { (file, sec) -> onSendVoiceNote(file, sec) }
+                            .onSuccess { (file, sec) ->
+                                unseenWhileScrolledUpCount = 0
+                                onSendVoiceNote(file, sec)
+                                scope.launch { scrollToTrueBottom(animated = true) }
+                            }
                             .onFailure { err ->
                                 onShowSnackbar(err.localizedMessage ?: "Recording was too short")
                             }
@@ -2560,6 +2642,7 @@ private class MessageRowCallbacks(
     val onLongPressActions: (ChatMessage) -> Unit,
     val onRetryFailed: (String) -> Unit,
     val onJoinLudoInvite: (String) -> Unit,
+    val onJoinGameInvite: (com.example.data.ResolvedGameInvite, () -> Unit) -> Unit,
     val onShareTruthDareLeaderboardFlex: (com.example.truthdare.ParsedTruthDareLeaderboard) -> Unit
 )
 
@@ -2895,6 +2978,7 @@ private fun SwipeableMessageBubbleRow(
     val precomputedTime = item.formattedTime
     val precomputedEmojiOnlyCount = item.emojiOnlyCount
     val precomputedLudoCode = item.ludoInviteCode
+    val precomputedGameInvite = item.gameInvite
     val precomputedResolvedMedia = item.resolvedMediaItems
     val senderPhotoUrl = item.senderPhotoUrl
     val isGroupChat = item.isGroupChat
@@ -2925,7 +3009,7 @@ private fun SwipeableMessageBubbleRow(
     }
     val onLongPressActions: () -> Unit = remember(item.message, callbacks) { { callbacks.onLongPressActions(item.message) } }
     val onRetryFailed: () -> Unit = remember(item.message.id, callbacks) { { callbacks.onRetryFailed(item.message.id) } }
-    val onJoinLudoInvite = callbacks.onJoinLudoInvite
+    val onJoinGameInvite = callbacks.onJoinGameInvite
     val onShareTruthDareLeaderboardFlex = callbacks.onShareTruthDareLeaderboardFlex
 
     val chatColors = MorganThemeDefaults.chatColors
@@ -3006,12 +3090,19 @@ private fun SwipeableMessageBubbleRow(
     val textColor = if (isOwnMessage) chatColors.onOutgoingBubble else chatColors.onIncomingBubble
     val timeColor = if (isOwnMessage) chatColors.outgoingTimestamp else chatColors.incomingTimestamp
     val isDeleted = message.isDeletedEffective
-    val ludoInviteCode = if (precomputedLudoCode != null || precomputedTime != null) {
-        precomputedLudoCode
-    } else if (!isDeleted && message.messageType == MessageType.TEXT) {
-        LudoInviteCodec.extractRoomCode(message.text)
-    } else {
-        null
+    val resolvedGameInvite = remember(message.id, message.type, message.gameType, message.roomCode, message.roomId, message.metaLabel, message.text, isDeleted, precomputedGameInvite, precomputedLudoCode) {
+        if (isDeleted) {
+            null
+        } else {
+            precomputedGameInvite ?: message.resolvedGameInvite() ?: precomputedLudoCode?.let { code ->
+                com.example.data.ResolvedGameInvite(
+                    gameType = com.example.data.GameInviteCodec.TYPE_LUDO,
+                    roomCode = code,
+                    roomId = code,
+                    hostUid = message.senderId
+                )
+            }
+        }
     }
     val parsedTruthDareChoice = remember(message.id, message.text, isDeleted) {
         if (!isDeleted && message.messageType == MessageType.TEXT) {
@@ -3053,12 +3144,12 @@ private fun SwipeableMessageBubbleRow(
     val isCaptionlessMedia = isCompactMediaGrid && (overrideMediaItems != null || message.text.isBlank())
 
     // Bubbleless large emoji-only messages (1..5 emojis only, no reply/forward/media)
-    val emojiOnlyCount = precomputedEmojiOnlyCount ?: remember(message.id, message.text, message.type, isDeleted, message.replyTo, message.forwarded) {
+    val emojiOnlyCount = precomputedEmojiOnlyCount ?: remember(message.id, message.text, message.type, isDeleted, message.replyTo, message.forwarded, resolvedGameInvite) {
         if (!isDeleted &&
             !message.forwarded &&
             message.messageType == MessageType.TEXT &&
             message.replyTo == null &&
-            ludoInviteCode == null
+            resolvedGameInvite == null
         ) {
             countEmojiOnlyGraphemes(message.text)
         } else {
@@ -3203,41 +3294,22 @@ private fun SwipeableMessageBubbleRow(
                     )
                 }
 
-                // Instagram-Style Quoted Reply Block rendered cleanly ABOVE the main bubble
-                if (message.replyTo != null && !isDeleted && ludoInviteCode == null) {
-                    InstagramQuotedReplyBlock(
-                        reply = message.replyTo,
-                        isOwnMessage = isOwnMessage,
+                if (resolvedGameInvite != null) {
+                    // Interactive 1-Tap Join Game Invite Card across Ludo, Chess, Snakes & Ladders, and Dots & Boxes
+                    StandaloneGameInviteCard(
+                        invite = resolvedGameInvite,
                         currentUserId = currentUserId,
-                        onClick = { onJumpToQuotedMessage(message.replyTo.messageId) },
-                        modifier = Modifier.padding(bottom = 3.dp)
+                        message = message,
+                        precomputedTime = precomputedTime,
+                        isOwnMessage = isOwnMessage,
+                        receiptStatus = receiptStatus,
+                        onJoinRoom = { onComplete -> onJoinGameInvite(resolvedGameInvite, onComplete) },
+                        onLongPress = onLongPressActions,
+                        onRetryFailed = onRetryFailed,
+                        modifier = Modifier
+                            .alpha(if (message.isSendingLocal) 0.84f else 1f)
+                            .testTag("message_bubble_${message.id}")
                     )
-                }
-
-                if (ludoInviteCode != null) {
-                    // Sleek standalone Ludo Invite Card — NEVER wrapped inside an outer bubble!
-                    Column(
-                        horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
-                        modifier = Modifier.alpha(if (message.isSendingLocal) 0.84f else 1f)
-                    ) {
-                        StandaloneLudoInviteCard(
-                            roomCode = ludoInviteCode,
-                            onTapJoin = { onJoinLudoInvite(ludoInviteCode) },
-                            onLongPress = onLongPressActions,
-                            modifier = Modifier.testTag("message_bubble_${message.id}")
-                        )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        MessageMetaStamp(
-                            message = message,
-                            precomputedTime = precomputedTime,
-                            isOwnMessage = isOwnMessage,
-                            receiptStatus = receiptStatus,
-                            timeColor = chatColors.incomingTimestamp,
-                            isStandalone = true,
-                            onRetryFailed = onRetryFailed,
-                            modifier = Modifier.padding(horizontal = 4.dp)
-                        )
-                    }
                 } else if (parsedTruthDareChoice != null) {
                     Column(
                         horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
@@ -3391,7 +3463,9 @@ private fun SwipeableMessageBubbleRow(
                         else -> Modifier
                     }
 
+                    val hasNestedReply = message.replyTo != null && !isDeleted
                     val useInlineMeta = !isDeleted &&
+                        !hasNestedReply &&
                         !message.forwarded &&
                         message.messageType == MessageType.TEXT &&
                         canRenderInlineTimestamp(message.text)
@@ -3440,14 +3514,14 @@ private fun SwipeableMessageBubbleRow(
                                 Column(
                                     modifier = Modifier.padding(
                                         horizontal = when {
-                                            isCaptionlessMedia && chatColors.isMidnightCarnival -> 2.dp
-                                            isCompactMediaGrid -> 3.dp
+                                            isCaptionlessMedia && chatColors.isMidnightCarnival && !hasNestedReply -> 2.dp
+                                            isCompactMediaGrid && !hasNestedReply -> 3.dp
                                             isRichMediaBubble -> 10.dp
-                                            else -> 15.dp
+                                            else -> 13.dp
                                         },
                                         vertical = when {
-                                            isCaptionlessMedia && chatColors.isMidnightCarnival -> 2.dp
-                                            isCompactMediaGrid -> 3.dp
+                                            isCaptionlessMedia && chatColors.isMidnightCarnival && !hasNestedReply -> 2.dp
+                                            isCompactMediaGrid && !hasNestedReply -> 3.dp
                                             isRichMediaBubble -> 9.dp
                                             else -> 10.dp
                                         }
@@ -3479,6 +3553,19 @@ private fun SwipeableMessageBubbleRow(
                                                 color = timeColor.copy(alpha = 0.85f)
                                             )
                                         }
+                                    }
+
+                                    if (hasNestedReply) {
+                                        NestedQuotedReplyBlock(
+                                            reply = message.replyTo!!,
+                                            isOwnMessage = isOwnMessage,
+                                            currentUserId = currentUserId,
+                                            bubbleTextColor = textColor,
+                                            onClick = { onJumpToQuotedMessage(message.replyTo.messageId) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 7.dp)
+                                        )
                                     }
 
                                     if (isDeleted) {
@@ -3622,6 +3709,13 @@ private fun SwipeableMessageBubbleRow(
                                                 Text(
                                                     text = "🏆 Truth & Dare Leaderboard",
                                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = textColor
+                                                )
+                                            }
+                                            MessageType.GAME_INVITE -> {
+                                                Text(
+                                                    text = message.text.ifBlank { "Game Room Invite" },
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                                     color = textColor
                                                 )
                                             }
@@ -3862,103 +3956,91 @@ private fun MessageMetaStamp(
 /**
  * Instagram-style quoted reply block rendered above the main reply bubble:
  * micro-label ("You replied" / "Replied to you") + muted translucent preview pill
- * paired with a crisp 3.dp vertical accent bar on the right (outgoing) or left (incoming).
+ * Cohesive Quoted Reply Block nested directly inside the top of the message bubble:
+ * translucent tonal surface + crisp 3.dp vertical left accent bar + sender label + 1-2 line preview.
  */
 @Composable
-private fun InstagramQuotedReplyBlock(
+private fun NestedQuotedReplyBlock(
     reply: ReplyPreview,
     isOwnMessage: Boolean,
     currentUserId: String,
+    bubbleTextColor: Color,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
     val colors = MorganTheme.colors
-    val replyLabel = when {
-        isOwnMessage && reply.senderId == currentUserId -> "You replied to yourself"
-        isOwnMessage -> "You replied"
-        reply.senderId == currentUserId -> "Replied to you"
-        reply.senderName.isNotBlank() -> "Replied to ${reply.senderName}"
+    val senderLabel = when {
+        reply.senderId == currentUserId -> "You"
+        reply.senderName.isNotBlank() -> reply.senderName
         else -> "Replied"
     }
-    val labelColor = if (chatColors.isMidnightCarnival) {
-        Color.White.copy(alpha = 0.78f)
-    } else {
-        colors.textSecondary.copy(alpha = 0.78f)
+    val containerColor = when {
+        isOwnMessage -> bubbleTextColor.copy(alpha = 0.12f)
+        chatColors.isMidnightCarnival -> Color.White.copy(alpha = 0.08f)
+        colors.isDark -> Color.White.copy(alpha = 0.08f)
+        else -> Color.Black.copy(alpha = 0.06f)
     }
-    val quoteTextColor = if (chatColors.isMidnightCarnival) {
-        Color(0xFFD5E1EC)
+    val accentBarColor = if (isOwnMessage) {
+        bubbleTextColor.copy(alpha = 0.78f)
     } else {
-        colors.textPrimary.copy(alpha = 0.78f)
+        colors.primary
     }
+    val labelColor = if (isOwnMessage) {
+        bubbleTextColor.copy(alpha = 0.92f)
+    } else {
+        colors.primary
+    }
+    val snippetColor = bubbleTextColor.copy(alpha = 0.78f)
 
-    Column(
-        horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
-        modifier = modifier.widthIn(max = 282.dp)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .testTag("nested_quoted_reply_${reply.messageId}")
     ) {
-        Text(
-            text = replyLabel,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = FontFamily.SansSerif,
-                fontSize = 11.5.sp,
-                lineHeight = 14.sp,
-                fontWeight = FontWeight.Medium
-            ),
-            color = labelColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(
-                start = if (isOwnMessage) 0.dp else 10.dp,
-                end = if (isOwnMessage) 10.dp else 0.dp,
-                bottom = 3.dp
-            )
-        )
-
         Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
-                .height(IntrinsicSize.Min)
-                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (!isOwnMessage) {
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .fillMaxHeight()
-                        .padding(vertical = 2.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(chatColors.quotedAccentBar)
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = chatColors.quotedBubbleBg,
-                modifier = Modifier.widthIn(min = 48.dp, max = 264.dp)
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .background(accentBarColor)
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = reply.textSnippet.ifBlank { "Message" },
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontFamily = chatColors.bubbleFontFamily,
-                        fontSize = 14.sp,
-                        lineHeight = 19.sp
+                    text = senderLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 11.5.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Bold
                     ),
-                    color = quoteTextColor,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                    color = labelColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-            }
-
-            if (isOwnMessage) {
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .fillMaxHeight()
-                        .padding(vertical = 2.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(chatColors.quotedAccentBar)
+                Text(
+                    text = reply.textSnippet.ifBlank { "Message" },
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = chatColors.bubbleFontFamily,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp
+                    ),
+                    color = snippetColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -4070,93 +4152,342 @@ fun EmptyConversationPane(modifier: Modifier = Modifier) {
     }
 }
 
+private const val GAME_INVITE_EXPIRY_MS = 10L * 60L * 1000L
+
 @Composable
-private fun StandaloneLudoInviteCard(
-    roomCode: String,
-    onTapJoin: () -> Unit,
+private fun StandaloneGameInviteCard(
+    invite: com.example.data.ResolvedGameInvite,
+    currentUserId: String,
+    message: ChatMessage,
+    precomputedTime: String?,
+    isOwnMessage: Boolean,
+    receiptStatus: MessageDeliveryStatus,
+    onJoinRoom: (onComplete: () -> Unit) -> Unit,
     onLongPress: () -> Unit,
+    onRetryFailed: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val roomCode = invite.roomCode
+    val roomId = invite.roomId
+    val normalizedType = invite.normalizedType
+    val isHost = isOwnMessage || (invite.hostUid.isNotBlank() && invite.hostUid == currentUserId)
+
+    val createdAtMs = remember(message.id, message.createdAt, message.serverTimestampMs) {
+        message.createdAt?.toDate()?.time ?: message.serverTimestampMs
+    }
+    var isTimeExpired by remember(message.id, createdAtMs) {
+        mutableStateOf(createdAtMs > 0L && (System.currentTimeMillis() - createdAtMs) > GAME_INVITE_EXPIRY_MS)
+    }
+    var isRoomExpired by remember(invite.rtdbRootNode, roomId) { mutableStateOf(false) }
+    var isJoining by remember(message.id, roomId) { mutableStateOf(false) }
+
+    // Check RTDB room existence/status once for non-time-expired invites, and auto-expire at the 10-min mark.
+    LaunchedEffect(invite.rtdbRootNode, roomId, createdAtMs) {
+        if (isTimeExpired) return@LaunchedEffect
+        val normalizedId = roomId.trim().uppercase()
+        if (normalizedId.isNotEmpty()) {
+            val statusResult = runCatching {
+                val db = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return@runCatching null
+                val snap = db.getReference(invite.rtdbRootNode)
+                    .child(normalizedId)
+                    .child("meta")
+                    .child("status")
+                    .get()
+                    .await()
+                if (!snap.exists()) "MISSING" else snap.getValue(String::class.java).orEmpty()
+            }.getOrNull()
+            if (statusResult != null && (
+                statusResult.equals("MISSING", ignoreCase = true) ||
+                statusResult.equals("FINISHED", ignoreCase = true) ||
+                statusResult.equals("CLOSED", ignoreCase = true)
+            )) {
+                isRoomExpired = true
+                return@LaunchedEffect
+            }
+        }
+        if (createdAtMs > 0L) {
+            val remainingMs = GAME_INVITE_EXPIRY_MS - (System.currentTimeMillis() - createdAtMs)
+            if (remainingMs > 0L) {
+                delay(remainingMs)
+            }
+            isTimeExpired = true
+        }
+    }
+
+    val isExpired = isTimeExpired || isRoomExpired
+    val triggerJoin: () -> Unit = {
+        if (!isExpired && !isJoining) {
+            isJoining = true
+            onJoinRoom {
+                isJoining = false
+            }
+        }
+    }
+
+    val badgeContainerColor = when {
+        isExpired -> colors.surfaceElevated
+        normalizedType == com.example.data.GameInviteCodec.TYPE_CHESS ->
+            if (colors.isDark) Color(0x33E6B866) else Color(0x26C7922E)
+        normalizedType == com.example.data.GameInviteCodec.TYPE_SNAKES ->
+            if (colors.isDark) Color(0x2E4ADE80) else Color(0x2216A34A)
+        normalizedType == com.example.data.GameInviteCodec.TYPE_DOTS ->
+            if (colors.isDark) Color(0x2E60A5FA) else Color(0x222563EB)
+        else -> colors.primaryContainer
+    }
+    val badgeIconTint = when {
+        isExpired -> colors.textSecondary
+        normalizedType == com.example.data.GameInviteCodec.TYPE_CHESS ->
+            if (colors.isDark) Color(0xFFF3D18E) else Color(0xFF9A6B16)
+        normalizedType == com.example.data.GameInviteCodec.TYPE_SNAKES ->
+            if (colors.isDark) Color(0xFF86EFAC) else Color(0xFF15803D)
+        normalizedType == com.example.data.GameInviteCodec.TYPE_DOTS ->
+            if (colors.isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+        else -> colors.primary
+    }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = colors.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isExpired) colors.hairline else colors.primary.copy(alpha = 0.24f)
+        ),
         shadowElevation = if (colors.isDark) 0.dp else 2.dp,
         modifier = modifier
-            .widthIn(min = 232.dp, max = 264.dp)
+            .widthIn(min = 252.dp, max = 286.dp)
             .clip(RoundedCornerShape(18.dp))
-            .pointerInput(roomCode) {
+            .pointerInput(roomId, isExpired, isJoining) {
                 detectTapGestures(
-                    onTap = { onTapJoin() },
+                    onTap = { triggerJoin() },
                     onLongPress = { onLongPress() }
                 )
             }
-            .testTag("ludo_invite_bubble_$roomCode")
+            .testTag("game_invite_bubble_${normalizedType.lowercase()}_$roomCode")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(start = 12.dp, end = 12.dp, top = 11.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(MorganSquircleShape)
-                    .background(colors.primaryContainer),
-                contentAlignment = Alignment.Center
+            // 1. Top Row: Game Emblem + Title + Room Code Pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                LudoTopBarEmblem(hasActiveRoom = false, size = 24.dp)
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(MorganSquircleShape)
+                        .background(badgeContainerColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when (normalizedType) {
+                        com.example.data.GameInviteCodec.TYPE_LUDO -> {
+                            LudoTopBarEmblem(hasActiveRoom = false, size = 24.dp)
+                        }
+                        com.example.data.GameInviteCodec.TYPE_CHESS -> {
+                            Icon(
+                                imageVector = Icons.Rounded.EmojiEvents,
+                                contentDescription = "Chess",
+                                tint = badgeIconTint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        com.example.data.GameInviteCodec.TYPE_SNAKES -> {
+                            Icon(
+                                imageVector = Icons.Rounded.Stairs,
+                                contentDescription = "Snakes & Ladders",
+                                tint = badgeIconTint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        else -> {
+                            Icon(
+                                imageVector = Icons.Rounded.GridOn,
+                                contentDescription = "Dots & Boxes",
+                                tint = badgeIconTint,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = invite.cardHeaderTitle,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.75.sp
+                        ),
+                        color = if (isExpired) colors.textSecondary else colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.surfaceElevated,
+                        border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.85f))
+                    ) {
+                        Text(
+                            text = "Room: $roomCode",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                lineHeight = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            ),
+                            color = if (isExpired) colors.textSecondary else colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
             }
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
-                Text(
-                    text = "LUDO ROOM",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        lineHeight = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
-                    ),
-                    color = colors.textSecondary,
-                    maxLines = 1
-                )
-                Text(
-                    text = roomCode,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 15.sp,
-                        lineHeight = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 1
-                )
+            // 2. Action Row: Join Room (Recipient) / Open Room (Host) / Expired
+            if (isExpired) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.hairline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("game_invite_expired_$roomCode")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Expired",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.2.sp
+                            ),
+                            color = colors.textSecondary.copy(alpha = 0.78f),
+                            maxLines = 1
+                        )
+                    }
+                }
+            } else if (isHost) {
+                Surface(
+                    onClick = triggerJoin,
+                    enabled = !isJoining,
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.36f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp)
+                        .testTag("game_invite_open_$roomCode")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                    ) {
+                        if (isJoining) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = colors.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isJoining) "Opening…" else "Open Room",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.primary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    onClick = triggerJoin,
+                    enabled = !isJoining,
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isJoining) colors.primary.copy(alpha = 0.78f) else colors.primary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 42.dp)
+                        .testTag("game_invite_join_$roomCode")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                    ) {
+                        if (isJoining) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = colors.onPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = colors.onPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isJoining) "Joining…" else "Join Room",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.onPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
             }
 
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(colors.primary)
-                    .clickable(onClick = onTapJoin)
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                contentAlignment = Alignment.Center
+            // 3. Timestamp & delivery/read ticks cleanly nested inside the bottom-right corner
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Join",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.sp
-                    ),
-                    color = colors.onPrimary,
-                    maxLines = 1
+                MessageMetaStamp(
+                    message = message,
+                    precomputedTime = precomputedTime,
+                    isOwnMessage = isOwnMessage,
+                    receiptStatus = receiptStatus,
+                    timeColor = colors.textSecondary,
+                    isStandalone = false,
+                    onRetryFailed = { onRetryFailed?.invoke() }
                 )
             }
         }

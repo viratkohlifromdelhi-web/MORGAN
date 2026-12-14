@@ -79,20 +79,23 @@ fun WhatsAppMediaGrid(
                 val rawAspect = if (single.width > 0 && single.height > 0) {
                     single.width.toFloat() / single.height.toFloat()
                 } else if (single.isVideo) {
-                    1.28f
+                    1.33f
                 } else {
-                    1.08f
+                    1.0f
                 }
-                val clampedAspect = rawAspect.coerceIn(0.78f, 1.45f)
+                val clampedAspect = rawAspect.coerceIn(0.75f, 1.6f)
+                val maxWidthDp = 240f
+                val minHeightDp = 140f
+                val maxHeightDp = 300f
+                val resolvedHeightDp = (maxWidthDp / clampedAspect).coerceIn(minHeightDp, maxHeightDp)
+                val resolvedWidthDp = (resolvedHeightDp * clampedAspect).coerceIn(160f, maxWidthDp)
                 MediaGridTile(
                     item = single,
                     playCircleSize = 46.dp,
                     onClick = { onItemClick(0) },
                     modifier = Modifier
-                        .widthIn(min = 180.dp, max = 248.dp)
-                        .width(236.dp)
-                        .aspectRatio(clampedAspect)
-                        .heightIn(min = 140.dp, max = 275.dp)
+                        .width(resolvedWidthDp.dp)
+                        .height(resolvedHeightDp.dp)
                 )
             }
 
@@ -318,12 +321,19 @@ private fun MediaGridTile(
         }
     }
 
+    val colors = MorganTheme.colors
     Box(
         modifier = modifier
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF1F1916), Color(0xFF13100E))
-                )
+            .then(
+                if (item.isVideo) {
+                    Modifier.background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF1F1916), Color(0xFF13100E))
+                        )
+                    )
+                } else {
+                    Modifier.background(colors.surfaceElevated)
+                }
             )
             .clickable(onClick = onClick)
     ) {

@@ -1,6 +1,7 @@
 package com.example.ui
 
 import com.example.ui.theme.morganArrival
+import com.example.ui.theme.MorganTabHeaderBackdrop
 import com.example.ui.theme.morganEngraving
 import com.example.ui.theme.homeSky
 import androidx.compose.animation.AnimatedVisibility
@@ -244,10 +245,14 @@ fun ChatListPane(
             .fillMaxSize()
             .background(colors.canvas)
     ) {
-        Box(Modifier.fillMaxWidth().height(182.dp).graphicsLayer { clip = true }
-            .homeSky(colors, replaySky) {
+        MorganTabHeaderBackdrop(
+            colors = colors,
+            height = 160.dp,
+            replayKey = replaySky,
+            pagerProgress = {
                 filterPagerState.currentPage + filterPagerState.currentPageOffsetFraction
-            })
+            }
+        )
         // Locked outer Column: fixed top header, fixed filter row, presence-only live rail,
         // and weight(1f) content viewport with zero animateContentSize().
         Column(modifier = Modifier.fillMaxSize()) {
@@ -526,7 +531,7 @@ private fun FilterChatListPage(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 116.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (pageFilter == ChatHubFilter.GROUPS) {

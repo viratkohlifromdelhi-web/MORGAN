@@ -123,14 +123,23 @@ class SnakesViewModel(
         rawCode: String,
         username: String,
         displayName: String,
-        photoUrl: String
+        photoUrl: String,
+        onResult: (Result<String>) -> Unit = {}
     ) {
-        if (_lobbyState.value.isBusy) return
+        val normalized = rawCode.trim().uppercase()
+        if (_uiState.value.activeRoomCode == normalized && _uiState.value.room != null) {
+            onResult(Result.success(normalized))
+            return
+        }
+        if (_lobbyState.value.isBusy) {
+            onResult(Result.failure(IllegalStateException("Already joining a room.")))
+            return
+        }
         ensureDiceEngineListening()
         viewModelScope.launch {
             _lobbyState.update { it.copy(isBusy = true, errorMessage = null) }
             repository.joinRoom(
-                rawCode = rawCode,
+                rawCode = normalized,
                 uid = currentUserId,
                 username = username,
                 displayName = displayName,
@@ -138,13 +147,15 @@ class SnakesViewModel(
             ).onSuccess { code ->
                 _lobbyState.update { it.copy(isBusy = false, joinCodeInput = "") }
                 attachOnlineRoom(code)
+                onResult(Result.success(code))
             }.onFailure { err ->
                 _lobbyState.update {
                     it.copy(
                         isBusy = false,
-                        errorMessage = err.localizedMessage ?: "Couldn't join room $rawCode."
+                        errorMessage = err.localizedMessage ?: "Couldn't join room $normalized."
                     )
                 }
+                onResult(Result.failure(err))
             }
         }
     }

@@ -21,6 +21,7 @@ import coil.decode.VideoFrameDecoder
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
+import coil.size.Scale
 import kotlin.math.roundToInt
 
 /**
@@ -77,13 +78,15 @@ object MorganImageRequests {
         targetSizePx: Int,
         bucketTag: String,
         enableVideoFrameDecoder: Boolean = false,
-        placeholderMemoryCacheKey: String? = null
+        placeholderMemoryCacheKey: String? = null,
+        scale: Scale = Scale.FILL
     ): ImageRequest {
         val safePx = targetSizePx.coerceIn(48, 1440)
         val cacheKey = stableCacheKey(url, bucketTag)
         return ImageRequest.Builder(context)
             .data(url)
             .size(safePx, safePx)
+            .scale(scale)
             .precision(Precision.INEXACT)
             .allowHardware(true)
             .memoryCachePolicy(CachePolicy.ENABLED)

@@ -160,13 +160,16 @@ fun MediaComposerOverlay(
                 val draft = items.getOrNull(page) ?: return@HorizontalPager
                 val durationMs = draft.durationMs.takeIf { it > 0L }
                     ?: resolvedDurations[draft.uri.toString()] ?: 0L
+                val imageLoader = rememberMorganGifImageLoader()
                 val imageRequest = remember(draft.uri, draft.isVideo) {
                     ImageRequest.Builder(context)
                         .data(draft.uri)
+                        .size(coil.size.Size.ORIGINAL)
+                        .scale(coil.size.Scale.FIT)
                         .apply {
                             if (draft.isVideo) decoderFactory(VideoFrameDecoder.Factory())
                         }
-                        .crossfade(true)
+                        .crossfade(false)
                         .build()
                 }
                 Box(
@@ -175,11 +178,15 @@ fun MediaComposerOverlay(
                 ) {
                     AsyncImage(
                         model = imageRequest,
+                        imageLoader = imageLoader,
                         contentDescription = if (draft.isVideo) "Video preview" else "Photo preview",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(vertical = 84.dp)
+                            .padding(
+                                top = 76.dp,
+                                bottom = if (items.size > 1) 172.dp else 108.dp
+                            )
                     )
                     if (draft.isVideo) {
                         Box(
