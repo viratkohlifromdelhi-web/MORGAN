@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Morgan — Indus Appstore Assets</title>
+  <style>
+    body { margin: 0; padding: 32px 20px; background: #161210; color: #f4ebdc; font: 15px/1.5 system-ui, sans-serif; }
+    main { max-width: 820px; margin: 0 auto; }
+    h1 { margin: 0 0 8px; }
+    p { color: #c9b8a9; }
+    .grid { display: grid; gap: 24px; margin-top: 24px; }
+    .card { background: #241d1a; border: 1px solid #ffffff1a; border-radius: 20px; padding: 20px; }
+    canvas { max-width: 100%; height: auto; border-radius: 12px; border: 1px solid #ffffff1a; display: block; margin: 12px 0; }
+    button { background: #e4582e; color: #fff; border: 0; border-radius: 12px; padding: 12px 18px; font-weight: 700; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Morgan — Store Graphics Exporter</h1>
+    <p>Exact 32-bit PNGs sized for PhonePe Indus Appstore (no pre-rounded corners on the icon).</p>
+    <div class="grid">
+      <div class="card">
+        <h2>App Logo (512 &times; 512 PNG)</h2>
+        <canvas id="iconCanvas" width="512" height="512" style="width:220px;height:220px;"></canvas>
+        <button id="dlIcon">Download morgan-logo-512x512.png</button>
+      </div>
+      <div class="card">
+        <h2>Feature Graphic (1024 &times; 500 PNG)</h2>
+        <canvas id="featureCanvas" width="1024" height="500"></canvas>
+        <button id="dlFeature">Download morgan-feature-1024x500.png</button>
+      </div>
+    </div>
+  </main>
+  <script>
+    const logoSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 108 108">
+      <defs><radialGradient id="g" cx="50%" cy="50%" r="48.15%"><stop offset="0%" stop-color="#261E1A"/><stop offset="100%" stop-color="#161210"/></radialGradient></defs>
+      <rect width="108" height="108" fill="#161210"/><rect width="108" height="108" fill="url(#g)"/>
+      <g transform="translate(54 54) scale(0.88) translate(-54 -54)">
+        <path fill="#8E2C15" d="M42.0,51.2 L50.2,61.6 C52.2,64.2 55.8,64.2 57.8,61.6 L66.0,51.2 L66.0,44.2 L53.6,50.8 L42.0,48.2 Z"/>
+        <path fill="#F4EBDC" d="M53.4,53.0 L67.4,32.6 C69.0,30.8 70.9,30.0 72.8,30.0 C76.78,30.0 80.0,33.22 80.0,37.2 L80.0,73.0 C80.0,75.8 77.8,78.0 75.0,78.0 L70.6,78.0 C67.8,78.0 65.6,75.8 65.6,73.0 L65.6,49.8 C65.6,45.6 62.2,44.4 59.6,47.2 L53.4,53.0 Z"/>
+        <path fill="#E4582E" d="M28.0,73.0 L28.0,37.2 C28.0,33.22 31.22,30.0 35.2,30.0 C37.1,30.0 39.0,30.8 40.6,32.6 L54.6,52.2 C51.4,56.2 46.6,56.4 43.2,53.0 L42.4,52.2 L42.4,73.0 C42.4,75.8 40.2,78.0 37.4,78.0 L33.0,78.0 C30.2,78.0 28.0,75.8 28.0,73.0 Z"/>
+      </g></svg>`;
+
+    const img = new Image();
+    img.onload = () => {
+      const ic = document.getElementById('iconCanvas');
+      ic.getContext('2d').drawImage(img, 0, 0, 512, 512);
+
+      const fc = document.getElementById('featureCanvas');
+      const ctx = fc.getContext('2d');
+      const grad = ctx.createRadialGradient(320, 250, 40, 512, 250, 620);
+      grad.addColorStop(0, '#3a241b');
+      grad.addColorStop(1, '#161210');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 1024, 500);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(112, 126, 248, 248, 52);
+      ctx.clip();
+      ctx.drawImage(img, 112, 126, 248, 248);
+      ctx.restore();
+
+      ctx.fillStyle = '#f4ebdc';
+      ctx.font = '700 76px system-ui, -apple-system, sans-serif';
+      ctx.fillText('Morgan', 410, 238);
+
+      ctx.fillStyle = '#e4582e';
+      ctx.font = '600 28px system-ui, -apple-system, sans-serif';
+      ctx.fillText('Fast Chat • Live Games • Voice Rooms', 412, 294);
+
+      ctx.fillStyle = '#c9b8a9';
+      ctx.font = '400 22px system-ui, -apple-system, sans-serif';
+      ctx.fillText('Ludo • Chess • Snakes & Ladders • Dots & Boxes', 412, 342);
+    };
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(logoSvg);
+
+    function downloadCanvas(id, name) {
+      const a = document.createElement('a');
+      a.download = name;
+      a.href = document.getElementById(id).toDataURL('image/png');
+      a.click();
+    }
+    document.getElementById('dlIcon').onclick = () => downloadCanvas('iconCanvas', 'morgan-logo-512x512.png');
+    document.getElementById('dlFeature').onclick = () => downloadCanvas('featureCanvas', 'morgan-feature-1024x500.png');
+  </script>
+</body>
+</html>
