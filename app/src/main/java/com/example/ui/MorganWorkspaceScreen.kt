@@ -86,6 +86,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -321,6 +324,20 @@ fun MorganWorkspaceScreen(
             runCatching { com.example.chess.ChessBoardThemePrefs.init(appCtx) }
             runCatching { com.example.dots.DotsBoardThemePrefs.init(appCtx) }
         }
+    }
+
+    // Keep RTDB presence live whenever the app returns to foreground or moves to background.
+    val workspaceLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(workspaceLifecycleOwner, viewModel.currentUserId) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.onAppForegroundChanged(true)
+                Lifecycle.Event.ON_STOP -> viewModel.onAppForegroundChanged(false)
+                else -> Unit
+            }
+        }
+        workspaceLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { workspaceLifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // On-demand override: if user taps a chat BEFORE the Idle + 250ms schedule finishes,

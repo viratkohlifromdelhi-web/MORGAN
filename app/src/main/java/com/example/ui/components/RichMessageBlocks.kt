@@ -100,10 +100,9 @@ fun ImageMessageBlock(
                     textColor = textColor,
                     onClick = { onOpenLightbox(urls.first()) },
                     modifier = Modifier
-                        .widthIn(max = 240.dp)
-                        .fillMaxWidth()
-                        .heightIn(min = 140.dp, max = 300.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .width(236.dp)
+                        .heightIn(min = 160.dp, max = 300.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .testTag("image_message_${message.id}")
                 )
             }

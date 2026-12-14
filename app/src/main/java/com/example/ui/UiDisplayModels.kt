@@ -431,10 +431,29 @@ object UiDisplayModelMapper {
             }
 
             val isOwn = msg.senderId == currentUserId
-            val receiptStatus = if (isOwn && !msg.isSystemMessage) {
+            val cachedItem = previousItemsByKey[entry.key]
+            val rawReceiptStatus = if (isOwn && !msg.isSystemMessage) {
                 chat.resolveOutgoingTickState(msg = msg, myUid = currentUserId)
             } else {
                 MessageDeliveryStatus.SENT
+            }
+            // Monotonic status advancement: outgoing messages advance SENDING -> SENT -> DELIVERED -> SEEN
+            // and never regress/oscillate backwards when cache/live snapshots merge; incoming messages stay fixed.
+            val receiptStatus = if (isOwn && !msg.isSystemMessage && cachedItem != null && rawReceiptStatus != MessageDeliveryStatus.FAILED) {
+                fun statusRank(s: MessageDeliveryStatus): Int = when (s) {
+                    MessageDeliveryStatus.SENDING -> 0
+                    MessageDeliveryStatus.SENT -> 1
+                    MessageDeliveryStatus.DELIVERED -> 2
+                    MessageDeliveryStatus.SEEN -> 3
+                    MessageDeliveryStatus.FAILED -> -1
+                }
+                if (statusRank(cachedItem.receiptStatus) > statusRank(rawReceiptStatus)) {
+                    cachedItem.receiptStatus
+                } else {
+                    rawReceiptStatus
+                }
+            } else {
+                rawReceiptStatus
             }
             val senderPhotoUrl = chat.participantInfo[msg.senderId]?.photoURL.orEmpty()
             val senderDisplayName = msg.senderName.ifBlank {
@@ -442,12 +461,34 @@ object UiDisplayModelMapper {
             }
             val showSenderName = chat.isGroup && !isOwn && !groupedWithPrev
 
-            // Fast-path incremental reuse: if this historical bubble's inputs didn't change,
-            // return the exact existing @Immutable UiMessageItem instance with zero re-formatting.
-            val cachedItem = previousItemsByKey[entry.key]
+            // Fast-path incremental reuse: if this bubble's rendered inputs didn't change
+            // (ignoring incoming readBy/deliveredTo mutations that don't affect received bubbles),
+            // return the exact existing @Immutable UiMessageItem instance with zero re-allocation.
+            val messageEquivalent = if (cachedItem == null) {
+                false
+            } else if (cachedItem.message == msg) {
+                true
+            } else if (!isOwn) {
+                val prevMsg = cachedItem.message
+                prevMsg.id == msg.id &&
+                    prevMsg.text == msg.text &&
+                    prevMsg.edited == msg.edited &&
+                    prevMsg.deleted == msg.deleted &&
+                    prevMsg.deletedForEveryone == msg.deletedForEveryone &&
+                    prevMsg.reactions == msg.reactions &&
+                    prevMsg.poll == msg.poll &&
+                    prevMsg.mediaUrl == msg.mediaUrl &&
+                    prevMsg.mediaUrls == msg.mediaUrls &&
+                    prevMsg.mediaItems == msg.mediaItems &&
+                    prevMsg.gameType == msg.gameType &&
+                    prevMsg.roomCode == msg.roomCode &&
+                    prevMsg.createdAt == msg.createdAt
+            } else {
+                false
+            }
             if (cachedItem != null &&
-                cachedItem.message == msg &&
-                cachedItem.firstMessage == firstMsg &&
+                messageEquivalent &&
+                cachedItem.firstMessage.id == firstMsg.id &&
                 cachedItem.dayKey == currentDay &&
                 cachedItem.showDayDivider == showDayDivider &&
                 cachedItem.isOwnMessage == isOwn &&

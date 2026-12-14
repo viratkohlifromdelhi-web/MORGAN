@@ -1027,6 +1027,7 @@ class ChatWorkspaceViewModel(
             if (chat == null || chat.isGroup) ""
             else chat.participantIds.firstOrNull { it != currentUserId }.orEmpty()
         }
+        .distinctUntilChanged()
         .flatMapLatest { otherUid ->
             if (otherUid.isBlank()) flowOf(UserPresenceInfo())
             else repository.observeUserPresence(otherUid).catch { emit(UserPresenceInfo()) }
@@ -1431,14 +1432,13 @@ class ChatWorkspaceViewModel(
                 }
             }
         }
-        // Step 3 (Seen) + per-message deliveredTo / readBy / status receipts:
-        // ONLY when ConversationPane is open AND lifecycle is RESUMED.
+        // Step 3 (Seen) + per-message deliveredTo / readBy receipts:
+        // Whenever ConversationPane is open and foreground-resumed, immediately mark all unread
+        // incoming messages as read so the sender sees ✓✓ update in real time without getting stuck on ✓.
         viewModelScope.launch {
-            combine(activeChat, activeMessagesState, _isChatForegroundResumed, visibleLatest) { chat, msgState, resumed, visible ->
+            combine(activeChat, activeMessagesState, _isChatForegroundResumed) { chat, msgState, resumed ->
                 val current = chat?.takeIf { it.id == msgState.chatId && it.id == _selectedChatId.value }
-                val canRead = resumed && visible != null && visible.first == current?.id &&
-                    visible.second == msgState.messages.lastOrNull()?.id
-                Triple(current, msgState.messages, canRead)
+                Triple(current, msgState.messages, resumed && current != null)
             }.collect { (chat, messages, isResumed) ->
                 if (chat == null) return@collect
 
@@ -1469,97 +1469,101 @@ class ChatWorkspaceViewModel(
 
                 if (!isResumed) return@collect
 
-                // Mark ALL incoming unread messages read (and delivered if missing) in one batch
-                val unreadMsgList = messages.filter { msg ->
-                    !msg.isSystemMessage &&
-                        !msg.isPendingLocal &&
-                        msg.senderId.isNotBlank() &&
-                        msg.senderId != currentUserId &&
-                        (msg.readBy[currentUserId] ?: 0L) <= 0L &&
-                        "${chat.id}:${msg.id}" !in markedReadMsgIds
-                }
-                if (unreadMsgList.isNotEmpty()) {
-                    unreadMsgList.forEach {
-                        markedReadMsgIds.add("${chat.id}:${it.id}")
-                        markedDeliveredMsgIds.add("${chat.id}:${it.id}")
-                    }
-                    com.example.data.ActiveChatTracker.markMessagesSeen(
-                        context = null,
-                        chatId = chat.id,
-                        messages = unreadMsgList.map { it.id to it.serverTimestampMs }
-                    )
-                    launch {
-                        repository.markMessagesRead(
-                            chatId = chat.id,
-                            uid = currentUserId,
-                            messages = unreadMsgList,
-                            isGroup = chat.isGroup,
-                            participantIds = chat.participantIds
-                        ).onFailure {
-                            unreadMsgList.forEach { markedReadMsgIds.remove("${chat.id}:${it.id}") }
-                        }
-                    }
-                }
+                markIncomingMessagesReadForChat(chat = chat, messages = messages)
+            }
+        }
+    }
 
-                val latestIncomingMsgTs = messages
-                    .asSequence()
-                    .filter { it.senderId.isNotBlank() && it.senderId != currentUserId && it.serverTimestampMs > 0L }
-                    .maxOfOrNull { it.serverTimestampMs } ?: 0L
-                val isLastIncoming = chat.lastMessageSenderId.isNotBlank() &&
-                    chat.lastMessageSenderId != currentUserId &&
-                    chat.lastMessageSenderId != ChatSchemaConstants.SYSTEM_SENDER_ID
-                val latestIncomingChatTs = if (isLastIncoming) chat.lastMessageTimestampMs else 0L
-                // The chat index can arrive before the actual message window.
-                if (latestIncomingChatTs > latestIncomingMsgTs) return@collect
-                val targetTs = latestIncomingMsgTs
-                val remoteReadCursor = chat.readCursors[currentUserId] ?: 0L
-                val localReadCursor = syncedReadCursors[chat.id] ?: 0L
-                val otherRecipientsForLast = chat.participantIds.filter {
-                    it.isNotBlank() && it != chat.lastMessageSenderId
+    private fun markIncomingMessagesReadForChat(chat: ChatRoom, messages: List<ChatMessage>) {
+        // 1. Mark ALL unread incoming messages read (and delivered if missing) in one Firestore batch
+        val unreadMsgList = messages.filter { msg ->
+            !msg.isSystemMessage &&
+                !msg.isPendingLocal &&
+                msg.senderId.isNotBlank() &&
+                msg.senderId != currentUserId &&
+                (msg.readBy[currentUserId] ?: 0L) <= 0L &&
+                "${chat.id}:${msg.id}" !in markedReadMsgIds
+        }
+        if (unreadMsgList.isNotEmpty()) {
+            unreadMsgList.forEach {
+                markedReadMsgIds.add("${chat.id}:${it.id}")
+                markedDeliveredMsgIds.add("${chat.id}:${it.id}")
+            }
+            com.example.data.ActiveChatTracker.markMessagesSeen(
+                context = null,
+                chatId = chat.id,
+                messages = unreadMsgList.map { it.id to it.serverTimestampMs }
+            )
+            viewModelScope.launch {
+                repository.markMessagesRead(
+                    chatId = chat.id,
+                    uid = currentUserId,
+                    messages = unreadMsgList,
+                    isGroup = chat.isGroup,
+                    participantIds = chat.participantIds
+                ).onFailure {
+                    unreadMsgList.forEach { markedReadMsgIds.remove("${chat.id}:${it.id}") }
                 }
-                val allOthersReadLast = isLastIncoming && (
-                    !chat.isGroup || (
-                        otherRecipientsForLast.isNotEmpty() && otherRecipientsForLast.all { uid ->
-                            uid == currentUserId || (targetTs > 0L && (chat.readCursors[uid] ?: 0L) >= targetTs)
-                        }
-                    )
+            }
+        }
+
+        // 2. Advance room-level readCursors / deliveryCursors / unreadCount in real time
+        val latestIncomingMsgTs = messages
+            .asSequence()
+            .filter { !it.isSystemMessage && it.senderId.isNotBlank() && it.senderId != currentUserId }
+            .maxOfOrNull { it.serverTimestampMs.takeIf { ts -> ts > 0L } ?: it.createdAt?.toDate()?.time ?: 0L }
+            ?: 0L
+        val isLastIncoming = chat.lastMessageSenderId.isNotBlank() &&
+            chat.lastMessageSenderId != currentUserId &&
+            chat.lastMessageSenderId != ChatSchemaConstants.SYSTEM_SENDER_ID
+        val latestIncomingChatTs = if (isLastIncoming) chat.lastMessageTimestampMs else 0L
+        val targetTs = maxOf(latestIncomingMsgTs, latestIncomingChatTs)
+        val remoteReadCursor = chat.readCursors[currentUserId] ?: 0L
+        val localReadCursor = syncedReadCursors[chat.id] ?: 0L
+        val otherRecipientsForLast = chat.participantIds.filter {
+            it.isNotBlank() && it != chat.lastMessageSenderId
+        }
+        val allOthersReadLast = isLastIncoming && (
+            !chat.isGroup || (
+                otherRecipientsForLast.isNotEmpty() && otherRecipientsForLast.all { uid ->
+                    uid == currentUserId || (targetTs > 0L && (chat.readCursors[uid] ?: 0L) >= targetTs)
+                }
+            )
+        )
+        if (targetTs > 0L && (targetTs > remoteReadCursor || (allOthersReadLast && !chat.lastMessageStatus.equals("read", ignoreCase = true))) && targetTs >= localReadCursor) {
+            val alreadySyncedSame = targetTs == localReadCursor &&
+                (!allOthersReadLast || chat.lastMessageStatus.equals("read", ignoreCase = true))
+            if (!alreadySyncedSame) {
+                syncedReadCursors[chat.id] = targetTs
+                if (targetTs > (syncedDeliveryCursors[chat.id] ?: 0L)) {
+                    syncedDeliveryCursors[chat.id] = targetTs
+                }
+                com.example.data.ActiveChatTracker.markChatRead(
+                    context = null,
+                    chatId = chat.id,
+                    readAtMs = targetTs
                 )
-                if (targetTs > 0L && (targetTs > remoteReadCursor || (allOthersReadLast && !chat.lastMessageStatus.equals("read", ignoreCase = true))) && targetTs >= localReadCursor) {
-                    val alreadySyncedSame = targetTs == localReadCursor &&
-                        (!allOthersReadLast || chat.lastMessageStatus.equals("read", ignoreCase = true))
-                    if (!alreadySyncedSame) {
-                        syncedReadCursors[chat.id] = targetTs
-                        if (targetTs > (syncedDeliveryCursors[chat.id] ?: 0L)) {
-                            syncedDeliveryCursors[chat.id] = targetTs
-                        }
-                        com.example.data.ActiveChatTracker.markChatRead(
-                            context = null,
-                            chatId = chat.id,
-                            readAtMs = targetTs
-                        )
-                        launch {
-                            repository.markChatRead(
-                                chatId = chat.id,
-                                uid = currentUserId,
-                                timestampMs = targetTs,
-                                markLastMessageRead = allOthersReadLast
-                            ).onFailure {
-                                if (syncedReadCursors[chat.id] == targetTs) {
-                                    syncedReadCursors.remove(chat.id)
-                                }
-                            }
-                        }
-                    }
-                } else if (chat.unreadCountFor(currentUserId) > 0 && targetTs == 0L) {
-                    com.example.data.ActiveChatTracker.markChatRead(
-                        context = null,
+                viewModelScope.launch {
+                    repository.markChatRead(
                         chatId = chat.id,
-                        readAtMs = System.currentTimeMillis()
-                    )
-                    launch {
-                        repository.markChatRead(chat.id, currentUserId, 0L, markLastMessageRead = false)
+                        uid = currentUserId,
+                        timestampMs = targetTs,
+                        markLastMessageRead = allOthersReadLast
+                    ).onFailure {
+                        if (syncedReadCursors[chat.id] == targetTs) {
+                            syncedReadCursors.remove(chat.id)
+                        }
                     }
                 }
+            }
+        } else if (chat.unreadCountFor(currentUserId) > 0 && targetTs == 0L) {
+            com.example.data.ActiveChatTracker.markChatRead(
+                context = null,
+                chatId = chat.id,
+                readAtMs = System.currentTimeMillis()
+            )
+            viewModelScope.launch {
+                repository.markChatRead(chat.id, currentUserId, 0L, markLastMessageRead = false)
             }
         }
     }
@@ -1772,9 +1776,20 @@ class ChatWorkspaceViewModel(
         }
     }
 
+    fun onAppForegroundChanged(inForeground: Boolean) {
+        if (inForeground) {
+            repository.touchUserPresence(currentUserId)
+        } else {
+            clearTypingStatus()
+            repository.markUserBackgroundOffline(currentUserId)
+        }
+    }
+
     fun setChatScreenResumed(resumed: Boolean) {
         _isChatForegroundResumed.value = resumed
-        if (!resumed) {
+        if (resumed) {
+            repository.touchUserPresence(currentUserId)
+        } else {
             clearTypingStatus()
         }
     }
@@ -1816,6 +1831,7 @@ class ChatWorkspaceViewModel(
         _selectedChatId.value = chatId
         if (!chatId.isNullOrBlank()) {
             FeedbackManager.warmUpChatAudio()
+            repository.touchUserPresence(currentUserId)
         }
         _olderMessages.value = emptyList()
         _pendingMessages.value = emptyList()
@@ -2159,6 +2175,16 @@ class ChatWorkspaceViewModel(
         viewModelScope.launch {
             delay(750L)
             _recentlySentMessageIds.update { it - messageId }
+        }
+
+        // Refresh live presence & immediately mark all unread incoming messages in this chat as read
+        repository.touchUserPresence(currentUserId)
+        val currentRoomForRead = activeChat.value?.takeIf { it.id == chatId }
+        if (currentRoomForRead != null) {
+            markIncomingMessagesReadForChat(
+                chat = currentRoomForRead,
+                messages = activeMessagesState.value.messages
+            )
         }
 
         commitOptimisticMessage(

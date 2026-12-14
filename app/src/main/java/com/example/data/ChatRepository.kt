@@ -10,6 +10,7 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
 import com.google.firebase.firestore.AggregateSource
@@ -31,6 +32,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.filter
@@ -713,23 +715,58 @@ class ChatRepository(
         }
     }
 
+    private var presenceConnectedRef: DatabaseReference? = null
+    private var presenceConnectedListener: ValueEventListener? = null
+    private var presenceActiveUid: String? = null
+
+    private fun buildOnlinePresencePayload(): Map<String, Any> = mapOf(
+        "online" to true,
+        "state" to "online",
+        "lastChanged" to ServerValue.TIMESTAMP,
+        "lastSeen" to ServerValue.TIMESTAMP
+    )
+
+    private fun buildOfflinePresencePayload(): Map<String, Any> = mapOf(
+        "online" to false,
+        "state" to "offline",
+        "lastChanged" to ServerValue.TIMESTAMP,
+        "lastSeen" to ServerValue.TIMESTAMP
+    )
+
     /**
-     * Marks the active user online in Realtime Database `status/{uid}` with `onDisconnect` offline cleanup.
-     * Wrapped in runCatching so missing RTDB config/rules never degrades core Firestore UX.
+     * Marks the active user online in Realtime Database `status/{uid}` with `onDisconnect` offline cleanup
+     * and attaches a `.info/connected` observer so network reconnects immediately restore online status.
      */
     fun startUserPresence(uid: String) {
         if (uid.isBlank()) return
         runCatching {
             val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return
             val statusRef = rtdb.getReference("status").child(uid)
-            val onlinePayload = mapOf(
-                "online" to true,
-                "lastChanged" to ServerValue.TIMESTAMP
-            )
-            val offlinePayload = mapOf(
-                "online" to false,
-                "lastChanged" to ServerValue.TIMESTAMP
-            )
+            val onlinePayload = buildOnlinePresencePayload()
+            val offlinePayload = buildOfflinePresencePayload()
+
+            if (presenceActiveUid != uid || presenceConnectedListener == null) {
+                presenceConnectedListener?.let { prev ->
+                    runCatching { presenceConnectedRef?.removeEventListener(prev) }
+                }
+                val connectedRef = rtdb.getReference(".info/connected")
+                val listener = object : ValueEventListener {
+                    override fun onDataChange(snapshot: DataSnapshot) {
+                        val isConnected = snapshot.getValue(Boolean::class.java) == true
+                        if (isConnected) {
+                            statusRef.onDisconnect().setValue(buildOfflinePresencePayload())
+                            statusRef.setValue(buildOnlinePresencePayload())
+                        }
+                    }
+
+                    override fun onCancelled(error: DatabaseError) = Unit
+                }
+                presenceActiveUid = uid
+                presenceConnectedRef = connectedRef
+                presenceConnectedListener = listener
+                connectedRef.addValueEventListener(listener)
+            }
+
             statusRef.onDisconnect().setValue(offlinePayload)
             statusRef.setValue(onlinePayload)
         }.onFailure { err ->
@@ -738,18 +775,51 @@ class ChatRepository(
     }
 
     /**
+     * Immediately refreshes `status/{uid}` with `state = "online"` and `lastSeen = ServerValue.TIMESTAMP`
+     * whenever the user resumes the app, opens a chat, or sends a message.
+     */
+    fun touchUserPresence(uid: String) {
+        if (uid.isBlank()) return
+        runCatching {
+            val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return
+            val statusRef = rtdb.getReference("status").child(uid)
+            statusRef.onDisconnect().setValue(buildOfflinePresencePayload())
+            statusRef.setValue(buildOnlinePresencePayload())
+        }.onFailure { err ->
+            Log.w(TAG, "RTDB presence touch skipped: ${err.message}")
+        }
+    }
+
+    /**
+     * Non-blocking offline presence update when the app moves to background (`ON_STOP`).
+     */
+    fun markUserBackgroundOffline(uid: String) {
+        if (uid.isBlank()) return
+        runCatching {
+            val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return
+            val statusRef = rtdb.getReference("status").child(uid)
+            statusRef.setValue(buildOfflinePresencePayload())
+        }.onFailure { err ->
+            Log.w(TAG, "RTDB background offline update skipped: ${err.message}")
+        }
+    }
+
+    /**
      * Marks the active user offline in RTDB `status/{uid}` before Firebase Auth sign-out revokes write access.
      */
     suspend fun stopUserPresence(uid: String) {
         if (uid.isBlank()) return
+        presenceConnectedListener?.let { prev ->
+            runCatching { presenceConnectedRef?.removeEventListener(prev) }
+        }
+        presenceConnectedListener = null
+        presenceConnectedRef = null
+        presenceActiveUid = null
         withTimeoutOrNull(1_500L) {
             runCatching {
                 val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return@runCatching
                 val statusRef = rtdb.getReference("status").child(uid)
-                val offlinePayload = mapOf(
-                    "online" to false,
-                    "lastChanged" to ServerValue.TIMESTAMP
-                )
+                val offlinePayload = buildOfflinePresencePayload()
                 runCatching { statusRef.onDisconnect().cancel().await() }
                 statusRef.setValue(offlinePayload).await()
             }.onFailure { err ->
@@ -774,7 +844,8 @@ class ChatRepository(
                 val online = HashSet<String>()
                 for (child in snapshot.children) {
                     val uid = child.key ?: continue
-                    val isOnline = child.child("online").getValue(Boolean::class.java) == true
+                    val isOnline = child.child("online").getValue(Boolean::class.java) == true ||
+                        child.child("state").getValue(String::class.java).equals("online", ignoreCase = true)
                     if (isOnline) online.add(uid)
                 }
                 trySend(online)
@@ -793,7 +864,7 @@ class ChatRepository(
     }
 
     /**
-     * Observes a single user's live presence (`online` + `lastChanged`) in RTDB `status/{uid}`.
+     * Observes a single user's live presence (`online`/`state` + `lastChanged`/`lastSeen`) in RTDB `status/{uid}`.
      */
     fun observeUserPresence(uid: String): Flow<UserPresenceInfo> = callbackFlow {
         if (uid.isBlank() || uid == ChatSchemaConstants.DEMO_ARIA_UID) {
@@ -810,9 +881,11 @@ class ChatRepository(
         val ref = rtdb.getReference("status").child(uid)
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                val online = snapshot.child("online").getValue(Boolean::class.java) == true
+                val online = snapshot.child("online").getValue(Boolean::class.java) == true ||
+                    snapshot.child("state").getValue(String::class.java).equals("online", ignoreCase = true)
                 val lastChanged = (snapshot.child("lastChanged").value as? Number)?.toLong() ?: 0L
-                trySend(UserPresenceInfo(isOnline = online, lastChangedMs = lastChanged))
+                val lastSeen = (snapshot.child("lastSeen").value as? Number)?.toLong() ?: 0L
+                trySend(UserPresenceInfo(isOnline = online, lastChangedMs = maxOf(lastChanged, lastSeen)))
             }
 
             override fun onCancelled(error: DatabaseError) {
@@ -2420,23 +2493,10 @@ class ChatRepository(
             val col = db.collection("chats").document(chatId).collection("messages")
             val batch = db.batch()
             targets.forEach { msg ->
-                val updates = mutableMapOf<String, Any>(
+                // Strictly update only `deliveredTo.$uid` so firestore.rules sharedEdit() always permits the batch.
+                val updates = mapOf<String, Any>(
                     "deliveredTo.$uid" to nowMs
                 )
-                if ((msg.deliveredAt ?: 0L) <= 0L) {
-                    updates["deliveredAt"] = nowMs
-                }
-                val otherRecipients = participantIds.filter { it.isNotBlank() && it != msg.senderId }
-                val allDeliveredAfter = if (!isGroup) {
-                    true
-                } else {
-                    otherRecipients.isNotEmpty() && otherRecipients.all { rUid ->
-                        rUid == uid || (msg.deliveredTo[rUid] ?: 0L) > 0L || (msg.readBy[rUid] ?: 0L) > 0L
-                    }
-                }
-                if ((msg.status.isBlank() || msg.status.equals("sent", ignoreCase = true)) && allDeliveredAfter) {
-                    updates["status"] = "delivered"
-                }
                 batch.update(col.document(msg.id), updates)
             }
             batch.commit().await()
@@ -2466,30 +2526,12 @@ class ChatRepository(
             val batch = db.batch()
             targets.forEach { msg ->
                 val existingDeliveredForMe = msg.deliveredTo[uid] ?: 0L
-                val updates = mutableMapOf<String, Any>(
+                // Strictly update only `readBy.$uid` and `deliveredTo.$uid` so firestore.rules sharedEdit()
+                // succeeds immediately and updates the sender's ✓✓ state in real time without PERMISSION_DENIED.
+                val updates = mapOf<String, Any>(
                     "readBy.$uid" to nowMs,
-                    "deliveredTo.$uid" to (if (existingDeliveredForMe > 0L) existingDeliveredForMe else nowMs),
-                    "deliveredAt" to (msg.deliveredAt?.takeIf { it > 0L } ?: nowMs),
-                    "readAt" to nowMs
+                    "deliveredTo.$uid" to (if (existingDeliveredForMe > 0L) existingDeliveredForMe else nowMs)
                 )
-                val otherRecipients = participantIds.filter { it.isNotBlank() && it != msg.senderId }
-                val allReadAfter = if (!isGroup) {
-                    true
-                } else {
-                    otherRecipients.isNotEmpty() && otherRecipients.all { rUid ->
-                        rUid == uid || (msg.readBy[rUid] ?: 0L) > 0L
-                    }
-                }
-                if (allReadAfter) {
-                    updates["status"] = "read"
-                } else if (msg.status.isBlank() || msg.status.equals("sent", ignoreCase = true)) {
-                    val allDeliveredAfter = otherRecipients.isNotEmpty() && otherRecipients.all { rUid ->
-                        rUid == uid || (msg.deliveredTo[rUid] ?: 0L) > 0L || (msg.readBy[rUid] ?: 0L) > 0L
-                    }
-                    if (allDeliveredAfter) {
-                        updates["status"] = "delivered"
-                    }
-                }
                 batch.update(col.document(msg.id), updates)
             }
             batch.commit().await()
@@ -2514,13 +2556,18 @@ class ChatRepository(
                 .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
                     val docs = snapshot.documents
-                    val chronological = docs.mapNotNull { doc -> runCatching { doc.toChatMessage() }.getOrNull() }.reversed()
+                    val chronological = docs.mapNotNull { doc -> runCatching { doc.toChatMessage(currentUid) }.getOrNull() }.reversed()
                     MessageWindowSnapshot(
                         messages = chronological,
                         fromCache = snapshot.metadata.isFromCache,
                         oldestSnapshot = docs.lastOrNull(),
                         mightHaveMore = docs.size >= ChatSchemaConstants.INITIAL_MESSAGE_PAGE_SIZE.toInt()
                     )
+                }
+                .distinctUntilChanged { old, new ->
+                    old.messages == new.messages &&
+                        old.fromCache == new.fromCache &&
+                        old.mightHaveMore == new.mightHaveMore
                 }
                 .catch { error ->
                     val firestoreError = unwrapFirestoreException(error)
@@ -3428,7 +3475,7 @@ class ChatRepository(
         )
     }
 
-    private fun DocumentSnapshot.toChatMessage(): ChatMessage {
+    private fun DocumentSnapshot.toChatMessage(currentUid: String = ""): ChatMessage {
         val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
         val rawReply = get("replyTo") as? Map<*, *>
         val replyPreview = rawReply?.let { map ->
@@ -3510,9 +3557,15 @@ class ChatRepository(
             DocumentSnapshot.ServerTimestampBehavior.NONE
         )?.toDate()?.time ?: 0L
 
+        val senderId = safeString("senderId")
         val hasPendingLocalWrite = runCatching { metadata.hasPendingWrites() }.getOrDefault(false)
+        val isIncomingFromOther = currentUid.isNotBlank() && senderId.isNotBlank() && senderId != currentUid
+        // Only treat an outgoing document as a pending local send before the server assigns `createdAt`.
+        // Incoming messages and already-committed messages with local receipt/reaction writes
+        // must NEVER flag SENDING or render a pending clock icon.
+        val isPendingInitialSend = !isIncomingFromOther && hasPendingLocalWrite && exactServerTsMs == 0L
         val resolvedDeliveryStatus = when {
-            hasPendingLocalWrite -> MessageDeliveryStatus.SENDING
+            isPendingInitialSend -> MessageDeliveryStatus.SENDING
             status.equals("read", ignoreCase = true) || status.equals("seen", ignoreCase = true) -> MessageDeliveryStatus.SEEN
             status.equals("delivered", ignoreCase = true) -> MessageDeliveryStatus.DELIVERED
             else -> MessageDeliveryStatus.SENT
@@ -3520,7 +3573,7 @@ class ChatRepository(
 
         return ChatMessage(
             id = id,
-            senderId = safeString("senderId"),
+            senderId = senderId,
             senderName = safeString("senderName"),
             type = safeString("type", MessageType.TEXT.wireValue).ifBlank { MessageType.TEXT.wireValue },
             text = safeString("text"),
@@ -3557,7 +3610,7 @@ class ChatRepository(
             readAt = readAt,
             deliveredTo = deliveredTo,
             readBy = readBy,
-            isPendingLocal = hasPendingLocalWrite,
+            isPendingLocal = isPendingInitialSend,
             deliveryStatus = resolvedDeliveryStatus,
             serverTimestampMs = exactServerTsMs
         )

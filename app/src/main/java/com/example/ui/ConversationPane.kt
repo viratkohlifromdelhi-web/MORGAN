@@ -130,6 +130,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -905,6 +906,18 @@ fun ConversationPane(
         else -> stringResource(R.string.chats_direct_message_label)
     }
 
+    val peerLatestMessageMs = remember(messages, currentUserId, chat.isGroup) {
+        if (chat.isGroup) {
+            0L
+        } else {
+            messages.asReversed()
+                .firstOrNull { !it.isSystemMessage && it.senderId.isNotBlank() && it.senderId != currentUserId }
+                ?.let { it.serverTimestampMs.takeIf { ts -> ts > 0L } ?: it.createdAt?.toDate()?.time ?: 0L }
+                ?: 0L
+        }
+    }
+    val effectiveDmLastSeenMs = maxOf(dmPresence.lastChangedMs, peerLatestMessageMs)
+
     val recentMediaUrls = remember(messages) {
         messages.asReversed()
             .filter { !it.deleted }
@@ -1145,18 +1158,11 @@ fun ConversationPane(
                                         maxLines = 1
                                     )
                                 }
-                                !chat.isGroup && dmPresence.lastChangedMs > 0L -> {
-                                    Text(
-                                        text = formatRelativeLastSeen(dmPresence.lastChangedMs),
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.SansSerif,
-                                            fontSize = 12.sp,
-                                            lineHeight = 15.sp,
-                                            letterSpacing = 0.sp
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                !chat.isGroup && effectiveDmLastSeenMs > 0L -> {
+                                    LiveLastSeenText(
+                                        lastSeenMs = effectiveDmLastSeenMs,
+                                        isActive = isOverlayActive,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 else -> {
@@ -3018,17 +3024,18 @@ private fun SwipeableMessageBubbleRow(
     val dragOffsetX = remember { Animatable(0f) }
     var hapticTriggered by remember { mutableStateOf(false) }
 
-    // One-shot silky bubble entrance (Token B: +6dp, 0.985 scale, 0.35 alpha -> rest in 145ms)
+    // One-shot silky bubble entrance for own pending sends only (Token B: +6dp, 0.985 scale, 0.35 alpha -> rest in 145ms)
     val reducedMotion = com.example.ui.theme.LocalReducedMotion.current
+    val isSendingOwn = isOwnMessage && message.isSendingLocal
     val startTranslationPx = if (reducedMotion) 0f else with(density) { 6.dp.toPx() }
     val enterTranslationY = remember(item.stableId) {
-        Animatable(if (message.isSendingLocal && !reducedMotion) startTranslationPx else 0f)
+        Animatable(if (isSendingOwn && !reducedMotion) startTranslationPx else 0f)
     }
     val enterScale = remember(item.stableId) {
-        Animatable(if (message.isSendingLocal && !reducedMotion) 0.985f else 1f)
+        Animatable(if (isSendingOwn && !reducedMotion) 0.985f else 1f)
     }
     val enterAlpha = remember(item.stableId) {
-        Animatable(if (message.isSendingLocal && !reducedMotion) 0.35f else 1f)
+        Animatable(if (isSendingOwn && !reducedMotion) 0.35f else 1f)
     }
     LaunchedEffect(item.stableId) {
         if (enterScale.value < 0.999f || enterAlpha.value < 0.999f) {
@@ -3181,8 +3188,8 @@ private fun SwipeableMessageBubbleRow(
                     TransformOrigin(0.08f, 1f)
                 }
             }
-            .pointerInput(message, isDeleted, currentUserId) {
-                if (isDeleted || message.isSendingLocal || message.isFailedLocal) return@pointerInput
+            .pointerInput(message, isDeleted, currentUserId, isOwnMessage) {
+                if (isDeleted || (isOwnMessage && (message.isSendingLocal || message.isFailedLocal))) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragEnd = {
                         val reached = dragOffsetX.value >= triggerThresholdPx
@@ -3307,13 +3314,13 @@ private fun SwipeableMessageBubbleRow(
                         onLongPress = onLongPressActions,
                         onRetryFailed = onRetryFailed,
                         modifier = Modifier
-                            .alpha(if (message.isSendingLocal) 0.84f else 1f)
+                            .alpha(if (isOwnMessage && message.isSendingLocal) 0.84f else 1f)
                             .testTag("message_bubble_${message.id}")
                     )
                 } else if (parsedTruthDareChoice != null) {
                     Column(
                         horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
-                        modifier = Modifier.alpha(if (message.isSendingLocal) 0.84f else 1f)
+                        modifier = Modifier.alpha(if (isOwnMessage && message.isSendingLocal) 0.84f else 1f)
                     ) {
                         com.example.truthdare.TruthDareChoiceChatPill(
                             parsed = parsedTruthDareChoice,
@@ -3336,7 +3343,7 @@ private fun SwipeableMessageBubbleRow(
                     // Styled standalone Truth & Dare Challenge Card (text + playable VN!) inside the message stream
                     Column(
                         horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
-                        modifier = Modifier.alpha(if (message.isSendingLocal) 0.84f else 1f)
+                        modifier = Modifier.alpha(if (isOwnMessage && message.isSendingLocal) 0.84f else 1f)
                     ) {
                         com.example.truthdare.TruthDareChallengeChatCard(
                             messageId = message.id,
@@ -3362,7 +3369,7 @@ private fun SwipeableMessageBubbleRow(
                     // Compact styled Truth & Dare Round Result milestone card in the chat timeline
                     Column(
                         horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
-                        modifier = Modifier.alpha(if (message.isSendingLocal) 0.84f else 1f)
+                        modifier = Modifier.alpha(if (isOwnMessage && message.isSendingLocal) 0.84f else 1f)
                     ) {
                         com.example.truthdare.TruthDareResultChatPill(
                             parsed = parsedTruthDareResult,
@@ -3385,7 +3392,7 @@ private fun SwipeableMessageBubbleRow(
                     // Permanent Saved Truth & Dare Final Leaderboard Card (`type = "td_leaderboard"`)
                     Column(
                         horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
-                        modifier = Modifier.alpha(if (message.isSendingLocal) 0.84f else 1f)
+                        modifier = Modifier.alpha(if (isOwnMessage && message.isSendingLocal) 0.84f else 1f)
                     ) {
                         com.example.truthdare.TruthDareLeaderboardChatCard(
                             parsed = parsedTruthDareLeaderboard,
@@ -3411,7 +3418,7 @@ private fun SwipeableMessageBubbleRow(
                         Column(
                             horizontalAlignment = if (isOwnMessage) Alignment.End else Alignment.Start,
                             modifier = Modifier
-                                .alpha(if (message.isSendingLocal) 0.84f else 1f)
+                                .alpha(if (isOwnMessage && message.isSendingLocal) 0.84f else 1f)
                                 .pointerInput(message, isDeleted, currentUserId) {
                                     detectTapGestures(
                                         onDoubleTap = { triggerHeartBurst() },
@@ -3454,11 +3461,19 @@ private fun SwipeableMessageBubbleRow(
                             .background(Color(0xFF0E1A26), shape = bubbleShape)
                             .border(1.dp, Color(0x28FFFFFF), bubbleShape)
                         isOwnMessage -> Modifier.background(chatColors.outgoingBubbleBrush, shape = bubbleShape)
-                        else -> Modifier.background(chatColors.incomingBubble, shape = bubbleShape)
+                        chatColors.isMidnightCarnival -> Modifier
+                            .background(Color(0xFF132538).copy(alpha = 0.92f), shape = bubbleShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.13f), bubbleShape)
+                        chatColors.isNoirDark -> Modifier
+                            .background(chatColors.incomingBubble.copy(alpha = 0.92f), shape = bubbleShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.10f), bubbleShape)
+                        else -> Modifier
+                            .background(chatColors.incomingBubble, shape = bubbleShape)
+                            .border(0.75.dp, chatColors.hairlineBorder.copy(alpha = 0.45f), bubbleShape)
                     }
 
                     val highlightBorderModifier = when {
-                        message.isFailedLocal -> Modifier.border(1.dp, MaterialTheme.colorScheme.error, bubbleShape)
+                        isOwnMessage && message.isFailedLocal -> Modifier.border(1.dp, MaterialTheme.colorScheme.error, bubbleShape)
                         isHighlighted -> Modifier.border(1.5.dp, MorganTheme.colors.primary, bubbleShape)
                         else -> Modifier
                     }
@@ -3477,7 +3492,7 @@ private fun SwipeableMessageBubbleRow(
                                 .then(
                                     if (!isRichMediaBubble) Modifier.defaultMinSize(minHeight = 40.dp) else Modifier
                                 )
-                                .alpha(if (message.isSendingLocal) 0.84f else 1f)
+                                .alpha(if (isOwnMessage && message.isSendingLocal) 0.84f else 1f)
                                 .clip(bubbleShape)
                                 .then(bubbleBgModifier)
                                 .then(highlightBorderModifier)
@@ -3511,21 +3526,24 @@ private fun SwipeableMessageBubbleRow(
                                     )
                                 }
                             } else {
+                                val compactMediaWidth = if (resolvedMedia.size == 1) 236.dp else 252.dp
                                 Column(
-                                    modifier = Modifier.padding(
-                                        horizontal = when {
-                                            isCaptionlessMedia && chatColors.isMidnightCarnival && !hasNestedReply -> 2.dp
-                                            isCompactMediaGrid && !hasNestedReply -> 3.dp
-                                            isRichMediaBubble -> 10.dp
-                                            else -> 13.dp
-                                        },
-                                        vertical = when {
-                                            isCaptionlessMedia && chatColors.isMidnightCarnival && !hasNestedReply -> 2.dp
-                                            isCompactMediaGrid && !hasNestedReply -> 3.dp
-                                            isRichMediaBubble -> 9.dp
-                                            else -> 10.dp
-                                        }
-                                    )
+                                    modifier = Modifier
+                                        .then(if (isCompactMediaGrid) Modifier.width(compactMediaWidth) else Modifier)
+                                        .padding(
+                                            horizontal = when {
+                                                isCaptionlessMedia && !hasNestedReply -> 2.dp
+                                                isCompactMediaGrid && !hasNestedReply -> 3.dp
+                                                isRichMediaBubble -> 10.dp
+                                                else -> 13.dp
+                                            },
+                                            vertical = when {
+                                                isCaptionlessMedia && !hasNestedReply -> 2.dp
+                                                isCompactMediaGrid && !hasNestedReply -> 3.dp
+                                                isRichMediaBubble -> 9.dp
+                                                else -> 10.dp
+                                            }
+                                        )
                                 ) {
                                     if (message.forwarded && !isDeleted) {
                                         Row(
@@ -3868,86 +3886,101 @@ private fun MessageMetaStamp(
                 letterSpacing = 0.sp
             ).withTabularDigits(),
             color = timeColor.copy(alpha = if (isOwnMessage && !isStandalone) 0.76f else 0.82f),
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
-        when {
-            message.isFailedLocal -> {
-                Surface(
-                    onClick = onRetryFailed,
-                    shape = CircleShape,
-                    color = MorganTheme.colors.danger,
-                    modifier = Modifier.testTag("retry_message_${message.id}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+        // Strictly render pending clock (🕒), retry, single tick (✓), and double tick (✓✓)
+        // ONLY on outgoing messages (`isOwnMessage == true`). Received messages render only the timestamp.
+        // Outgoing status icons share a fixed 16.dp slot so 🕒 -> ✓ -> ✓✓ never shifts bubble width.
+        if (isOwnMessage) {
+            when {
+                message.isFailedLocal -> {
+                    Surface(
+                        onClick = onRetryFailed,
+                        shape = CircleShape,
+                        color = MorganTheme.colors.danger,
+                        modifier = Modifier.testTag("retry_message_${message.id}")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Retry sending",
-                            tint = MorganTheme.colors.onPrimary,
-                            modifier = Modifier.size(10.dp)
-                        )
-                        Text(
-                            text = "Retry",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MorganTheme.colors.onPrimary
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Retry sending",
+                                tint = MorganTheme.colors.onPrimary,
+                                modifier = Modifier.size(10.dp)
+                            )
+                            Text(
+                                text = "Retry",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MorganTheme.colors.onPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
-            }
-            message.isSendingLocal -> {
-                Icon(
-                    imageVector = Icons.Outlined.Schedule,
-                    contentDescription = "Sending",
-                    tint = timeColor.copy(alpha = 0.72f),
-                    modifier = Modifier.size(11.dp)
-                )
-            }
-            isOwnMessage && !message.isDeletedEffective -> {
-                val colors = MorganTheme.colors
-                val sentTickColor = when {
-                    isStandalone -> colors.textSecondary.copy(alpha = 0.72f)
-                    chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.78f)
-                    else -> colors.onPrimary.copy(alpha = 0.68f)
+                !message.isDeletedEffective -> {
+                    val isPendingStatus = message.isSendingLocal || receiptStatus == MessageDeliveryStatus.SENDING
+                    Box(
+                        modifier = Modifier.width(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isPendingStatus) {
+                            Icon(
+                                imageVector = Icons.Outlined.Schedule,
+                                contentDescription = "Sending",
+                                tint = timeColor.copy(alpha = 0.72f),
+                                modifier = Modifier.size(11.dp)
+                            )
+                        } else {
+                            val colors = MorganTheme.colors
+                            val sentTickColor = when {
+                                isStandalone -> colors.textSecondary.copy(alpha = 0.72f)
+                                chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.78f)
+                                else -> colors.onPrimary.copy(alpha = 0.68f)
+                            }
+                            val deliveredTickColor = when {
+                                isStandalone -> colors.textSecondary.copy(alpha = 0.84f)
+                                chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.90f)
+                                else -> colors.onPrimary.copy(alpha = 0.78f)
+                            }
+                            val seenTickColor = if (isStandalone) {
+                                colors.accentGold
+                            } else {
+                                chatColors.outgoingReadTick
+                            }
+                            val (tickIcon, tickTint, tickDesc) = when (receiptStatus) {
+                                MessageDeliveryStatus.SEEN -> Triple(
+                                    Icons.Rounded.DoneAll,
+                                    seenTickColor,
+                                    "Seen"
+                                )
+                                MessageDeliveryStatus.DELIVERED -> Triple(
+                                    Icons.Rounded.DoneAll,
+                                    deliveredTickColor,
+                                    "Delivered"
+                                )
+                                else -> Triple(
+                                    Icons.Rounded.Done,
+                                    sentTickColor,
+                                    "Sent"
+                                )
+                            }
+                            Icon(
+                                imageVector = tickIcon,
+                                contentDescription = tickDesc,
+                                tint = tickTint,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
                 }
-                val deliveredTickColor = when {
-                    isStandalone -> colors.textSecondary.copy(alpha = 0.84f)
-                    chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.90f)
-                    else -> colors.onPrimary.copy(alpha = 0.78f)
-                }
-                val seenTickColor = if (isStandalone) {
-                    colors.accentGold
-                } else {
-                    chatColors.outgoingReadTick
-                }
-                val (tickIcon, tickTint, tickDesc) = when (receiptStatus) {
-                    MessageDeliveryStatus.SEEN -> Triple(
-                        Icons.Rounded.DoneAll,
-                        seenTickColor,
-                        "Seen"
-                    )
-                    MessageDeliveryStatus.DELIVERED -> Triple(
-                        Icons.Rounded.DoneAll,
-                        deliveredTickColor,
-                        "Delivered"
-                    )
-                    else -> Triple(
-                        Icons.Rounded.Done,
-                        sentTickColor,
-                        "Sent"
-                    )
-                }
-                Icon(
-                    imageVector = tickIcon,
-                    contentDescription = tickDesc,
-                    tint = tickTint,
-                    modifier = Modifier.size(14.dp)
-                )
             }
         }
     }
@@ -4662,8 +4695,40 @@ private fun IncomingTypingBubble(
     }
 }
 
-private fun formatRelativeLastSeen(lastSeenMs: Long): String {
-    val diffMs = (System.currentTimeMillis() - lastSeenMs).coerceAtLeast(0L)
+@Composable
+private fun LiveLastSeenText(
+    lastSeenMs: Long,
+    isActive: Boolean,
+    color: Color
+) {
+    var clockTickMs by remember(lastSeenMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lastSeenMs, isActive) {
+        if (!isActive) return@LaunchedEffect
+        clockTickMs = System.currentTimeMillis()
+        while (true) {
+            delay(30_000L)
+            clockTickMs = System.currentTimeMillis()
+        }
+    }
+    Text(
+        text = formatRelativeLastSeen(lastSeenMs, nowMs = clockTickMs),
+        style = MaterialTheme.typography.bodySmall.copy(
+            fontFamily = FontFamily.SansSerif,
+            fontSize = 12.sp,
+            lineHeight = 15.sp,
+            letterSpacing = 0.sp
+        ),
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+private fun formatRelativeLastSeen(
+    lastSeenMs: Long,
+    nowMs: Long = System.currentTimeMillis()
+): String {
+    val diffMs = (nowMs - lastSeenMs).coerceAtLeast(0L)
     val mins = diffMs / 60_000L
     return when {
         mins < 1L -> "Last seen just now"

@@ -65,45 +65,61 @@ fun WhatsAppMediaGrid(
 ) {
     if (items.isEmpty()) return
     val colors = MorganTheme.colors
-    val outerShape = RoundedCornerShape(12.dp)
+    val outerShape = RoundedCornerShape(16.dp)
     val gap = 3.dp
+
+    val containerWidthDp: Dp
+    val containerHeightDp: Dp
+    when (items.size) {
+        1 -> {
+            val single = items.first()
+            val rawAspect = if (single.width > 0 && single.height > 0) {
+                single.width.toFloat() / single.height.toFloat()
+            } else if (single.isVideo) {
+                1.33f
+            } else {
+                1.0f
+            }
+            val clampedAspect = rawAspect.coerceIn(0.75f, 1.5f)
+            val widthF = 236f
+            val heightF = (widthF / clampedAspect).coerceIn(160f, 300f)
+            containerWidthDp = widthF.dp
+            containerHeightDp = heightF.dp
+        }
+        2 -> {
+            containerWidthDp = 252.dp
+            containerHeightDp = 176.dp
+        }
+        3 -> {
+            containerWidthDp = 252.dp
+            containerHeightDp = 224.dp
+        }
+        else -> {
+            containerWidthDp = 252.dp
+            containerHeightDp = 252.dp
+        }
+    }
 
     Box(
         modifier = modifier
+            .width(containerWidthDp)
+            .height(containerHeightDp)
             .clip(outerShape)
             .background(colors.surfaceElevated)
     ) {
         when (items.size) {
             1 -> {
-                val single = items.first()
-                val rawAspect = if (single.width > 0 && single.height > 0) {
-                    single.width.toFloat() / single.height.toFloat()
-                } else if (single.isVideo) {
-                    1.33f
-                } else {
-                    1.0f
-                }
-                val clampedAspect = rawAspect.coerceIn(0.75f, 1.6f)
-                val maxWidthDp = 240f
-                val minHeightDp = 140f
-                val maxHeightDp = 300f
-                val resolvedHeightDp = (maxWidthDp / clampedAspect).coerceIn(minHeightDp, maxHeightDp)
-                val resolvedWidthDp = (resolvedHeightDp * clampedAspect).coerceIn(160f, maxWidthDp)
                 MediaGridTile(
-                    item = single,
+                    item = items.first(),
                     playCircleSize = 46.dp,
                     onClick = { onItemClick(0) },
-                    modifier = Modifier
-                        .width(resolvedWidthDp.dp)
-                        .height(resolvedHeightDp.dp)
+                    modifier = Modifier.fillMaxSize()
                 )
             }
 
             2 -> {
                 Row(
-                    modifier = Modifier
-                        .width(252.dp)
-                        .height(176.dp),
+                    modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(gap)
                 ) {
                     MediaGridTile(
@@ -113,7 +129,7 @@ fun WhatsAppMediaGrid(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 4.dp, bottomEnd = 4.dp))
+                            .clip(RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp, topEnd = 4.dp, bottomEnd = 4.dp))
                     )
                     MediaGridTile(
                         item = items[1],
@@ -122,16 +138,14 @@ fun WhatsAppMediaGrid(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 12.dp, bottomEnd = 12.dp))
+                            .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 16.dp, bottomEnd = 16.dp))
                     )
                 }
             }
 
             3 -> {
                 Row(
-                    modifier = Modifier
-                        .width(252.dp)
-                        .height(224.dp),
+                    modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(gap)
                 ) {
                     MediaGridTile(
@@ -141,7 +155,7 @@ fun WhatsAppMediaGrid(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 4.dp, bottomEnd = 4.dp))
+                            .clip(RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp, topEnd = 4.dp, bottomEnd = 4.dp))
                     )
                     Column(
                         modifier = Modifier
@@ -156,7 +170,7 @@ fun WhatsAppMediaGrid(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
-                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 12.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
                         )
                         MediaGridTile(
                             item = items[2],
@@ -165,7 +179,7 @@ fun WhatsAppMediaGrid(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
-                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 4.dp, bottomEnd = 12.dp))
+                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 4.dp, bottomEnd = 16.dp))
                         )
                     }
                 }
@@ -175,9 +189,7 @@ fun WhatsAppMediaGrid(
                 val extraCount = (items.size - 3).coerceAtLeast(0)
                 val showOverflowScrim = items.size >= 5
                 Column(
-                    modifier = Modifier
-                        .width(252.dp)
-                        .height(252.dp),
+                    modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(gap)
                 ) {
                     Row(
@@ -193,7 +205,7 @@ fun WhatsAppMediaGrid(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 4.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
                         )
                         MediaGridTile(
                             item = items[1],
@@ -202,7 +214,7 @@ fun WhatsAppMediaGrid(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 12.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
                         )
                     }
                     Row(
@@ -218,13 +230,13 @@ fun WhatsAppMediaGrid(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 12.dp, bottomEnd = 4.dp))
+                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 16.dp, bottomEnd = 4.dp))
                         )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 4.dp, bottomEnd = 12.dp))
+                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 4.dp, bottomEnd = 16.dp))
                         ) {
                             MediaGridTile(
                                 item = items[3],
@@ -257,30 +269,30 @@ fun WhatsAppMediaGrid(
             }
         }
 
-        // Bottom subtle readability scrim + floating timestamp/ticks footer when captionless
+        // Bottom readability scrim + overlaid translucent dark timestamp pill directly on the image
         if (overlayFooter != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .height(42.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.52f))
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))
                         )
                     )
             )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 6.dp, bottom = 6.dp)
+                    .padding(8.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = Color.Black.copy(alpha = 0.48f)
+                    color = Color.Black.copy(alpha = 0.55f)
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         content = overlayFooter
                     )
                 }
