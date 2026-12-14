@@ -129,6 +129,7 @@ import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
 import com.example.ui.theme.morganBounceClick
+import com.example.ui.theme.morganBounceCombinedClick
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -698,13 +699,13 @@ fun FloatingPillComposer(
                                         modifier = Modifier
                                             .size(36.dp)
                                             .clip(CircleShape)
-                                            .morganBounceClick(pressedScale = 0.90f, enabled = !isUploading, onClick = onTakePhoto)
-                                            .testTag("camera_capture_button"),
+                                            .morganBounceClick(pressedScale = 0.90f, enabled = !isUploading, onClick = onQuickPickPhoto)
+                                            .testTag("composer_gallery_button"),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.PhotoCamera,
-                                            contentDescription = "Take photo",
+                                            imageVector = Icons.Outlined.PhotoLibrary,
+                                            contentDescription = "Choose photos or videos",
                                             tint = trailingIconTint,
                                             modifier = Modifier.size(21.dp)
                                         )
@@ -714,13 +715,13 @@ fun FloatingPillComposer(
                                         modifier = Modifier
                                             .size(36.dp)
                                             .clip(CircleShape)
-                                            .morganBounceClick(pressedScale = 0.90f, enabled = !isUploading, onClick = onToggleQuickMediaStrip)
-                                            .testTag("quick_media_strip_toggle"),
+                                            .morganBounceCombinedClick(pressedScale = .94f, enabled = !isUploading, onLongClick = onToggleQuickMediaStrip, onClick = onTakePhoto)
+                                            .testTag("camera_capture_button"),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.PhotoLibrary,
-                                            contentDescription = stringResource(R.string.chats_media_strip_desc),
+                                            imageVector = Icons.Outlined.PhotoCamera,
+                                            contentDescription = "Take photo. Hold for more attachments",
                                             tint = if (showQuickMediaStrip) colors.primary else trailingIconTint,
                                             modifier = Modifier.size(21.dp)
                                         )

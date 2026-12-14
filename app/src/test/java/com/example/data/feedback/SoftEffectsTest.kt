@@ -93,4 +93,16 @@ class SoftEffectsTest {
         }
         return total
     }
+
+    @Test
+    fun uiUsesOneContactAndNoDragAudio() {
+        val silent = setOf(FeedbackEventKind.UI_SWIPE_THRESHOLD, FeedbackEventKind.UI_REFRESH_ARM,
+            FeedbackEventKind.UI_SLIDER_DETENT)
+        for (kind in FeedbackEventKind.entries.filter { it.category == FeedbackCategory.UI_TAP }) {
+            assertTrue(kind.name, if (kind in silent) kind.sound == null
+                else kind.sound == SoftEffectId.FELT && kind.cooldownGroup == CooldownGroup.UI_CONTACT)
+        }
+        val effect = SoftEffectId.FELT
+        assertTrue(effect.peak * effect.baseGain <= 0.042f)
+    }
 }

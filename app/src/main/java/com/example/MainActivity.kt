@@ -585,13 +585,10 @@ fun MorganAppRoot(
                                             withFrameNanos { }
                                             runCatching { (context as? ComponentActivity)?.reportFullyDrawn() }
 
-                                            // Gate live Firestore/RTDB listeners & background services strictly AFTER Frame 1 settles + 350ms
-                                            com.example.ui.awaitFirstFrameAndIdle()
-                                            delay(350L)
-
+                                            // Begin critical listeners immediately after the first frame.
                                             workspaceViewModel.startRealtimeSync()
                                             watchdogArmed = true
-
+                                            com.example.ui.awaitFirstFrameAndIdle()
                                             launch(Dispatchers.IO + ioErrorHandler) {
                                                 runCatching { com.example.data.VoiceCallManager.init(appCtx) }
                                                 // Keep initial user interaction completely free of secondary service/WorkManager contention

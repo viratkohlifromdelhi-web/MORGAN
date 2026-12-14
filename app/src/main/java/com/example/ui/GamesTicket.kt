@@ -1,0 +1,101 @@
+package com.example.ui
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.ui.theme.LocalReducedMotion
+import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.morganBounceCombinedClick
+
+/** A single entry to the arcade. The die settles once, with no idle draw loop. */
+@Composable
+internal fun GamesTicket(active: Boolean, onOpen: () -> Unit, onAdmin: (() -> Unit)?) {
+    val dark = MorganTheme.colors.isDark
+    val quiet = LocalReducedMotion.current
+    val turn = remember { Animatable(0f) }
+    LaunchedEffect(quiet) {
+        if (quiet) turn.snapTo(1f) else turn.animateTo(1f, tween(440, easing = FastOutSlowInEasing))
+    }
+    val ink = if (dark) Color(0xFF302015) else Color(0xFFFFF6DB)
+    val finish = remember(dark, active) {
+        Brush.linearGradient(when {
+            active && dark -> listOf(Color(0xFFDEF6D9), Color(0xFF88D5B2))
+            active -> listOf(Color(0xFF225D50), Color(0xFF113B35))
+            dark -> listOf(Color(0xFFFFEBC0), Color(0xFFE6AD73))
+            else -> listOf(Color(0xFF58382B), Color(0xFF271B1A))
+        })
+    }
+    val compact = LocalDensity.current.fontScale > 1.5f
+    val system = LocalViewConfiguration.current
+    val hold = remember(system) {
+        object : ViewConfiguration by system {
+            override val longPressTimeoutMillis: Long = 1500L
+        }
+    }
+    CompositionLocalProvider(LocalViewConfiguration provides if (onAdmin == null) system else hold) {
+        Row(
+            modifier = Modifier
+                .testTag("header_ludo_button")
+                .semantics(mergeDescendants = true) {
+                    contentDescription = if (active) "Games, match in progress" else "Games"
+                    role = Role.Button
+                    selected = active
+                }
+                .morganBounceCombinedClick(
+                    pressedScale = if (quiet) 1f else .95f,
+                    playSound = true,
+                    onClick = onOpen,
+                    onLongClick = onAdmin
+                )
+                .heightIn(min = 48.dp)
+                .clip(CircleShape)
+                .background(finish)
+                .border(1.dp, Color.White.copy(.22f), CircleShape)
+                .padding(horizontal = if (compact) 14.dp else 17.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Canvas(Modifier.size(20.dp).graphicsLayer {
+                rotationZ = -12f - 96f * (1f - turn.value)
+            }) {
+                drawRoundRect(ink, cornerRadius = CornerRadius(size.width * .24f))
+                val pip = if (dark) Color(0xFFFFE1A6) else Color(0xFF442D23)
+                for (i in 0..4) {
+                    val x = if (i == 4) .5f else if (i % 2 == 0) .27f else .73f
+                    val y = if (i == 4) .5f else if (i < 2) .27f else .73f
+                    drawCircle(pip, size.width * .075f, Offset(x * size.width, y * size.height))
+                }
+            }
+            if (!compact) Text("Games", color = ink, style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold, maxLines = 1)
+            if (active) Box(Modifier.size(7.dp).background(ink, CircleShape))
+        }
+    }
+}

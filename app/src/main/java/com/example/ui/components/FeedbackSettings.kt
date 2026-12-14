@@ -6,6 +6,7 @@ import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -172,6 +174,7 @@ fun FeedbackSettingsSection(
 ) {
     val colors = MorganTheme.colors
     val prefs by FeedbackManager.preferencesState.collectAsStateWithLifecycle()
+    var showFineTuning by remember { mutableStateOf(false) }
 
     MorganTonalCard(
         containerColor = colors.surface,
@@ -253,6 +256,24 @@ fun FeedbackSettingsSection(
                 }
             )
 
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { showFineTuning = !showFineTuning }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("Fine-tune feedback", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = colors.textPrimary)
+                    Text("Volume, haptic strength, motion & previews", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                }
+                Text(if (showFineTuning) "Hide" else "Show", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = colors.primary)
+            }
+
+            if (showFineTuning) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
 
             // Soundboard toggle + volume cap
@@ -342,6 +363,7 @@ fun FeedbackSettingsSection(
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     color = colors.textPrimary
                 )
+            }
             }
         }
     }

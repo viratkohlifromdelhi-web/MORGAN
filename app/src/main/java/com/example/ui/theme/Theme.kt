@@ -175,8 +175,7 @@ data class MorganChatColors(
     val ctaGradientBrush: Brush
         get() = Brush.linearGradient(ctaGradientColors)
 
-    val outgoingBubbleBrush: Brush
-        get() = Brush.linearGradient(outgoingBubbleGradient)
+    val outgoingBubbleBrush: Brush = Brush.linearGradient(outgoingBubbleGradient)
 }
 
 /**
@@ -210,7 +209,7 @@ val MidnightCarnivalOverlayColors = MorganOverlayColors(
     hairline = Color(0x1CFFFFFF),
     insetDivider = Color(0x12FFFFFF),
     pillSurface = Color(0x14FFFFFF),
-    accent = Color(0xFF82F896),
+    accent = CarnivalPrimary,
     textPrimary = Color(0xFFF4F8FB),
     textSecondary = Color(0xFF8CA4B8),
     railPending = Color(0xFF28384A),
@@ -352,7 +351,7 @@ private fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when
         bubbleFontFamily = BubbleSerifFontFamily,
         hairlineBorder = CarnivalHairline,
         outgoingBubble = CarnivalOutgoingBubble,
-        outgoingBubbleGradient = listOf(CarnivalOutgoingBubble, CarnivalOutgoingBubble),
+        outgoingBubbleGradient = listOf(Color(0xFFACF2DB), CarnivalOutgoingBubble, Color(0xFF79DACC)),
         onOutgoingBubble = CarnivalOnOutgoingBubble,
         outgoingTimestamp = CarnivalOutgoingTimestamp,
         outgoingReadTick = CarnivalOutgoingReadTick,
@@ -369,7 +368,7 @@ private fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when
         composerPillBg = CarnivalComposerFill,
         selectedChatRow = CarnivalSurfaceElevated,
         chatFeedCanvas = CarnivalFeedBackdrop,
-        datePillBg = Color(0xCC1A3E60),
+        datePillBg = CarnivalSurface.copy(alpha = .93f),
         datePillText = CarnivalTextPrimary,
         translucentBarBg = CarnivalSurface,
         opaqueBarBg = CarnivalSurface,
@@ -394,13 +393,13 @@ private fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when
         bubbleFontFamily = BodyFontFamily,
         hairlineBorder = EspressoHairline,
         outgoingBubble = EspressoPrimary,
-        outgoingBubbleGradient = listOf(EspressoPrimary, EspressoPrimary),
+        outgoingBubbleGradient = listOf(Color(0xFFFFCC9E), EspressoPrimary, Color(0xFFF59778)),
         onOutgoingBubble = EspressoOnPrimary,
         outgoingTimestamp = EspressoOnPrimary.copy(alpha = 0.80f),
-        outgoingReadTick = Color(0xFFFFF6DC),
+        outgoingReadTick = EspressoOnPrimary,
         outgoingReplyBg = Color.Black.copy(alpha = 0.20f),
         outgoingReplyBar = EspressoAccentGold,
-        incomingBubble = Color(0xFF24201C),
+        incomingBubble = EspressoSurfaceElevated,
         onIncomingBubble = EspressoTextPrimary,
         incomingTimestamp = EspressoTextSecondary,
         incomingReplyBg = EspressoTextPrimary.copy(alpha = 0.06f),
@@ -408,7 +407,7 @@ private fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when
         quotedBubbleBg = Color(0xCC26211D),
         quotedAccentBar = EspressoPrimary,
         composerBarBg = EspressoCanvas,
-        composerPillBg = Color(0xFF26221E),
+        composerPillBg = EspressoSurfaceElevated,
         selectedChatRow = EspressoSurfaceElevated,
         chatFeedCanvas = EspressoCanvas,
         datePillBg = EspressoSurfaceElevated,
@@ -436,7 +435,7 @@ private fun buildChatColors(chatTheme: MorganChatTheme): MorganChatColors = when
         bubbleFontFamily = BodyFontFamily,
         hairlineBorder = OatHairline,
         outgoingBubble = OatPrimary,
-        outgoingBubbleGradient = listOf(OatPrimary, OatPrimary),
+        outgoingBubbleGradient = listOf(Color(0xFF226759), OatPrimary, Color(0xFF11473E)),
         onOutgoingBubble = OatOnPrimary,
         outgoingTimestamp = OatOnPrimary.copy(alpha = 0.78f),
         outgoingReadTick = Color(0xFFDCEBE3),
@@ -569,6 +568,12 @@ fun MorganTheme(
     )
 
     val view = LocalView.current
+    // Avoid layering the system click over Morgan's own contact sound.
+    androidx.compose.runtime.DisposableEffect(view) {
+        val original = view.isSoundEffectsEnabled
+        view.isSoundEffectsEnabled = false
+        onDispose { view.isSoundEffectsEnabled = original }
+    }
     if (!view.isInEditMode) {
         LaunchedEffect(isOatLight, view) {
             val window = view.context.findActivity()?.window ?: return@LaunchedEffect

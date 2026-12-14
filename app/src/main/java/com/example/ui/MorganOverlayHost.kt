@@ -188,7 +188,7 @@ fun WarmOverlaySlot(
                 alpha = when {
                     !effectivelyVisible -> 0f
                     reducedMotion -> if (isOpen) 1f else 0f
-                    else -> (0.82f + 0.18f * progress).coerceIn(0f, 1f)
+                    else -> (progress * 1.45f).coerceIn(0f, 1f)
                 }
                 val scale = if (reducedMotion || scaleFrom == 1f) {
                     1f
@@ -276,7 +276,7 @@ fun WarmGameOverlaySlot(
                 alpha = if (reducedMotion) {
                     if (isOpen) 1f else 0f
                 } else {
-                    (0.82f + 0.18f * progress).coerceIn(0f, 1f)
+                    (progress * 1.45f).coerceIn(0f, 1f)
                 }
                 val scale = if (reducedMotion) 1f else 0.985f + (0.015f * progress)
                 scaleX = scale

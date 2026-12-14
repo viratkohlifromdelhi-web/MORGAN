@@ -34,9 +34,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,6 +56,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,20 +86,44 @@ fun MediaComposerOverlay(
     val colors = MorganTheme.colors
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val reduced = com.example.ui.theme.LocalReducedMotion.current
+    val addMedia = {
+        keyboard?.hide()
+        com.example.data.FeedbackManager.playUiTap()
+        onAddMore()
+    }
     val scope = rememberCoroutineScope()
     var caption by remember { mutableStateOf(initialCaption) }
+    var showDiscardConfirmation by remember { mutableStateOf(false) }
     var resolvedDurations by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var previousUris by remember { mutableStateOf(items.map { it.uri }) }
 
     val pagerState = rememberPagerState(
         initialPage = 0,
         pageCount = { items.size.coerceAtLeast(1) }
     )
 
-    // Keep pager index in bounds if user removes the last item
-    LaunchedEffect(items.size) {
-        if (items.isNotEmpty() && pagerState.currentPage >= items.size) {
-            pagerState.scrollToPage(items.size - 1)
+    // Focus newly added media and keep the page valid after removals.
+    LaunchedEffect(items.map { it.uri }) {
+        if (items.isNotEmpty()) {
+            val currentUris = items.map { it.uri }
+            val appended = currentUris.size > previousUris.size && currentUris.take(previousUris.size) == previousUris
+            val targetPage = when {
+                appended -> items.lastIndex
+                pagerState.currentPage >= items.size -> items.lastIndex
+                else -> pagerState.currentPage
+            }
+            if (targetPage != pagerState.currentPage) {
+                if (reduced) pagerState.scrollToPage(targetPage)
+                else pagerState.animateScrollToPage(targetPage)
+            }
+            previousUris = currentUris
         }
+    }
+
+    val requestDismiss = {
+        keyboard?.hide()
+        if (caption.isNotBlank() && caption != initialCaption) showDiscardConfirmation = true else onDismiss()
     }
 
     // Resolve exact video durations in background for crisp pills
@@ -111,8 +139,7 @@ fun MediaComposerOverlay(
 
     Dialog(
         onDismissRequest = {
-            keyboard?.hide()
-            onDismiss()
+            requestDismiss()
         },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
@@ -122,7 +149,7 @@ fun MediaComposerOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0D0C0B))
+                .background(Color(0xFF0C1019))
                 .testTag("media_composer_overlay")
         ) {
             // 1. Center full-bleed HorizontalPager preview
@@ -220,8 +247,7 @@ fun MediaComposerOverlay(
             ) {
                 IconButton(
                     onClick = {
-                        keyboard?.hide()
-                        onDismiss()
+                        requestDismiss()
                     },
                     modifier = Modifier
                         .size(44.dp)
@@ -236,10 +262,11 @@ fun MediaComposerOverlay(
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (recipientTitle.isNotBlank()) {
                         Text(
                             text = recipientTitle,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = Color.White,
                             maxLines = 1
@@ -260,7 +287,7 @@ fun MediaComposerOverlay(
 
                 if (items.size < 10) {
                     IconButton(
-                        onClick = onAddMore,
+                        onClick = addMedia,
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
@@ -288,7 +315,7 @@ fun MediaComposerOverlay(
                             listOf(
                                 Color.Transparent,
                                 Color.Black.copy(alpha = 0.82f),
-                                Color(0xFF0D0C0B)
+                                Color(0xFF0C1019)
                             )
                         )
                     )
@@ -298,7 +325,19 @@ fun MediaComposerOverlay(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (items.size > 1) {
+                    val thumbs = androidx.compose.foundation.lazy.rememberLazyListState()
+                    LaunchedEffect(pagerState.settledPage, items.size) {
+                        val target = pagerState.settledPage.coerceIn(items.indices)
+                        val layout = thumbs.layoutInfo
+                        val visible = layout.visibleItemsInfo.any {
+                            it.index == target && it.offset >= 0 && it.offset + it.size <= layout.viewportEndOffset
+                        }
+                        if (!visible) {
+                            if (reduced) thumbs.scrollToItem(target) else thumbs.animateScrollToItem(target)
+                        }
+                    }
                     LazyRow(
+                        state = thumbs,
                         contentPadding = PaddingValues(horizontal = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -326,13 +365,18 @@ fun MediaComposerOverlay(
                                         color = if (isSelected) colors.primary else Color.White.copy(alpha = 0.24f),
                                         shape = RoundedCornerShape(12.dp)
                                     )
+                                    .semantics { selected = isSelected }
                                     .clickable {
-                                        scope.launch { pagerState.animateScrollToPage(idx) }
+                                        com.example.data.FeedbackManager.playUiTap()
+                                        scope.launch {
+                                            if (reduced) pagerState.scrollToPage(idx)
+                                            else pagerState.animateScrollToPage(idx)
+                                        }
                                     }
                             ) {
                                 AsyncImage(
                                     model = thumbReq,
-                                    contentDescription = "Item ${idx + 1}",
+                                    contentDescription = "${if (draft.isVideo) "Video" else "Photo"} ${idx + 1}${if (isSelected) ", selected" else ""}",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -351,15 +395,15 @@ fun MediaComposerOverlay(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .padding(2.dp)
-                                        .size(20.dp)
+                                        .size(28.dp)
                                         .clip(CircleShape)
                                         .background(Color.Black.copy(alpha = 0.72f))
-                                        .clickable { onRemoveAt(idx) },
+                                        .clickable { com.example.data.FeedbackManager.playUiTap(); onRemoveAt(idx) },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Remove item",
+                                        contentDescription = "Remove item ${idx + 1}",
                                         tint = Color.White,
                                         modifier = Modifier.size(12.dp)
                                     )
@@ -369,7 +413,7 @@ fun MediaComposerOverlay(
                         if (items.size < 10) {
                             item(key = "add_more_tile") {
                                 Surface(
-                                    onClick = onAddMore,
+                                    onClick = addMedia,
                                     shape = RoundedCornerShape(12.dp),
                                     color = Color.White.copy(alpha = 0.12f),
                                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
@@ -398,7 +442,7 @@ fun MediaComposerOverlay(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(26.dp),
-                        color = Color(0xFF1F1B18),
+                        color = Color(0xFF212939),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -439,7 +483,7 @@ fun MediaComposerOverlay(
                         },
                         shape = RoundedCornerShape(26.dp),
                         color = colors.primary,
-                        shadowElevation = 6.dp,
+                        shadowElevation = 2.dp,
                         modifier = Modifier
                             .height(50.dp)
                             .testTag("media_composer_send_button")
@@ -466,6 +510,23 @@ fun MediaComposerOverlay(
                         }
                     }
                 }
+            }
+
+            if (showDiscardConfirmation) {
+                AlertDialog(
+                    onDismissRequest = { showDiscardConfirmation = false },
+                    title = { Text("Discard caption?") },
+                    text = { Text("Your caption will be lost if you close this composer.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showDiscardConfirmation = false
+                            onDismiss()
+                        }) { Text("Discard") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDiscardConfirmation = false }) { Text("Keep editing") }
+                    }
+                )
             }
         }
     }

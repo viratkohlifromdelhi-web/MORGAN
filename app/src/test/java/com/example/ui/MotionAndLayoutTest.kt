@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -19,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -182,10 +184,100 @@ class MotionAndLayoutTest {
         }
 
         compose.onNodeWithTag("feedback_settings_section").assertIsDisplayed()
+        compose.onNodeWithTag("preview_tap_btn").assertDoesNotExist()
+        compose.onNodeWithText("Fine-tune feedback").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithTag("preview_tap_btn").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithTag("preview_send_btn").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithTag("preview_game_piece_btn").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithTag("restore_gentle_defaults_btn").performScrollTo().assertIsDisplayed().performClick()
         compose.waitForIdle()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp")
+    fun homeHasASingleGamesActionOnSmallScreens() {
+        var opens = 0
+        compose.setContent {
+            MorganTheme {
+                ChatListPane(
+                    currentUserId = "me", currentUser = null,
+                    chatsState = com.example.data.UiState.Success(emptyList()),
+                    selectedChatId = null, themeMode = com.example.data.ThemeMode.ESPRESSO_DARK,
+                    onSelectFilter = {}, onSelectChat = {}, onOpenNewChat = {},
+                    onStartDemoChat = {}, onOpenProfile = {}, onCycleTheme = {},
+                    onOpenLudo = { opens++ }
+                )
+            }
+        }
+        compose.onNodeWithText("Home").assertIsDisplayed()
+        compose.onNodeWithTag("header_search_chat_button").assertDoesNotExist()
+        compose.onNodeWithTag("header_compose_button").assertDoesNotExist()
+        compose.onNodeWithTag("header_ludo_button").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        assertEquals(1, opens)
+    }
+
+    @Test
+    fun draggingAcrossChatRowsDoesNotDispatchAClick() {
+        var opened = 0
+        compose.setContent {
+            MorganTheme {
+                Column(Modifier.size(220.dp).verticalScroll(rememberScrollState()).testTag("scroll_rows")) {
+                    repeat(10) {
+                        Box(Modifier.size(180.dp).morganBounceClick { opened++ })
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("scroll_rows").performTouchInput { swipeUp() }
+        compose.waitForIdle()
+        assertEquals(0, opened)
+    }
+
+    @Test
+    fun draftBadgeFollowsTheRightChatAndDoesNotChangeUnreadCounts() {
+        val rooms = listOf("room-a", "room-b").map {
+            com.example.data.ChatRoom(id = it, isGroup = true, groupName = it, lastMessageText = "Hello")
+        }
+        val home = UiDisplayModelMapper.buildHomeFilteredLists(
+            rooms, "me", emptySet(), emptyMap(), emptyMap(), draftIds = setOf("room-b")
+        )
+        assertEquals(listOf("room-b"), home.all.filter { it.hasDraft }.map { it.chatId })
+        assertEquals(0, home.unreadCount)
+        compose.setContent {
+            MorganTheme {
+                ChatListPane(
+                    currentUserId = "me", currentUser = null,
+                    chatsState = com.example.data.UiState.Success(rooms),
+                    selectedChatId = null, themeMode = com.example.data.ThemeMode.ESPRESSO_DARK,
+                    homeFilteredListsFlow = kotlinx.coroutines.flow.MutableStateFlow(home),
+                    onSelectFilter = {}, onSelectChat = {}, onOpenNewChat = {},
+                    onStartDemoChat = {}, onOpenProfile = {}, onCycleTheme = {}
+                )
+            }
+        }
+        compose.onNodeWithTag("home_draft_room-b", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("home_draft_room-a", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Home").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("chat_item_room-b").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp")
+    fun dockCanSelectProfileWithLargeText() {
+        var chosen = com.example.ui.components.WorkspaceNavTab.CHATS
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                MorganTheme {
+                    com.example.ui.components.FloatingPillNavDock(
+                        activeTab = com.example.ui.components.WorkspaceNavTab.CHATS, onSelectTab = { chosen = it }
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("dock_tab_chats").assertIsSelected()
+        compose.onNodeWithTag("dock_tab_profile").assertIsDisplayed().performClick()
+        assertEquals(com.example.ui.components.WorkspaceNavTab.PROFILE, chosen)
     }
 }

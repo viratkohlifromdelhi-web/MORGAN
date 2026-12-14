@@ -123,6 +123,7 @@ fun WorldScreen(
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onNewChat: () -> Unit = {},
     onSelectFilter: (WorldFilter) -> Unit,
     onStartChatWithUser: (UserProfile) -> Unit,
     onOpenUserProfile: (UserProfile) -> Unit,
@@ -146,6 +147,9 @@ fun WorldScreen(
 ) {
     val colors = MorganTheme.colors
     val gridState = rememberLazyGridState()
+    val searchOpen = androidx.compose.runtime.saveable.rememberSaveable {
+        androidx.compose.runtime.mutableStateOf(state.searchQuery.isNotEmpty())
+    }
 
     val cleanedQuery = state.searchQuery.trim().lowercase()
     val fallbackDisplayedUsers = remember(
@@ -286,6 +290,25 @@ fun WorldScreen(
             }
 
             MorganHeaderIconButton(
+                onClick = {
+                    searchOpen.value = !searchOpen.value
+                    if (!searchOpen.value) onSearchQueryChange("")
+                },
+                modifier = Modifier.testTag("world_toggle_search")
+            ) {
+                Icon(
+                    if (searchOpen.value) Icons.Rounded.Close else Icons.Rounded.Search,
+                    if (searchOpen.value) "Close search" else "Search members",
+                    tint = colors.textPrimary
+                )
+            }
+            MorganHeaderIconButton(
+                onClick = onNewChat,
+                modifier = Modifier.testTag("world_new_chat")
+            ) {
+                Icon(Icons.Rounded.PersonAdd, stringResource(R.string.chats_new_chat), tint = colors.textPrimary)
+            }
+            MorganHeaderIconButton(
                 onClick = onRefresh,
                 modifier = Modifier.testTag("world_refresh_button")
             ) {
@@ -298,40 +321,42 @@ fun WorldScreen(
             }
         }
 
-        // 2. Borderless Filled Tonal Search Bar
-        MorganTonalTextField(
-            value = state.searchQuery,
-            onValueChange = onSearchQueryChange,
-            placeholder = stringResource(R.string.world_search_placeholder),
-            leadingIcon = Icons.Rounded.Search,
-            trailingContent = {
-                if (state.isSearchingRemote) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.primary
-                    )
-                } else if (state.searchQuery.isNotEmpty()) {
-                    IconButton(
-                        onClick = { onSearchQueryChange("") },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = stringResource(R.string.close_desc),
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(18.dp)
+        if (searchOpen.value || state.searchQuery.isNotEmpty()) {
+            MorganTonalTextField(
+                value = state.searchQuery,
+                onValueChange = onSearchQueryChange,
+                placeholder = stringResource(R.string.world_search_placeholder),
+                leadingIcon = Icons.Rounded.Search,
+                trailingContent = {
+                    if (state.isSearchingRemote) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.primary
                         )
+                    } else if (state.searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onSearchQueryChange("") },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.close_desc),
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .testTag("world_search_input")
-        )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .testTag("world_search_input")
+            )
 
-        Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+
+        }
 
         // 3. Tonal Filter Pills with GentleDeckSpring sliding base: All | Online | Newest
         val worldAllLabel = stringResource(R.string.world_filter_all)

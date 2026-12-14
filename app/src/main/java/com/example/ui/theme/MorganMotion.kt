@@ -108,8 +108,8 @@ object MorganMotion {
     val TabContentShiftTween: TweenSpec<Float> = tween(durationMillis = 160, easing = ArriveEasing)
 
     /** Token N: navigation transitions (+18dp in / -6dp out). */
-    val NavigationArriveTween: TweenSpec<Float> = tween(durationMillis = 210, easing = ArriveEasing)
-    val NavigationPopTween: TweenSpec<Float> = tween(durationMillis = 175, easing = ExitEasing)
+    val NavigationArriveTween: TweenSpec<Float> = tween(durationMillis = 195, easing = CubicBezierEasing(0.16f, 0.72f, 0.24f, 1f))
+    val NavigationPopTween: TweenSpec<Float> = tween(durationMillis = 155, easing = CubicBezierEasing(0.32f, 0f, 0.72f, 1f))
 
     /** Token S: sheets (+24dp in, 205ms arrive / 155ms exit). */
     val SheetEnterTween: TweenSpec<Float> = tween(durationMillis = 205, easing = ArriveEasing)
@@ -532,7 +532,7 @@ fun SlidingFilterPillBar(
     val safeSelected = selectedIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
 
     val activeFill = colors.primary
-    val unselectedFill = if (colors.isDark) Color(0xFF1F1B18) else Color(0xFFEFE7DA)
+    val unselectedFill = colors.surfaceElevated
     val unselectedBorder = if (colors.isDark) Color(0x1AFFFFFF) else Color(0x14000000)
 
     Row(
@@ -557,8 +557,7 @@ fun SlidingFilterPillBar(
             val fg by animateColorAsState(
                 targetValue = when {
                     selected -> colors.onPrimary
-                    colors.isDark -> Color(0xFFC9BEB2)
-                    else -> Color(0xFF52473E)
+                    else -> colors.textSecondary
                 },
                 animationSpec = tween(durationMillis = 120),
                 label = "sliding_filter_fg_${item.key}"
@@ -576,7 +575,7 @@ fun SlidingFilterPillBar(
                             if (!selected) {
                                 FeedbackManager.dispatchUi(
                                     FeedbackEventKind.UI_FILTER_SELECT,
-                                    id = "filter_${item.key}"
+                                    id = "filter_${item.key}_${FeedbackManager.nextLocalId()}"
                                 )
                             }
                             onSelect(index)
@@ -626,7 +625,7 @@ fun SlidingFilterPillBar(
 fun Modifier.morganBounceClick(
     pressedScale: Float = 0.968f,
     haptic: Boolean = true,
-    playSound: Boolean = false,
+    playSound: Boolean = true,
     enabled: Boolean = true,
     feedbackEvent: FeedbackEventKind? = null,
     interactionSource: MutableInteractionSource? = null,
@@ -699,7 +698,7 @@ fun Modifier.morganBounceClick(
 fun Modifier.morganBounceCombinedClick(
     pressedScale: Float = 1f,
     haptic: Boolean = false,
-    playSound: Boolean = false,
+    playSound: Boolean = true,
     enabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit

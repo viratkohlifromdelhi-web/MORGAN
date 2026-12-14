@@ -94,7 +94,7 @@ object FeedbackManager {
     private const val KEY_REDUCE_MOTION = "reduce_motion"
     private const val KEY_QUIET_WHILE_TYPING = "quiet_while_typing"
     private const val SAMPLE_RATE = SoftEffects.SAMPLE_RATE
-    private const val CACHE_DIR_NAME = "sfx_v8"
+    private const val CACHE_DIR_NAME = "sfx_v10"
 
     private enum class Sfx(
         val rawResName: String,
@@ -351,6 +351,8 @@ object FeedbackManager {
                 }
             }
             prepareAndLoadAllSounds(app, pool, gen)
+            // Close the load-callback race: a very fast callback can run before soundIds is filled.
+            warmUpAudioMixer()
         }
     }
 
@@ -1445,7 +1447,7 @@ object FeedbackManager {
     }
 
     internal fun cleanupObsoleteGeneratedSfxDirs(context: Context) {
-        val legacyNames = listOf("sfx", "sfx_v2", "sfx_v3", "sfx_v4", "sfx_v5", "sfx_v6", "sfx_v7")
+        val legacyNames = listOf("sfx", "sfx_v2", "sfx_v3", "sfx_v4", "sfx_v5", "sfx_v6", "sfx_v7", "sfx_v8", "sfx_v9")
         legacyNames.forEach { legacyDirName ->
             runCatching {
                 val cacheLegacy = File(context.cacheDir, legacyDirName)

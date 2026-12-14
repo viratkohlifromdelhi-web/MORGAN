@@ -159,16 +159,22 @@ fun MorganTonalCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
+    val palette = MorganTheme.colors
+    val rim = remember(palette) {
+        BorderStroke(1.dp, androidx.compose.ui.graphics.Brush.linearGradient(
+            listOf(palette.primary.copy(.22f), palette.hairline, palette.secondary.copy(.14f))
+        ))
+    }
     val elevation = if (!MorganTheme.colors.isDark && containerColor == MorganTheme.colors.surface) 1.dp else 0.dp
     if (onClick != null) {
         Surface(
             onClick = {
-                FeedbackManager.dispatchUi(FeedbackEventKind.UI_ROW_OPEN, id = "tonal_card")
+                FeedbackManager.dispatchUi(FeedbackEventKind.UI_ROW_OPEN, id = "tonal_card_${FeedbackManager.nextLocalId()}")
                 onClick()
             },
             shape = shape,
             color = containerColor,
-            border = androidx.compose.foundation.BorderStroke(0.75.dp, MorganTheme.colors.hairline),
+            border = rim,
             shadowElevation = elevation,
             tonalElevation = 0.dp,
             modifier = modifier
@@ -179,7 +185,7 @@ fun MorganTonalCard(
         Surface(
             shape = shape,
             color = containerColor,
-            border = androidx.compose.foundation.BorderStroke(0.75.dp, MorganTheme.colors.hairline),
+            border = rim,
             shadowElevation = elevation,
             tonalElevation = 0.dp,
             modifier = modifier
@@ -235,7 +241,7 @@ fun MorganPillButton(
             if (enabled && !isLoading) {
                 FeedbackManager.dispatchUi(
                     if (danger) FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM else FeedbackEventKind.UI_PRIMARY_CTA,
-                    id = "pill_btn"
+                    id = "pill_btn_${FeedbackManager.nextLocalId()}"
                 )
                 onClick()
             }
@@ -248,10 +254,12 @@ fun MorganPillButton(
         shadowElevation = 0.dp,
         modifier = modifier
             .height(height)
-            .scale(scale)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 22.dp),
+            modifier = Modifier.background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(Color.White.copy(alpha = if (enabled) .09f else 0f), Color.Transparent)
+            )).padding(horizontal = 22.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -316,9 +324,9 @@ fun MorganTonalTextField(
         targetValue = when {
             hasError -> colors.danger
             isFocused -> colors.primary
-            else -> Color.Transparent
+            else -> colors.hairline
         },
-        animationSpec = tween(160),
+        animationSpec = tween(if (LocalReducedMotion.current) 0 else 160),
         label = "tonal_field_border"
     )
 
@@ -453,7 +461,7 @@ fun MorganSegmentedPill(
                         .clip(CircleShape)
                         .clickable(enabled = enabled) {
                             if (!selected) {
-                                FeedbackManager.dispatchUi(FeedbackEventKind.UI_FILTER_SELECT, id = "seg_$idx")
+                                FeedbackManager.dispatchUi(FeedbackEventKind.UI_FILTER_SELECT, id = "seg_${idx}_${FeedbackManager.nextLocalId()}")
                                 onSelect(idx)
                             }
                         },

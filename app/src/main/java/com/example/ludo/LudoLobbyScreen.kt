@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import com.example.ui.theme.morganHorizon
+import com.example.ui.theme.morganArrival
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -284,7 +286,7 @@ fun LudoLobbyScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvas)
+            .background(colors.canvas).morganHorizon(colors)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -317,10 +319,11 @@ fun LudoLobbyScreen(
             ) {
                 Text(
                     text = hubHeaderTitle,
+                    modifier = Modifier.morganArrival(),
                     style = MaterialTheme.typography.titleLarge.copy(
-                        fontFamily = DisplayFontFamily,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 23.sp
+                        fontFamily = com.example.ui.theme.MorganEditorial,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 25.sp
                     ),
                     color = colors.textPrimary,
                     maxLines = 1,
@@ -367,57 +370,21 @@ fun LudoLobbyScreen(
             ) {
                 // Unified 4-Way Games Hub Segmented Pill: Ludo | Snakes | Chess | Dots
                 if (!isInWaitingRoom && !hasRoomError && !isLoadingActiveRoom) {
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = colors.surfaceElevated,
-                        border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("games_hub_switcher")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            listOf(
-                                Triple(0, "🎲 Ludo", "hub_tab_ludo"),
-                                Triple(1, "🐍 Snakes", "hub_tab_snakes"),
-                                Triple(2, "♟️ Chess", "hub_tab_chess"),
-                                Triple(3, "✏️ Dots", "hub_tab_dots")
-                            ).forEach { (idx, label, tag) ->
-                                val active = effectiveHub == idx
-                                Surface(
-                                    onClick = {
-                                        FeedbackManager.playUiTap()
-                                        onSelectGameHub(idx)
-                                    },
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = if (active) colors.primary else Color.Transparent,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(40.dp)
-                                        .testTag(tag)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 11.5.sp
-                                            ),
-                                            color = if (active) colors.onPrimary else colors.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
+                    val gameTabs = androidx.compose.runtime.remember {
+                        listOf("Ludo", "Snakes", "Chess", "Dots").map { name ->
+                            val tag = "hub_tab_" + name.lowercase()
+                            com.example.ui.theme.SlidingFilterPillItem(key = tag, label = name, testTag = tag)
                         }
                     }
+                    com.example.ui.theme.SlidingFilterPillBar(
+                        items = gameTabs,
+                        selectedIndex = effectiveHub,
+                        onSelect = onSelectGameHub,
+                        contentPadding = PaddingValues(horizontal = 2.dp),
+                        itemSpacing = 6.dp,
+                        pillHeight = 44.dp,
+                        modifier = Modifier.fillMaxWidth().testTag("games_hub_switcher")
+                    )
                 }
 
                 if (effectiveHub == 1) {
