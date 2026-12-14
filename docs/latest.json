@@ -1,8 +1,8 @@
 {
-  "versionCode": 92,
-  "versionName": "1.90",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v1.90-92/Morgan-v1.90.apk",
+  "versionCode": 95,
+  "versionName": "2.4",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.4-95/Morgan-v2.4.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "Update release-apk.yml",
-  "publishedAt": "2026-12-14T07:38:59Z"
+  "releaseNotes": "ci: remove hardcoded check against original apk hash\n\nSimplify APK verification in the release workflow by relying solely on the expected signing variable rather than enforcing a hardcoded match with the original public APK hash.",
+  "publishedAt": "2026-12-14T10:14:24Z"
 }
