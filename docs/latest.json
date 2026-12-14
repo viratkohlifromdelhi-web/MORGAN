@@ -1,8 +1,8 @@
 {
-  "versionCode": 90,
-  "versionName": "1.89",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v1.89-90/Morgan-v1.89.apk",
+  "versionCode": 91,
+  "versionName": "1.90",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v1.90-91/Morgan-v1.90.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "Document Morgan project owner handoff and rollout checks",
-  "publishedAt": "2026-12-14T06:17:29Z"
+  "releaseNotes": "Update version.properties",
+  "publishedAt": "2026-12-14T07:24:23Z"
 }
