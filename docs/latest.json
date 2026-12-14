@@ -1,8 +1,8 @@
 {
-  "versionCode": 95,
-  "versionName": "2.4",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.4-95/Morgan-v2.4.apk",
+  "versionCode": 99,
+  "versionName": "2.8",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.8-99/Morgan-v2.8.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "ci: remove hardcoded check against original apk hash\n\nSimplify APK verification in the release workflow by relying solely on the expected signing variable rather than enforcing a hardcoded match with the original public APK hash.",
-  "publishedAt": "2026-12-14T10:14:24Z"
+  "releaseNotes": "feat(chat): add game invite message type and support for room management",
+  "publishedAt": "2026-12-14T17:17:12Z"
 }
