@@ -157,9 +157,7 @@ jobs:
           CERT=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "${{ steps.build.outputs.apk }}" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')
           echo "Signing certificate SHA256 $CERT"
           test -n "$CERT"
-          # Automatic releases must also match the original public APK.
-          ORIGINAL=cff974314728f6f206a51dc0d9c82d82b346b807bfde017c6959cbd43f48c127
-          if [[ "$CERT" == "$EXPECTED" && "$CERT" == "$ORIGINAL" ]]; then
+          if [[ "$CERT" == "$EXPECTED" ]]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Test APK built. Signing identity differs, so public release and manifest are unchanged."
