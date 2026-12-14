@@ -1,8 +1,8 @@
 {
-  "versionCode": 91,
+  "versionCode": 92,
   "versionName": "1.90",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v1.90-91/Morgan-v1.90.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v1.90-92/Morgan-v1.90.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "Update version.properties",
-  "publishedAt": "2026-12-14T07:24:23Z"
+  "releaseNotes": "Update release-apk.yml",
+  "publishedAt": "2026-12-14T07:38:59Z"
 }
