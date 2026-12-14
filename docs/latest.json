@@ -1,8 +1,8 @@
 {
-  "versionCode": 104,
+  "versionCode": 105,
   "versionName": "2.12",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.12-104/Morgan-v2.12.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.12-105/Morgan-v2.12.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(docs): add website assets, privacy policy, and pages deployment workflow",
-  "publishedAt": "2026-12-14T20:55:34Z"
+  "releaseNotes": "feat(docs): overhaul web showcase with neo-brutalist styling and dynamic release fetching",
+  "publishedAt": "2026-12-14T21:33:50Z"
 }
