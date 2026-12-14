@@ -1,8 +1,8 @@
 {
-  "versionCode": 99,
-  "versionName": "2.8",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.8-99/Morgan-v2.8.apk",
+  "versionCode": 101,
+  "versionName": "2.10",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.10-101/Morgan-v2.10.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(chat): add game invite message type and support for room management",
-  "publishedAt": "2026-12-14T17:17:12Z"
+  "releaseNotes": "feat(chat): improve online presence and message read receipts\n\nAdd Realtime Database presence payloads and app lifecycle observers to track user online status accurately. Update message read receipt logic to immediately mark incoming messages as read when chats are active, and optimize UI performance with distinct flow collectors.",
+  "publishedAt": "2026-12-14T18:46:34Z"
 }
