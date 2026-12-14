@@ -1,8 +1,8 @@
 {
-  "versionCode": 0,
-  "versionName": "",
-  "apkUrl": "",
-  "downloadPageUrl": "",
-  "releaseNotes": "The release manifest will be populated after the first successful signed release workflow run.",
-  "publishedAt": ""
+  "versionCode": 90,
+  "versionName": "1.89",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v1.89-90/Morgan-v1.89.apk",
+  "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
+  "releaseNotes": "Document Morgan project owner handoff and rollout checks",
+  "publishedAt": "2026-12-14T06:17:29Z"
 }
