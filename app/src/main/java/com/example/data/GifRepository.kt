@@ -156,11 +156,11 @@ class GifRepository(
             val title = obj.optString("title").trim().ifBlank { "GIF" }
             val images = obj.optJSONObject("images") ?: continue
 
-            val previewObj = images.optJSONObject("fixed_width_small")
+            val previewObj = images.optJSONObject("fixed_width")
                 ?.takeIf { it.optString("url").startsWith("http") }
                 ?: images.optJSONObject("fixed_width_downsampled")
                     ?.takeIf { it.optString("url").startsWith("http") }
-                ?: images.optJSONObject("fixed_width")
+                ?: images.optJSONObject("downsized_medium")
                     ?.takeIf { it.optString("url").startsWith("http") }
                 ?: images.optJSONObject("downsized")
                     ?.takeIf { it.optString("url").startsWith("http") }

@@ -34,7 +34,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -59,11 +58,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.DjPlaybackStatus
+import com.example.data.DjSourceType
 import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
 import com.example.data.LocalDjControlState
@@ -79,6 +79,8 @@ import com.example.data.RoomDjRepository
 import com.example.data.RoomDjState
 import com.example.data.SharedMusicRepository
 import com.example.data.SharedTrack
+import com.example.data.SoloMusicPlayer
+import com.example.data.SoloPlaybackState
 import com.example.data.VaultUploadProgress
 import com.example.data.VoiceCallManager
 import kotlinx.coroutines.launch
@@ -87,12 +89,12 @@ import kotlin.math.roundToInt
 /**
  * Collaborative Community Music Vault tab inside [RoomDjSheet].
  *
- * - Any signed-in Morgan user can pick a local `.mp3` (`<= 15 MB`) via zero-permission SAF
- *   [ActivityResultContracts.OpenDocument], review/edit Title & Artist, and upload to Backblaze B2
- *   (with automatic Supabase Storage fallback) + Firestore `shared_music`.
- * - ONLY Admin (`jbycNE0K3rT07ZJvW8fksmkRyUz2`) sees the Crimson delete button and can remove tracks.
- * - Tapping any track in an active voice/game room broadcasts via Agora `startAudioMixing` with
- *   local `MediaFileCache` caching for instant zero-bandwidth repeat playback.
+ * - Dual-Mode Playback: broadcasts live via Agora when connected to voice/GC/game room,
+ *   or plays immediately in Solo Listening mode via [SoloMusicPlayer] when outside a call.
+ * - Any signed-in user can pick a local `.mp3` (`<= 15 MB`) via zero-permission SAF
+ *   [ActivityResultContracts.OpenDocument], review Title & Artist, and upload to Backblaze B2
+ *   (with Supabase Storage fallback) + Firestore `shared_music`.
+ * - ONLY Admin (`jbycNE0K3rT07ZJvW8fksmkRyUz2`) sees the Crimson delete button.
  */
 @Composable
 fun MusicVaultTab(
@@ -100,6 +102,7 @@ fun MusicVaultTab(
     isInActiveVoice: Boolean,
     localDj: LocalDjControlState,
     roomDjState: RoomDjState?,
+    soloState: SoloPlaybackState,
     palette: RoomDjPalette,
     modifier: Modifier = Modifier
 ) {
@@ -182,21 +185,20 @@ fun MusicVaultTab(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // 1. Top Action Bar: Compact Pill Search + Accented "+ Add MP3" Button
+        // 1. Borderless Tonal Search Bar + Accented "+ Add MP3" Pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 4.dp),
+                .padding(horizontal = 18.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
-                shape = CircleShape,
-                color = palette.cardBg,
-                border = BorderStroke(1.dp, palette.borderSubtle),
+                shape = RoundedCornerShape(14.dp),
+                color = palette.surfaceInput,
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
+                    .height(42.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -208,7 +210,7 @@ fun MusicVaultTab(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
                         tint = palette.textSecondary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Box(
@@ -241,7 +243,7 @@ fun MusicVaultTab(
                     if (searchQuery.isNotEmpty()) {
                         IconButton(
                             onClick = { searchQuery = "" },
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
@@ -257,15 +259,14 @@ fun MusicVaultTab(
             Surface(
                 onClick = launchMp3Picker,
                 enabled = !isInspectingFile && uploadProgress == null,
-                shape = CircleShape,
+                shape = RoundedCornerShape(14.dp),
                 color = palette.accent,
-                shadowElevation = 3.dp,
                 modifier = Modifier
-                    .height(44.dp)
+                    .height(42.dp)
                     .testTag("vault_add_mp3_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
+                    modifier = Modifier.padding(horizontal = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -306,10 +307,9 @@ fun MusicVaultTab(
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = palette.accentSoft,
-                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
                     .testTag("vault_upload_progress_banner")
             ) {
                 Column(
@@ -424,21 +424,35 @@ fun MusicVaultTab(
         } else {
             LazyColumn(
                 contentPadding = PaddingValues(
-                    start = 20.dp,
-                    end = 20.dp,
+                    start = 18.dp,
+                    end = 18.dp,
                     top = 4.dp,
-                    bottom = 16.dp
+                    bottom = 14.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(filteredTracks, key = { it.id }) { track ->
-                    val isCurrentLocal = localDj.activeTrack?.id == track.id
-                    val isCurrentRoom = roomDjState?.trackId == track.id && roomDjState.isActive
-                    val isCurrent = isCurrentLocal || isCurrentRoom
-                    val isBufferingThis = isCurrentLocal && localDj.status == DjPlaybackStatus.BUFFERING
-                    val isPlayingThis = (isCurrentLocal && localDj.status == DjPlaybackStatus.PLAYING) ||
-                        (!isCurrentLocal && isCurrentRoom && roomDjState?.isPlaying == true)
+                    val isCurrentVoice = isInActiveVoice && (
+                        localDj.activeTrack?.id == track.id ||
+                            (roomDjState?.trackId == track.id && roomDjState.isActive)
+                        )
+                    val isCurrentSolo = !isInActiveVoice &&
+                        soloState.isActive &&
+                        soloState.activeTrack?.id == track.id
+                    val isCurrent = isCurrentVoice || isCurrentSolo
+
+                    val isBufferingThis = if (isInActiveVoice) {
+                        localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.BUFFERING
+                    } else {
+                        isCurrentSolo && soloState.isBuffering
+                    }
+                    val isPlayingThis = if (isInActiveVoice) {
+                        (localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.PLAYING) ||
+                            (localDj.activeTrack?.id != track.id && roomDjState?.trackId == track.id && roomDjState.isPlaying)
+                    } else {
+                        isCurrentSolo && soloState.isPlaying
+                    }
 
                     VaultTrackRowCard(
                         track = track,
@@ -449,18 +463,22 @@ fun MusicVaultTab(
                         palette = palette,
                         onPlayClick = {
                             FeedbackManager.playUiTap()
-                            if (!isInActiveVoice) {
-                                Toast.makeText(
-                                    context,
-                                    "Join a game or voice chat to play as Room DJ",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            } else if (isCurrentLocal &&
-                                (localDj.status == DjPlaybackStatus.PLAYING || localDj.status == DjPlaybackStatus.PAUSED)
-                            ) {
-                                VoiceCallManager.togglePauseResume()
+                            if (isInActiveVoice) {
+                                if (localDj.activeTrack?.id == track.id &&
+                                    (localDj.status == DjPlaybackStatus.PLAYING || localDj.status == DjPlaybackStatus.PAUSED)
+                                ) {
+                                    VoiceCallManager.togglePauseResume()
+                                } else {
+                                    VoiceCallManager.playVaultTrack(track = track, djUsername = djUsername)
+                                }
                             } else {
-                                VoiceCallManager.playVaultTrack(track = track, djUsername = djUsername)
+                                if (isCurrentSolo &&
+                                    (soloState.status == DjPlaybackStatus.PLAYING || soloState.status == DjPlaybackStatus.PAUSED)
+                                ) {
+                                    SoloMusicPlayer.togglePauseResume()
+                                } else {
+                                    SoloMusicPlayer.playVaultTrack(context = context, track = track)
+                                }
                             }
                         },
                         onAdminDeleteClick = {
@@ -650,6 +668,9 @@ fun MusicVaultTab(
                                     if (localDj.activeTrack?.id == deleteTarget.id) {
                                         VoiceCallManager.stopDj()
                                     }
+                                    if (soloState.activeTrack?.id == deleteTarget.id) {
+                                        SoloMusicPlayer.stop()
+                                    }
                                     Toast.makeText(
                                         context,
                                         "Removed \"${deleteTarget.title}\" from Vault.",
@@ -690,25 +711,22 @@ private fun VaultTrackRowCard(
     onPlayClick: () -> Unit,
     onAdminDeleteClick: () -> Unit
 ) {
-    val playsLabel = if (track.playCount == 1L) "1 play" else "${track.playCount} plays"
-    val metaLine = buildString {
-        if (track.durationSec > 0) {
-            append(RoomDjRepository.formatDuration(track.durationSec))
-            append(" · ")
-        }
-        append("Added by @${track.uploadedByUsername.ifBlank { "member" }}")
-        append(" · ")
-        append(playsLabel)
+    val artStyle = remember(track.id, track.title) {
+        resolveGenreArtStyle(
+            title = track.title,
+            subtitle = track.artist,
+            tags = "vault",
+            sourceType = DjSourceType.VAULT,
+            seedKey = track.id
+        )
     }
+    val durationLabel = if (track.durationSec > 0) RoomDjRepository.formatDuration(track.durationSec) else ""
 
     Surface(
         onClick = onPlayClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = if (isCurrent) palette.cardActiveBg else palette.cardBg,
-        border = BorderStroke(
-            width = if (isCurrent) 1.4.dp else 1.dp,
-            color = if (isCurrent) palette.accent.copy(alpha = 0.8f) else palette.borderSubtle
-        ),
+        border = if (isCurrent) BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)) else null,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("vault_track_card_${track.id}")
@@ -719,44 +737,36 @@ private fun VaultTrackRowCard(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 46.dp Tinted Vinyl/Music Icon Badge (Live Equalizer when playing)
+            // 46.dp Vibrant Vinyl Badge (Live Equalizer when playing)
             Box(
                 modifier = Modifier
                     .size(46.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = if (isCurrent) {
-                                listOf(palette.accent, palette.accent.copy(alpha = 0.55f))
-                            } else {
-                                listOf(palette.accent.copy(alpha = 0.25f), palette.accent.copy(alpha = 0.10f))
-                            }
-                        )
-                    ),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(artStyle.brush),
                 contentAlignment = Alignment.Center
             ) {
                 when {
                     isBuffering -> {
                         CircularProgressIndicator(
                             strokeWidth = 2.dp,
-                            color = if (isCurrent) palette.onAccent else palette.accent,
+                            color = Color.White,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                     isPlaying -> {
                         AnimatedEqualizerBars(
                             isPlaying = true,
-                            barColor = palette.onAccent,
+                            barColor = Color.White,
                             barWidth = 3.dp,
                             maxHeight = 18.dp
                         )
                     }
                     else -> {
                         Icon(
-                            imageVector = Icons.Rounded.MusicNote,
+                            imageVector = artStyle.icon,
                             contentDescription = null,
-                            tint = if (isCurrent) palette.onAccent else palette.accent,
-                            modifier = Modifier.size(22.dp)
+                            tint = Color.White.copy(alpha = 0.94f),
+                            modifier = Modifier.size(23.dp)
                         )
                     }
                 }
@@ -768,47 +778,84 @@ private fun VaultTrackRowCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    ),
-                    color = if (isCurrent) palette.accent else palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        ),
+                        color = if (isCurrent) palette.accent else palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (durationLabel.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.surfaceInput)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = durationLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                ),
+                                color = palette.textSecondary
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = track.artist.ifBlank { "Unknown Artist" },
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         fontSize = 12.sp
                     ),
-                    color = palette.textPrimary.copy(alpha = 0.78f),
+                    color = palette.textPrimary.copy(alpha = 0.80f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = metaLine,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "@${track.uploadedByUsername.ifBlank { "member" }}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "▶ ${track.playCount}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = palette.textSecondary.copy(alpha = 0.85f)
+                    )
+                }
             }
 
             if (showAdminDelete) {
                 IconButton(
                     onClick = onAdminDeleteClick,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .testTag("vault_admin_delete_${track.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = "Delete track (Admin only)",
                         tint = Color(0xFFEF4444),
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }

@@ -107,14 +107,14 @@ fun GifStickerSheet(
     // Dynamic palette synchronized strictly with the active chat theme
     val isLight = chatTheme == MorganChatTheme.OAT_LIGHT
     val sheetSurface = when (chatTheme) {
-        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF0F212C)
-        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF1B1512)
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF0D1D27)
+        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF161210)
         MorganChatTheme.OAT_LIGHT -> Color(0xFFFAF6F0)
     }
     val sheetElevated = when (chatTheme) {
-        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF162D3B)
-        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF28201B)
-        MorganChatTheme.OAT_LIGHT -> Color(0xFFEFE9DF)
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color.White.copy(alpha = 0.07f)
+        MorganChatTheme.ESPRESSO_DARK -> Color.White.copy(alpha = 0.075f)
+        MorganChatTheme.OAT_LIGHT -> Color.Black.copy(alpha = 0.06f)
     }
     val sheetAccent = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF34D399)
@@ -128,7 +128,7 @@ fun GifStickerSheet(
     }
     val sheetTextPrimary = if (isLight) Color(0xFF1D1916) else Color(0xFFF3F7FA)
     val sheetTextMuted = if (isLight) Color(0xFF6B625A) else Color(0xFF93A7B8)
-    val sheetHairline = if (isLight) Color.Black.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.09f)
+    val sheetHairline = if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.08f)
 
     // 0 = Real GIFs (default), 1 = Morgan Stickers
     var activeSegment by rememberSaveable { mutableIntStateOf(0) }
@@ -171,19 +171,18 @@ fun GifStickerSheet(
                 .padding(bottom = 14.dp)
                 .testTag("gif_sticker_sheet")
         ) {
-            // Compact Top Bar: Sleek segmented pill (GIFs | Stickers, 38.dp) + compact "Device" upload pill
+            // Compact Top Bar: Borderless recessed segmented pill (GIFs | Stickers, 36.dp) + tonal "Device" pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(19.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = sheetElevated,
-                    border = BorderStroke(1.dp, sheetHairline),
                     modifier = Modifier
                         .weight(1f)
-                        .height(38.dp)
+                        .height(36.dp)
                         .testTag("gif_picker_segment_toggle")
                 ) {
                     Row(
@@ -228,13 +227,12 @@ fun GifStickerSheet(
                     },
                     shape = CircleShape,
                     color = sheetAccent.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, sheetAccent.copy(alpha = 0.36f)),
                     modifier = Modifier
-                        .height(38.dp)
+                        .height(36.dp)
                         .testTag("upload_custom_gif_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 13.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -242,12 +240,12 @@ fun GifStickerSheet(
                             imageVector = Icons.Rounded.FileUpload,
                             contentDescription = "Pick GIF from Device",
                             tint = sheetAccent,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
                             text = "Device",
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             color = sheetAccent
@@ -256,17 +254,16 @@ fun GifStickerSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(7.dp))
 
-            // Compact Pill Search Bar (height = 42.dp, RoundedCornerShape(21.dp))
+            // Compact Borderless Tonal Search Bar (height = 40.dp)
             val activeQueryText = if (activeSegment == 0) state.query else stickerQuery
             Surface(
-                shape = RoundedCornerShape(21.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = sheetElevated,
-                border = BorderStroke(1.dp, sheetHairline),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(42.dp)
+                    .height(40.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -331,15 +328,15 @@ fun GifStickerSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(9.dp))
+            Spacer(modifier = Modifier.height(7.dp))
 
             if (activeSegment == 0) {
-                // Slim Horizontal Category Chips (height = 32.dp)
+                // Slim Borderless Horizontal Category Chips (height = 30.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     GifRepository.QUICK_CATEGORIES.forEach { category ->
@@ -352,17 +349,13 @@ fun GifStickerSheet(
                             },
                             shape = CircleShape,
                             color = if (selected) sheetAccent else sheetElevated,
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) Color.Transparent else sheetHairline
-                            ),
                             modifier = Modifier
-                                .height(32.dp)
+                                .height(30.dp)
                                 .testTag("gif_cat_${category.lowercase()}")
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 13.dp)
+                                modifier = Modifier.padding(horizontal = 12.dp)
                             ) {
                                 Text(
                                     text = category,
@@ -377,7 +370,7 @@ fun GifStickerSheet(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 when {
                     state.isLoading && state.items.isEmpty() -> {
@@ -527,12 +520,12 @@ fun GifStickerSheet(
                     }
                 }
             } else {
-                // Stickers Tab: Existing Morgan Kinetic Reaction Cards (themed cohesively)
+                // Stickers Tab: Existing Morgan Kinetic Reaction Cards (borderless tonal chips)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     KineticStickerCategory.entries.forEachIndexed { idx, category ->
@@ -544,16 +537,12 @@ fun GifStickerSheet(
                             },
                             shape = CircleShape,
                             color = if (selected) sheetAccent else sheetElevated,
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) Color.Transparent else sheetHairline
-                            ),
                             modifier = Modifier
-                                .height(32.dp)
+                                .height(30.dp)
                                 .testTag("gif_tab_${category.name.lowercase()}")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
@@ -571,7 +560,7 @@ fun GifStickerSheet(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 if (filteredStickers.isEmpty()) {
                     Box(

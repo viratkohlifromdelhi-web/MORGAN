@@ -27,8 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PeopleOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -55,11 +57,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatRoom
+import com.example.data.DjSourceType
 import com.example.data.FeedbackManager
+import com.example.data.FirebaseProvider
+import com.example.data.SharedMusicRepository
+import com.example.data.SoloMusicPlayer
 import com.example.data.TypingMemberInfo
 import com.example.data.UiState
+import com.example.data.VoiceCallManager
+import com.example.ui.components.AnimatedEqualizerBars
 import com.example.ui.components.ChatListSkeleton
 import com.example.ui.components.MorganSquircleAvatar
+import com.example.ui.components.RoomDjPalette
+import com.example.ui.components.RoomDjSheet
+import com.example.ui.components.SoloMiniPlayerBar
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganEmptyState
 import com.example.ui.theme.MorganTheme
@@ -108,6 +119,22 @@ fun GroupsScreen(
     var previousTopGroupTimestamp by remember { mutableLongStateOf(topGroupTimestamp) }
     var previousSelectedGroupId by remember { mutableStateOf(selectedChatId) }
     var hasPendingGroupBumpWhileInChat by remember { mutableStateOf(false) }
+    var showVaultSheet by remember { mutableStateOf(false) }
+
+    val vaultTracksFlow = remember { SharedMusicRepository.observeSharedTracks() }
+    val vaultTracks by vaultTracksFlow.collectAsStateWithLifecycle(
+        initialValue = SharedMusicRepository.getLastCachedTracks()
+    )
+    val soloState by SoloMusicPlayer.state.collectAsStateWithLifecycle()
+    val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
+    val djUsername = remember(groupRows, currentUserId) {
+        groupRows.firstNotNullOfOrNull { row ->
+            row.chat.participantInfo[currentUserId]?.username?.takeIf { it.isNotBlank() }
+        } ?: FirebaseProvider.getAuth().getOrNull()?.currentUser?.displayName
+            ?.takeIf { it.isNotBlank() }
+            ?: "member"
+    }
 
     LaunchedEffect(topGroupChatId, topGroupTimestamp) {
         val hadPreviousTop = previousTopGroupId != null
@@ -239,6 +266,129 @@ fun GroupsScreen(
                     }
                 }
             }
+
+            // Sleek Borderless Tonal Community Music Vault & DJ Banner
+            Spacer(modifier = Modifier.height(10.dp))
+            val vaultCount = vaultTracks.size
+            val vaultTrackWord = if (vaultCount == 1) "track" else "tracks"
+            val vaultSubtitle = when {
+                soloState.isActive && soloState.activeTrack != null ->
+                    "Playing solo · ${soloState.activeTrack?.title.orEmpty()}"
+                vaultCount > 0 ->
+                    "Community Music Vault · $vaultCount $vaultTrackWord"
+                else ->
+                    "Community Music Vault · Add squad MP3s & Radio"
+            }
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surface,
+                border = if (soloState.isPlaying) {
+                    BorderStroke(1.dp, djPalette.accent.copy(alpha = 0.55f))
+                } else if (!colors.isDark) {
+                    BorderStroke(0.8.dp, colors.hairline.copy(alpha = 0.6f))
+                } else {
+                    null
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .morganBounceClick(
+                        pressedScale = 0.98f,
+                        playSound = true,
+                        onClick = { showVaultSheet = true }
+                    )
+                    .testTag("groups_music_vault_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                androidx.compose.ui.graphics.Brush.linearGradient(
+                                    colors = listOf(Color(0xFFE85D2A), Color(0xFFF59E0B))
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (soloState.isPlaying) {
+                            AnimatedEqualizerBars(
+                                isPlaying = true,
+                                barColor = Color.White,
+                                barWidth = 2.6.dp,
+                                maxHeight = 16.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.LibraryMusic,
+                                contentDescription = "Open Community Music Vault",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(11.dp))
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Music Vault & DJ",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = vaultSubtitle,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = if (soloState.isPlaying) djPalette.accent else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(djPalette.accentSoft)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (vaultCount == 0) "+ Add MP3" else "Listen",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.sp
+                            ),
+                            color = djPalette.accent
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary.copy(alpha = 0.75f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
 
         // Group Floating Tonal Tiles Body
@@ -322,6 +472,39 @@ fun GroupsScreen(
                 }
             }
         }
+        }
+
+        // Floating Solo Listening Mini-Bar above the bottom nav bar when playing outside a voice call
+        if (!voiceState.isInVoice) {
+            SoloMiniPlayerBar(
+                soloState = soloState,
+                palette = djPalette,
+                onOpenSheet = {
+                    FeedbackManager.playUiTap()
+                    showVaultSheet = true
+                },
+                onTogglePauseResume = {
+                    FeedbackManager.playUiTap()
+                    SoloMusicPlayer.togglePauseResume()
+                },
+                onStop = {
+                    FeedbackManager.playUiTap()
+                    SoloMusicPlayer.stop()
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 14.dp, end = 14.dp, bottom = 92.dp)
+            )
+        }
+
+        if (showVaultSheet) {
+            RoomDjSheet(
+                djUsername = djUsername,
+                roomDjState = null,
+                palette = djPalette,
+                onDismiss = { showVaultSheet = false },
+                initialSource = DjSourceType.VAULT
+            )
         }
     }
 }

@@ -12,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -872,17 +873,18 @@ fun GifMessageBlock(
         } else {
             1.2f
         }
-        val clampedAspect = rawAspect.coerceIn(0.7f, 1.6f)
-        val tileWidth = 220.dp
-        val tileHeight = (220f / clampedAspect).coerceIn(138f, 300f).dp
-        val shape = RoundedCornerShape(16.dp)
+        val clampedAspect = rawAspect.coerceIn(0.7f, 1.55f)
+        val tileWidth = 228.dp
+        val tileHeight = (228f / clampedAspect).coerceIn(144f, 310f).dp
+        val shape = RoundedCornerShape(18.dp)
 
         Box(
             modifier = Modifier
                 .width(tileWidth)
                 .height(tileHeight)
                 .clip(shape)
-                .background(Color.Black.copy(alpha = 0.14f))
+                .background(Color.Black.copy(alpha = 0.16f))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
                 .testTag("gif_message_${message.id}")
         ) {
             SubcomposeAsyncImage(
@@ -901,13 +903,13 @@ fun GifMessageBlock(
                 }
             )
 
-            // Subtle GIF pill badge at TopStart
+            // Crisp translucent GIF badge pill at TopStart
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(8.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
+                    .background(Color.Black.copy(alpha = 0.58f))
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
@@ -921,15 +923,15 @@ fun GifMessageBlock(
                 )
             }
 
-            // Overlaid timestamp (+ ✓✓ for outgoing only) in dark scrim pill at BottomEnd
+            // Overlaid high-contrast timestamp (+ ✓✓ for outgoing) in dark scrim pill at BottomEnd
             if (overlayFooter != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .padding(horizontal = 7.dp, vertical = 2.5.dp)
                 ) {
                     overlayFooter()
                 }

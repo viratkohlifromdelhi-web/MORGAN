@@ -11,7 +11,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -66,12 +66,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,13 +85,20 @@ import com.example.data.FeedbackManager
 import com.example.data.LocalDjControlState
 import com.example.data.RoomDjRepository
 import com.example.data.RoomDjState
+import com.example.data.SoloMusicPlayer
+import com.example.data.SoloPlaybackState
 import com.example.data.VoiceCallManager
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * High-craft ModalBottomSheet for Morgan's Agora Room DJ with 3 tabs:
+ * High-craft ModalBottomSheet for Morgan's Room DJ & Community Music Vault with 3 tabs:
  * **Vault** (Community MP3s) | **Live Radio** (Radio Browser) | **On-Demand** (Audius).
+ *
+ * Supports Dual-Mode Playback:
+ * - **Mode A (Live Room / GC Broadcast):** Streams via Agora `startAudioMixing` when in voice.
+ * - **Mode B (Solo Listening):** Streams immediately via [SoloMusicPlayer] when outside a call,
+ *   with interactive track seeking and optional 1-tap GC voice handoff chip.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,12 +107,15 @@ fun RoomDjSheet(
     roomDjState: RoomDjState?,
     palette: RoomDjPalette,
     onDismiss: () -> Unit,
-    initialSource: DjSourceType = DjSourceType.VAULT
+    initialSource: DjSourceType = DjSourceType.VAULT,
+    onJoinGroupVoice: (() -> Unit)? = null,
+    joinVoiceLabel: String = "Join GC Voice to broadcast to everyone"
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
     val localDj by VoiceCallManager.djState.collectAsStateWithLifecycle()
+    val soloState by SoloMusicPlayer.state.collectAsStateWithLifecycle()
     val isInActiveVoice = voiceState.isInVoice
 
     var activeSource by remember(initialSource) { mutableStateOf(initialSource) }
@@ -122,6 +132,12 @@ fun RoomDjSheet(
         val msg = localDj.toastMessage ?: return@LaunchedEffect
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         VoiceCallManager.clearDjToast()
+    }
+
+    LaunchedEffect(soloState.toastMessage) {
+        val msg = soloState.toastMessage ?: return@LaunchedEffect
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        SoloMusicPlayer.clearToast()
     }
 
     // 350 ms debounced online catalog fetch across Radio Browser & Audius.
@@ -163,7 +179,10 @@ fun RoomDjSheet(
         isLoading = false
     }
 
-    val isBroadcasting = localDj.isBroadcasting || (roomDjState?.isActive == true)
+    val isLiveRoomMode = isInActiveVoice || localDj.isBroadcasting || (roomDjState?.isActive == true)
+    val isAnyPlaying = (isInActiveVoice && localDj.status == DjPlaybackStatus.PLAYING) ||
+        (!isInActiveVoice && soloState.isPlaying) ||
+        (roomDjState?.isPlaying == true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -175,19 +194,15 @@ fun RoomDjSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.sheetBg)
-                    .border(
-                        width = 0.dp,
-                        color = Color.Transparent
-                    )
                     .padding(top = 10.dp, bottom = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .width(40.dp)
+                        .width(38.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(palette.textSecondary.copy(alpha = 0.35f))
+                        .background(palette.textSecondary.copy(alpha = 0.32f))
                 )
             }
         },
@@ -197,75 +212,103 @@ fun RoomDjSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.84f)
-                .border(
-                    width = 1.dp,
-                    color = palette.borderSubtle,
-                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-                )
+                .fillMaxHeight(0.86f)
                 .navigationBarsPadding()
         ) {
-            // 1. Header: Title + Live Broadcasting Badge + Close Button
+            // 1. Sleek Header: Animated Equalizer + Room DJ + Live Mode Badge + 34.dp Close Pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                    .padding(start = 18.dp, end = 14.dp, top = 4.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(palette.accentSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isAnyPlaying) {
+                        AnimatedEqualizerBars(
+                            isPlaying = true,
+                            barColor = palette.accent,
+                            barWidth = 2.6.dp,
+                            maxHeight = 15.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(22.dp)
-                        )
                         Text(
                             text = "Room DJ",
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 21.sp
+                                fontSize = 20.sp,
+                                letterSpacing = (-0.3).sp
                             ),
                             color = palette.textPrimary
                         )
-                        if (isBroadcasting) {
-                            Surface(
-                                shape = CircleShape,
-                                color = palette.accentSoft,
-                                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f))
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isLiveRoomMode) palette.accentSoft else palette.surfaceInput
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
+                                if (isLiveRoomMode) {
                                     Box(
                                         modifier = Modifier
                                             .size(6.dp)
                                             .clip(CircleShape)
                                             .background(palette.accent)
                                     )
-                                    Text(
-                                        text = "BROADCASTING TO ROOM",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 9.5.sp,
-                                            letterSpacing = 0.5.sp
-                                        ),
-                                        color = palette.accent
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Headphones,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(11.dp)
                                     )
                                 }
+                                Text(
+                                    text = if (isLiveRoomMode) "LIVE IN ROOM" else "SOLO LISTEN",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 9.5.sp,
+                                        letterSpacing = 0.45.sp
+                                    ),
+                                    color = palette.accent
+                                )
                             }
                         }
                     }
                     Text(
-                        text = "Stream live radio & tracks directly into voice chat",
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        text = if (isLiveRoomMode) {
+                            "Streaming directly into active voice room"
+                        } else {
+                            "Listen solo anywhere · Join voice anytime to broadcast"
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                         color = palette.textSecondary,
-                        modifier = Modifier.padding(top = 2.dp)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 1.dp)
                     )
                 }
 
@@ -275,35 +318,33 @@ fun RoomDjSheet(
                         onDismiss()
                     },
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .testTag("room_dj_close_button")
                 ) {
                     Box(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .background(palette.cardBg)
-                            .border(1.dp, palette.borderSubtle, CircleShape),
+                            .background(palette.surfaceInput),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close Room DJ",
                             tint = palette.textPrimary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
             }
 
-            // 2. 3-Tab Segmented Source Switcher: Vault | Live Radio | On-Demand
+            // 2. Borderless Recessed 3-Tab Pill Track: Vault | Live Radio | On-Demand
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(palette.cardBg)
-                    .border(1.dp, palette.borderSubtle, RoundedCornerShape(16.dp))
+                    .background(palette.surfaceInput)
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -362,257 +403,297 @@ fun RoomDjSheet(
                     isInActiveVoice = isInActiveVoice,
                     localDj = localDj,
                     roomDjState = roomDjState,
+                    soloState = soloState,
                     palette = palette,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
                 )
             } else {
-                // 3. Compact Pill Search Bar (Live Radio / Audius)
-            Surface(
-                shape = CircleShape,
-                color = palette.cardBg,
-                border = BorderStroke(1.dp, palette.borderSubtle),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp)
-                    .height(44.dp)
-            ) {
-                Row(
+                // 3. Borderless Tonal Search Bar (42.dp)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.surfaceInput,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 4.dp)
+                        .height(42.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = if (activeSource == DjSourceType.RADIO) {
-                                    "Search radio stations, Bollywood, Lo-Fi..."
-                                } else {
-                                    "Search Audius tracks, artists, beats..."
-                                },
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-                                color = palette.textSecondary.copy(alpha = 0.72f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = palette.textPrimary,
-                                fontSize = 13.5.sp
-                            ),
-                            cursorBrush = SolidColor(palette.accent),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("room_dj_search_input")
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(17.dp)
                         )
-                    }
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = { searchQuery = "" },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Clear search",
-                                tint = palette.textSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4. Horizontal Scrollable Mood Chips
-            val chips = if (activeSource == DjSourceType.RADIO) {
-                RoomDjRepository.RADIO_MOOD_CHIPS
-            } else {
-                RoomDjRepository.AUDIUS_MOOD_CHIPS
-            }
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(chips, key = { "${activeSource.wireValue}_${it.label}" }) { chip ->
-                    val isSelected = searchQuery.isBlank() && if (activeSource == DjSourceType.RADIO) {
-                        selectedRadioChip == chip
-                    } else {
-                        selectedAudiusChip == chip
-                    }
-                    Surface(
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            searchQuery = ""
-                            refreshNonce = 0
-                            if (activeSource == DjSourceType.RADIO) {
-                                selectedRadioChip = chip
-                            } else {
-                                selectedAudiusChip = chip
-                            }
-                        },
-                        shape = CircleShape,
-                        color = if (isSelected) palette.accent else palette.cardBg,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isSelected) palette.accent else palette.borderSubtle
-                        ),
-                        modifier = Modifier.testTag("room_dj_chip_${chip.label.lowercase()}")
-                    ) {
-                        Text(
-                            text = chip.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                fontSize = 12.5.sp
-                            ),
-                            color = if (isSelected) palette.onAccent else palette.textPrimary,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                        )
-                    }
-                }
-            }
-
-            // 5. Scrollable Station / Track List
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                when {
-                    isLoading -> {
-                        DjTrackShimmerList(palette = palette)
-                    }
-                    errorMessage != null -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 28.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = errorMessage ?: "Unable to load music streams.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = palette.textSecondary
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Surface(
-                                onClick = { refreshNonce++ },
-                                shape = CircleShape,
-                                color = palette.accentSoft,
-                                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.6f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "Retry",
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "Retry",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = palette.accent
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    tracks.isEmpty() -> {
+                        Spacer(modifier = Modifier.width(8.dp))
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
                         ) {
-                            Text(
-                                text = "No stations or tracks found. Try another mood or keyword.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = palette.textSecondary
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = if (activeSource == DjSourceType.RADIO) {
+                                        "Search radio stations, Bollywood, Lo-Fi..."
+                                    } else {
+                                        "Search Audius tracks, artists, beats..."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                    color = palette.textSecondary.copy(alpha = 0.72f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = palette.textPrimary,
+                                    fontSize = 13.sp
+                                ),
+                                cursorBrush = SolidColor(palette.accent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("room_dj_search_input")
                             )
                         }
-                    }
-                    else -> {
-                        LazyColumn(
-                            contentPadding = PaddingValues(
-                                start = 20.dp,
-                                end = 20.dp,
-                                top = 4.dp,
-                                bottom = 16.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(tracks, key = { "${it.sourceType.wireValue}_${it.id}" }) { track ->
-                                val isCurrentLocal = localDj.activeTrack?.id == track.id
-                                val isCurrentRoom = roomDjState?.trackId == track.id && roomDjState.isActive
-                                val isCurrent = isCurrentLocal || isCurrentRoom
-                                val isBufferingThis = isCurrentLocal && localDj.status == DjPlaybackStatus.BUFFERING
-                                val isPlayingThis = (isCurrentLocal && localDj.status == DjPlaybackStatus.PLAYING) ||
-                                    (!isCurrentLocal && isCurrentRoom && roomDjState?.isPlaying == true)
-
-                                DjTrackRowCard(
-                                    track = track,
-                                    isCurrent = isCurrent,
-                                    isPlaying = isPlayingThis,
-                                    isBuffering = isBufferingThis,
-                                    palette = palette,
-                                    onClick = {
-                                        FeedbackManager.playUiTap()
-                                        if (!isInActiveVoice) {
-                                            Toast.makeText(
-                                                context,
-                                                "Join a game or voice chat to play as Room DJ",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        } else if (isCurrentLocal && (localDj.status == DjPlaybackStatus.PLAYING || localDj.status == DjPlaybackStatus.PAUSED)) {
-                                            VoiceCallManager.togglePauseResume()
-                                        } else {
-                                            VoiceCallManager.playTrack(track = track, djUsername = djUsername)
-                                        }
-                                    }
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear search",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
                     }
                 }
-            }
-            } // end else (Live Radio / On-Demand)
 
-            // 6. Sticky Bottom "DJ Deck" Bar
+                // 4. Borderless Mood Chips (32.dp)
+                val chips = if (activeSource == DjSourceType.RADIO) {
+                    RoomDjRepository.RADIO_MOOD_CHIPS
+                } else {
+                    RoomDjRepository.AUDIUS_MOOD_CHIPS
+                }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    items(chips, key = { "${activeSource.wireValue}_${it.label}" }) { chip ->
+                        val isSelected = searchQuery.isBlank() && if (activeSource == DjSourceType.RADIO) {
+                            selectedRadioChip == chip
+                        } else {
+                            selectedAudiusChip == chip
+                        }
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                searchQuery = ""
+                                refreshNonce = 0
+                                if (activeSource == DjSourceType.RADIO) {
+                                    selectedRadioChip = chip
+                                } else {
+                                    selectedAudiusChip = chip
+                                }
+                            },
+                            shape = CircleShape,
+                            color = if (isSelected) palette.accent else palette.surfaceInput,
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("room_dj_chip_${chip.label.lowercase()}")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 13.dp)
+                            ) {
+                                Text(
+                                    text = chip.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        fontSize = 12.sp
+                                    ),
+                                    color = if (isSelected) palette.onAccent else palette.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 5. Scrollable Station / Track List
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    when {
+                        isLoading -> {
+                            DjTrackShimmerList(palette = palette)
+                        }
+                        errorMessage != null -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 28.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = errorMessage ?: "Unable to load music streams.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.textSecondary
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Surface(
+                                    onClick = { refreshNonce++ },
+                                    shape = CircleShape,
+                                    color = palette.accentSoft
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "Retry",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Retry",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = palette.accent
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        tracks.isEmpty() -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No stations or tracks found. Try another mood or keyword.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.textSecondary
+                                )
+                            }
+                        }
+                        else -> {
+                            LazyColumn(
+                                contentPadding = PaddingValues(
+                                    start = 18.dp,
+                                    end = 18.dp,
+                                    top = 4.dp,
+                                    bottom = 14.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(9.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(tracks, key = { "${it.sourceType.wireValue}_${it.id}" }) { track ->
+                                    val isCurrentVoice = isInActiveVoice && (
+                                        localDj.activeTrack?.id == track.id ||
+                                            (roomDjState?.trackId == track.id && roomDjState.isActive)
+                                        )
+                                    val isCurrentSolo = !isInActiveVoice &&
+                                        soloState.isActive &&
+                                        soloState.activeTrack?.id == track.id
+                                    val isCurrent = isCurrentVoice || isCurrentSolo
+
+                                    val isBufferingThis = if (isInActiveVoice) {
+                                        localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.BUFFERING
+                                    } else {
+                                        isCurrentSolo && soloState.isBuffering
+                                    }
+                                    val isPlayingThis = if (isInActiveVoice) {
+                                        (localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.PLAYING) ||
+                                            (localDj.activeTrack?.id != track.id && roomDjState?.trackId == track.id && roomDjState.isPlaying)
+                                    } else {
+                                        isCurrentSolo && soloState.isPlaying
+                                    }
+
+                                    DjTrackRowCard(
+                                        track = track,
+                                        isCurrent = isCurrent,
+                                        isPlaying = isPlayingThis,
+                                        isBuffering = isBufferingThis,
+                                        palette = palette,
+                                        onClick = {
+                                            FeedbackManager.playUiTap()
+                                            if (isInActiveVoice) {
+                                                if (localDj.activeTrack?.id == track.id &&
+                                                    (localDj.status == DjPlaybackStatus.PLAYING || localDj.status == DjPlaybackStatus.PAUSED)
+                                                ) {
+                                                    VoiceCallManager.togglePauseResume()
+                                                } else {
+                                                    VoiceCallManager.playTrack(track = track, djUsername = djUsername)
+                                                }
+                                            } else {
+                                                if (isCurrentSolo &&
+                                                    (soloState.status == DjPlaybackStatus.PLAYING || soloState.status == DjPlaybackStatus.PAUSED)
+                                                ) {
+                                                    SoloMusicPlayer.togglePauseResume()
+                                                } else {
+                                                    SoloMusicPlayer.playTrack(track = track)
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. Upgraded Frosted Floating "DJ Deck" (Supports Live Room Mode A & Solo Mode B + Seek)
             DjDeckBar(
+                isInActiveVoice = isInActiveVoice,
                 localDj = localDj,
                 roomDjState = roomDjState,
+                soloState = soloState,
                 palette = palette,
                 onTogglePauseResume = {
                     FeedbackManager.playUiTap()
-                    VoiceCallManager.togglePauseResume()
+                    if (isInActiveVoice) {
+                        VoiceCallManager.togglePauseResume()
+                    } else {
+                        SoloMusicPlayer.togglePauseResume()
+                    }
                 },
                 onStop = {
                     FeedbackManager.playUiTap()
-                    VoiceCallManager.stopDj()
+                    if (isInActiveVoice) {
+                        VoiceCallManager.stopDj()
+                    } else {
+                        SoloMusicPlayer.stop()
+                    }
                 },
                 onVolumeChange = { newVolume ->
-                    VoiceCallManager.setMusicVolume(newVolume)
-                }
+                    if (isInActiveVoice) {
+                        VoiceCallManager.setMusicVolume(newVolume)
+                    } else {
+                        SoloMusicPlayer.setVolume(newVolume)
+                    }
+                },
+                onSeekSolo = { targetMs ->
+                    SoloMusicPlayer.seekTo(targetMs)
+                },
+                onJoinGroupVoice = if (!isInActiveVoice) onJoinGroupVoice else null,
+                joinVoiceLabel = joinVoiceLabel
             )
         }
     }
@@ -640,7 +721,7 @@ private fun DjSegmentTab(
 
     Row(
         modifier = modifier
-            .height(38.dp)
+            .height(36.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .clickable(onClick = onClick),
@@ -676,14 +757,21 @@ private fun DjTrackRowCard(
     palette: RoomDjPalette,
     onClick: () -> Unit
 ) {
+    val artStyle = remember(track.id, track.title, track.tags) {
+        resolveGenreArtStyle(
+            title = track.title,
+            subtitle = track.subtitle,
+            tags = track.tags,
+            sourceType = track.sourceType,
+            seedKey = track.id
+        )
+    }
+
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = if (isCurrent) palette.cardActiveBg else palette.cardBg,
-        border = BorderStroke(
-            width = if (isCurrent) 1.4.dp else 1.dp,
-            color = if (isCurrent) palette.accent.copy(alpha = 0.8f) else palette.borderSubtle
-        ),
+        border = if (isCurrent) BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)) else null,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("room_dj_track_card_${track.id}")
@@ -694,26 +782,18 @@ private fun DjTrackRowCard(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 48.dp Cover Art or Gradient Radio/Music Emblem
+            // 48.dp Cover Art or Vibrant Genre-Coded Gradient Badge
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = if (track.isRadio) {
-                                listOf(palette.accent.copy(alpha = 0.85f), Color(0xFF1F2A38))
-                            } else {
-                                listOf(Color(0xFF6366F1), palette.accent.copy(alpha = 0.8f))
-                            }
-                        )
-                    ),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(artStyle.brush),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (track.isRadio) Icons.Rounded.Radio else Icons.Rounded.MusicNote,
+                    imageVector = artStyle.icon,
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.92f),
+                    tint = Color.White.copy(alpha = 0.94f),
                     modifier = Modifier.size(22.dp)
                 )
                 if (track.artworkUrl.isNotBlank()) {
@@ -723,7 +803,7 @@ private fun DjTrackRowCard(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                     )
                 }
             }
@@ -748,18 +828,20 @@ private fun DjTrackRowCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (track.isRadio) palette.accentSoft else palette.borderSubtle
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (track.isRadio) palette.accentSoft else palette.surfaceInput)
+                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
                     ) {
                         Text(
                             text = if (track.isRadio) "LIVE" else RoomDjRepository.formatDuration(track.durationSec),
                             style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = if (track.isRadio) FontFamily.Default else FontFamily.Monospace,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 9.5.sp
                             ),
-                            color = if (track.isRadio) palette.accent else palette.textSecondary,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                            color = if (track.isRadio) palette.accent else palette.textSecondary
                         )
                     }
                     Text(
@@ -813,56 +895,82 @@ private fun DjTrackRowCard(
 
 @Composable
 private fun DjDeckBar(
+    isInActiveVoice: Boolean,
     localDj: LocalDjControlState,
     roomDjState: RoomDjState?,
+    soloState: SoloPlaybackState,
     palette: RoomDjPalette,
     onTogglePauseResume: () -> Unit,
     onStop: () -> Unit,
-    onVolumeChange: (Int) -> Unit
+    onVolumeChange: (Int) -> Unit,
+    onSeekSolo: (Long) -> Unit,
+    onJoinGroupVoice: (() -> Unit)?,
+    joinVoiceLabel: String
 ) {
-    val showLocalDeck = localDj.isBroadcasting && localDj.activeTrack != null
-    val showRemoteDeck = !showLocalDeck && roomDjState != null && roomDjState.isActive
+    val showLocalVoiceDeck = isInActiveVoice && localDj.isBroadcasting && localDj.activeTrack != null
+    val showSoloDeck = !isInActiveVoice && soloState.isActive && soloState.activeTrack != null
+    val showRemoteDeck = isInActiveVoice && !showLocalVoiceDeck && roomDjState != null && roomDjState.isActive
+    val showInteractiveDeck = showLocalVoiceDeck || showSoloDeck
 
     AnimatedVisibility(
-        visible = showLocalDeck || showRemoteDeck,
+        visible = showInteractiveDeck || showRemoteDeck,
         enter = expandVertically(tween(200)) + fadeIn(tween(180)),
         exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
     ) {
         Surface(
             color = palette.deckBg,
             border = BorderStroke(1.dp, palette.borderSubtle),
-            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+            shape = RoundedCornerShape(20.dp),
             shadowElevation = 10.dp,
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
                 .testTag("room_dj_deck_bar")
         ) {
-            if (showLocalDeck) {
-                val track = localDj.activeTrack ?: return@Surface
-                val isPlaying = localDj.status == DjPlaybackStatus.PLAYING
-                val isBuffering = localDj.status == DjPlaybackStatus.BUFFERING
+            if (showInteractiveDeck) {
+                val track = if (showLocalVoiceDeck) localDj.activeTrack else soloState.activeTrack
+                val activeTrack = track ?: return@Surface
+                val isPlaying = if (showLocalVoiceDeck) {
+                    localDj.status == DjPlaybackStatus.PLAYING
+                } else {
+                    soloState.isPlaying
+                }
+                val isBuffering = if (showLocalVoiceDeck) {
+                    localDj.status == DjPlaybackStatus.BUFFERING
+                } else {
+                    soloState.isBuffering
+                }
+                val volumePercent = if (showLocalVoiceDeck) localDj.musicVolume else soloState.volume
+                val statusSubtitle = when {
+                    showLocalVoiceDeck && isBuffering -> "● Live in room · Buffering…"
+                    showLocalVoiceDeck && isPlaying -> "● Live in room · ${activeTrack.subtitle}"
+                    showLocalVoiceDeck -> "● Live in room · Paused"
+                    isBuffering -> "Solo listen · Buffering…"
+                    isPlaying -> "Solo listen · ${activeTrack.subtitle}"
+                    else -> "Solo listen · Paused"
+                }
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         SpinningVinylDisc(
-                            artworkUrl = track.artworkUrl,
-                            sourceType = track.sourceType,
+                            artworkUrl = activeTrack.artworkUrl,
+                            sourceType = activeTrack.sourceType,
                             isPlaying = isPlaying,
                             accentColor = palette.accent,
-                            size = 40.dp
+                            size = 42.dp
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = track.title,
+                                text = activeTrack.title,
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 14.sp
@@ -872,11 +980,7 @@ private fun DjDeckBar(
                                 modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                             )
                             Text(
-                                text = when {
-                                    isBuffering -> "Buffering stream for room…"
-                                    isPlaying -> "Live in voice · ${track.subtitle}"
-                                    else -> "Paused · ${track.subtitle}"
-                                },
+                                text = statusSubtitle,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                                 color = if (isBuffering || isPlaying) palette.accent else palette.textSecondary,
                                 maxLines = 1,
@@ -892,7 +996,7 @@ private fun DjDeckBar(
                             shape = CircleShape,
                             color = palette.accent,
                             modifier = Modifier
-                                .size(42.dp)
+                                .size(40.dp)
                                 .testTag("room_dj_play_pause_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -907,7 +1011,7 @@ private fun DjDeckBar(
                                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         contentDescription = if (isPlaying) "Pause music" else "Resume music",
                                         tint = palette.onAccent,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(21.dp)
                                     )
                                 }
                             }
@@ -919,24 +1023,67 @@ private fun DjDeckBar(
                         Surface(
                             onClick = onStop,
                             shape = CircleShape,
-                            color = Color(0xFFFF4D6D).copy(alpha = 0.18f),
-                            border = BorderStroke(1.dp, Color(0xFFFF4D6D).copy(alpha = 0.5f)),
+                            color = Color(0xFFFF4D6D).copy(alpha = 0.16f),
                             modifier = Modifier
-                                .size(42.dp)
+                                .size(40.dp)
                                 .testTag("room_dj_stop_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.Stop,
-                                    contentDescription = "Stop Room DJ",
+                                    contentDescription = "Stop music",
                                     tint = Color(0xFFFF6B7A),
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
                     }
 
-                    // Music Volume Slider (0% - 100%, default 30%)
+                    // Interactive Seek Progress Bar for Vault MP3 & Audius tracks in Solo Mode
+                    if (showSoloDeck && soloState.isSeekable) {
+                        val durationFloat = soloState.durationMs.coerceAtLeast(1L).toFloat()
+                        val positionFloat = soloState.positionMs.coerceIn(0L, soloState.durationMs).toFloat()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = SoloMusicPlayer.formatMillis(soloState.positionMs),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp
+                                ),
+                                color = palette.textSecondary,
+                                modifier = Modifier.width(36.dp)
+                            )
+                            Slider(
+                                value = positionFloat,
+                                onValueChange = { onSeekSolo(it.toLong()) },
+                                valueRange = 0f..durationFloat,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = palette.accent,
+                                    activeTrackColor = palette.accent,
+                                    inactiveTrackColor = palette.surfaceInput
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(24.dp)
+                                    .testTag("room_dj_seek_slider")
+                            )
+                            Text(
+                                text = SoloMusicPlayer.formatMillis(soloState.durationMs),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp
+                                ),
+                                color = palette.textSecondary,
+                                modifier = Modifier.width(36.dp)
+                            )
+                        }
+                    }
+
+                    // Volume Slider (0% - 100%)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -946,43 +1093,80 @@ private fun DjDeckBar(
                             imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
                             contentDescription = "Music volume",
                             tint = palette.textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Music",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.textSecondary
+                            modifier = Modifier.size(17.dp)
                         )
                         Slider(
-                            value = localDj.musicVolume.toFloat(),
+                            value = volumePercent.toFloat(),
                             onValueChange = { onVolumeChange(it.roundToInt()) },
                             valueRange = 0f..100f,
                             colors = SliderDefaults.colors(
                                 thumbColor = palette.accent,
                                 activeTrackColor = palette.accent,
-                                inactiveTrackColor = palette.borderSubtle
+                                inactiveTrackColor = palette.surfaceInput
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(28.dp)
+                                .height(26.dp)
                                 .testTag("room_dj_volume_slider")
                         )
                         Text(
-                            text = "${localDj.musicVolume}%",
+                            text = "${volumePercent}%",
                             style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 11.5.sp
+                                fontSize = 11.sp
                             ),
                             color = palette.accent,
                             modifier = Modifier.width(36.dp)
                         )
+                    }
+
+                    // Optional 1-tap GC Voice Broadcast handoff chip when playing solo inside a Group Chat
+                    if (showSoloDeck && onJoinGroupVoice != null) {
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                onJoinGroupVoice()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.accentSoft,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("room_dj_join_gc_voice_chip")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Headphones,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = joinVoiceLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    ),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             } else if (roomDjState != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SpinningVinylDisc(
@@ -990,7 +1174,7 @@ private fun DjDeckBar(
                         sourceType = roomDjState.sourceType,
                         isPlaying = roomDjState.isPlaying,
                         accentColor = palette.accent,
-                        size = 38.dp
+                        size = 40.dp
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -1002,7 +1186,7 @@ private fun DjDeckBar(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "DJ @${roomDjState.djUsername.ifBlank { "Friend" }} is spinning · Tap any track above to play",
+                            text = "DJ @${roomDjState.djUsername.ifBlank { "Friend" }} is spinning · Tap any track to take over",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textSecondary,
                             maxLines = 1,
@@ -1027,14 +1211,14 @@ private fun DjTrackShimmerList(palette: RoomDjPalette) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 18.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
         repeat(6) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(palette.cardBg)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1042,7 +1226,7 @@ private fun DjTrackShimmerList(palette: RoomDjPalette) {
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .then(shimmer)
                 )
                 Spacer(modifier = Modifier.width(12.dp))
@@ -1065,10 +1249,10 @@ private fun DjTrackShimmerList(palette: RoomDjPalette) {
                             .then(shimmer)
                     )
                 }
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .then(shimmer)
                 )

@@ -33,13 +33,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,6 +61,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -64,11 +72,14 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.DjSourceType
 import com.example.data.RoomDjState
+import com.example.data.SoloMusicPlayer
+import com.example.data.SoloPlaybackState
 import com.example.ui.theme.MorganTheme
 
 data class RoomDjPalette(
     val sheetBg: Color,
     val cardBg: Color,
+    val surfaceInput: Color,
     val cardActiveBg: Color,
     val pillBg: Color,
     val accent: Color,
@@ -77,35 +88,40 @@ data class RoomDjPalette(
     val textPrimary: Color,
     val textSecondary: Color,
     val borderSubtle: Color,
-    val deckBg: Color
+    val deckBg: Color,
+    val isDark: Boolean = true
 ) {
     companion object {
         fun midnightCarnival(): RoomDjPalette = RoomDjPalette(
-            sheetBg = Color(0xFF0F212C),
-            cardBg = Color(0xFF152C3A),
-            cardActiveBg = Color(0xFF133A3A),
-            pillBg = Color(0xFF0F212C).copy(alpha = 0.94f),
+            sheetBg = Color(0xFF0D1D27),
+            cardBg = Color.White.copy(alpha = 0.055f),
+            surfaceInput = Color.White.copy(alpha = 0.07f),
+            cardActiveBg = Color(0xFF103335),
+            pillBg = Color(0xFF0D1E29).copy(alpha = 0.96f),
             accent = Color(0xFF34D399),
             accentSoft = Color(0xFF34D399).copy(alpha = 0.16f),
-            onAccent = Color(0xFF05241A),
-            textPrimary = Color(0xFFF3F8FA),
-            textSecondary = Color(0xFF9BB4C2),
-            borderSubtle = Color.White.copy(alpha = 0.10f),
-            deckBg = Color(0xFF0B1922)
+            onAccent = Color(0xFF042218),
+            textPrimary = Color(0xFFF4F9FB),
+            textSecondary = Color(0xFF93AEBE),
+            borderSubtle = Color.White.copy(alpha = 0.09f),
+            deckBg = Color(0xFF112633),
+            isDark = true
         )
 
         fun espressoGame(): RoomDjPalette = RoomDjPalette(
             sheetBg = Color(0xFF161210),
-            cardBg = Color(0xFF211B18),
-            cardActiveBg = Color(0xFF301C15),
-            pillBg = Color(0xFF1C1613).copy(alpha = 0.94f),
+            cardBg = Color.White.copy(alpha = 0.055f),
+            surfaceInput = Color.White.copy(alpha = 0.075f),
+            cardActiveBg = Color(0xFF311B13),
+            pillBg = Color(0xFF1E1815).copy(alpha = 0.96f),
             accent = Color(0xFFE85D2A),
             accentSoft = Color(0xFFE85D2A).copy(alpha = 0.18f),
             onAccent = Color.White,
             textPrimary = Color(0xFFF7F0E8),
             textSecondary = Color(0xFFB5A497),
-            borderSubtle = Color.White.copy(alpha = 0.10f),
-            deckBg = Color(0xFF100D0B)
+            borderSubtle = Color.White.copy(alpha = 0.09f),
+            deckBg = Color(0xFF211A16),
+            isDark = true
         )
 
         @Composable
@@ -117,25 +133,108 @@ data class RoomDjPalette(
             } else {
                 RoomDjPalette(
                     sheetBg = Color(0xFFF5EDE0),
-                    cardBg = Color(0xFFFFFFFF),
-                    cardActiveBg = Color(0xFFFFEFE8),
-                    pillBg = Color(0xFFFFFFFF).copy(alpha = 0.96f),
+                    cardBg = Color(0xFFFFFFFF).copy(alpha = 0.78f),
+                    surfaceInput = Color(0xFF1A1412).copy(alpha = 0.06f),
+                    cardActiveBg = Color(0xFFFFEAE0),
+                    pillBg = Color(0xFFFFFFFF).copy(alpha = 0.97f),
                     accent = Color(0xFFE85D2A),
                     accentSoft = Color(0xFFE85D2A).copy(alpha = 0.14f),
                     onAccent = Color.White,
                     textPrimary = Color(0xFF1A1412),
                     textSecondary = Color(0xFF6B5D54),
-                    borderSubtle = Color(0xFF1A1412).copy(alpha = 0.10f),
-                    deckBg = Color(0xFFEDE2D1)
+                    borderSubtle = Color(0xFF1A1412).copy(alpha = 0.09f),
+                    deckBg = Color(0xFFFFFFFF),
+                    isDark = false
                 )
             }
         }
     }
 }
 
+data class GenreArtStyle(
+    val brush: Brush,
+    val icon: ImageVector,
+    val badgeAccent: Color
+)
+
 /**
- * Compact tonal Room DJ entry button placed right next to live voice controls whenever
- * the user is connected to an Agora voice channel. Pulses softly while music is playing.
+ * Generates vibrant genre-coded gradients & iconography for stations and tracks without artwork
+ * so the track list has immediate visual variety instead of repetitive flat icons.
+ */
+fun resolveGenreArtStyle(
+    title: String,
+    subtitle: String,
+    tags: String,
+    sourceType: DjSourceType,
+    seedKey: String = title
+): GenreArtStyle {
+    val haystack = "$title $subtitle $tags".lowercase()
+    return when {
+        sourceType == DjSourceType.VAULT -> {
+            val palettes = listOf(
+                Triple(Color(0xFF10B981), Color(0xFF0F766E), Color(0xFF34D399)),
+                Triple(Color(0xFFE85D2A), Color(0xFFB45309), Color(0xFFFB923C)),
+                Triple(Color(0xFF6366F1), Color(0xFF7C3AED), Color(0xFF818CF8)),
+                Triple(Color(0xFF0EA5E9), Color(0xFF1D4ED8), Color(0xFF38BDF8)),
+                Triple(Color(0xFFEC4899), Color(0xFFBE185D), Color(0xFFF472B6))
+            )
+            val pick = palettes[(seedKey.hashCode() and 0x7FFFFFFF) % palettes.size]
+            GenreArtStyle(
+                brush = Brush.linearGradient(listOf(pick.first, pick.second)),
+                icon = Icons.Rounded.Album,
+                badgeAccent = pick.third
+            )
+        }
+        haystack.contains("bollywood") || haystack.contains("hindi") || haystack.contains("filmi") -> GenreArtStyle(
+            brush = Brush.linearGradient(listOf(Color(0xFFE85D2A), Color(0xFFF59E0B))),
+            icon = Icons.Rounded.MusicNote,
+            badgeAccent = Color(0xFFFBBF24)
+        )
+        haystack.contains("lofi") || haystack.contains("lo-fi") || haystack.contains("study") || haystack.contains("jazz") -> GenreArtStyle(
+            brush = Brush.linearGradient(listOf(Color(0xFF4F46E5), Color(0xFF9333EA))),
+            icon = Icons.Rounded.Headphones,
+            badgeAccent = Color(0xFFA78BFA)
+        )
+        haystack.contains("punjabi") || haystack.contains("bhangra") || haystack.contains("desi") -> GenreArtStyle(
+            brush = Brush.linearGradient(listOf(Color(0xFF059669), Color(0xFFD97706))),
+            icon = Icons.Rounded.GraphicEq,
+            badgeAccent = Color(0xFF34D399)
+        )
+        haystack.contains("gaming") || haystack.contains("electronic") || haystack.contains("edm") || haystack.contains("synth") || haystack.contains("dubstep") -> GenreArtStyle(
+            brush = Brush.linearGradient(listOf(Color(0xFF06B6D4), Color(0xFF4F46E5))),
+            icon = Icons.Rounded.SportsEsports,
+            badgeAccent = Color(0xFF22D3EE)
+        )
+        haystack.contains("chill") || haystack.contains("ambient") || haystack.contains("acoustic") || haystack.contains("relax") -> GenreArtStyle(
+            brush = Brush.linearGradient(listOf(Color(0xFF14B8A6), Color(0xFF0284C7))),
+            icon = Icons.Rounded.Waves,
+            badgeAccent = Color(0xFF2DD4BF)
+        )
+        haystack.contains("hip") || haystack.contains("rap") || haystack.contains("pop") || haystack.contains("dance") -> GenreArtStyle(
+            brush = Brush.linearGradient(listOf(Color(0xFFEC4899), Color(0xFFF97316))),
+            icon = Icons.Rounded.MusicNote,
+            badgeAccent = Color(0xFFF472B6)
+        )
+        else -> {
+            val fallbacks = listOf(
+                Color(0xFF0EA5E9) to Color(0xFF4F46E5),
+                Color(0xFFF97316) to Color(0xFFDC2626),
+                Color(0xFF10B981) to Color(0xFF0284C7),
+                Color(0xFF8B5CF6) to Color(0xFFEC4899)
+            )
+            val pair = fallbacks[(seedKey.hashCode() and 0x7FFFFFFF) % fallbacks.size]
+            GenreArtStyle(
+                brush = Brush.linearGradient(listOf(pair.first, pair.second)),
+                icon = if (sourceType == DjSourceType.RADIO) Icons.Rounded.Radio else Icons.Rounded.MusicNote,
+                badgeAccent = pair.first
+            )
+        }
+    }
+}
+
+/**
+ * Compact tonal Room DJ entry button placed next to live voice controls (and Group Chat header).
+ * Pulses softly while music is actively playing.
  */
 @Composable
 fun DjTriggerButton(
@@ -146,12 +245,14 @@ fun DjTriggerButton(
     modifier: Modifier = Modifier,
     size: Dp = 36.dp,
     compactCircle: Boolean = false,
+    subtleNeutralIdle: Boolean = false,
+    neutralIconTint: Color = Color.White,
     testTag: String = "room_dj_trigger_button"
 ) {
     val pulseTransition = rememberInfiniteTransition(label = "dj_trigger_pulse")
     val pulseScale by pulseTransition.animateFloat(
         initialValue = 1f,
-        targetValue = 1.07f,
+        targetValue = 1.06f,
         animationSpec = infiniteRepeatable(
             animation = tween(900, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -159,8 +260,8 @@ fun DjTriggerButton(
         label = "dj_pulse_scale"
     )
     val glowAlpha by pulseTransition.animateFloat(
-        initialValue = 0.30f,
-        targetValue = 0.85f,
+        initialValue = 0.28f,
+        targetValue = 0.80f,
         animationSpec = infiniteRepeatable(
             animation = tween(900, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -171,20 +272,23 @@ fun DjTriggerButton(
     val shape = if (compactCircle) CircleShape else RoundedCornerShape(12.dp)
     val bgColor = when {
         isPlaying -> accentColor.copy(alpha = 0.22f)
-        isActive -> accentColor.copy(alpha = 0.14f)
-        else -> accentColor.copy(alpha = 0.12f)
+        isActive -> accentColor.copy(alpha = 0.16f)
+        subtleNeutralIdle -> Color.White.copy(alpha = 0.07f)
+        else -> accentColor.copy(alpha = 0.14f)
     }
-    val borderColor = if (isPlaying) {
-        accentColor.copy(alpha = glowAlpha)
-    } else {
-        accentColor.copy(alpha = 0.45f)
+    val borderStroke = when {
+        isPlaying -> BorderStroke(1.2.dp, accentColor.copy(alpha = glowAlpha))
+        isActive -> BorderStroke(1.dp, accentColor.copy(alpha = 0.42f))
+        subtleNeutralIdle -> null
+        else -> BorderStroke(1.dp, accentColor.copy(alpha = 0.35f))
     }
+    val iconTint = if (subtleNeutralIdle && !isPlaying && !isActive) neutralIconTint else accentColor
 
     Surface(
         onClick = onClick,
         shape = shape,
         color = bgColor,
-        border = BorderStroke(if (isPlaying) 1.3.dp else 1.dp, borderColor),
+        border = borderStroke,
         modifier = modifier
             .size(size)
             .graphicsLayer {
@@ -199,8 +303,8 @@ fun DjTriggerButton(
             Icon(
                 imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.LibraryMusic,
                 contentDescription = if (isPlaying) "Open Room DJ (Music playing)" else "Open Room DJ",
-                tint = accentColor,
-                modifier = Modifier.size(if (size >= 38.dp) 19.dp else 17.dp)
+                tint = iconTint,
+                modifier = Modifier.size(if (size >= 38.dp) 19.dp else 18.dp)
             )
         }
     }
@@ -319,13 +423,13 @@ fun SpinningVinylDisc(
             .background(
                 Brush.linearGradient(
                     colors = listOf(
-                        accentColor.copy(alpha = 0.85f),
+                        accentColor.copy(alpha = 0.90f),
                         Color(0xFF1A1E24),
-                        accentColor.copy(alpha = 0.45f)
+                        accentColor.copy(alpha = 0.48f)
                     )
                 )
             )
-            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape),
+            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
         if (artworkUrl.isNotBlank()) {
@@ -340,7 +444,7 @@ fun SpinningVinylDisc(
         } else {
             Icon(
                 imageVector = when (sourceType) {
-                    DjSourceType.VAULT -> Icons.Rounded.LibraryMusic
+                    DjSourceType.VAULT -> Icons.Rounded.Album
                     DjSourceType.RADIO -> Icons.Rounded.Radio
                     DjSourceType.AUDIUS -> Icons.Rounded.MusicNote
                 },
@@ -402,7 +506,7 @@ fun NowPlayingPill(
             border = BorderStroke(
                 width = 1.dp,
                 color = if (active.isPlaying) {
-                    palette.accent.copy(alpha = 0.55f)
+                    palette.accent.copy(alpha = 0.50f)
                 } else {
                     palette.borderSubtle
                 }
@@ -491,6 +595,165 @@ fun NowPlayingPill(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Floating compact Solo Listening mini-bar shown in Groups, Games, or Group Chat when a user
+ * is playing music outside an active Agora voice call. Tap to reopen [RoomDjSheet].
+ */
+@Composable
+fun SoloMiniPlayerBar(
+    soloState: SoloPlaybackState,
+    palette: RoomDjPalette,
+    onOpenSheet: () -> Unit,
+    onTogglePauseResume: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val visible = soloState.isActive && soloState.activeTrack != null
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f)
+        ) + fadeIn(tween(180)),
+        exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
+        modifier = modifier
+    ) {
+        val track = soloState.activeTrack ?: return@AnimatedVisibility
+        val progressText = if (soloState.isSeekable) {
+            "${SoloMusicPlayer.formatMillis(soloState.positionMs)} / ${SoloMusicPlayer.formatMillis(soloState.durationMs)}"
+        } else if (soloState.isBuffering) {
+            "Buffering…"
+        } else if (track.isRadio) {
+            "Live Radio"
+        } else {
+            track.subtitle.ifBlank { "Music Vault" }
+        }
+
+        Surface(
+            onClick = onOpenSheet,
+            shape = RoundedCornerShape(18.dp),
+            color = palette.deckBg.copy(alpha = 0.96f),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (soloState.isPlaying) {
+                    palette.accent.copy(alpha = 0.45f)
+                } else {
+                    palette.borderSubtle
+                }
+            ),
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("solo_mini_player_bar")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SpinningVinylDisc(
+                    artworkUrl = track.artworkUrl,
+                    sourceType = track.sourceType,
+                    isPlaying = soloState.isPlaying,
+                    accentColor = palette.accent,
+                    size = 34.dp
+                )
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        ),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, velocity = 34.dp)
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.accentSoft)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "SOLO",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 9.sp,
+                                    letterSpacing = 0.4.sp
+                                ),
+                                color = palette.accent
+                            )
+                        }
+                        Text(
+                            text = progressText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onTogglePauseResume,
+                    enabled = !soloState.isBuffering,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .testTag("solo_mini_play_pause")
+                ) {
+                    if (soloState.isBuffering) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (soloState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (soloState.isPlaying) "Pause solo music" else "Resume solo music",
+                                tint = palette.onAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onStop,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("solo_mini_stop")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Stop solo music",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
                 }
             }
         }

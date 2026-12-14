@@ -507,6 +507,9 @@ object VoiceCallManager {
             leaveChannel()
         }
 
+        // Smart Handoff: stop Solo Listening MediaPlayer cleanly so it never clashes with Agora Voice.
+        SoloMusicPlayer.stop()
+
         val localAgoraUid = toAgoraUid(safeUid)
         val token = AgoraTokenBuilder.buildRtcTokenWithUid(
             appId = appId,
