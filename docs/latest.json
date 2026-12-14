@@ -1,8 +1,8 @@
 {
-  "versionCode": 103,
+  "versionCode": 104,
   "versionName": "2.12",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.12-103/Morgan-v2.12.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.12-104/Morgan-v2.12.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(chat): integrate Giphy API and improve chat sorting logic",
-  "publishedAt": "2026-12-14T19:54:36Z"
+  "releaseNotes": "feat(docs): add website assets, privacy policy, and pages deployment workflow",
+  "publishedAt": "2026-12-14T20:55:34Z"
 }
