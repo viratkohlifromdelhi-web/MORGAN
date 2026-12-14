@@ -63,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1163,16 +1164,51 @@ private fun LudoGifPickerSheetHost(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val storageService = remember { MediaStorageService() }
+    val gifRepository = remember { com.example.data.GifRepository() }
     var query by rememberSaveable { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf(com.example.data.GifRepository.CATEGORY_TRENDING) }
+    var items by remember { mutableStateOf<List<com.example.data.GifItem>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
     var isUploading by remember { mutableStateOf(false) }
 
-    val state = remember(query, isUploading) {
+    LaunchedEffect(query, selectedCategory, reloadNonce) {
+        if (!gifRepository.isConfigured) {
+            isLoading = false
+            items = emptyList()
+            errorMessage = "GIF API key not configured. Add GIPHY_API_KEY in Secrets or use the Stickers tab."
+            return@LaunchedEffect
+        }
+        val trimmed = query.trim()
+        if (trimmed.isNotBlank()) {
+            kotlinx.coroutines.delay(350L)
+        }
+        isLoading = true
+        errorMessage = null
+        val res = if (trimmed.isNotBlank()) {
+            gifRepository.searchGifs(trimmed, forceRefresh = reloadNonce > 0)
+        } else {
+            gifRepository.fetchByCategory(selectedCategory, forceRefresh = reloadNonce > 0)
+        }
+        res.onSuccess { fetched ->
+            items = fetched
+            errorMessage = null
+        }.onFailure { err ->
+            errorMessage = err.localizedMessage ?: "Couldn't load GIFs right now."
+        }
+        isLoading = false
+    }
+
+    val state = remember(query, selectedCategory, items, isLoading, isUploading, errorMessage) {
         GifPickerState(
             isOpen = true,
             query = query,
-            isLoading = isUploading,
-            isGiphyConfigured = false,
-            items = storageService.searchGifs(query)
+            selectedCategory = selectedCategory,
+            isLoading = isLoading || isUploading,
+            errorMessage = errorMessage,
+            isGiphyConfigured = gifRepository.isConfigured,
+            items = items
         )
     }
 
@@ -1182,6 +1218,11 @@ private fun LudoGifPickerSheetHost(
             if (!isUploading) onDismiss()
         },
         onQueryChanged = { query = it },
+        onSelectCategory = { cat ->
+            selectedCategory = cat
+            query = ""
+        },
+        onRetry = { reloadNonce++ },
         onSelectGif = { gif ->
             onSendGifOrSticker(gif.url)
         },

@@ -1572,9 +1572,10 @@ class ChatRepository(
                     snapshot.documents
                         .mapNotNull { doc -> runCatching { doc.toChatRoom() }.getOrNull() }
                         .filter { !it.deletedForEveryone }
-                        .sortedByDescending { chat ->
-                            (chat.lastMessageAt ?: chat.createdAt)?.toDate()?.time ?: 0L
-                        }
+                        .sortedWith(
+                            compareByDescending<ChatRoom> { it.effectiveSortTimestampMs }
+                                .thenBy { it.id }
+                        )
                 }
                 .catch { error ->
                     val firestoreError = unwrapFirestoreException(error)
@@ -2827,7 +2828,7 @@ class ChatRepository(
                 MessageType.AUDIO -> "Voice note (${ChatSchemaConstants.formatDuration((durationSec ?: 0L).toInt())})"
                 MessageType.FILE -> "File: ${fileName ?: "Attachment"}"
                 MessageType.POLL -> "Poll: ${poll?.question ?: trimmed}"
-                MessageType.GIF -> trimmed.ifBlank { "GIF" }
+                MessageType.GIF -> trimmed.ifBlank { "Sent a GIF" }
                 MessageType.SYSTEM -> trimmed.ifBlank { "System update" }
                 MessageType.TD_LEADERBOARD -> "🏆 Truth & Dare Leaderboard"
                 MessageType.GAME_INVITE -> trimmed.ifBlank {
@@ -3442,6 +3443,7 @@ class ChatRepository(
             "lastMessageAt",
             DocumentSnapshot.ServerTimestampBehavior.NONE
         )?.toDate()?.time ?: 0L
+        val resolvedUpdatedAtMs = safeTimestamp("updatedAt", behavior)?.toDate()?.time ?: 0L
 
         return ChatRoom(
             id = id,
@@ -3471,7 +3473,8 @@ class ChatRepository(
             mutedBy = mutedBy,
             clearedAtBy = clearedAtBy,
             deletedForEveryone = safeBoolean("deletedForEveryone"),
-            lastMessageTimestampMs = serverLastMessageTsMs
+            lastMessageTimestampMs = serverLastMessageTsMs,
+            updatedAtMs = resolvedUpdatedAtMs
         )
     }
 

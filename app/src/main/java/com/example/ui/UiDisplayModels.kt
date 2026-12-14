@@ -66,7 +66,8 @@ data class UiChatRow(
     val isLastMessageOutgoing: Boolean,
     val lastReceiptStatus: MessageDeliveryStatus,
     val contentType: String,
-    val hasDraft: Boolean = false
+    val hasDraft: Boolean = false,
+    val sortTimestampMs: Long = 0L
 )
 
 /**
@@ -155,9 +156,13 @@ object UiDisplayModelMapper {
         nowMillis: Long = System.currentTimeMillis()
     ): List<UiChatRow> {
         if (chats.isEmpty()) return emptyList()
-        val seenIds = HashSet<String>(chats.size)
-        val rows = ArrayList<UiChatRow>(chats.size)
-        for (chat in chats) {
+        val orderedChats = chats.sortedWith(
+            compareByDescending<ChatRoom> { it.effectiveSortTimestampMs }
+                .thenBy { it.id }
+        )
+        val seenIds = HashSet<String>(orderedChats.size)
+        val rows = ArrayList<UiChatRow>(orderedChats.size)
+        for (chat in orderedChats) {
             val chatId = chat.id.trim()
             if (chatId.isEmpty() || !seenIds.add(chatId)) continue
             val row = runCatching {
@@ -213,7 +218,8 @@ object UiDisplayModelMapper {
                     unreadCount = chat.unreadCountFor(currentUserId),
                     isLastMessageOutgoing = isLastMessageOutgoing,
                     lastReceiptStatus = lastReceiptStatus,
-                    contentType = if (chat.isGroup) "group_thread" else "dm_thread"
+                    contentType = if (chat.isGroup) "group_thread" else "dm_thread",
+                    sortTimestampMs = chat.effectiveSortTimestampMs
                 )
             }.getOrNull()
             if (row != null) {

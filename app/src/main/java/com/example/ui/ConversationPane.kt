@@ -1067,13 +1067,13 @@ fun ConversationPane(
                                     Modifier
                                 }
                             )
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MorganSquircleAvatar(
                             name = title,
                             photoUrl = if (isCurrentUserBlockedByOther) "" else photoUrl,
-                            size = 38.dp,
+                            size = 36.dp,
                             seed = chat.id,
                             isGroup = chat.isGroup,
                             isOnline = !chat.isGroup && !isDmBlocked && (dmPresence.isOnline || chat.isDemoChat),
@@ -3479,18 +3479,39 @@ private fun SwipeableMessageBubbleRow(
                     }
 
                     val hasNestedReply = message.replyTo != null && !isDeleted
+                    val isRemoteGif = !isDeleted &&
+                        message.messageType == MessageType.GIF &&
+                        (message.mediaUrl.orEmpty().startsWith("http://") || message.mediaUrl.orEmpty().startsWith("https://"))
+                    val isCompactReplyBubble = hasNestedReply &&
+                        !isDeleted &&
+                        message.messageType == MessageType.TEXT &&
+                        !isCompactMediaGrid
+                    val isShortInlineReplyText = isCompactReplyBubble &&
+                        message.text.length <= 22 &&
+                        !message.text.contains('\n') &&
+                        !message.text.contains("```")
                     val useInlineMeta = !isDeleted &&
                         !hasNestedReply &&
                         !message.forwarded &&
                         message.messageType == MessageType.TEXT &&
                         canRenderInlineTimestamp(message.text)
+                    val effectiveMinWidth = when {
+                        isCompactReplyBubble -> 128.dp
+                        isRemoteGif -> 220.dp
+                        else -> minWidth
+                    }
+                    val effectiveMaxWidth = when {
+                        isCompactReplyBubble -> 276.dp
+                        isRemoteGif && !hasNestedReply -> 224.dp
+                        else -> 306.dp
+                    }
 
                     Box(contentAlignment = Alignment.Center) {
                         Box(
                             modifier = Modifier
-                                .widthIn(min = minWidth, max = 306.dp)
+                                .widthIn(min = effectiveMinWidth, max = effectiveMaxWidth)
                                 .then(
-                                    if (!isRichMediaBubble) Modifier.defaultMinSize(minHeight = 40.dp) else Modifier
+                                    if (!isRichMediaBubble && !isCompactReplyBubble) Modifier.defaultMinSize(minHeight = 40.dp) else Modifier
                                 )
                                 .alpha(if (isOwnMessage && message.isSendingLocal) 0.84f else 1f)
                                 .clip(bubbleShape)
@@ -3527,19 +3548,29 @@ private fun SwipeableMessageBubbleRow(
                                 }
                             } else {
                                 val compactMediaWidth = if (resolvedMedia.size == 1) 236.dp else 252.dp
+                                val usesOverlayFooter = isCaptionlessMedia || isRemoteGif
                                 Column(
                                     modifier = Modifier
-                                        .then(if (isCompactMediaGrid) Modifier.width(compactMediaWidth) else Modifier)
+                                        .then(
+                                            when {
+                                                isCompactMediaGrid -> Modifier.width(compactMediaWidth)
+                                                isRemoteGif && !hasNestedReply -> Modifier.width(224.dp)
+                                                isCompactReplyBubble -> Modifier.width(IntrinsicSize.Max)
+                                                else -> Modifier
+                                            }
+                                        )
                                         .padding(
                                             horizontal = when {
-                                                isCaptionlessMedia && !hasNestedReply -> 2.dp
+                                                (isCaptionlessMedia || isRemoteGif) && !hasNestedReply -> 2.dp
                                                 isCompactMediaGrid && !hasNestedReply -> 3.dp
+                                                isCompactReplyBubble -> 10.dp
                                                 isRichMediaBubble -> 10.dp
                                                 else -> 13.dp
                                             },
                                             vertical = when {
-                                                isCaptionlessMedia && !hasNestedReply -> 2.dp
+                                                (isCaptionlessMedia || isRemoteGif) && !hasNestedReply -> 2.dp
                                                 isCompactMediaGrid && !hasNestedReply -> 3.dp
+                                                isCompactReplyBubble -> 7.dp
                                                 isRichMediaBubble -> 9.dp
                                                 else -> 10.dp
                                             }
@@ -3582,7 +3613,7 @@ private fun SwipeableMessageBubbleRow(
                                             onClick = { onJumpToQuotedMessage(message.replyTo.messageId) },
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(bottom = 7.dp)
+                                                .padding(bottom = 5.dp)
                                         )
                                     }
 
@@ -3642,12 +3673,37 @@ private fun SwipeableMessageBubbleRow(
                                     } else {
                                         when (message.messageType) {
                                             MessageType.TEXT -> {
-                                                MarkdownMessageContent(
-                                                    text = message.text,
-                                                    isOwnMessage = isOwnMessage,
-                                                    textColor = textColor,
-                                                    onCopyCode = onCopyCode
-                                                )
+                                                if (isShortInlineReplyText) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.Bottom
+                                                    ) {
+                                                        Box(modifier = Modifier.padding(end = 8.dp)) {
+                                                            MarkdownMessageContent(
+                                                                text = message.text,
+                                                                isOwnMessage = isOwnMessage,
+                                                                textColor = textColor,
+                                                                onCopyCode = onCopyCode
+                                                            )
+                                                        }
+                                                        MessageMetaStamp(
+                                                            message = message,
+                                                            precomputedTime = precomputedTime,
+                                                            isOwnMessage = isOwnMessage,
+                                                            receiptStatus = receiptStatus,
+                                                            timeColor = timeColor,
+                                                            onRetryFailed = onRetryFailed
+                                                        )
+                                                    }
+                                                } else {
+                                                    MarkdownMessageContent(
+                                                        text = message.text,
+                                                        isOwnMessage = isOwnMessage,
+                                                        textColor = textColor,
+                                                        onCopyCode = onCopyCode
+                                                    )
+                                                }
                                             }
                                             MessageType.IMAGE -> {
                                                 ImageMessageBlock(
@@ -3710,7 +3766,21 @@ private fun SwipeableMessageBubbleRow(
                                                 GifMessageBlock(
                                                     message = message,
                                                     isOwnMessage = isOwnMessage,
-                                                    textColor = textColor
+                                                    textColor = textColor,
+                                                    overlayFooter = if (isRemoteGif) {
+                                                        {
+                                                            MessageMetaStamp(
+                                                                message = message,
+                                                                precomputedTime = precomputedTime,
+                                                                isOwnMessage = isOwnMessage,
+                                                                receiptStatus = receiptStatus,
+                                                                timeColor = Color.White,
+                                                                onRetryFailed = onRetryFailed
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    }
                                                 )
                                             }
                                             MessageType.SYSTEM -> {
@@ -3740,8 +3810,8 @@ private fun SwipeableMessageBubbleRow(
                                         }
                                     }
 
-                                    if (!isCaptionlessMedia) {
-                                        Spacer(modifier = Modifier.height(3.dp))
+                                    if (!usesOverlayFooter && !isShortInlineReplyText) {
+                                        Spacer(modifier = Modifier.height(if (hasNestedReply) 2.dp else 3.dp))
 
                                         MessageMetaStamp(
                                             message = message,
@@ -4027,10 +4097,10 @@ private fun NestedQuotedReplyBlock(
     val snippetColor = bubbleTextColor.copy(alpha = 0.78f)
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = containerColor,
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .testTag("nested_quoted_reply_${reply.messageId}")
     ) {
@@ -4048,17 +4118,17 @@ private fun NestedQuotedReplyBlock(
             )
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                    .weight(1f, fill = false)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 Text(
                     text = senderLabel,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = FontFamily.SansSerif,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         lineHeight = 14.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold
                     ),
                     color = labelColor,
                     maxLines = 1,
@@ -4068,11 +4138,11 @@ private fun NestedQuotedReplyBlock(
                     text = reply.textSnippet.ifBlank { "Message" },
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = chatColors.bubbleFontFamily,
-                        fontSize = 13.sp,
-                        lineHeight = 17.sp
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp
                     ),
                     color = snippetColor,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }

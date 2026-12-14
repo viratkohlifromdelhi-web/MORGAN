@@ -289,7 +289,10 @@ object OfflineSnapshotStore {
         if (cleanUid.isBlank()) return@withContext
         runCatching {
             val arr = JSONArray()
-            rooms.sortedByDescending { it.lastMessageTimestampMs }
+            rooms.sortedWith(
+                compareByDescending<ChatRoom> { it.effectiveSortTimestampMs }
+                    .thenBy { it.id }
+            )
                 .take(MAX_CHATS)
                 .forEach { arr.put(encodeChatRoom(it)) }
             val wrapper = JSONObject().apply {
@@ -974,7 +977,8 @@ object OfflineSnapshotStore {
         put("lastMessageText", room.lastMessageText)
         put("lastMessageSenderId", room.lastMessageSenderId)
         put("lastMessageStatus", room.lastMessageStatus)
-        put("lastMessageTimestampMs", room.lastMessageTimestampMs)
+        put("lastMessageTimestampMs", room.effectiveSortTimestampMs)
+        put("updatedAtMs", maxOf(room.updatedAtMs, room.effectiveSortTimestampMs))
         put("participantIds", JSONArray(room.participantIds))
         put(
             "participantInfo",
@@ -1015,6 +1019,7 @@ object OfflineSnapshotStore {
             }
         }
         val tsMs = obj.optLong("lastMessageTimestampMs", 0L)
+        val updatedMs = obj.optLong("updatedAtMs", tsMs)
         return ChatRoom(
             id = id,
             isGroup = obj.optBoolean("isGroup", false),
@@ -1036,7 +1041,8 @@ object OfflineSnapshotStore {
             deliveryCursors = decodeLongMap(obj.optJSONObject("deliveryCursors")),
             readCursors = decodeLongMap(obj.optJSONObject("readCursors")),
             mutedBy = decodeStringList(obj.optJSONArray("mutedBy")),
-            lastMessageTimestampMs = tsMs
+            lastMessageTimestampMs = tsMs,
+            updatedAtMs = updatedMs
         )
     }
 

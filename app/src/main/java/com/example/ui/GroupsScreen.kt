@@ -35,7 +35,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +99,48 @@ fun GroupsScreen(
     }
     val liveGroupVoiceCount = remember(groupRows) {
         groupRows.count { it.liveVoiceCount > 0 }
+    }
+    val reduced = com.example.ui.theme.LocalReducedMotion.current
+    val topGroupRow = groupRows.firstOrNull()
+    val topGroupChatId = topGroupRow?.chatId
+    val topGroupTimestamp = topGroupRow?.sortTimestampMs ?: 0L
+    var previousTopGroupId by remember { mutableStateOf(topGroupChatId) }
+    var previousTopGroupTimestamp by remember { mutableLongStateOf(topGroupTimestamp) }
+    var previousSelectedGroupId by remember { mutableStateOf(selectedChatId) }
+    var hasPendingGroupBumpWhileInChat by remember { mutableStateOf(false) }
+
+    LaunchedEffect(topGroupChatId, topGroupTimestamp) {
+        val hadPreviousTop = previousTopGroupId != null
+        val topChanged = topGroupChatId != null && (
+            topGroupChatId != previousTopGroupId ||
+                (topGroupTimestamp > previousTopGroupTimestamp && previousTopGroupTimestamp > 0L)
+            )
+        previousTopGroupId = topGroupChatId
+        previousTopGroupTimestamp = topGroupTimestamp
+        if (topChanged && hadPreviousTop) {
+            if (selectedChatId != null) {
+                hasPendingGroupBumpWhileInChat = true
+                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                    listState.scrollToItem(0)
+                }
+            } else if (listState.firstVisibleItemIndex <= 2) {
+                if (reduced) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+            }
+        }
+    }
+
+    LaunchedEffect(selectedChatId) {
+        val returnedChatId = previousSelectedGroupId
+        val justReturnedFromChat = returnedChatId != null && selectedChatId == null
+        previousSelectedGroupId = selectedChatId
+        if (justReturnedFromChat) {
+            val shouldScrollTop = hasPendingGroupBumpWhileInChat ||
+                (returnedChatId != null && groupRows.firstOrNull()?.chatId == returnedChatId)
+            hasPendingGroupBumpWhileInChat = false
+            if (shouldScrollTop && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+                if (reduced) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+            }
+        }
     }
 
     Box(
@@ -251,7 +298,7 @@ fun GroupsScreen(
                         ) {
                             items(
                                 count = groupRows.size,
-                                key = { index -> "group_tile_${groupRows[index].chatId}" },
+                                key = { index -> groupRows[index].chatId },
                                 contentType = { "group_tile" }
                             ) { index ->
                                 val row = groupRows[index]

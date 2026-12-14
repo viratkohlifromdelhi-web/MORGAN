@@ -860,17 +860,29 @@ fun PollMessageBlock(
 fun GifMessageBlock(
     message: ChatMessage,
     isOwnMessage: Boolean,
-    textColor: Color
+    textColor: Color,
+    overlayFooter: (@Composable () -> Unit)? = null
 ) {
     val url = message.mediaUrl.orEmpty()
     if (url.startsWith("http://") || url.startsWith("https://")) {
         val gifLoader = rememberMorganGifImageLoader()
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Color.Black.copy(alpha = 0.08f),
+        val gifMeta = message.mediaItems.firstOrNull()
+        val rawAspect = if (gifMeta != null && gifMeta.width > 0 && gifMeta.height > 0) {
+            gifMeta.width.toFloat() / gifMeta.height.toFloat()
+        } else {
+            1.2f
+        }
+        val clampedAspect = rawAspect.coerceIn(0.7f, 1.6f)
+        val tileWidth = 220.dp
+        val tileHeight = (220f / clampedAspect).coerceIn(138f, 300f).dp
+        val shape = RoundedCornerShape(16.dp)
+
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 128.dp, max = 230.dp)
+                .width(tileWidth)
+                .height(tileHeight)
+                .clip(shape)
+                .background(Color.Black.copy(alpha = 0.14f))
                 .testTag("gif_message_${message.id}")
         ) {
             SubcomposeAsyncImage(
@@ -878,17 +890,50 @@ fun GifMessageBlock(
                 imageLoader = gifLoader,
                 contentDescription = message.text.ifBlank { "Animated GIF" },
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxSize(),
                 loading = {
                     val shimmer = rememberShimmerModifier()
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(150.dp)
+                            .fillMaxSize()
                             .then(shimmer)
                     )
                 }
             )
+
+            // Subtle GIF pill badge at TopStart
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "GIF",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = Color.White
+                )
+            }
+
+            // Overlaid timestamp (+ ✓✓ for outgoing only) in dark scrim pill at BottomEnd
+            if (overlayFooter != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    overlayFooter()
+                }
+            }
         }
     } else {
         val kinetic = KineticStickerPack.resolveByUrl(url)

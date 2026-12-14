@@ -2635,7 +2635,9 @@ fun MorganWorkspaceScreen(
             onDismiss = viewModel::closeGifPicker,
             onQueryChanged = viewModel::updateGifQuery,
             onSelectGif = viewModel::sendGif,
-            onUploadCustomGifUri = { uri -> viewModel.sendCustomGifUri(context, uri) }
+            onUploadCustomGifUri = { uri -> viewModel.sendCustomGifUri(context, uri) },
+            onSelectCategory = viewModel::selectGifCategory,
+            onRetry = viewModel::retryGifFetch
         )
     }
 

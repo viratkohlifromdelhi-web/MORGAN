@@ -18,11 +18,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -429,29 +431,29 @@ fun MagazineProfileScreen(
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
-                    .padding(top = 8.dp, bottom = 132.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                    .padding(top = 4.dp, bottom = 124.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-            // 2. Instagram-Style Social Identity Hero Card
+            // 2. Compact Social Identity Hero Card
             val totalMatchesCount = userProfile?.totalMatchesPlayed ?: ludoMatches
             MorganTonalCard(
                 containerColor = colors.surface,
-                cornerRadius = 22.dp,
+                cornerRadius = 20.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.morganEngraving(colors, compact = true).morganArrival().padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    modifier = Modifier.morganEngraving(colors, compact = true).morganArrival().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Top Row: 78.dp Squircle Avatar + 3-column Tabular Stats (Followers | Following | Matches)
+                    // Top Row: 68.dp Squircle Avatar + 3-column Tabular Stats (Followers | Following | Matches)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(
                             modifier = Modifier
-                                .width(96.dp)
+                                .width(84.dp)
                                 .clickable(enabled = !isUploadingAvatar) {
                                     FeedbackManager.playUiTap()
                                     avatarPickerError = null
@@ -465,28 +467,28 @@ fun MagazineProfileScreen(
                                 }
                                 .testTag("profile_upload_avatar_button"),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Box(modifier = Modifier.size(80.dp)) {
+                            Box(modifier = Modifier.size(70.dp)) {
                                 MorganSquircleAvatar(
                                     name = displayName,
                                     photoUrl = userProfile?.photoURL.orEmpty(),
-                                    size = 78.dp,
+                                    size = 68.dp,
                                     seed = userProfile?.uid?.ifBlank { displayName } ?: displayName,
                                     isOnline = true
                                 )
                                 Surface(
                                     shape = CircleShape,
                                     color = colors.primary,
-                                    border = BorderStroke(2.dp, colors.surface),
+                                    border = BorderStroke(1.5.dp, colors.surface),
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
-                                        .size(26.dp)
+                                        .size(22.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         if (isUploadingAvatar) {
                                             CircularProgressIndicator(
-                                                modifier = Modifier.size(12.dp),
+                                                modifier = Modifier.size(11.dp),
                                                 strokeWidth = 2.dp,
                                                 color = colors.onPrimary
                                             )
@@ -495,7 +497,7 @@ fun MagazineProfileScreen(
                                                 imageVector = Icons.Rounded.AddAPhoto,
                                                 contentDescription = stringResource(R.string.profile_upload_avatar_desc),
                                                 tint = colors.onPrimary,
-                                                modifier = Modifier.size(13.dp)
+                                                modifier = Modifier.size(12.dp)
                                             )
                                         }
                                     }
@@ -503,7 +505,10 @@ fun MagazineProfileScreen(
                             }
                             Text(
                                 text = if (isUploadingAvatar) "Uploading…" else "Change photo",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
                                 color = if (isUploadingAvatar) colors.textSecondary else colors.primary,
                                 maxLines = 1
                             )
@@ -559,13 +564,14 @@ fun MagazineProfileScreen(
                     // Name, @handle, rank badge, and inline-editable Bio
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = displayName,
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontFamily = DisplayFontFamily,
-                                fontSize = 21.sp,
+                                fontSize = 19.sp,
+                                lineHeight = 23.sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             color = colors.textPrimary,
@@ -575,7 +581,7 @@ fun MagazineProfileScreen(
 
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Surface(
                                 shape = CircleShape,
@@ -583,9 +589,12 @@ fun MagazineProfileScreen(
                             ) {
                                 Text(
                                     text = handle,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
                                     color = colors.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                                 )
                             }
 
@@ -594,7 +603,7 @@ fun MagazineProfileScreen(
                                 color = colors.primaryContainer
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -602,11 +611,14 @@ fun MagazineProfileScreen(
                                         imageVector = Icons.Rounded.EmojiEvents,
                                         contentDescription = null,
                                         tint = colors.accentGold,
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(12.dp)
                                     )
                                     Text(
                                         text = rankLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
                                         color = colors.primary
                                     )
                                 }
@@ -626,26 +638,29 @@ fun MagazineProfileScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable {
                                     FeedbackManager.playUiTap()
                                     quickBioDraft = resolvedBio
                                     showQuickBioDialog = true
                                 }
-                                .padding(vertical = 3.dp)
+                                .padding(vertical = 2.dp)
                                 .testTag("profile_quick_bio_row"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 text = resolvedBio.ifBlank { "Add a short bio so people in World know you…" },
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 17.sp
+                                ),
                                 color = if (resolvedBio.isNotBlank()) {
                                     colors.textPrimary.copy(alpha = 0.88f)
                                 } else {
                                     colors.textSecondary.copy(alpha = 0.72f)
                                 },
-                                maxLines = 3,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
@@ -653,7 +668,7 @@ fun MagazineProfileScreen(
                                 imageVector = Icons.Outlined.Edit,
                                 contentDescription = "Edit bio",
                                 tint = colors.textSecondary,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
@@ -661,7 +676,7 @@ fun MagazineProfileScreen(
                     // Split Social Action Buttons: [ Edit Profile ] | [ Flex Card ]
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
@@ -669,17 +684,22 @@ fun MagazineProfileScreen(
                                 FeedbackManager.playUiTap()
                                 onEditProfile()
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, colors.hairline),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .height(40.dp)
                                 .testTag("profile_split_edit_button")
                         ) {
                             Text(
                                 text = "Edit Profile",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = colors.textPrimary
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = colors.textPrimary,
+                                maxLines = 1
                             )
                         }
 
@@ -688,33 +708,41 @@ fun MagazineProfileScreen(
                                 FeedbackManager.playUiTap()
                                 showCareerFlexCard = true
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.primary,
                                 contentColor = colors.onPrimary
                             ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .height(40.dp)
                                 .testTag("profile_split_flex_card_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = "Flex Card",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1
                             )
                         }
                     }
 
                     if (interests.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             interests.take(6).forEach { tag ->
                                 Surface(
@@ -723,14 +751,23 @@ fun MagazineProfileScreen(
                                         onEditProfile()
                                     },
                                     shape = CircleShape,
-                                    color = colors.surfaceElevated
+                                    color = colors.surfaceElevated,
+                                    modifier = Modifier.height(28.dp)
                                 ) {
-                                    Text(
-                                        text = if (tag.startsWith("#")) tag else "#$tag",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.textSecondary,
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = if (tag.startsWith("#")) tag else "#$tag",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = colors.textSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }

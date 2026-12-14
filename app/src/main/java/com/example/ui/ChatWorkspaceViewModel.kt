@@ -25,6 +25,7 @@ import com.example.data.FirebaseProvider
 import com.example.data.FollowRepository
 import com.example.data.GameInviteCodec
 import com.example.data.GifItem
+import com.example.data.GifRepository
 import com.example.data.GmailVerifyOutcome
 import com.example.data.MediaItem
 import com.example.data.MediaProcessor
@@ -153,16 +154,19 @@ data class ProfileModalState(
 data class GifPickerState(
     val isOpen: Boolean = false,
     val query: String = "",
+    val selectedCategory: String = GifRepository.CATEGORY_TRENDING,
     val isLoading: Boolean = false,
+    val errorMessage: String? = null,
     val isGiphyConfigured: Boolean = false,
-    val items: List<GifItem> = MediaStorageService.BUILT_IN_REACTIONS
+    val items: List<GifItem> = emptyList()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatWorkspaceViewModel(
     private val repository: ChatRepository,
     val currentUserId: String,
-    private val storageService: MediaStorageService = MediaStorageService()
+    private val storageService: MediaStorageService = MediaStorageService(),
+    private val gifRepository: GifRepository = GifRepository()
 ) : ViewModel() {
 
     private val _selectedChatId = MutableStateFlow<String?>(null)
@@ -656,6 +660,34 @@ class ChatWorkspaceViewModel(
             initialValue = emptyList()
         )
 
+    private data class OptimisticChatBump(
+        val lastMessageText: String,
+        val lastMessageSenderId: String,
+        val timestampMs: Long
+    )
+
+    private val _optimisticChatBumps = MutableStateFlow<Map<String, OptimisticChatBump>>(emptyMap())
+
+    private fun bumpChatOptimistically(
+        chatId: String,
+        previewText: String,
+        senderId: String = currentUserId,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        val cleanChatId = chatId.trim()
+        if (cleanChatId.isBlank()) return
+        val cleanPreview = previewText.trim().take(ChatSchemaConstants.MAX_MESSAGE_LENGTH)
+        _optimisticChatBumps.update { current ->
+            val existing = current[cleanChatId]
+            val effectiveTs = maxOf(timestampMs, (existing?.timestampMs ?: 0L) + 1L)
+            current + (cleanChatId to OptimisticChatBump(
+                lastMessageText = cleanPreview.ifBlank { existing?.lastMessageText.orEmpty() },
+                lastMessageSenderId = senderId.ifBlank { existing?.lastMessageSenderId.orEmpty() },
+                timestampMs = effectiveTs
+            ))
+        }
+    }
+
     val chatsState: StateFlow<UiState<List<ChatRoom>>> = combine(
         _realtimeSyncEnabled.flatMapLatest { enabled ->
             if (!enabled) {
@@ -672,14 +704,15 @@ class ChatWorkspaceViewModel(
             }
         },
         deletedUserIds,
-        _locallyDeletedChatIds
-    ) { rawRooms, deletedIds, locallyDeletedChats ->
+        _locallyDeletedChatIds,
+        _optimisticChatBumps
+    ) { rawRooms, deletedIds, locallyDeletedChats, optimisticBumps ->
         val rooms = if (locallyDeletedChats.isEmpty()) {
             rawRooms
         } else {
             rawRooms.filterNot { it.id in locallyDeletedChats }
         }
-        val resolved = if (deletedIds.isEmpty()) {
+        val withDeletedPatched = if (deletedIds.isEmpty()) {
             rooms
         } else {
             rooms.map { room ->
@@ -699,6 +732,30 @@ class ChatWorkspaceViewModel(
                 }
             }
         }
+        val bumped = if (optimisticBumps.isEmpty()) {
+            withDeletedPatched
+        } else {
+            withDeletedPatched.map { room ->
+                val bump = optimisticBumps[room.id]
+                val roomSortTs = room.effectiveSortTimestampMs
+                if (bump != null && bump.timestampMs > roomSortTs) {
+                    room.copy(
+                        lastMessageText = bump.lastMessageText.ifBlank { room.lastMessageText },
+                        lastMessageSenderId = bump.lastMessageSenderId.ifBlank { room.lastMessageSenderId },
+                        lastMessageStatus = if (bump.lastMessageSenderId == currentUserId) "sent" else room.lastMessageStatus,
+                        lastMessageAt = Timestamp(java.util.Date(bump.timestampMs)),
+                        lastMessageTimestampMs = bump.timestampMs,
+                        updatedAtMs = maxOf(room.updatedAtMs, bump.timestampMs)
+                    )
+                } else {
+                    room
+                }
+            }
+        }
+        val resolved = bumped.sortedWith(
+            compareByDescending<ChatRoom> { it.effectiveSortTimestampMs }
+                .thenBy { it.id }
+        )
         com.example.data.AppPreloader.updateCachedChats(resolved)
         com.example.data.AppPreloader.markLiveChatsSynced()
         UiState.Success(resolved) as UiState<List<ChatRoom>>
@@ -1442,6 +1499,35 @@ class ChatWorkspaceViewModel(
             }.collect { (chat, messages, isResumed) ->
                 if (chat == null) return@collect
 
+                // Immediately bump the active chat to top when a newer received message arrives
+                val latestNonPending = messages.lastOrNull { !it.isPendingLocal && !it.isSystemMessage }
+                if (latestNonPending != null) {
+                    val msgTs = maxOf(
+                        latestNonPending.serverTimestampMs,
+                        latestNonPending.createdAt?.toDate()?.time ?: 0L
+                    )
+                    if (msgTs > chat.effectiveSortTimestampMs) {
+                        val preview = latestNonPending.text.ifBlank {
+                            when (latestNonPending.messageType) {
+                                MessageType.IMAGE -> "Photo"
+                                MessageType.VIDEO -> "Video"
+                                MessageType.AUDIO -> "Voice note"
+                                MessageType.FILE -> latestNonPending.fileName.orEmpty().ifBlank { "File" }
+                                MessageType.POLL -> latestNonPending.poll?.question?.let { "Poll: $it" } ?: "Poll"
+                                MessageType.GIF -> "GIF"
+                                MessageType.GAME_INVITE -> "Game invite"
+                                else -> "New message"
+                            }
+                        }
+                        bumpChatOptimistically(
+                            chatId = chat.id,
+                            previewText = preview,
+                            senderId = latestNonPending.senderId,
+                            timestampMs = msgTs
+                        )
+                    }
+                }
+
                 // Mark incoming messages delivered whenever loaded while not yet RESUMED
                 val undeliveredMsgs = messages.filter { msg ->
                     !msg.isSystemMessage &&
@@ -2031,28 +2117,151 @@ class ChatWorkspaceViewModel(
         _isDoodleModalOpen.value = false
     }
 
+    private var gifSearchJob: Job? = null
+
     fun openGifPicker() {
+        val currentState = _gifPickerState.value
+        val configured = gifRepository.isConfigured
         _gifPickerState.update {
             it.copy(
                 isOpen = true,
-                isLoading = false,
-                isGiphyConfigured = false,
-                items = storageService.searchGifs(it.query)
+                isGiphyConfigured = configured,
+                errorMessage = null
             )
         }
+        loadGifs(
+            query = currentState.query,
+            category = currentState.selectedCategory,
+            debounceMs = 0L,
+            forceRefresh = false
+        )
     }
 
     fun closeGifPicker() {
+        gifSearchJob?.cancel()
         _gifPickerState.update { it.copy(isOpen = false, isLoading = false) }
     }
 
     fun updateGifQuery(query: String) {
+        val currentCategory = _gifPickerState.value.selectedCategory
         _gifPickerState.update {
             it.copy(
                 query = query,
-                isLoading = false,
-                items = storageService.searchGifs(query)
+                errorMessage = null
             )
+        }
+        loadGifs(
+            query = query,
+            category = currentCategory,
+            debounceMs = if (query.isBlank()) 0L else 350L,
+            forceRefresh = false
+        )
+    }
+
+    fun selectGifCategory(category: String) {
+        _gifPickerState.update {
+            it.copy(
+                selectedCategory = category,
+                query = "",
+                errorMessage = null
+            )
+        }
+        loadGifs(
+            query = "",
+            category = category,
+            debounceMs = 0L,
+            forceRefresh = false
+        )
+    }
+
+    fun retryGifFetch() {
+        val current = _gifPickerState.value
+        loadGifs(
+            query = current.query,
+            category = current.selectedCategory,
+            debounceMs = 0L,
+            forceRefresh = true
+        )
+    }
+
+    private fun loadGifs(
+        query: String,
+        category: String,
+        debounceMs: Long,
+        forceRefresh: Boolean
+    ) {
+        gifSearchJob?.cancel()
+        val configured = gifRepository.isConfigured
+        if (!configured) {
+            _gifPickerState.update {
+                it.copy(
+                    isGiphyConfigured = false,
+                    isLoading = false,
+                    items = emptyList(),
+                    errorMessage = "GIF API key not configured. Add GIPHY_API_KEY in Secrets or use the Stickers tab."
+                )
+            }
+            return
+        }
+
+        val trimmedQuery = query.trim()
+        val cacheKey = when {
+            trimmedQuery.isNotBlank() -> "q:$trimmedQuery"
+            category.equals(GifRepository.CATEGORY_TRENDING, ignoreCase = true) -> "__trending__"
+            else -> when (category.lowercase()) {
+                "reactions" -> "q:reaction"
+                "funny" -> "q:funny"
+                "gaming" -> "q:gaming gg"
+                "love" -> "q:love heart"
+                else -> "q:$category"
+            }
+        }
+        if (!forceRefresh) {
+            gifRepository.getCached(cacheKey)?.let { cached ->
+                _gifPickerState.update {
+                    it.copy(
+                        isGiphyConfigured = true,
+                        isLoading = false,
+                        errorMessage = null,
+                        items = cached
+                    )
+                }
+                return
+            }
+        }
+
+        gifSearchJob = viewModelScope.launch {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
+            _gifPickerState.update {
+                it.copy(
+                    isGiphyConfigured = true,
+                    isLoading = true,
+                    errorMessage = null
+                )
+            }
+            val result = if (trimmedQuery.isNotBlank()) {
+                gifRepository.searchGifs(trimmedQuery, forceRefresh = forceRefresh)
+            } else {
+                gifRepository.fetchByCategory(category, forceRefresh = forceRefresh)
+            }
+            result.onSuccess { gifs ->
+                _gifPickerState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = null,
+                        items = gifs
+                    )
+                }
+            }.onFailure { err ->
+                _gifPickerState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = err.localizedMessage ?: "Couldn't load GIFs right now."
+                    )
+                }
+            }
         }
     }
 
@@ -2170,6 +2379,11 @@ class ChatWorkspaceViewModel(
         _composerText.value = ""
         _replyTarget.value = null
         _pendingMessages.update { it + optimisticMessage }
+        bumpChatOptimistically(
+            chatId = chatId,
+            previewText = text,
+            senderId = sender.uid
+        )
         FeedbackManager.playMessageSent(clientMessageId = messageId, conversationId = chatId)
         _recentlySentMessageIds.update { it + messageId }
         viewModelScope.launch {
@@ -2223,6 +2437,8 @@ class ChatWorkspaceViewModel(
                 type = message.messageType,
                 text = message.text,
                 mediaUrl = message.mediaUrl,
+                mediaItems = message.mediaItems.takeIf { it.isNotEmpty() },
+                thumbnailUrl = message.thumbnailUrl,
                 replyTo = message.replyTo,
                 otherParticipantIds = otherParticipantIds,
                 messageId = message.id,
@@ -2303,6 +2519,11 @@ class ChatWorkspaceViewModel(
             metaLabel = cleanMeta
         )
         val gameName = GameInviteCodec.displayNameFor(normalizedGameType)
+        bumpChatOptimistically(
+            chatId = chatId,
+            previewText = fallbackPreview,
+            senderId = sender.uid
+        )
         viewModelScope.launch {
             repository.sendRichMessage(
                 chatId = chatId,
@@ -2653,6 +2874,17 @@ class ChatWorkspaceViewModel(
                 activeUploadJob = null
                 sendRes.onSuccess { id ->
                     _uploadState.value = MediaUploadState()
+                    bumpChatOptimistically(
+                        chatId = chatId,
+                        previewText = cleanCaption.ifBlank {
+                            when {
+                                cleanUploaded.size > 1 -> "${cleanUploaded.size} media items"
+                                msgType == MessageType.VIDEO -> "Video"
+                                else -> "Photo"
+                            }
+                        },
+                        senderId = sender.uid
+                    )
                     if (_composerText.value == originalDraft) _composerText.value = ""
                     if (_replyTarget.value == originalReply) _replyTarget.value = null
                     ActivityLogger.log(
@@ -2746,6 +2978,7 @@ class ChatWorkspaceViewModel(
             )
             _uploadState.value = MediaUploadState()
             sendRes.onSuccess { id ->
+                bumpChatOptimistically(chatId = chatId, previewText = prepared.fileName, senderId = sender.uid)
                 maybeTriggerAriaReply(chatId, MessageType.FILE, prepared.fileName, id, null)
             }.onFailure { err ->
                 reportExactError("Save file message failed", err)
@@ -2803,6 +3036,7 @@ class ChatWorkspaceViewModel(
             )
             _uploadState.value = MediaUploadState()
             sendRes.onSuccess { id ->
+                bumpChatOptimistically(chatId = chatId, previewText = "Doodle", senderId = sender.uid)
                 maybeTriggerAriaReply(chatId, MessageType.IMAGE, "Doodle", id, null)
             }.onFailure { err ->
                 reportExactError("Save doodle message failed", err)
@@ -2865,6 +3099,7 @@ class ChatWorkspaceViewModel(
                 )
                 _uploadState.value = MediaUploadState()
                 sendRes.onSuccess { id ->
+                    bumpChatOptimistically(chatId = chatId, previewText = "Voice note", senderId = sender.uid)
                     maybeTriggerAriaReply(chatId, MessageType.AUDIO, "Voice note", id, null)
                 }.onFailure { err ->
                     reportExactError("Save voice note failed", err)
@@ -2905,6 +3140,7 @@ class ChatWorkspaceViewModel(
             conversationId = chatId
         )
 
+        bumpChatOptimistically(chatId = chatId, previewText = "Poll: $trimmedQuestion", senderId = sender.uid)
         viewModelScope.launch {
             val sendRes = repository.sendRichMessage(
                 chatId = chatId,
@@ -2958,7 +3194,27 @@ class ChatWorkspaceViewModel(
         closeGifPicker()
         _replyTarget.value = null
 
-        val label = if (gif.emojiBadge.isNotBlank()) "${gif.emojiBadge} ${gif.title}" else gif.title
+        val isRemoteGif = gif.url.startsWith("http://") || gif.url.startsWith("https://")
+        val label = if (isRemoteGif) {
+            ""
+        } else if (gif.emojiBadge.isNotBlank()) {
+            "${gif.emojiBadge} ${gif.title}"
+        } else {
+            gif.title
+        }
+        val gifMediaItems = if (isRemoteGif) {
+            listOf(
+                MediaItem(
+                    url = gif.url,
+                    thumbnailUrl = gif.previewUrl.ifBlank { gif.url },
+                    type = "gif",
+                    width = gif.width.coerceAtLeast(0),
+                    height = gif.height.coerceAtLeast(0)
+                )
+            )
+        } else {
+            emptyList()
+        }
         val messageId = runCatching { repository.newMessageId(chatId) }
             .getOrElse { "pending_gif_${UUID.randomUUID()}" }
         val optimisticGif = ChatMessage(
@@ -2968,6 +3224,8 @@ class ChatWorkspaceViewModel(
             type = MessageType.GIF.wireValue,
             text = label,
             mediaUrl = gif.url,
+            thumbnailUrl = gif.previewUrl.takeIf { isRemoteGif && it.isNotBlank() },
+            mediaItems = gifMediaItems,
             createdAt = Timestamp.now(),
             replyTo = reply,
             deleted = false,
@@ -2975,6 +3233,11 @@ class ChatWorkspaceViewModel(
             deliveryStatus = MessageDeliveryStatus.SENDING
         )
         _pendingMessages.update { it + optimisticGif }
+        bumpChatOptimistically(
+            chatId = chatId,
+            previewText = if (isRemoteGif) "Sent a GIF" else label.ifBlank { "Sent a GIF" },
+            senderId = sender.uid
+        )
         FeedbackManager.playMessageSent(clientMessageId = messageId, conversationId = chatId)
 
         commitOptimisticMessage(
@@ -3056,6 +3319,7 @@ class ChatWorkspaceViewModel(
                 deliveryStatus = MessageDeliveryStatus.SENDING
             )
             _pendingMessages.update { it + optimisticGif }
+            bumpChatOptimistically(chatId = chatId, previewText = "Custom GIF", senderId = sender.uid)
             commitOptimisticMessage(
                 chatId = chatId,
                 message = optimisticGif,
@@ -3158,6 +3422,11 @@ class ChatWorkspaceViewModel(
                 senderProfile = sender,
                 targetParticipantIds = targetChat.participantIds
             ).onSuccess {
+                bumpChatOptimistically(
+                    chatId = targetChat.id,
+                    previewText = sourceMessage.text.ifBlank { "Forwarded message" },
+                    senderId = sender.uid
+                )
                 _snackbarEvents.tryEmit("Forwarded to ${targetChat.displayTitle(currentUserId)}")
             }.onFailure { err ->
                 _snackbarEvents.tryEmit(err.localizedMessage ?: "Couldn't forward message")

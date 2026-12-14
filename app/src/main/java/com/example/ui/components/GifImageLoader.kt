@@ -45,6 +45,9 @@ object MorganGifImageLoader {
     ) : Transition.Factory {
         override fun create(target: TransitionTarget, result: ImageResult): Transition {
             if (result !is SuccessResult) return Transition.Factory.NONE.create(target, result)
+            if (result.drawable is android.graphics.drawable.Animatable) {
+                return Transition.Factory.NONE.create(target, result)
+            }
             return if (result.dataSource == DataSource.NETWORK) {
                 CrossfadeTransition(target, result, durationMillis = durationMillis, preferExactIntrinsicSize = false)
             } else {

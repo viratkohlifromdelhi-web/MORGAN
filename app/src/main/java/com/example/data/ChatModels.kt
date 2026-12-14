@@ -404,8 +404,17 @@ data class ChatRoom(
     val mutedBy: List<String> = emptyList(),
     val clearedAtBy: Map<String, Long> = emptyMap(),
     val deletedForEveryone: Boolean = false,
-    @get:Exclude val lastMessageTimestampMs: Long = 0L
+    @get:Exclude val lastMessageTimestampMs: Long = 0L,
+    @get:Exclude val updatedAtMs: Long = 0L
 ) {
+    val effectiveSortTimestampMs: Long
+        get() = maxOf(
+            lastMessageTimestampMs,
+            lastMessageAt?.toDate()?.time ?: 0L,
+            updatedAtMs,
+            createdAt?.toDate()?.time ?: 0L
+        )
+
     val isDemoChat: Boolean
         get() = participantIds.contains(ChatSchemaConstants.DEMO_ARIA_UID)
 

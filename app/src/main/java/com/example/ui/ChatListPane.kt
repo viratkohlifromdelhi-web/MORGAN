@@ -528,6 +528,49 @@ private fun FilterChatListPage(
         if (reduced || listState.firstVisibleItemIndex > 0) arrival.snapTo(1f)
         else arrival.animateTo(1f, tween(325, easing = androidx.compose.animation.core.LinearEasing))
     }
+
+    val topRow = rows.firstOrNull()
+    val topChatId = topRow?.chatId
+    val topChatTimestamp = topRow?.sortTimestampMs ?: 0L
+    var previousTopChatId by remember(pageFilter) { mutableStateOf(topChatId) }
+    var previousTopTimestamp by remember(pageFilter) { mutableLongStateOf(topChatTimestamp) }
+    var previousSelectedChatId by remember(pageFilter) { mutableStateOf(selectedChatId) }
+    var hasPendingTopBumpWhileInChat by remember(pageFilter) { mutableStateOf(false) }
+
+    LaunchedEffect(topChatId, topChatTimestamp) {
+        val hadPreviousTop = previousTopChatId != null
+        val topChanged = topChatId != null && (
+            topChatId != previousTopChatId ||
+                (topChatTimestamp > previousTopTimestamp && previousTopTimestamp > 0L)
+            )
+        previousTopChatId = topChatId
+        previousTopTimestamp = topChatTimestamp
+        if (topChanged && hadPreviousTop) {
+            if (selectedChatId != null) {
+                hasPendingTopBumpWhileInChat = true
+                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                    listState.scrollToItem(0)
+                }
+            } else if (listState.firstVisibleItemIndex <= 2) {
+                if (reduced) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+            }
+        }
+    }
+
+    LaunchedEffect(selectedChatId) {
+        val returnedChatId = previousSelectedChatId
+        val justReturnedFromChat = returnedChatId != null && selectedChatId == null
+        previousSelectedChatId = selectedChatId
+        if (justReturnedFromChat) {
+            val shouldScrollTop = hasPendingTopBumpWhileInChat ||
+                (returnedChatId != null && rows.firstOrNull()?.chatId == returnedChatId)
+            hasPendingTopBumpWhileInChat = false
+            if (shouldScrollTop && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+                if (reduced) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+            }
+        }
+    }
+
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -640,7 +683,7 @@ private fun FilterChatListPage(
         } else {
             items(
                 count = rows.size,
-                key = { index -> "thread_${pageFilter.name}_${rows[index].chatId}" },
+                key = { index -> rows[index].chatId },
                 contentType = { index -> rows[index].contentType }
             ) { index ->
                 val row = rows[index]

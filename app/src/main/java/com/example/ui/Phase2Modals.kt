@@ -6,6 +6,8 @@ import android.graphics.Paint
 import android.net.Uri
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -14,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -51,6 +56,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,7 +65,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -69,6 +74,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -108,6 +114,19 @@ import com.example.R
 import com.example.data.ChatSchemaConstants
 import com.example.data.GifItem
 
+private val ShareSheetBackground = Color(0xFF0F212C)
+private val ShareSheetCardSurface = Color(0xFF162E3D)
+private val ShareSheetBorder = Color.White.copy(alpha = 0.08f)
+private val ShareSheetGalleryAccent = Color(0xFF38BDF8)
+private val ShareSheetGalleryIcon = Color(0xFF7DD3FC)
+private val ShareSheetCameraAccent = Color(0xFF34D399)
+private val ShareSheetCameraIcon = Color(0xFF6EE7B7)
+private val ShareSheetRecordAccent = Color(0xFFFB923C)
+private val ShareSheetVideoAccent = Color(0xFFA78BFA)
+private val ShareSheetFileAccent = Color(0xFFFBBF24)
+private val ShareSheetPollAccent = Color(0xFF34D399)
+private val ShareSheetDoodleAccent = Color(0xFFF472B6)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AttachmentPickerSheet(
@@ -121,116 +140,355 @@ fun AttachmentPickerSheet(
     onRecordVideo: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        containerColor = ShareSheetBackground,
+        contentColor = Color.White,
+        tonalElevation = 0.dp,
+        shape = sheetShape,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .wrapContentHeight()
+                .clip(sheetShape)
+                .background(ShareSheetBackground)
+                .border(BorderStroke(1.dp, ShareSheetBorder), sheetShape)
                 .navigationBarsPadding()
-                .padding(bottom = 20.dp)
+                .padding(bottom = 18.dp)
+                .testTag("share_in_chat_sheet")
         ) {
-            Text(
-                text = stringResource(R.string.attach_sheet_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-            )
-            ListItem(
-                headlineContent = { Text("Take Photo") },
-                supportingContent = { Text("Capture directly with your camera") },
-                leadingContent = {
-                    Icon(Icons.Rounded.PhotoCamera, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                },
+            // Centered drag handle pill
+            Box(
                 modifier = Modifier
-                    .clickable {
-                        onDismiss()
-                        onTakePhoto()
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.22f))
+                )
+            }
+
+            // Crisp header row: "Share in Chat" + subtle 32.dp circular close button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.attach_sheet_title),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.2).sp
+                    ),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(bounded = true, radius = 20.dp, color = Color.White)
+                        ) {
+                            com.example.data.FeedbackManager.playUiTap()
+                            onDismiss()
+                        }
+                        .testTag("attach_sheet_close_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.close_desc),
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
-                    .testTag("attach_option_take_photo")
-            )
-            ListItem(
-                headlineContent = { Text("Record Video") },
-                supportingContent = { Text("Record a clip up to 60s (25 MB max)") },
-                leadingContent = {
-                    Icon(Icons.Rounded.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                },
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Tier 1: Primary Media Hero Row (Gallery + Camera)
+            Row(
                 modifier = Modifier
-                    .clickable {
-                        onDismiss()
-                        onRecordVideo()
-                    }
-                    .testTag("attach_option_record_video")
-            )
-            ListItem(
-                headlineContent = { Text("Gallery (Photos & Videos)") },
-                supportingContent = { Text("Select up to 10 photos or videos as an album") },
-                leadingContent = {
-                    Icon(Icons.Rounded.Image, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                },
-                modifier = Modifier
-                    .clickable {
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ShareHeroActionCard(
+                    title = "Gallery",
+                    subtitle = "Photos & clips",
+                    icon = Icons.Rounded.Image,
+                    badgeTint = ShareSheetGalleryAccent.copy(alpha = 0.16f),
+                    iconTint = ShareSheetGalleryIcon,
+                    testTag = "attach_option_photo",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        com.example.data.FeedbackManager.playUiTap()
                         onDismiss()
                         onPickPhoto()
                     }
-                    .testTag("attach_option_photo")
-            )
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.attach_video)) },
-                supportingContent = { Text(stringResource(R.string.attach_video_sub)) },
-                leadingContent = {
-                    Icon(Icons.Rounded.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                },
+                )
+                ShareHeroActionCard(
+                    title = "Camera",
+                    subtitle = "Take photo",
+                    icon = Icons.Rounded.PhotoCamera,
+                    badgeTint = ShareSheetCameraAccent.copy(alpha = 0.16f),
+                    iconTint = ShareSheetCameraIcon,
+                    testTag = "attach_option_take_photo",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        com.example.data.FeedbackManager.playUiTap()
+                        onDismiss()
+                        onTakePhoto()
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Tier 2: Balanced 5-Action Quick Row (Record, Video, File, Poll, Doodle)
+            Row(
                 modifier = Modifier
-                    .clickable {
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ShareQuickActionTile(
+                    label = "Record",
+                    icon = Icons.Rounded.Videocam,
+                    accent = ShareSheetRecordAccent,
+                    testTag = "attach_option_record_video",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        com.example.data.FeedbackManager.playUiTap()
+                        onDismiss()
+                        onRecordVideo()
+                    }
+                )
+                ShareQuickActionTile(
+                    label = "Video",
+                    icon = Icons.Rounded.VideoLibrary,
+                    accent = ShareSheetVideoAccent,
+                    testTag = "attach_option_video",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        com.example.data.FeedbackManager.playUiTap()
                         onDismiss()
                         onPickVideo()
                     }
-                    .testTag("attach_option_video")
-            )
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.attach_file)) },
-                supportingContent = { Text(stringResource(R.string.attach_file_sub)) },
-                leadingContent = {
-                    Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                },
-                modifier = Modifier
-                    .clickable {
+                )
+                ShareQuickActionTile(
+                    label = "File",
+                    icon = Icons.Rounded.AttachFile,
+                    accent = ShareSheetFileAccent,
+                    testTag = "attach_option_file",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        com.example.data.FeedbackManager.playUiTap()
                         onDismiss()
                         onPickFile()
                     }
-                    .testTag("attach_option_file")
-            )
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.attach_poll)) },
-                supportingContent = { Text(stringResource(R.string.attach_poll_sub)) },
-                leadingContent = {
-                    Icon(Icons.Rounded.Poll, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                },
-                modifier = Modifier
-                    .clickable {
+                )
+                ShareQuickActionTile(
+                    label = "Poll",
+                    icon = Icons.Rounded.Poll,
+                    accent = ShareSheetPollAccent,
+                    testTag = "attach_option_poll",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        com.example.data.FeedbackManager.playUiTap()
                         onDismiss()
                         onCreatePoll()
                     }
-                    .testTag("attach_option_poll")
-            )
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.attach_doodle)) },
-                supportingContent = { Text(stringResource(R.string.attach_doodle_sub)) },
-                leadingContent = {
-                    Icon(Icons.Rounded.Brush, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                },
-                modifier = Modifier
-                    .clickable {
+                )
+                ShareQuickActionTile(
+                    label = "Doodle",
+                    icon = Icons.Rounded.Brush,
+                    accent = ShareSheetDoodleAccent,
+                    testTag = "attach_option_doodle",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        com.example.data.FeedbackManager.playUiTap()
                         onDismiss()
                         onOpenDoodle()
                     }
-                    .testTag("attach_option_doodle")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShareHeroActionCard(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    badgeTint: Color,
+    iconTint: Color,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
+        label = "share_hero_scale"
+    )
+    val cardShape = RoundedCornerShape(18.dp)
+
+    Row(
+        modifier = modifier
+            .height(66.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(cardShape)
+            .background(ShareSheetCardSurface)
+            .border(BorderStroke(1.dp, ShareSheetBorder), cardShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true, color = iconTint),
+                onClick = onClick
+            )
+            .padding(horizontal = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(badgeTint),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = iconTint,
+                modifier = Modifier.size(21.dp)
             )
         }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 18.sp
+                ),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp
+                ),
+                color = Color.White.copy(alpha = 0.65f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShareQuickActionTile(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
+        label = "share_quick_scale"
+    )
+    val tileShape = RoundedCornerShape(16.dp)
+    val hitShape = RoundedCornerShape(16.dp)
+
+    Column(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(hitShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true, color = accent),
+                onClick = onClick
+            )
+            .padding(vertical = 2.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(50.dp)
+                .clip(tileShape)
+                .background(ShareSheetCardSurface)
+                .background(accent.copy(alpha = 0.14f))
+                .border(BorderStroke(1.dp, accent.copy(alpha = 0.22f)), tileShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = accent,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 14.sp
+            ),
+            color = Color.White.copy(alpha = 0.88f),
+            maxLines = 1,
+            softWrap = false,
+            textAlign = TextAlign.Center
+        )
     }
 }
 

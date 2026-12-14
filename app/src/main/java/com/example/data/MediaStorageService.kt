@@ -24,13 +24,24 @@ data class UploadResult(
     val providerLabel: String
 )
 
+@androidx.compose.runtime.Immutable
 data class GifItem(
     val id: String,
     val title: String,
     val url: String,
     val tags: List<String> = emptyList(),
-    val emojiBadge: String = ""
-)
+    val emojiBadge: String = "",
+    val previewUrl: String = url,
+    val width: Int = 0,
+    val height: Int = 0
+) {
+    val aspectRatio: Float
+        get() = if (width > 0 && height > 0) {
+            (width.toFloat() / height.toFloat()).coerceIn(0.7f, 1.6f)
+        } else {
+            1.2f
+        }
+}
 
 class MediaStorageService {
     private suspend fun storageToken(): String = if (!BuildConfig.FIREBASE_STORAGE_AUTH) supabasePublishableKey else FirebaseProvider.getAuth().getOrThrow()
@@ -71,8 +82,21 @@ class MediaStorageService {
     val isBackblazeConfigured: Boolean
         get() = b2PresignUrl.startsWith("https://")
 
+    val giphyApiKey: String
+        get() = BuildConfig.GIPHY_API_KEY.trim().let { raw ->
+            if (raw.isBlank() ||
+                raw.equals(PLACEHOLDER_GIPHY_KEY, ignoreCase = true) ||
+                raw.startsWith("YOUR_", ignoreCase = true) ||
+                raw.startsWith("PASTE_", ignoreCase = true)
+            ) {
+                ""
+            } else {
+                raw
+            }
+        }
+
     val isGiphyConfigured: Boolean
-        get() = false
+        get() = giphyApiKey.isNotBlank()
 
     val maxVideoBytes: Long
         get() = if (isBackblazeConfigured) MAX_B2_BYTES else MAX_SUPABASE_VIDEO_BYTES
