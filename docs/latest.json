@@ -1,8 +1,8 @@
 {
-  "versionCode": 105,
+  "versionCode": 109,
   "versionName": "2.12",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.12-105/Morgan-v2.12.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.12-109/Morgan-v2.12.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(docs): overhaul web showcase with neo-brutalist styling and dynamic release fetching",
-  "publishedAt": "2026-12-14T21:33:50Z"
+  "releaseNotes": "feat: add location tracking, Supabase keepalive, and DJ features to app",
+  "publishedAt": "2026-12-14T22:32:46Z"
 }
