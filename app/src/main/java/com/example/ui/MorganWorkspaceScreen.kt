@@ -2637,7 +2637,8 @@ fun MorganWorkspaceScreen(
             onSelectGif = viewModel::sendGif,
             onUploadCustomGifUri = { uri -> viewModel.sendCustomGifUri(context, uri) },
             onSelectCategory = viewModel::selectGifCategory,
-            onRetry = viewModel::retryGifFetch
+            onRetry = viewModel::retryGifFetch,
+            chatTheme = themeSettings.chatTheme
         )
     }
 

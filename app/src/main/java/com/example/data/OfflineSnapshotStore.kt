@@ -37,8 +37,25 @@ object OfflineSnapshotStore {
     const val TOP_RECENT_MESSAGES_PER_CHAT = 15
     private const val MAX_DIRECTORY_USERS = 200
     private const val MAX_RIVALRIES = 60
+    private const val STALE_CACHE_MAX_AGE_MS = 30L * 24L * 60L * 60L * 1000L // 30 days
 
     private val ioLock = Any()
+
+    private fun isCacheStale(updatedAtMs: Long, file: File): Boolean {
+        val effectiveTs = when {
+            updatedAtMs > 0L -> updatedAtMs
+            file.exists() -> file.lastModified()
+            else -> 0L
+        }
+        if (effectiveTs <= 0L) return false
+        return (System.currentTimeMillis() - effectiveTs) > STALE_CACHE_MAX_AGE_MS
+    }
+
+    private fun safeDeleteFile(file: File) {
+        synchronized(ioLock) {
+            runCatching { if (file.exists()) file.delete() }
+        }
+    }
 
     data class FastStage1Snapshot(
         val profile: UserProfile?,
@@ -344,6 +361,10 @@ object OfflineSnapshotStore {
             old.username != fresh.username ||
             old.photoURL != fresh.photoURL ||
             old.bio != fresh.bio ||
+            old.city != fresh.city ||
+            old.latitude != fresh.latitude ||
+            old.longitude != fresh.longitude ||
+            old.locationUpdatedAt != fresh.locationUpdatedAt ||
             old.statusMessage != fresh.statusMessage ||
             old.followersCount != fresh.followersCount ||
             old.followingCount != fresh.followingCount ||
@@ -362,7 +383,11 @@ object OfflineSnapshotStore {
         runCatching {
             val arr = JSONArray()
             usersById.values.take(MAX_DIRECTORY_USERS).forEach { arr.put(encodeUserProfile(it)) }
-            atomicWriteText(usersDirectoryFile(context), arr.toString())
+            val wrapper = JSONObject().apply {
+                put("updatedAt", System.currentTimeMillis())
+                put("users", arr)
+            }
+            atomicWriteText(usersDirectoryFile(context), wrapper.toString())
         }.onFailure { Log.w(TAG, "saveUsersDirectory failed: ${it.message}") }
     }
 
@@ -376,9 +401,13 @@ object OfflineSnapshotStore {
         runCatching {
             val file = usersDirectoryFile(context)
             if (!file.exists()) return@withContext
-            val raw = file.readText()
+            val raw = file.readText().trim()
             if (raw.isBlank()) return@withContext
-            val arr = JSONArray(raw)
+            val arr = if (raw.startsWith("{")) {
+                JSONObject(raw).optJSONArray("users") ?: return@withContext
+            } else {
+                JSONArray(raw)
+            }
             var changed = false
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -389,7 +418,11 @@ object OfflineSnapshotStore {
                 }
             }
             if (changed) {
-                atomicWriteText(file, arr.toString())
+                val wrapper = JSONObject().apply {
+                    put("updatedAt", System.currentTimeMillis())
+                    put("users", arr)
+                }
+                atomicWriteText(file, wrapper.toString())
             }
         }.onFailure { Log.w(TAG, "updateUserWorldVisibility failed: ${it.message}") }
     }
@@ -637,63 +670,105 @@ object OfflineSnapshotStore {
         decodeUserProfile(JSONObject(raw))
     }.getOrNull()
 
-    private fun readChats(context: Context, uid: String): List<ChatRoom> = runCatching {
-        val modernRaw = safeReadText(chatsIndexFile(context))?.takeIf { it.isNotBlank() }
-        val arr: JSONArray? = if (modernRaw != null) {
-            val trimmed = modernRaw.trim()
-            if (trimmed.startsWith("{")) {
-                val obj = JSONObject(trimmed)
-                val ownerUid = obj.optString("uid").trim()
-                if (ownerUid.isNotBlank() && ownerUid != uid) {
-                    null
+    private fun readChats(context: Context, uid: String): List<ChatRoom> {
+        val modernFile = chatsIndexFile(context)
+        return runCatching {
+            val modernRaw = safeReadText(modernFile)?.takeIf { it.isNotBlank() }
+            val arr: JSONArray? = if (modernRaw != null) {
+                val trimmed = modernRaw.trim()
+                if (trimmed.startsWith("{")) {
+                    val obj = JSONObject(trimmed)
+                    val ownerUid = obj.optString("uid").trim()
+                    val updatedAt = obj.optLong("updatedAt", 0L)
+                    if (isCacheStale(updatedAt, modernFile)) {
+                        Log.i(TAG, "chats_index.json is older than 30 days — resetting stale index for clean full sync")
+                        safeDeleteFile(modernFile)
+                        null
+                    } else if (ownerUid.isNotBlank() && ownerUid != uid) {
+                        null
+                    } else {
+                        obj.optJSONArray("chats")
+                    }
                 } else {
-                    obj.optJSONArray("chats")
+                    if (isCacheStale(0L, modernFile)) {
+                        safeDeleteFile(modernFile)
+                        null
+                    } else {
+                        JSONArray(trimmed)
+                    }
                 }
             } else {
-                JSONArray(trimmed)
+                val legacyFile = legacyChatsIndexFile(context, uid).takeIf { it.exists() }
+                    ?: legacyChatsFile(context, uid)
+                val legacyRaw = safeReadText(legacyFile)?.takeIf { it.isNotBlank() }
+                if (legacyRaw != null && !isCacheStale(0L, legacyFile)) JSONArray(legacyRaw) else null
             }
-        } else {
-            val legacyRaw = (safeReadText(legacyChatsIndexFile(context, uid)) ?: safeReadText(legacyChatsFile(context, uid)))
-                ?.takeIf { it.isNotBlank() }
-            if (legacyRaw != null) JSONArray(legacyRaw) else null
-        }
-        if (arr == null) return emptyList()
-        val out = ArrayList<ChatRoom>(arr.length())
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            decodeChatRoom(obj)?.let { out.add(it) }
-        }
-        out.sortedByDescending { it.lastMessageTimestampMs }
-    }.getOrDefault(emptyList())
+            if (arr == null) return emptyList()
+            val out = ArrayList<ChatRoom>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                decodeChatRoom(obj)?.let { out.add(it) }
+            }
+            out.sortedByDescending { it.lastMessageTimestampMs }
+        }.onFailure { err ->
+            Log.w(TAG, "chats_index.json deserialization failed — clearing corrupt cache for full sync: ${err.message}")
+            safeDeleteFile(modernFile)
+        }.getOrDefault(emptyList())
+    }
 
-    private fun readPerChatMessages(context: Context, uid: String, chatId: String): CachedChatMessages = runCatching {
-        val raw = safeReadText(perChatFile(context, chatId))?.takeIf { it.isNotBlank() }
-        if (raw != null) {
-            val obj = JSONObject(raw)
-            val ownerUid = obj.optString("uid").trim()
-            if (ownerUid.isNotBlank() && ownerUid != uid) {
+    private fun readPerChatMessages(context: Context, uid: String, chatId: String): CachedChatMessages {
+        val chatFile = perChatFile(context, chatId)
+        return runCatching {
+            val raw = safeReadText(chatFile)?.takeIf { it.isNotBlank() }
+            if (raw != null) {
+                val obj = JSONObject(raw)
+                val ownerUid = obj.optString("uid").trim()
+                if (ownerUid.isNotBlank() && ownerUid != uid) {
+                    return CachedChatMessages(emptyList(), 0L)
+                }
+                val updatedAt = obj.optLong("updatedAt", 0L)
+                val arr = obj.optJSONArray("messages")
+                val list = ArrayList<ChatMessage>(arr?.length() ?: 0)
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val mObj = arr.optJSONObject(i) ?: continue
+                        decodeChatMessage(mObj)?.let { list.add(it) }
+                    }
+                }
+                if (isCacheStale(updatedAt, chatFile)) {
+                    // Cache is older than 30 days: reset ONLY the delta cursor (lastSyncedMessageTimestamp = 0L)
+                    // so Firestore runs a clean background full-sync without crashing or blanking cached UI.
+                    Log.i(TAG, "chat_$chatId.json is older than 30 days — resetting delta cursor to 0 for full sync")
+                    runCatching {
+                        obj.put("lastSyncedMessageTimestamp", 0L)
+                        obj.put("updatedAt", System.currentTimeMillis())
+                        atomicWriteText(chatFile, obj.toString())
+                    }
+                    return CachedChatMessages(
+                        messages = list.takeLast(MAX_MESSAGES_PER_CHAT),
+                        lastSyncedMessageTimestamp = 0L
+                    )
+                }
+                val syncedTs = maxOf(
+                    obj.optLong("lastSyncedMessageTimestamp", 0L),
+                    list.maxOfOrNull { it.createdAt?.toDate()?.time ?: it.serverTimestampMs } ?: 0L
+                )
+                return CachedChatMessages(messages = list.takeLast(MAX_MESSAGES_PER_CHAT), lastSyncedMessageTimestamp = syncedTs)
+            }
+            // One-time graceful fallback to legacy bundled messages_{uid}.json if present
+            val legacyFile = legacyMessagesFile(context, uid)
+            if (isCacheStale(0L, legacyFile)) {
                 return CachedChatMessages(emptyList(), 0L)
             }
-            val arr = obj.optJSONArray("messages")
-            val list = ArrayList<ChatMessage>(arr?.length() ?: 0)
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val mObj = arr.optJSONObject(i) ?: continue
-                    decodeChatMessage(mObj)?.let { list.add(it) }
-                }
-            }
-            val syncedTs = maxOf(
-                obj.optLong("lastSyncedMessageTimestamp", 0L),
-                list.maxOfOrNull { it.createdAt?.toDate()?.time ?: it.serverTimestampMs } ?: 0L
-            )
-            return CachedChatMessages(messages = list.takeLast(MAX_MESSAGES_PER_CHAT), lastSyncedMessageTimestamp = syncedTs)
-        }
-        // One-time graceful fallback to legacy bundled messages_{uid}.json if present
-        val legacyMap = readLegacyMessagesMap(context, uid)
-        val fallbackMsgs = legacyMap[chatId].orEmpty().takeLast(MAX_MESSAGES_PER_CHAT)
-        val fallbackTs = fallbackMsgs.maxOfOrNull { it.createdAt?.toDate()?.time ?: it.serverTimestampMs } ?: 0L
-        CachedChatMessages(messages = fallbackMsgs, lastSyncedMessageTimestamp = fallbackTs)
-    }.getOrDefault(CachedChatMessages(emptyList(), 0L))
+            val legacyMap = readLegacyMessagesMap(context, uid)
+            val fallbackMsgs = legacyMap[chatId].orEmpty().takeLast(MAX_MESSAGES_PER_CHAT)
+            val fallbackTs = fallbackMsgs.maxOfOrNull { it.createdAt?.toDate()?.time ?: it.serverTimestampMs } ?: 0L
+            CachedChatMessages(messages = fallbackMsgs, lastSyncedMessageTimestamp = fallbackTs)
+        }.onFailure { err ->
+            Log.w(TAG, "chat_$chatId.json deserialization failed — resetting stale cursor & corrupt cache: ${err.message}")
+            safeDeleteFile(chatFile)
+        }.getOrDefault(CachedChatMessages(emptyList(), 0L))
+    }
 
     private fun readLegacyMessagesMap(context: Context, uid: String): Map<String, List<ChatMessage>> = runCatching {
         val raw = safeReadText(legacyMessagesFile(context, uid))?.takeIf { it.isNotBlank() } ?: return emptyMap()
@@ -715,19 +790,49 @@ object OfflineSnapshotStore {
         out
     }.getOrDefault(emptyMap())
 
-    private fun readUsersDirectory(context: Context): Map<String, UserProfile> = runCatching {
-        val raw = (safeReadText(usersDirectoryFile(context)) ?: safeReadText(legacyUsersDirectoryFile(context)))
-            ?.takeIf { it.isNotBlank() } ?: return emptyMap()
-        val arr = JSONArray(raw)
-        val out = LinkedHashMap<String, UserProfile>(arr.length())
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val u = decodeUserProfile(obj) ?: continue
-            val key = u.uid.ifBlank { u.id }
-            if (key.isNotBlank()) out[key] = u
-        }
-        out
-    }.getOrDefault(emptyMap())
+    private fun readUsersDirectory(context: Context): Map<String, UserProfile> {
+        val modernFile = usersDirectoryFile(context)
+        return runCatching {
+            val modernRaw = safeReadText(modernFile)?.takeIf { it.isNotBlank() }
+            val arr: JSONArray? = if (modernRaw != null) {
+                val trimmed = modernRaw.trim()
+                if (trimmed.startsWith("{")) {
+                    val obj = JSONObject(trimmed)
+                    val updatedAt = obj.optLong("updatedAt", 0L)
+                    if (isCacheStale(updatedAt, modernFile)) {
+                        Log.i(TAG, "users_directory.json is older than 30 days — resetting stale cache")
+                        safeDeleteFile(modernFile)
+                        null
+                    } else {
+                        obj.optJSONArray("users")
+                    }
+                } else {
+                    if (isCacheStale(0L, modernFile)) {
+                        safeDeleteFile(modernFile)
+                        null
+                    } else {
+                        JSONArray(trimmed)
+                    }
+                }
+            } else {
+                val legacyFile = legacyUsersDirectoryFile(context)
+                val legacyRaw = safeReadText(legacyFile)?.takeIf { it.isNotBlank() }
+                if (legacyRaw != null && !isCacheStale(0L, legacyFile)) JSONArray(legacyRaw) else null
+            }
+            if (arr == null) return emptyMap()
+            val out = LinkedHashMap<String, UserProfile>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val u = decodeUserProfile(obj) ?: continue
+                val key = u.uid.ifBlank { u.id }
+                if (key.isNotBlank()) out[key] = u
+            }
+            out
+        }.onFailure { err ->
+            Log.w(TAG, "users_directory.json deserialization failed — clearing corrupt cache: ${err.message}")
+            safeDeleteFile(modernFile)
+        }.getOrDefault(emptyMap())
+    }
 
     private fun readRivalries(context: Context, uid: String): Map<String, LudoRivalryRecord> = runCatching {
         val raw = (safeReadText(rivalriesFile(context, uid)) ?: safeReadText(legacyRivalriesFile(context, uid)))
@@ -787,6 +892,9 @@ object OfflineSnapshotStore {
             put("bio", u.bio)
             put("statusMessage", u.statusMessage)
             put("city", u.city)
+            u.latitude?.let { put("latitude", it) }
+            u.longitude?.let { put("longitude", it) }
+            u.locationUpdatedAt?.let { put("locationUpdatedAt", it) }
             put("interests", JSONArray(u.interests))
             put("theme", u.theme)
             put("lastSeenMs", u.lastSeen?.toDate()?.time ?: 0L)
@@ -938,6 +1046,9 @@ object OfflineSnapshotStore {
             bio = obj.optString("bio"),
             statusMessage = obj.optString("statusMessage"),
             city = obj.optString("city"),
+            latitude = if (obj.has("latitude") && !obj.isNull("latitude")) obj.optDouble("latitude").takeIf { !it.isNaN() } else null,
+            longitude = if (obj.has("longitude") && !obj.isNull("longitude")) obj.optDouble("longitude").takeIf { !it.isNaN() } else null,
+            locationUpdatedAt = if (obj.has("locationUpdatedAt") && !obj.isNull("locationUpdatedAt")) obj.optLong("locationUpdatedAt", 0L).takeIf { it > 0L } else null,
             interests = decodeStringList(obj.optJSONArray("interests")),
             theme = obj.optString("theme", "noir"),
             lastSeen = obj.optLong("lastSeenMs", 0L).takeIf { it > 0L }?.let { Timestamp(Date(it)) },

@@ -118,6 +118,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.ChatRoom
+import com.example.data.DjPlaybackStatus
 import com.example.data.FeedbackManager
 import com.example.data.UserProfile
 import com.example.data.VoiceCallManager
@@ -128,16 +129,21 @@ import com.example.games.GameWaitingRoomView
 import com.example.games.WaitingRoomChatMessage
 import com.example.games.WaitingRoomSeat
 import com.example.games.tokenFResultReveal
+import com.example.ui.components.DjTriggerButton
 import com.example.ui.components.KineticStickerCard
 import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
+import com.example.ui.components.NowPlayingPill
+import com.example.ui.components.RoomDjPalette
+import com.example.ui.components.RoomDjSheet
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.withTabularDigits
+import kotlinx.coroutines.flow.flowOf
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -198,10 +204,12 @@ fun DotsGameScreen(
     val soundEnabled by FeedbackManager.soundEnabled.collectAsStateWithLifecycle()
     val hapticsEnabled by FeedbackManager.hapticsEnabled.collectAsStateWithLifecycle()
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val localDjState by VoiceCallManager.djState.collectAsStateWithLifecycle()
 
     var showLeaveDialog by remember { mutableStateOf(false) }
     var showInviteSheet by remember { mutableStateOf(false) }
     var showChatDrawer by remember { mutableStateOf(false) }
+    var showRoomDjSheet by remember(room?.meta?.roomCode) { mutableStateOf(false) }
     var unreadChatCount by remember(room?.meta?.roomCode) { mutableIntStateOf(0) }
     var lastSeenChatCount by remember(room?.meta?.roomCode) { mutableIntStateOf(0) }
     var activeSpeechPill by remember(room?.meta?.roomCode) { mutableStateOf<DotsChatMessage?>(null) }
@@ -212,6 +220,28 @@ fun DotsGameScreen(
         VoiceCallManager.sanitizeChannelId("dots_${roomCode.uppercase()}")
     }
     val isInVoice = voiceState.isInChannel(voiceChannelId)
+    val roomDjFlow = remember(voiceChannelId, roomCode) {
+        if (roomCode.isNotBlank()) VoiceCallManager.observeChannelDjState(voiceChannelId)
+        else flowOf(null)
+    }
+    val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
+    val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
+    val isDotsDjPlaying = isInVoice && (
+        (localDjState.activeChannelId == voiceChannelId && localDjState.status == DjPlaybackStatus.PLAYING) ||
+            (roomDjState?.isPlaying == true)
+        )
+    val isDotsDjActive = isInVoice && (
+        (localDjState.activeChannelId == voiceChannelId && localDjState.isBroadcasting) ||
+            (roomDjState?.isActive == true)
+        )
+
+    LaunchedEffect(localDjState.toastMessage, showRoomDjSheet) {
+        if (!showRoomDjSheet) {
+            val msg = localDjState.toastMessage ?: return@LaunchedEffect
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            VoiceCallManager.clearDjToast()
+        }
+    }
 
     LaunchedEffect(isInVoice) {
         FeedbackManager.setVoiceDucking(isInVoice)
@@ -638,11 +668,34 @@ fun DotsGameScreen(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = if (isInVoice) "Live" else "Voice",
+                            text = when {
+                                isInVoice && voiceState.isReconnecting -> "Reconnecting voice…"
+                                isInVoice -> "Live"
+                                else -> "Voice"
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (isInVoice) colors.secondary else colors.textPrimary
+                            color = when {
+                                isInVoice && voiceState.isReconnecting -> colors.accentGold
+                                isInVoice -> colors.secondary
+                                else -> colors.textPrimary
+                            }
                         )
                     }
+                }
+
+                if (isInVoice) {
+                    DjTriggerButton(
+                        isPlaying = isDotsDjPlaying,
+                        isActive = isDotsDjActive,
+                        accentColor = djPalette.accent,
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            showRoomDjSheet = true
+                        },
+                        size = 36.dp,
+                        compactCircle = true,
+                        testTag = "dots_room_dj_button"
+                    )
                 }
 
                 IconButton(
@@ -686,6 +739,31 @@ fun DotsGameScreen(
                         modifier = Modifier.size(18.dp)
                     )
                 }
+            }
+
+            NowPlayingPill(
+                djState = roomDjState,
+                palette = djPalette,
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    if (isInVoice) {
+                        showRoomDjSheet = true
+                    } else {
+                        Toast.makeText(context, "Join Live Voice to open Room DJ.", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 2.dp)
+            )
+
+            if (showRoomDjSheet && isInVoice) {
+                RoomDjSheet(
+                    djUsername = currentUserName.ifBlank { "Player" },
+                    roomDjState = roomDjState,
+                    palette = djPalette,
+                    onDismiss = { showRoomDjSheet = false }
+                )
             }
 
             // 2. Fixed 36dp Out-of-Board Status Ticker

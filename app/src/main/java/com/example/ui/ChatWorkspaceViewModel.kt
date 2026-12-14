@@ -4168,10 +4168,13 @@ class ChatWorkspaceViewModel(
     suspend fun saveMandatoryProfile(
         displayName: String,
         username: String,
-        email: String,
-        tenDigitPhone: String,
-        bio: String,
-        city: String
+        email: String = "",
+        tenDigitPhone: String = "",
+        bio: String = "",
+        city: String = "",
+        latitude: Double? = null,
+        longitude: Double? = null,
+        locationUpdatedAt: Long? = null
     ): Result<Unit> {
         val current = currentUserProfile.value ?: fallbackCurrentUserProfile()
         val resolvedPreviousUsername = current.username.trim()
@@ -4185,7 +4188,10 @@ class ChatWorkspaceViewModel(
             tenDigitPhone = tenDigitPhone,
             bio = bio,
             city = city,
-            photoUrl = current.photoURL
+            photoUrl = current.photoURL,
+            latitude = latitude,
+            longitude = longitude,
+            locationUpdatedAt = locationUpdatedAt
         )
         return res.map { updated ->
             val merged = current.copy(
@@ -4197,6 +4203,9 @@ class ChatWorkspaceViewModel(
                 phoneNumber = updated.phoneNumber,
                 bio = updated.bio,
                 city = updated.city,
+                latitude = updated.latitude ?: current.latitude,
+                longitude = updated.longitude ?: current.longitude,
+                locationUpdatedAt = updated.locationUpdatedAt ?: current.locationUpdatedAt,
                 profileCompleted = true,
                 accountSetupCompleted = true
             )

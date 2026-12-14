@@ -129,6 +129,9 @@ data class UserProfile(
     val bio: String = "",
     val statusMessage: String = "",
     val city: String = "",
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val locationUpdatedAt: Long? = null,
     val interests: List<String> = emptyList(),
     val searchKeywords: List<String> = emptyList(),
     val theme: String = "noir",
@@ -202,10 +205,9 @@ data class UserProfile(
 }
 
 /**
- * Strict client-side profile completion & format validator (format-only: zero OTP, zero verification emails).
- * A user profile is complete ONLY when displayName (min 2 chars), username (min 3 lowercase handle),
- * email (valid Patterns.EMAIL_ADDRESS, non-synthetic), and phone (+91 followed by strictly 10 digits)
- * are all valid.
+ * Client-side profile completion & format validator (format-only: zero OTP, zero verification emails).
+ * A user profile is complete when displayName (min 2 chars) and username (min 3 lowercase handle)
+ * are valid. Email and phone are strictly optional and validated ONLY if non-blank.
  */
 object ProfileCompletionValidator {
     private val INDIAN_PHONE_FULL_REGEX = Regex("^\\+91\\d{10}$")
@@ -230,6 +232,11 @@ object ProfileCompletionValidator {
         return android.util.Patterns.EMAIL_ADDRESS.matcher(trimmed).matches()
     }
 
+    fun isOptionalEmailValid(raw: String): Boolean {
+        val trimmed = raw.trim()
+        return trimmed.isEmpty() || isValidEmail(trimmed)
+    }
+
     /**
      * Extracts up to 10 Indian mobile digits from any stored phone format (`+919876543210`, `919876543210`, `9876543210`).
      */
@@ -249,9 +256,22 @@ object ProfileCompletionValidator {
 
     fun isValidTenDigitNumber(digits: String): Boolean = TEN_DIGITS_REGEX.matches(digits)
 
-    fun formatIndianPhone(tenDigits: String): String = "+91${tenDigits.filter { it.isDigit() }.take(10)}"
+    fun isOptionalTenDigitNumberValid(digits: String): Boolean {
+        val trimmed = digits.trim()
+        return trimmed.isEmpty() || isValidTenDigitNumber(trimmed)
+    }
+
+    fun formatIndianPhone(tenDigits: String): String {
+        val cleaned = tenDigits.filter { it.isDigit() }.take(10)
+        return if (cleaned.isEmpty()) "" else "+91$cleaned"
+    }
 
     fun isValidIndianPhone(raw: String): Boolean = INDIAN_PHONE_FULL_REGEX.matches(raw.trim())
+
+    fun isOptionalIndianPhoneValid(raw: String): Boolean {
+        val trimmed = raw.trim()
+        return trimmed.isEmpty() || isValidIndianPhone(trimmed)
+    }
 
     fun resolveEmail(
         profile: UserProfile?,
@@ -289,12 +309,7 @@ object ProfileCompletionValidator {
         if (profile == null) return false
         val name = profile.displayName.trim()
         val username = profile.username.trim().ifBlank { privateDetails?.username.orEmpty().trim() }
-        val email = resolveEmail(profile, privateDetails)
-        val phone = resolvePhone(profile, privateDetails)
-        return isValidDisplayName(name) &&
-            isValidUsername(username) &&
-            isValidEmail(email) &&
-            isValidIndianPhone(phone)
+        return isValidDisplayName(name) && isValidUsername(username)
     }
 }
 

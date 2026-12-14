@@ -76,8 +76,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.rounded.LibraryMusic
 import com.example.R
 import com.example.data.ChatRoom
+import com.example.data.DjSourceType
 import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
 import com.example.data.UserProfile
@@ -86,6 +88,8 @@ import com.example.ui.components.GradientActionButton
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
+import com.example.ui.components.RoomDjPalette
+import com.example.ui.components.RoomDjSheet
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
@@ -350,6 +354,57 @@ fun LudoLobbyScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+
+            // Quick-access Community Music Vault chip (browse & upload MP3s before joining a match)
+            var showGamesHubVaultSheet by remember { mutableStateOf(false) }
+            val hubDjPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
+            Surface(
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    showGamesHubVaultSheet = true
+                },
+                shape = CircleShape,
+                color = colors.primary.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .height(38.dp)
+                    .testTag("games_hub_music_vault_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LibraryMusic,
+                        contentDescription = "Open Community Music Vault",
+                        tint = colors.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Music Vault",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.sp
+                        ),
+                        color = colors.primary,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (showGamesHubVaultSheet) {
+                val uploaderHandle = remember(currentUser, myDisplayName) {
+                    currentUser?.username?.trim()?.ifBlank { myDisplayName } ?: myDisplayName.ifBlank { "member" }
+                }
+                RoomDjSheet(
+                    djUsername = uploaderHandle,
+                    roomDjState = null,
+                    palette = hubDjPalette,
+                    initialSource = DjSourceType.VAULT,
+                    onDismiss = { showGamesHubVaultSheet = false }
+                )
             }
         }
 

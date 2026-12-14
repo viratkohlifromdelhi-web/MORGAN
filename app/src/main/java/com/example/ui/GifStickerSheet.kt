@@ -22,26 +22,29 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FileUpload
-import androidx.compose.material.icons.rounded.Gif
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -67,19 +71,23 @@ import coil.compose.SubcomposeAsyncImage
 import com.example.data.FeedbackManager
 import com.example.data.GifItem
 import com.example.data.GifRepository
+import com.example.data.MorganChatTheme
 import com.example.ui.components.KineticStickerCard
 import com.example.ui.components.KineticStickerCategory
 import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.rememberMorganGifImageLoader
 import com.example.ui.components.rememberShimmerModifier
-import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.theme.morganBounceClick
+
+private val SHIMMER_ASPECT_RATIOS = listOf(1.35f, 0.85f, 1.05f, 1.50f, 0.90f, 1.25f)
 
 /**
  * Dual-mode GIF & Morgan Stickers bottom sheet:
- * - **GIFs** tab (default): real auto-playing animated GIFs from the configured GIPHY API
- *   (`Trending`, `Reactions`, `Funny`, `Gaming`, `Love` quick chips + 350ms debounced live search).
+ * - **GIFs** tab (default): gap-free 2-column `LazyVerticalStaggeredGrid` masonry wall of real
+ *   auto-playing animated GIFs from the configured GIPHY API using each GIF's natural aspect ratio.
  * - **Stickers** tab: preserves all curated Morgan kinetic reaction cards (`GG!`, `CLUTCH!`, `NO WAY`, etc.).
- * - **Pick GIF from Device**: zero-permission picker (`image/gif`) uploading directly to Supabase bucket `chat`.
+ * - **Device**: compact zero-permission picker (`image/gif`) uploading directly to Supabase bucket `chat`.
+ * - Dynamically matches the active [MorganChatTheme] surface and accent color.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,11 +98,37 @@ fun GifStickerSheet(
     onSelectGif: (GifItem) -> Unit,
     onUploadCustomGifUri: (Uri) -> Unit,
     onSelectCategory: (String) -> Unit = {},
-    onRetry: () -> Unit = {}
+    onRetry: () -> Unit = {},
+    chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val chatColors = MorganThemeDefaults.chatColors
     val gifImageLoader = rememberMorganGifImageLoader()
+
+    // Dynamic palette synchronized strictly with the active chat theme
+    val isLight = chatTheme == MorganChatTheme.OAT_LIGHT
+    val sheetSurface = when (chatTheme) {
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF0F212C)
+        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF1B1512)
+        MorganChatTheme.OAT_LIGHT -> Color(0xFFFAF6F0)
+    }
+    val sheetElevated = when (chatTheme) {
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF162D3B)
+        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF28201B)
+        MorganChatTheme.OAT_LIGHT -> Color(0xFFEFE9DF)
+    }
+    val sheetAccent = when (chatTheme) {
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF34D399)
+        MorganChatTheme.ESPRESSO_DARK -> Color(0xFFE85D2A)
+        MorganChatTheme.OAT_LIGHT -> Color(0xFF4F7955)
+    }
+    val onSheetAccent = when (chatTheme) {
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF062019)
+        MorganChatTheme.ESPRESSO_DARK -> Color.White
+        MorganChatTheme.OAT_LIGHT -> Color.White
+    }
+    val sheetTextPrimary = if (isLight) Color(0xFF1D1916) else Color(0xFFF3F7FA)
+    val sheetTextMuted = if (isLight) Color(0xFF6B625A) else Color(0xFF93A7B8)
+    val sheetHairline = if (isLight) Color.Black.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.09f)
 
     // 0 = Real GIFs (default), 1 = Morgan Stickers
     var activeSegment by rememberSaveable { mutableIntStateOf(0) }
@@ -124,7 +158,8 @@ fun GifStickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = sheetSurface,
+        contentColor = sheetTextPrimary,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -132,31 +167,58 @@ fun GifStickerSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 16.dp)
+                .padding(horizontal = 14.dp)
+                .padding(bottom = 14.dp)
                 .testTag("gif_sticker_sheet")
         ) {
-            // Header row + "Pick GIF from Device" button
+            // Compact Top Bar: Sleek segmented pill (GIFs | Stickers, 38.dp) + compact "Device" upload pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Surface(
+                    shape = RoundedCornerShape(19.dp),
+                    color = sheetElevated,
+                    border = BorderStroke(1.dp, sheetHairline),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .testTag("gif_picker_segment_toggle")
                 ) {
-                    Icon(
-                        imageVector = if (activeSegment == 0) Icons.Rounded.Gif else Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = chatColors.displayAccent,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Text(
-                        text = if (activeSegment == 0) "GIFs" else "Morgan Stickers",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        GifSegmentButton(
+                            label = "GIFs",
+                            selected = activeSegment == 0,
+                            accent = sheetAccent,
+                            onAccent = onSheetAccent,
+                            mutedColor = sheetTextMuted,
+                            testTag = "gif_segment_gifs",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                activeSegment = 0
+                            }
+                        )
+                        GifSegmentButton(
+                            label = "Stickers",
+                            selected = activeSegment == 1,
+                            accent = sheetAccent,
+                            onAccent = onSheetAccent,
+                            mutedColor = sheetTextMuted,
+                            testTag = "gif_segment_stickers",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                activeSegment = 1
+                            }
+                        )
+                    }
                 }
 
                 Surface(
@@ -165,25 +227,30 @@ fun GifStickerSheet(
                         customGifLauncher.launch("image/gif")
                     },
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                    modifier = Modifier.testTag("upload_custom_gif_button")
+                    color = sheetAccent.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, sheetAccent.copy(alpha = 0.36f)),
+                    modifier = Modifier
+                        .height(38.dp)
+                        .testTag("upload_custom_gif_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.FileUpload,
                             contentDescription = "Pick GIF from Device",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            tint = sheetAccent,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Pick GIF from Device",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            text = "Device",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = sheetAccent
                         )
                     }
                 }
@@ -191,90 +258,83 @@ fun GifStickerSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Sleek top segmented toggle: GIFs (default) | Stickers
+            // Compact Pill Search Bar (height = 42.dp, RoundedCornerShape(21.dp))
+            val activeQueryText = if (activeSegment == 0) state.query else stickerQuery
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(21.dp),
+                color = sheetElevated,
+                border = BorderStroke(1.dp, sheetHairline),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
-                    .testTag("gif_picker_segment_toggle")
+                    .height(42.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .padding(horizontal = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    GifSegmentButton(
-                        label = "GIFs",
-                        selected = activeSegment == 0,
-                        accent = chatColors.displayAccent,
-                        testTag = "gif_segment_gifs",
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = sheetTextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
                         modifier = Modifier.weight(1f),
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            activeSegment = 0
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (activeQueryText.isEmpty()) {
+                            Text(
+                                text = if (activeSegment == 0) {
+                                    "Search animated GIFs (funny, gg, shocked…)"
+                                } else {
+                                    "Filter Morgan stickers (GG, 6 AGAIN, clutch…)"
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                color = sheetTextMuted,
+                                maxLines = 1
+                            )
                         }
-                    )
-                    GifSegmentButton(
-                        label = "Stickers",
-                        selected = activeSegment == 1,
-                        accent = chatColors.displayAccent,
-                        testTag = "gif_segment_stickers",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            activeSegment = 1
-                        }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Search bar (live API search on GIFs tab, local filter on Stickers tab)
-            val activeQueryText = if (activeSegment == 0) state.query else stickerQuery
-            OutlinedTextField(
-                value = activeQueryText,
-                onValueChange = { next ->
-                    if (activeSegment == 0) onQueryChanged(next) else stickerQuery = next
-                },
-                placeholder = {
-                    Text(
-                        text = if (activeSegment == 0) {
-                            "Search animated GIFs (funny, gg, shocked…)"
-                        } else {
-                            "Filter Morgan stickers (GG, 6 AGAIN, clutch…)"
-                        },
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(19.dp))
-                },
-                trailingIcon = {
+                        BasicTextField(
+                            value = activeQueryText,
+                            onValueChange = { next ->
+                                if (activeSegment == 0) onQueryChanged(next) else stickerQuery = next
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.5.sp,
+                                color = sheetTextPrimary
+                            ),
+                            cursorBrush = SolidColor(sheetAccent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gif_sticker_search_input")
+                        )
+                    }
                     if (activeQueryText.isNotEmpty()) {
                         IconButton(
                             onClick = {
                                 if (activeSegment == 0) onQueryChanged("") else stickerQuery = ""
-                            }
+                            },
+                            modifier = Modifier.size(32.dp)
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                tint = sheetTextMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                     }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("gif_sticker_search_input")
-            )
+                }
+            }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(9.dp))
 
             if (activeSegment == 0) {
-                // Category Quick Chips querying the GIPHY API
+                // Slim Horizontal Category Chips (height = 32.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -291,48 +351,53 @@ fun GifStickerSheet(
                                 onSelectCategory(category)
                             },
                             shape = CircleShape,
-                            color = if (selected) {
-                                chatColors.displayAccent
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
+                            color = if (selected) sheetAccent else sheetElevated,
                             border = BorderStroke(
                                 1.dp,
-                                if (selected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant
+                                if (selected) Color.Transparent else sheetHairline
                             ),
-                            modifier = Modifier.testTag("gif_cat_${category.lowercase()}")
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("gif_cat_${category.lowercase()}")
                         ) {
-                            Text(
-                                text = category,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 13.dp)
+                            ) {
+                                Text(
+                                    text = category,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = if (selected) onSheetAccent else sheetTextPrimary
+                                )
+                            }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 when {
                     state.isLoading && state.items.isEmpty() -> {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
+                        LazyVerticalStaggeredGrid(
+                            columns = StaggeredGridCells.Fixed(2),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalItemSpacing = 8.dp,
                             contentPadding = PaddingValues(bottom = 8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 280.dp, max = 380.dp)
+                                .heightIn(min = 310.dp, max = 420.dp)
                         ) {
-                            items(6) {
+                            items(SHIMMER_ASPECT_RATIOS.size) { index ->
                                 val shimmer = rememberShimmerModifier()
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .aspectRatio(1.25f)
+                                        .aspectRatio(SHIMMER_ASPECT_RATIOS[index])
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .background(sheetElevated)
                                         .then(shimmer)
                                 )
                             }
@@ -354,7 +419,7 @@ fun GifStickerSheet(
                                 Text(
                                     text = state.errorMessage,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = sheetTextMuted,
                                     textAlign = TextAlign.Center
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -364,6 +429,10 @@ fun GifStickerSheet(
                                                 FeedbackManager.playUiTap()
                                                 onRetry()
                                             },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = sheetAccent,
+                                                contentColor = onSheetAccent
+                                            ),
                                             modifier = Modifier.testTag("gif_retry_button")
                                         ) {
                                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -377,7 +446,7 @@ fun GifStickerSheet(
                                             activeSegment = 1
                                         }
                                     ) {
-                                        Text("Open Stickers")
+                                        Text("Open Stickers", color = sheetAccent)
                                     }
                                 }
                             }
@@ -399,36 +468,38 @@ fun GifStickerSheet(
                                         "No trending GIFs available right now"
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = sheetTextMuted
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 TextButton(onClick = onRetry) {
-                                    Text("Try again")
+                                    Text("Try again", color = sheetAccent)
                                 }
                             }
                         }
                     }
 
                     else -> {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
+                        // Gap-free 2-Column Staggered Masonry Wall using each GIF's real aspectRatio (0.65f..1.8f)
+                        LazyVerticalStaggeredGrid(
+                            columns = StaggeredGridCells.Fixed(2),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalItemSpacing = 8.dp,
                             contentPadding = PaddingValues(bottom = 8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 280.dp, max = 380.dp)
+                                .heightIn(min = 310.dp, max = 420.dp)
                                 .testTag("gif_remote_grid")
                         ) {
                             items(state.items, key = { it.id }) { gif ->
                                 val cardShape = RoundedCornerShape(14.dp)
+                                val clampedRatio = gif.aspectRatio.coerceIn(0.65f, 1.8f)
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .aspectRatio(gif.aspectRatio.coerceIn(0.85f, 1.55f))
+                                        .aspectRatio(clampedRatio)
                                         .clip(cardShape)
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                        .clickable {
+                                        .background(sheetElevated)
+                                        .morganBounceClick(pressedScale = 0.96f, haptic = true, playSound = false) {
                                             FeedbackManager.playUiTap()
                                             onSelectGif(gif)
                                         }
@@ -445,6 +516,7 @@ fun GifStickerSheet(
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxSize()
+                                                    .background(sheetElevated)
                                                     .then(shimmer)
                                             )
                                         }
@@ -455,7 +527,7 @@ fun GifStickerSheet(
                     }
                 }
             } else {
-                // Stickers Tab: Existing Morgan Kinetic Reaction Cards
+                // Stickers Tab: Existing Morgan Kinetic Reaction Cards (themed cohesively)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -471,34 +543,35 @@ fun GifStickerSheet(
                                 stickerTabIndex = idx
                             },
                             shape = CircleShape,
-                            color = if (selected) {
-                                chatColors.displayAccent
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
+                            color = if (selected) sheetAccent else sheetElevated,
                             border = BorderStroke(
                                 1.dp,
-                                if (selected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant
+                                if (selected) Color.Transparent else sheetHairline
                             ),
-                            modifier = Modifier.testTag("gif_tab_${category.name.lowercase()}")
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("gif_tab_${category.name.lowercase()}")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                Text(text = category.iconEmoji)
+                                Text(text = category.iconEmoji, fontSize = 12.sp)
                                 Text(
                                     text = category.label,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = if (selected) onSheetAccent else sheetTextPrimary
                                 )
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 if (filteredStickers.isEmpty()) {
                     Box(
@@ -511,13 +584,13 @@ fun GifStickerSheet(
                             Text(
                                 text = "No stickers matched \"$stickerQuery\"",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = sheetTextMuted
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = "Switch to the GIFs tab to search millions of animated GIFs.",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
+                                color = sheetAccent
                             )
                         }
                     }
@@ -529,7 +602,7 @@ fun GifStickerSheet(
                         contentPadding = PaddingValues(bottom = 8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 260.dp, max = 360.dp)
+                            .heightIn(min = 280.dp, max = 390.dp)
                     ) {
                         items(filteredStickers, key = { it.id }) { sticker ->
                             KineticStickerCard(
@@ -557,13 +630,15 @@ private fun GifSegmentButton(
     label: String,
     selected: Boolean,
     accent: Color,
+    onAccent: Color,
+    mutedColor: Color,
     testTag: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(11.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (selected) accent else Color.Transparent,
         modifier = modifier
             .fillMaxSize()
@@ -576,7 +651,7 @@ private fun GifSegmentButton(
                     fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
                 ),
-                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (selected) onAccent else mutedColor,
                 maxLines = 1
             )
         }

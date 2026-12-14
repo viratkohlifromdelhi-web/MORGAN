@@ -131,6 +131,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.DjPlaybackStatus
 import com.example.data.FeedbackManager
 import com.example.data.VoiceCallManager
 import com.example.data.feedback.FeedbackEvent
@@ -138,17 +139,22 @@ import com.example.data.feedback.FeedbackEventKind
 import com.example.data.feedback.FeedbackOrigin
 import com.example.games.tokenFResultReveal
 import com.example.ludo.LudoSoundboardSting
+import com.example.ui.components.DjTriggerButton
 import com.example.ui.components.KineticStickerCard
 import com.example.ui.components.KineticStickerCategory
 import com.example.ui.components.KineticStickerMiniPill
 import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
+import com.example.ui.components.NowPlayingPill
+import com.example.ui.components.RoomDjPalette
+import com.example.ui.components.RoomDjSheet
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -243,11 +249,30 @@ fun SnakesGameScreen(
     val soundEnabled by FeedbackManager.soundEnabled.collectAsStateWithLifecycle()
     val hapticsEnabled by FeedbackManager.hapticsEnabled.collectAsStateWithLifecycle()
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val localDjState by VoiceCallManager.djState.collectAsStateWithLifecycle()
 
     val snakesVoiceChannelId = remember(meta.roomCode, uiState.isSoloMode) {
         if (!uiState.isSoloMode && meta.roomCode.isNotBlank()) "snakes_${meta.roomCode}" else null
     }
     val isInVoice = snakesVoiceChannelId != null && voiceState.isInChannel(snakesVoiceChannelId)
+    val roomDjFlow = remember(snakesVoiceChannelId) {
+        if (snakesVoiceChannelId != null) VoiceCallManager.observeChannelDjState(snakesVoiceChannelId)
+        else flowOf(null)
+    }
+    val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
+    var showRoomDjSheet by remember(snakesVoiceChannelId) { mutableStateOf(false) }
+    val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
+    val sanitizedSnakesChannel = remember(snakesVoiceChannelId) {
+        snakesVoiceChannelId?.let { VoiceCallManager.sanitizeChannelId(it) }
+    }
+    val isSnakesDjPlaying = isInVoice && (
+        (localDjState.activeChannelId == sanitizedSnakesChannel && localDjState.status == DjPlaybackStatus.PLAYING) ||
+            (roomDjState?.isPlaying == true)
+        )
+    val isSnakesDjActive = isInVoice && (
+        (localDjState.activeChannelId == sanitizedSnakesChannel && localDjState.isBroadcasting) ||
+            (roomDjState?.isActive == true)
+        )
     val voiceParticipantCount = if (isInVoice) {
         (voiceState.remoteAgoraUids.size + 1).coerceAtLeast(1)
     } else {
@@ -257,6 +282,14 @@ fun SnakesGameScreen(
     // Automatically apply gentle SFX ducking whenever Live Voice is active
     LaunchedEffect(isInVoice) {
         FeedbackManager.setVoiceDucking(isInVoice)
+    }
+
+    LaunchedEffect(localDjState.toastMessage, showRoomDjSheet) {
+        if (!showRoomDjSheet) {
+            val msg = localDjState.toastMessage ?: return@LaunchedEffect
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            VoiceCallManager.clearDjToast()
+        }
     }
 
     val myPlayer = room.players[currentUserId]
@@ -1071,6 +1104,13 @@ fun SnakesGameScreen(
                 isInVoice = isInVoice,
                 isVoiceMuted = voiceState.isMuted,
                 voiceParticipantCount = voiceParticipantCount,
+                isDjPlaying = isSnakesDjPlaying,
+                isDjActive = isSnakesDjActive,
+                djAccentColor = djPalette.accent,
+                onOpenRoomDj = {
+                    FeedbackManager.playUiTap()
+                    showRoomDjSheet = true
+                },
                 soundEnabled = soundEnabled,
                 hapticsEnabled = hapticsEnabled,
                 showThemeMenu = showThemeMenu,
@@ -1105,6 +1145,31 @@ fun SnakesGameScreen(
                 onToggleSound = { FeedbackManager.setSoundEnabled(!soundEnabled) },
                 onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) }
             )
+
+            NowPlayingPill(
+                djState = roomDjState,
+                palette = djPalette,
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    if (isInVoice) {
+                        showRoomDjSheet = true
+                    } else {
+                        Toast.makeText(context, "Join Live Voice to open Room DJ.", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            )
+
+            if (showRoomDjSheet && isInVoice) {
+                RoomDjSheet(
+                    djUsername = myPlayer?.username?.ifBlank { myPlayer.displayName } ?: "Player",
+                    roomDjState = roomDjState,
+                    palette = djPalette,
+                    onDismiss = { showRoomDjSheet = false }
+                )
+            }
 
             // 2. Slim Synced Status Ticker (30.dp)
             SnakesStatusTicker(
@@ -1714,6 +1779,10 @@ private fun SnakesTopAppBar(
     isInVoice: Boolean,
     isVoiceMuted: Boolean,
     voiceParticipantCount: Int,
+    isDjPlaying: Boolean,
+    isDjActive: Boolean,
+    djAccentColor: Color,
+    onOpenRoomDj: () -> Unit,
     soundEnabled: Boolean,
     hapticsEnabled: Boolean,
     showThemeMenu: Boolean,
@@ -1839,6 +1908,18 @@ private fun SnakesTopAppBar(
                     )
                 }
             }
+        }
+
+        if (!isSoloMode && isInVoice) {
+            DjTriggerButton(
+                isPlaying = isDjPlaying,
+                isActive = isDjActive,
+                accentColor = djAccentColor,
+                onClick = onOpenRoomDj,
+                size = 34.dp,
+                compactCircle = true,
+                testTag = "snakes_room_dj_button"
+            )
         }
 
         // Theme Switcher

@@ -1,0 +1,48 @@
+name: Supabase Keep-Alive Ping
+
+on:
+  schedule:
+    # Runs every 5 days at 06:00 UTC so Supabase free tier never auto-pauses after 7 days of inactivity
+    - cron: '0 6 */5 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive:
+    name: Ping Supabase REST endpoint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send lightweight read-only keep-alive request
+        env:
+          SUPABASE_URL: https://tjzgdzsasqrqukgmacho.supabase.co
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${SUPABASE_PUBLISHABLE_KEY:-}" ]]; then
+            STATUS=$(curl -sS -o /dev/null -w "%{http_code}" \
+              --max-time 20 \
+              -H "apikey: ${SUPABASE_PUBLISHABLE_KEY}" \
+              -H "Authorization: Bearer ${SUPABASE_PUBLISHABLE_KEY}" \
+              "${SUPABASE_URL}/rest/v1/")
+            echo "Authenticated Supabase REST keep-alive HTTP status: ${STATUS}"
+            if [[ "${STATUS}" -ge 500 || "${STATUS}" -eq 000 ]]; then
+              echo "Supabase endpoint returned server/network failure: ${STATUS}"
+              exit 1
+            fi
+          else
+            # Fallback read-only wake ping if SUPABASE_PUBLISHABLE_KEY secret has not been set yet
+            STATUS=$(curl -sS -o /dev/null -w "%{http_code}" \
+              --max-time 20 \
+              "${SUPABASE_URL}/rest/v1/")
+            HEALTH_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" \
+              --max-time 20 \
+              "${SUPABASE_URL}/auth/v1/health" || true)
+            echo "Unauthenticated Supabase keep-alive REST=${STATUS} AUTH_HEALTH=${HEALTH_STATUS}"
+            if [[ "${STATUS}" -ge 500 || "${STATUS}" -eq 000 ]]; then
+              echo "Supabase endpoint returned server/network failure: ${STATUS}"
+              exit 1
+            fi
+          fi

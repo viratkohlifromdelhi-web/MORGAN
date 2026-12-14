@@ -82,6 +82,13 @@ import com.example.ui.AuthScreen
 import com.example.ui.ChatWorkspaceViewModel
 import com.example.ui.CompleteProfileScreen
 import com.example.ui.MorganWorkspaceScreen
+import com.example.ui.PermissionGateScreen
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.tasks.await
 import com.example.ui.components.ScallopedStickerBadge
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.ProvideMorganFeedback
@@ -147,12 +154,14 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         AppNotificationManager.setAppInForeground(true)
         ActiveChatTracker.onAppForegrounded(this)
+        FirebaseProvider.wakeRealtimeDatabase(applicationContext)
     }
 
     override fun onResume() {
         super.onResume()
         AppNotificationManager.setAppInForeground(true)
         ActiveChatTracker.onAppForegrounded(this)
+        FirebaseProvider.wakeRealtimeDatabase(applicationContext)
     }
 
     override fun onPause() {
@@ -586,10 +595,32 @@ fun MorganAppRoot(
                                             runCatching { (context as? ComponentActivity)?.reportFullyDrawn() }
 
                                             // Begin critical listeners immediately after the first frame.
+                                            FirebaseProvider.wakeRealtimeDatabase(appCtx)
                                             workspaceViewModel.startRealtimeSync()
                                             watchdogArmed = true
                                             com.example.ui.awaitFirstFrameAndIdle()
                                             launch(Dispatchers.IO + ioErrorHandler) {
+                                                // Silently refresh Firebase Auth token on launch to recover cleanly from long inactivity
+                                                try {
+                                                    user.getIdToken(true).await()
+                                                } catch (authErr: Exception) {
+                                                    val isExpiredOrRevoked =
+                                                        authErr is FirebaseAuthInvalidUserException ||
+                                                            authErr is FirebaseAuthInvalidCredentialsException ||
+                                                            authErr.message?.contains("TOKEN_EXPIRED", ignoreCase = true) == true ||
+                                                            authErr.message?.contains("USER_DISABLED", ignoreCase = true) == true ||
+                                                            authErr.message?.contains("USER_NOT_FOUND", ignoreCase = true) == true
+                                                    if (isExpiredOrRevoked) {
+                                                        android.util.Log.w("MainActivity", "Stale/revoked Firebase Auth session detected; signing out cleanly.")
+                                                        runCatching { App.clearCachedSessionUid(appCtx) }
+                                                        runCatching { AppPreloader.clearOnSignOut(appCtx) }
+                                                        runCatching { ActiveChatTracker.clearOnSignOut(appCtx) }
+                                                        forcedAuthBanner = "Your session expired after inactivity. Please sign in again."
+                                                        runCatching { auth.signOut() }
+                                                        return@launch
+                                                    }
+                                                }
+
                                                 runCatching { com.example.data.VoiceCallManager.init(appCtx) }
                                                 // Keep initial user interaction completely free of secondary service/WorkManager contention
                                                 delay(1_200L)
@@ -635,9 +666,22 @@ fun MorganAppRoot(
                                         }
 
                                         val profileGateStatus by workspaceViewModel.profileGateStatus.collectAsStateWithLifecycle()
+                                        val lifecycleOwner = LocalLifecycleOwner.current
+                                        var isMicGranted by remember(context) {
+                                            mutableStateOf(PermissionHelper.isMicGranted(context))
+                                        }
+                                        androidx.compose.runtime.DisposableEffect(lifecycleOwner, context) {
+                                            val observer = LifecycleEventObserver { _, event ->
+                                                if (event == Lifecycle.Event.ON_RESUME) {
+                                                    isMicGranted = PermissionHelper.isMicGranted(context)
+                                                }
+                                            }
+                                            lifecycleOwner.lifecycle.addObserver(observer)
+                                            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                                        }
 
-                                        LaunchedEffect(uid, profileGateStatus) {
-                                            if (profileGateStatus == com.example.ui.ProfileGateStatus.COMPLETE) {
+                                        LaunchedEffect(uid, profileGateStatus, isMicGranted) {
+                                            if (profileGateStatus == com.example.ui.ProfileGateStatus.COMPLETE && isMicGranted) {
                                                 delay(550L)
                                                 if (PermissionHelper.shouldAutoShowStartupPermissions(context.applicationContext)) {
                                                     showStartupPermissionsSheet = true
@@ -670,18 +714,26 @@ fun MorganAppRoot(
                                             }
 
                                             com.example.ui.ProfileGateStatus.COMPLETE -> {
-                                                MorganWorkspaceScreen(
-                                                    viewModel = workspaceViewModel,
-                                                    themeSettings = themeSettings,
-                                                    onSelectThemeMode = setThemeMode,
-                                                    onCycleTheme = cycleThemeMode,
-                                                    onSelectChatTheme = setChatTheme,
-                                                    onCycleChatTheme = cycleChatTheme,
-                                                    onSelectAccentPalette = setAccentPalette,
-                                                    onToggleOledPureBlack = setOledPureBlack,
-                                                    pendingDeepLink = pendingDeepLink,
-                                                    onDeepLinkConsumed = onDeepLinkConsumed
-                                                )
+                                                if (!isMicGranted) {
+                                                    PermissionGateScreen(
+                                                        onMicrophoneGranted = {
+                                                            isMicGranted = true
+                                                        }
+                                                    )
+                                                } else {
+                                                    MorganWorkspaceScreen(
+                                                        viewModel = workspaceViewModel,
+                                                        themeSettings = themeSettings,
+                                                        onSelectThemeMode = setThemeMode,
+                                                        onCycleTheme = cycleThemeMode,
+                                                        onSelectChatTheme = setChatTheme,
+                                                        onCycleChatTheme = cycleChatTheme,
+                                                        onSelectAccentPalette = setAccentPalette,
+                                                        onToggleOledPureBlack = setOledPureBlack,
+                                                        pendingDeepLink = pendingDeepLink,
+                                                        onDeepLinkConsumed = onDeepLinkConsumed
+                                                    )
+                                                }
                                             }
                                         }
                                     }

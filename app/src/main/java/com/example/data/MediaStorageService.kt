@@ -76,11 +76,19 @@ class MediaStorageService {
 
     val b2PresignUrl: String
         get() = BuildConfig.B2_PRESIGN_URL.trim().let { raw ->
-            if (raw == PLACEHOLDER_B2_PRESIGN_URL) "" else raw
+            if (raw.isBlank() ||
+                raw.equals(PLACEHOLDER_B2_PRESIGN_URL, ignoreCase = true) ||
+                raw.startsWith("YOUR_", ignoreCase = true) ||
+                raw.startsWith("PASTE_", ignoreCase = true)
+            ) {
+                ""
+            } else {
+                raw
+            }
         }
 
     val isBackblazeConfigured: Boolean
-        get() = b2PresignUrl.startsWith("https://")
+        get() = b2PresignUrl.startsWith("https://", ignoreCase = true)
 
     val giphyApiKey: String
         get() = BuildConfig.GIPHY_API_KEY.trim().let { raw ->
@@ -106,9 +114,11 @@ class MediaStorageService {
 
     /**
      * Hybrid free-tier upload router:
-     * - Heavy videos or files (> 5 MB) route to Backblaze B2 presigned PUT when B2_PRESIGN_URL is set.
-     * - Images, doodles, voice notes, thumbnails, and small files (or fallback when B2 is unset)
-     *   upload directly to the public Supabase Storage bucket `chat`.
+     * - When `B2_PRESIGN_URL` is configured (HTTPS), routes ALL chat media (photos, videos,
+     *   voice notes, doodles, GIFs, and files up to 50 MB) to Backblaze B2 presigned PUT first.
+     * - Automatically falls back to the public Supabase Storage `chat` bucket if `B2_PRESIGN_URL`
+     *   is unset/placeholder or temporarily unreachable (for files within Supabase's size cap),
+     *   and preserves reading/deleting existing Supabase URLs with zero breakage.
      */
     suspend fun uploadMedia(
         chatId: String,
@@ -120,10 +130,8 @@ class MediaStorageService {
     ): Result<UploadResult> = withContext(Dispatchers.IO) {
         try {
             val safeName = sanitizeFileName(fileName)
-            val shouldUseBackblaze = isBackblazeConfigured &&
-                (preferHeavyStorage || bytes.size > HEAVY_FILE_THRESHOLD_BYTES)
 
-            if (shouldUseBackblaze) {
+            if (isBackblazeConfigured) {
                 if (bytes.size > MAX_B2_BYTES) {
                     return@withContext Result.failure(
                         IllegalArgumentException("File exceeds the 50 MB Backblaze B2 limit.")
@@ -137,8 +145,9 @@ class MediaStorageService {
                     onProgress = onProgress
                 )
                 if (b2Result.isSuccess) return@withContext b2Result
-                // Fallback to Supabase if file fits within Supabase free-tier cap
-                if (bytes.size <= MAX_SUPABASE_VIDEO_BYTES) {
+                // Zero-breakage fallback to Supabase Storage if file fits within Supabase cap
+                val fallbackCap = if (preferHeavyStorage) MAX_SUPABASE_VIDEO_BYTES else MAX_SUPABASE_FILE_BYTES
+                if (bytes.size <= fallbackCap) {
                     Log.w(TAG, "Backblaze presign failed, falling back to Supabase Storage", b2Result.exceptionOrNull())
                 } else {
                     return@withContext b2Result
@@ -158,6 +167,183 @@ class MediaStorageService {
             Log.e(TAG, "Media upload error", e)
             Result.failure(IllegalStateException(DiagnosticErrorFormatter.format(e, "Media upload failed"), e))
         }
+    }
+
+    data class VaultUploadResult(
+        val publicUrl: String,
+        val storageProvider: String,
+        val storagePath: String
+    )
+
+    /**
+     * Uploads a Community Music Vault `.mp3` track (`<= 15 MB`) to Backblaze B2 (`B2_PRESIGN_URL`)
+     * under `music/{trackId}.mp3` with automatic fallback to Supabase Storage (`chat` bucket).
+     */
+    suspend fun uploadVaultTrack(
+        trackId: String,
+        bytes: ByteArray,
+        onProgress: (Float) -> Unit = {}
+    ): Result<VaultUploadResult> = withContext(Dispatchers.IO) {
+        try {
+            val safeTrackId = trackId.replace(Regex("[^A-Za-z0-9_-]"), "").ifBlank { "${System.currentTimeMillis()}" }
+            val objectPath = "music/$safeTrackId.mp3"
+            val fileName = "$safeTrackId.mp3"
+            val contentType = "audio/mpeg"
+
+            if (isBackblazeConfigured) {
+                val b2Attempt = uploadVaultToBackblaze(
+                    objectPath = objectPath,
+                    fileName = fileName,
+                    contentType = contentType,
+                    bytes = bytes,
+                    onProgress = onProgress
+                )
+                if (b2Attempt.isSuccess) return@withContext b2Attempt
+                Log.w(TAG, "Vault B2 upload failed, falling back to Supabase Storage", b2Attempt.exceptionOrNull())
+            }
+
+            // Fallback to Supabase Storage `chat` bucket under `music/{trackId}.mp3`
+            // (and if bucket policy scopes writes by owner folder, transparently retry under `{uid}/music/{trackId}.mp3`).
+            val directAttempt = uploadVaultToSupabaseAtPath(
+                objectPath = objectPath,
+                contentType = contentType,
+                bytes = bytes,
+                onProgress = onProgress
+            )
+            if (directAttempt.isSuccess) return@withContext directAttempt
+
+            val ownerScopedPath = "${ownerFolder()}/music/$safeTrackId.mp3"
+            uploadVaultToSupabaseAtPath(
+                objectPath = ownerScopedPath,
+                contentType = contentType,
+                bytes = bytes,
+                onProgress = onProgress
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Music vault upload error", e)
+            Result.failure(IllegalStateException(DiagnosticErrorFormatter.format(e, "Vault upload failed"), e))
+        }
+    }
+
+    private suspend fun uploadVaultToBackblaze(
+        objectPath: String,
+        fileName: String,
+        contentType: String,
+        bytes: ByteArray,
+        onProgress: (Float) -> Unit
+    ): Result<VaultUploadResult> {
+        val authUser = FirebaseProvider.getAuth().getOrNull()?.currentUser ?: Firebase.auth.currentUser
+        val idToken = try {
+            authUser?.getIdToken(false)?.await()?.token
+        } catch (_: Exception) {
+            null
+        }
+        val jsonPayload = JSONObject().apply {
+            put("objectPath", objectPath)
+            put("fileName", fileName)
+            put("contentType", contentType)
+            put("fileSize", bytes.size)
+            put("chatId", "music_vault")
+        }.toString()
+
+        val presignReqBuilder = Request.Builder()
+            .url(b2PresignUrl)
+            .post(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+        if (!idToken.isNullOrBlank()) {
+            presignReqBuilder.addHeader("Authorization", "Bearer $idToken")
+        }
+
+        val (uploadUrl, publicUrl) = client.newCall(presignReqBuilder.build()).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                return Result.failure(
+                    IllegalStateException("Backblaze presign failed (${resp.code}): ${raw.take(200)}")
+                )
+            }
+            val parsed = JSONObject(raw)
+            val signedUrl = parsed.optString("uploadUrl").trim()
+            val finalUrl = parsed.optString("publicUrl").trim()
+            if (!signedUrl.startsWith("https://", ignoreCase = true) ||
+                !finalUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                return Result.failure(IllegalStateException("Invalid B2 presign URL response"))
+            }
+            signedUrl to finalUrl
+        }
+
+        val putBody = ProgressRequestBody(
+            bytes = bytes,
+            mediaType = contentType.toMediaTypeOrNull(),
+            onProgress = onProgress
+        )
+        val putReq = Request.Builder()
+            .url(uploadUrl)
+            .put(putBody)
+            .addHeader("Content-Type", contentType)
+            .build()
+
+        client.newCall(putReq).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val raw = resp.body?.string()?.take(200).orEmpty()
+                return Result.failure(IllegalStateException("Backblaze B2 upload failed (${resp.code}): $raw"))
+            }
+        }
+        onProgress(1f)
+        return Result.success(
+            VaultUploadResult(
+                publicUrl = publicUrl,
+                storageProvider = "b2",
+                storagePath = objectPath
+            )
+        )
+    }
+
+    private suspend fun uploadVaultToSupabaseAtPath(
+        objectPath: String,
+        contentType: String,
+        bytes: ByteArray,
+        onProgress: (Float) -> Unit
+    ): Result<VaultUploadResult> {
+        val encodedPath = objectPath.split("/").joinToString("/") { segment ->
+            URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+        }
+        val uploadEndpoint = "$supabaseUrl/storage/v1/object/$SUPABASE_BUCKET/$encodedPath"
+        val publicUrl = "$supabaseUrl/storage/v1/object/public/$SUPABASE_BUCKET/$encodedPath"
+
+        val body = ProgressRequestBody(
+            bytes = bytes,
+            mediaType = contentType.toMediaTypeOrNull(),
+            onProgress = onProgress
+        )
+        val request = Request.Builder()
+            .url(uploadEndpoint)
+            .post(body)
+            .addHeader("apikey", supabasePublishableKey)
+            .addHeader("Authorization", "Bearer ${storageToken()}")
+            .addHeader("Content-Type", contentType)
+            .addHeader("x-upsert", "true")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (response.code != 200 && response.code != 201) {
+                val errBody = response.body?.string()?.take(300).orEmpty()
+                return Result.failure(
+                    IllegalStateException(
+                        "Supabase Storage HTTP ${response.code}: ${errBody.ifBlank { response.message }}"
+                    )
+                )
+            }
+        }
+        onProgress(1f)
+        return Result.success(
+            VaultUploadResult(
+                publicUrl = publicUrl,
+                storageProvider = "supabase",
+                storagePath = objectPath
+            )
+        )
     }
 
     /**
@@ -408,13 +594,18 @@ class MediaStorageService {
         bytes: ByteArray,
         onProgress: (Float) -> Unit
     ): Result<UploadResult> {
+        val authUser = FirebaseProvider.getAuth().getOrNull()?.currentUser ?: Firebase.auth.currentUser
         val idToken = try {
-            Firebase.auth.currentUser?.getIdToken(false)?.await()?.token
+            authUser?.getIdToken(false)?.await()?.token
         } catch (_: Exception) {
             null
         }
+        val uidSegment = authUser?.uid?.takeIf { it.isNotBlank() } ?: "user"
+        val safeChatId = chatId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "chat" }
+        val objectPath = "$uidSegment/$safeChatId/${System.currentTimeMillis()}-$safeFileName"
 
         val jsonPayload = JSONObject().apply {
+            put("objectPath", objectPath)
             put("fileName", safeFileName)
             put("contentType", contentType)
             put("fileSize", bytes.size)
@@ -436,10 +627,12 @@ class MediaStorageService {
                 )
             }
             val parsed = JSONObject(raw)
-            val signedUrl = parsed.optString("uploadUrl")
-            val finalUrl = parsed.optString("publicUrl")
-            if (signedUrl.isBlank() || finalUrl.isBlank()) {
-                return Result.failure(IllegalStateException("Presign endpoint did not return uploadUrl and publicUrl"))
+            val signedUrl = parsed.optString("uploadUrl").trim()
+            val finalUrl = parsed.optString("publicUrl").trim()
+            if (!signedUrl.startsWith("https://", ignoreCase = true) ||
+                !finalUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                return Result.failure(IllegalStateException("Presign endpoint did not return valid HTTPS uploadUrl and publicUrl"))
             }
             signedUrl to finalUrl
         }

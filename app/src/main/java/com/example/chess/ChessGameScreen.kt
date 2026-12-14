@@ -122,6 +122,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatRoom
+import com.example.data.DjPlaybackStatus
 import com.example.data.FeedbackManager
 import com.example.data.UserProfile
 import com.example.data.VoiceCallManager
@@ -133,14 +134,19 @@ import com.example.games.WaitingRoomChatMessage
 import com.example.games.WaitingRoomSeat
 import com.example.games.resolveGameContactPrecedence
 import com.example.games.tokenFResultReveal
+import com.example.ui.components.DjTriggerButton
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
+import com.example.ui.components.NowPlayingPill
+import com.example.ui.components.RoomDjPalette
+import com.example.ui.components.RoomDjSheet
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.withTabularDigits
+import kotlinx.coroutines.flow.flowOf
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -205,6 +211,7 @@ fun ChessGameScreen(
     val soundEnabled by FeedbackManager.soundEnabled.collectAsStateWithLifecycle()
     val hapticsEnabled by FeedbackManager.hapticsEnabled.collectAsStateWithLifecycle()
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val localDjState by VoiceCallManager.djState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         ChessClockEngine.ensureSyncStarted()
@@ -220,6 +227,7 @@ fun ChessGameScreen(
     var showResignDialog by remember { mutableStateOf(false) }
     var showInviteSheet by remember { mutableStateOf(false) }
     var showChatSheet by remember { mutableStateOf(false) }
+    var showRoomDjSheet by remember(room?.meta?.roomCode) { mutableStateOf(false) }
     var pendingReplyTarget by remember(room?.meta?.roomCode) { mutableStateOf<ChessChatMessage?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var manualFlipBoard by remember(room?.meta?.roomCode) { mutableStateOf(false) }
@@ -233,6 +241,28 @@ fun ChessGameScreen(
         VoiceCallManager.sanitizeChannelId("chess_${roomCode.uppercase()}")
     }
     val isInVoice = voiceState.isInChannel(voiceChannelId)
+    val roomDjFlow = remember(voiceChannelId, roomCode) {
+        if (roomCode.isNotBlank()) VoiceCallManager.observeChannelDjState(voiceChannelId)
+        else flowOf(null)
+    }
+    val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
+    val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
+    val isChessDjPlaying = isInVoice && (
+        (localDjState.activeChannelId == voiceChannelId && localDjState.status == DjPlaybackStatus.PLAYING) ||
+            (roomDjState?.isPlaying == true)
+        )
+    val isChessDjActive = isInVoice && (
+        (localDjState.activeChannelId == voiceChannelId && localDjState.isBroadcasting) ||
+            (roomDjState?.isActive == true)
+        )
+
+    LaunchedEffect(localDjState.toastMessage, showRoomDjSheet) {
+        if (!showRoomDjSheet) {
+            val msg = localDjState.toastMessage ?: return@LaunchedEffect
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            VoiceCallManager.clearDjToast()
+        }
+    }
 
     LaunchedEffect(isInVoice) {
         FeedbackManager.setVoiceDucking(isInVoice)
@@ -912,6 +942,21 @@ fun ChessGameScreen(
                     }
                 }
 
+                if (isInVoice) {
+                    DjTriggerButton(
+                        isPlaying = isChessDjPlaying,
+                        isActive = isChessDjActive,
+                        accentColor = djPalette.accent,
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            showRoomDjSheet = true
+                        },
+                        size = 40.dp,
+                        compactCircle = false,
+                        testTag = "chess_room_dj_button"
+                    )
+                }
+
                 // Crisp In-Game Chat Toggle Button (40dp with unclipped Terracotta unread count badge)
                 Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                     Surface(
@@ -1024,6 +1069,31 @@ fun ChessGameScreen(
                         )
                     }
                 }
+            }
+
+            NowPlayingPill(
+                djState = roomDjState,
+                palette = djPalette,
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    if (isInVoice) {
+                        showRoomDjSheet = true
+                    } else {
+                        Toast.makeText(context, "Join Live Voice to open Room DJ.", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            )
+
+            if (showRoomDjSheet && isInVoice) {
+                RoomDjSheet(
+                    djUsername = currentUserName.ifBlank { "Player" },
+                    roomDjState = roomDjState,
+                    palette = djPalette,
+                    onDismiss = { showRoomDjSheet = false }
+                )
             }
 
             // 2. Chess.com-Style Horizontal Move History Strip (34dp) with Step-Back / Live Jump

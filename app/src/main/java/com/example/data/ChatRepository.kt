@@ -339,9 +339,7 @@ class ChatRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (ProfileCompletionValidator.isValidDisplayName(trimmedName) &&
-                ProfileCompletionValidator.isValidUsername(cleanUsernameForKeywords) &&
-                ProfileCompletionValidator.isValidEmail(normalizedGmail) &&
-                ProfileCompletionValidator.isValidIndianPhone(trimmedPhone)
+                ProfileCompletionValidator.isValidUsername(cleanUsernameForKeywords)
             ) {
                 userUpdates["profileCompleted"] = true
                 userUpdates["accountSetupCompleted"] = true
@@ -740,6 +738,7 @@ class ChatRepository(
     fun startUserPresence(uid: String) {
         if (uid.isBlank()) return
         runCatching {
+            FirebaseProvider.wakeRealtimeDatabase()
             val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return
             val statusRef = rtdb.getReference("status").child(uid)
             val onlinePayload = buildOnlinePresencePayload()
@@ -781,6 +780,7 @@ class ChatRepository(
     fun touchUserPresence(uid: String) {
         if (uid.isBlank()) return
         runCatching {
+            FirebaseProvider.wakeRealtimeDatabase()
             val rtdb = FirebaseProvider.getRealtimeDatabase().getOrNull() ?: return
             val statusRef = rtdb.getReference("status").child(uid)
             statusRef.onDisconnect().setValue(buildOfflinePresencePayload())
@@ -1217,7 +1217,8 @@ class ChatRepository(
             val cleanGender = gender.trim().take(32)
             val cleanCity = city.trim().take(80)
             val cleanBio = bio.trim().take(ChatSchemaConstants.MAX_BIO_LENGTH)
-            val completed = cleanEmail.isNotBlank() && cleanPhone.isNotBlank() && cleanDob.isNotBlank()
+            val completed = ProfileCompletionValidator.isValidDisplayName(cleanDisplayName) &&
+                ProfileCompletionValidator.isValidUsername(cleanUsername)
 
             val keywords = ChatSchemaConstants.buildSearchKeywords(
                 username = cleanUsername,
@@ -1237,12 +1238,7 @@ class ChatRepository(
                 "city" to cleanCity,
                 "bio" to cleanBio,
                 "accountSetupCompleted" to completed,
-                "profileCompleted" to (
-                    ProfileCompletionValidator.isValidDisplayName(cleanDisplayName) &&
-                        ProfileCompletionValidator.isValidUsername(cleanUsername) &&
-                        ProfileCompletionValidator.isValidEmail(cleanEmail) &&
-                        ProfileCompletionValidator.isValidIndianPhone(cleanPhone)
-                    ),
+                "profileCompleted" to completed,
                 "searchKeywords" to keywords,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -1327,11 +1323,14 @@ class ChatRepository(
         displayName: String,
         username: String,
         previousUsername: String,
-        email: String,
-        tenDigitPhone: String,
+        email: String = "",
+        tenDigitPhone: String = "",
         bio: String = "",
         city: String = "",
-        photoUrl: String = ""
+        photoUrl: String = "",
+        latitude: Double? = null,
+        longitude: Double? = null,
+        locationUpdatedAt: Long? = null
     ): Result<UserProfile> {
         val path = "users/$uid"
         return try {
@@ -1343,7 +1342,7 @@ class ChatRepository(
             val cleanPrevUsername = ProfileCompletionValidator.normalizeUsername(previousUsername)
             val cleanEmail = email.trim().lowercase(Locale.US).take(254)
             val cleanDigits = ProfileCompletionValidator.extractTenDigits(tenDigitPhone)
-            val formattedPhone = ProfileCompletionValidator.formatIndianPhone(cleanDigits)
+            val formattedPhone = if (cleanDigits.isBlank()) "" else ProfileCompletionValidator.formatIndianPhone(cleanDigits)
             val cleanBio = bio.trim().take(ChatSchemaConstants.MAX_BIO_LENGTH)
             val cleanCity = city.trim().take(80)
 
@@ -1353,11 +1352,15 @@ class ChatRepository(
             require(ProfileCompletionValidator.isValidUsername(cleanUsername)) {
                 "Username must be 3–24 characters using lowercase letters, numbers, or underscores."
             }
-            require(ProfileCompletionValidator.isValidEmail(cleanEmail)) {
-                "Enter a valid email address."
+            if (cleanEmail.isNotBlank()) {
+                require(ProfileCompletionValidator.isValidEmail(cleanEmail)) {
+                    "Enter a valid email address or leave it blank."
+                }
             }
-            require(ProfileCompletionValidator.isValidTenDigitNumber(cleanDigits)) {
-                "Enter a valid 10-digit mobile number."
+            if (tenDigitPhone.trim().isNotEmpty()) {
+                require(ProfileCompletionValidator.isValidTenDigitNumber(cleanDigits)) {
+                    "Enter a valid 10-digit mobile number or leave it blank."
+                }
             }
 
             // Read current Firestore user doc so we know the user's true existing username & admin status
@@ -1445,6 +1448,11 @@ class ChatRepository(
             if (cleanCity.isNotBlank() || existingUserSnap?.getString("city").isNullOrBlank()) {
                 userUpdates["city"] = cleanCity
             }
+            if (latitude != null && longitude != null) {
+                userUpdates["latitude"] = latitude
+                userUpdates["longitude"] = longitude
+                userUpdates["locationUpdatedAt"] = locationUpdatedAt ?: System.currentTimeMillis()
+            }
             if (activeAuthEmail.isNotBlank()) {
                 userUpdates["authEmail"] = activeAuthEmail
             }
@@ -1526,8 +1534,9 @@ class ChatRepository(
                 screen = "CompleteProfileGate",
                 payload = mapOf(
                     "profileCompleted" to true,
-                    "hasEmail" to true,
-                    "hasPhone" to true
+                    "hasEmail" to cleanEmail.isNotBlank(),
+                    "hasPhone" to formattedPhone.isNotBlank(),
+                    "hasGpsLocation" to (latitude != null && longitude != null)
                 ),
                 uidOverride = uid,
                 usernameOverride = cleanUsername,
@@ -1547,6 +1556,11 @@ class ChatRepository(
                     phoneNumber = formattedPhone,
                     bio = cleanBio,
                     city = cleanCity,
+                    latitude = latitude,
+                    longitude = longitude,
+                    locationUpdatedAt = if (latitude != null && longitude != null) {
+                        locationUpdatedAt ?: System.currentTimeMillis()
+                    } else null,
                     photoURL = photoUrl,
                     profileCompleted = true,
                     accountSetupCompleted = true

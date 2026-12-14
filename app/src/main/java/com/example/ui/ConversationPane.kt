@@ -192,6 +192,7 @@ import com.example.data.MorganChatTheme
 import com.example.data.ReplyPreview
 import com.example.data.TypingMemberInfo
 import com.example.data.UserPresenceInfo
+import com.example.data.DjPlaybackStatus
 import com.example.data.VoiceCallManager
 import com.example.data.VoiceCallUiState
 import com.example.data.VoiceConnectionState
@@ -206,6 +207,7 @@ import com.example.truthdare.TruthDareStatus
 import com.example.ludo.LudoInviteCodec
 import com.example.ludo.LudoTopBarEmblem
 import com.example.ui.components.AudioMessageBlock
+import com.example.ui.components.DjTriggerButton
 import com.example.ui.components.FileMessageBlock
 import com.example.ui.components.FloatingPillComposer
 import com.example.ui.components.FullScreenMediaViewer
@@ -218,9 +220,12 @@ import com.example.ui.components.MediaComposerOverlay
 import com.example.ui.components.MessageContextOverlay
 import com.example.ui.components.MessageFeedSkeleton
 import com.example.ui.components.MidnightCarnivalWallpaper
+import com.example.ui.components.NowPlayingPill
 import com.example.ui.components.PollMessageBlock
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganSquircleShape
+import com.example.ui.components.RoomDjPalette
+import com.example.ui.components.RoomDjSheet
 import com.example.ui.components.UploadingMediaBubble
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VideoMessageBlock
@@ -933,6 +938,7 @@ fun ConversationPane(
     }
 
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val localDjState by VoiceCallManager.djState.collectAsStateWithLifecycle()
     val chatVoiceChannelId = remember(chat.id) { VoiceCallManager.chatChannelId(chat.id) }
     val canUseLiveVoice = !isAdminSpectating && !chat.isDemoChat
     val voicePresenceFlow = remember(chatVoiceChannelId, canUseLiveVoice) {
@@ -940,7 +946,27 @@ fun ConversationPane(
         else flowOf(emptyList())
     }
     val channelVoiceParticipants by voicePresenceFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val roomDjFlow = remember(chatVoiceChannelId, canUseLiveVoice) {
+        if (canUseLiveVoice) VoiceCallManager.observeChannelDjState(chatVoiceChannelId)
+        else flowOf(null)
+    }
+    val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
+    var showRoomDjSheet by remember(chat.id) { mutableStateOf(false) }
     val isInThisChatVoice = canUseLiveVoice && voiceState.isInChannel(chatVoiceChannelId)
+    val isChatDjPlaying = isInThisChatVoice && (
+        (localDjState.activeChannelId == chatVoiceChannelId && localDjState.status == DjPlaybackStatus.PLAYING) ||
+            (roomDjState?.isPlaying == true)
+        )
+    val isChatDjActive = isInThisChatVoice && (
+        (localDjState.activeChannelId == chatVoiceChannelId && localDjState.isBroadcasting) ||
+            (roomDjState?.isActive == true)
+        )
+    val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = chatColors.isMidnightCarnival)
+    val resolvedDjUsername = remember(currentUserDisplayName, chat.participantInfo, currentUserId) {
+        chat.participantInfo[currentUserId]?.username?.ifBlank {
+            currentUserDisplayName.ifBlank { "DJ" }
+        } ?: currentUserDisplayName.ifBlank { "DJ" }
+    }
     val otherVoiceParticipants = remember(channelVoiceParticipants, currentUserId) {
         channelVoiceParticipants.filter { it.uid != currentUserId }
     }
@@ -949,6 +975,14 @@ fun ConversationPane(
         val err = voiceState.errorMessage ?: return@LaunchedEffect
         onShowSnackbar(err)
         VoiceCallManager.clearError()
+    }
+
+    LaunchedEffect(localDjState.toastMessage, showRoomDjSheet) {
+        if (!showRoomDjSheet) {
+            val msg = localDjState.toastMessage ?: return@LaunchedEffect
+            onShowSnackbar(msg)
+            VoiceCallManager.clearDjToast()
+        }
     }
 
     val startJoinChatVoice: () -> Unit = {
@@ -1013,11 +1047,27 @@ fun ConversationPane(
                     }
                 )
         ) {
-            // 1. Single-Row Opaque Top Header (extends behind status bar, 60dp main row, 0.5dp hairline)
+            // 1. Elevated Single-Row Opaque Top Header (subtle tonal depth, 60dp main row, 1dp hairline)
+            val topBarSurfaceColor = if (chatColors.isMidnightCarnival) Color(0xFF0E1F2A) else chatColors.opaqueBarBg
+            val topBarHairlineColor = when (chatTheme) {
+                MorganChatTheme.MIDNIGHT_CARNIVAL -> Color.White.copy(alpha = 0.07f)
+                MorganChatTheme.ESPRESSO_DARK -> Color.White.copy(alpha = 0.07f)
+                MorganChatTheme.OAT_LIGHT -> Color.Black.copy(alpha = 0.08f)
+            }
+            val actionPillBg = if (chatTheme == MorganChatTheme.OAT_LIGHT) {
+                Color.Black.copy(alpha = 0.06f)
+            } else {
+                Color.White.copy(alpha = 0.07f)
+            }
+            val voicePulseColor = when (chatTheme) {
+                MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF34D399)
+                MorganChatTheme.ESPRESSO_DARK -> Color(0xFFE85D2A)
+                MorganChatTheme.OAT_LIGHT -> Color(0xFF4F7955)
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(chatColors.opaqueBarBg)
+                    .background(topBarSurfaceColor)
                     .statusBarsPadding()
             ) {
                 Row(
@@ -1070,15 +1120,46 @@ fun ConversationPane(
                             .padding(horizontal = 4.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MorganSquircleAvatar(
-                            name = title,
-                            photoUrl = if (isCurrentUserBlockedByOther) "" else photoUrl,
-                            size = 36.dp,
-                            seed = chat.id,
-                            isGroup = chat.isGroup,
-                            isOnline = !chat.isGroup && !isDmBlocked && (dmPresence.isOnline || chat.isDemoChat),
-                            isVoiceActive = !isDmBlocked && (isInThisChatVoice || otherVoiceParticipants.isNotEmpty())
-                        )
+                        val isPeerOnline = !chat.isGroup && !isDmBlocked && (dmPresence.isOnline || chat.isDemoChat)
+                        val isHeaderVoiceActive = !isDmBlocked && (isInThisChatVoice || otherVoiceParticipants.isNotEmpty())
+                        val avatarRingColor = when {
+                            isPeerOnline -> Color(0xFF34D399)
+                            chatTheme == MorganChatTheme.OAT_LIGHT -> Color.Black.copy(alpha = 0.14f)
+                            else -> Color.White.copy(alpha = 0.15f)
+                        }
+                        Box(
+                            modifier = Modifier.size(42.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(41.dp)
+                                    .border(1.5.dp, avatarRingColor, RoundedCornerShape(14.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                MorganSquircleAvatar(
+                                    name = title,
+                                    photoUrl = if (isCurrentUserBlockedByOther) "" else photoUrl,
+                                    size = 38.dp,
+                                    seed = chat.id,
+                                    isGroup = chat.isGroup,
+                                    isOnline = false,
+                                    isVoiceActive = isHeaderVoiceActive
+                                )
+                            }
+                            if (isPeerOnline) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(11.dp)
+                                        .clip(CircleShape)
+                                        .background(topBarSurfaceColor)
+                                        .padding(1.5.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF34D399))
+                                )
+                            }
+                        }
 
                         Spacer(modifier = Modifier.width(10.dp))
 
@@ -1193,6 +1274,19 @@ fun ConversationPane(
                     }
 
                     if (canUseLiveVoice) {
+                        val isVoiceLiveNow = !isDmBlocked && (isInThisChatVoice || otherVoiceParticipants.isNotEmpty())
+                        val voicePulseTransition = if (isVoiceLiveNow) {
+                            rememberInfiniteTransition(label = "top_bar_voice_pulse")
+                        } else null
+                        val voiceRingAlpha = voicePulseTransition?.animateFloat(
+                            initialValue = 0.40f,
+                            targetValue = 1.0f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(820, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "top_bar_voice_alpha"
+                        )
                         IconButton(
                             onClick = {
                                 if (isDmBlocked) {
@@ -1208,21 +1302,41 @@ fun ConversationPane(
                                 .size(48.dp)
                                 .testTag("header_pill_voice_call")
                         ) {
-                            Icon(
-                                imageVector = if (!isDmBlocked && (isInThisChatVoice || otherVoiceParticipants.isNotEmpty())) {
-                                    Icons.Rounded.GraphicEq
-                                } else {
-                                    Icons.Rounded.HeadsetMic
-                                },
-                                contentDescription = if (isInThisChatVoice) "Live voice active" else "Start or join live voice",
-                                tint = when {
-                                    isDmBlocked -> MorganTheme.colors.textSecondary.copy(alpha = 0.4f)
-                                    isInThisChatVoice -> MorganTheme.colors.secondary
-                                    otherVoiceParticipants.isNotEmpty() -> MorganTheme.colors.secondary
-                                    else -> MorganTheme.colors.textSecondary
-                                },
-                                modifier = Modifier.size(21.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (isVoiceLiveNow) voicePulseColor.copy(alpha = 0.16f) else actionPillBg
+                                        )
+                                )
+                                if (isVoiceLiveNow) {
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .graphicsLayer { alpha = voiceRingAlpha?.value ?: 1f }
+                                            .border(1.5.dp, voicePulseColor, RoundedCornerShape(12.dp))
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (isVoiceLiveNow) {
+                                        Icons.Rounded.GraphicEq
+                                    } else {
+                                        Icons.Rounded.HeadsetMic
+                                    },
+                                    contentDescription = if (isInThisChatVoice) "Live voice active" else "Start or join live voice",
+                                    tint = when {
+                                        isDmBlocked -> MorganTheme.colors.textSecondary.copy(alpha = 0.4f)
+                                        isVoiceLiveNow -> voicePulseColor
+                                        else -> MorganTheme.colors.textPrimary.copy(alpha = 0.88f)
+                                    },
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
                     }
 
@@ -1256,14 +1370,22 @@ fun ConversationPane(
                                 .size(48.dp)
                                 .testTag("header_pill_truth_dare")
                         ) {
-                            com.example.truthdare.TruthDareHeaderEmblem(
-                                isActive = isTruthDareActive,
-                                size = 22.dp
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(actionPillBg)
+                            ) {
+                                com.example.truthdare.TruthDareHeaderEmblem(
+                                    isActive = isTruthDareActive,
+                                    size = 20.dp
+                                )
+                            }
                         }
                     }
 
-                    // Single crisp Ludo icon button
+                    // Games / Ludo button wrapped in crisp 36.dp tonal pill
                     IconButton(
                         onClick = {
                             if (isDmBlocked) {
@@ -1277,10 +1399,18 @@ fun ConversationPane(
                             .alpha(if (isDmBlocked) 0.42f else 1f)
                             .testTag("header_pill_ludo")
                     ) {
-                        LudoTopBarEmblem(
-                            hasActiveRoom = false,
-                            size = 22.dp
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(actionPillBg)
+                        ) {
+                            LudoTopBarEmblem(
+                                hasActiveRoom = false,
+                                size = 20.dp
+                            )
+                        }
                     }
 
                     // Custom Frosted Glass Overflow Popover (240.dp)
@@ -1453,6 +1583,13 @@ fun ConversationPane(
                         participants = channelVoiceParticipants,
                         chat = chat,
                         currentUserId = currentUserId,
+                        isDjPlaying = isChatDjPlaying,
+                        isDjActive = isChatDjActive,
+                        djAccentColor = djPalette.accent,
+                        onOpenRoomDj = {
+                            FeedbackManager.playUiTap()
+                            showRoomDjSheet = true
+                        },
                         onToggleMute = {
                             FeedbackManager.playUiTap()
                             VoiceCallManager.toggleMute()
@@ -1463,11 +1600,39 @@ fun ConversationPane(
                         },
                         onLeaveVoice = {
                             FeedbackManager.playUiTap()
+                            showRoomDjSheet = false
                             VoiceCallManager.leaveChannel()
                         },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+
+                if (canUseLiveVoice) {
+                    NowPlayingPill(
+                        djState = roomDjState,
+                        palette = djPalette,
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            if (isInThisChatVoice) {
+                                showRoomDjSheet = true
+                            } else {
+                                onShowSnackbar("Join Live Voice above to listen & control Room DJ.")
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 3.dp)
+                    )
+                }
+
+                if (showRoomDjSheet && isInThisChatVoice) {
+                    RoomDjSheet(
+                        djUsername = resolvedDjUsername,
+                        roomDjState = roomDjState,
+                        palette = djPalette,
+                        onDismiss = { showRoomDjSheet = false }
                     )
                 }
 
@@ -1743,8 +1908,8 @@ fun ConversationPane(
                 }
 
                 HorizontalDivider(
-                    color = chatColors.barHairline,
-                    thickness = 0.5.dp
+                    color = topBarHairlineColor,
+                    thickness = 1.dp
                 )
             }
 
@@ -3839,22 +4004,37 @@ private fun SwipeableMessageBubbleRow(
                     }
                 }
 
-                // Corner-Tucked Reaction Pills with GPU-deferred spring pop entrance
+                // Overlapping Frosted Capsule Reaction Pills with GPU-deferred spring pop entrance
                 if (message.reactions.isNotEmpty() && !isDeleted) {
+                    val capsuleCutoutColor = if (chatColors.isMidnightCarnival) {
+                        chatColors.chatFeedCanvas
+                    } else {
+                        MorganTheme.colors.canvas
+                    }
+                    val capsuleSurfaceColor = if (chatColors.isMidnightCarnival) {
+                        Color(0xFF142A38)
+                    } else {
+                        MorganTheme.colors.surfaceElevated
+                    }
+                    val activeReactionTint = if (chatColors.isMidnightCarnival) {
+                        Color(0xFF34D399)
+                    } else {
+                        chatColors.displayAccent
+                    }
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier
-                            .offset(y = (-8).dp)
+                            .offset(y = (-9).dp)
                             .zIndex(2f)
                             .padding(start = 8.dp, end = 8.dp)
                             .testTag("message_reactions_${message.id}")
                     ) {
                         message.reactions.entries.forEach { (emoji, uids) ->
                             val reactedByMe = currentUserId in uids
-                            val chipScale = remember(message.id, emoji) { Animatable(0.45f) }
+                            val chipScale = remember(message.id, emoji) { Animatable(0.55f) }
                             LaunchedEffect(message.id, emoji, uids.size) {
                                 chipScale.animateTo(
-                                    targetValue = 1.24f,
+                                    targetValue = 1.18f,
                                     animationSpec = MorganMotion.ReactionPopSpring
                                 )
                                 chipScale.animateTo(
@@ -3862,18 +4042,15 @@ private fun SwipeableMessageBubbleRow(
                                     animationSpec = MorganMotion.TactilePressSpring
                                 )
                             }
+                            val pillShape = RoundedCornerShape(50)
                             Surface(
-                                shape = CircleShape,
-                                color = if (reactedByMe) {
-                                    MorganTheme.colors.primaryContainer
-                                } else {
-                                    MorganTheme.colors.surfaceElevated
-                                },
+                                shape = pillShape,
+                                color = capsuleSurfaceColor,
                                 border = BorderStroke(
-                                    width = 2.dp,
-                                    color = if (chatColors.isMidnightCarnival) chatColors.chatFeedCanvas else MorganTheme.colors.canvas
+                                    width = 1.5.dp,
+                                    color = capsuleCutoutColor
                                 ),
-                                shadowElevation = 2.dp,
+                                shadowElevation = 3.dp,
                                 modifier = Modifier
                                     .graphicsLayer {
                                         val s = chipScale.value
@@ -3885,23 +4062,31 @@ private fun SwipeableMessageBubbleRow(
                                         haptic = true,
                                         onClick = { onReactionChipClick(emoji) }
                                     )
-                                    .clip(CircleShape)
+                                    .clip(pillShape)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    modifier = Modifier
+                                        .then(
+                                            if (reactedByMe) {
+                                                Modifier.background(activeReactionTint.copy(alpha = 0.18f))
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    Text(text = emoji, fontSize = 12.sp)
+                                    Text(text = emoji, fontSize = 12.5.sp)
                                     if (uids.size > 1) {
                                         Text(
                                             text = uids.size.toString(),
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.SemiBold
+                                                fontWeight = FontWeight.Bold
                                             ),
                                             color = if (reactedByMe) {
-                                                chatColors.displayAccent
+                                                activeReactionTint
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
                                             }
@@ -4884,6 +5069,10 @@ private fun ActiveChatVoiceBar(
     participants: List<VoiceParticipant>,
     chat: ChatRoom,
     currentUserId: String,
+    isDjPlaying: Boolean,
+    isDjActive: Boolean,
+    djAccentColor: Color,
+    onOpenRoomDj: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onLeaveVoice: () -> Unit,
@@ -4908,7 +5097,7 @@ private fun ActiveChatVoiceBar(
     }
     val statusText = when (voiceState.connectionState) {
         VoiceConnectionState.JOINING -> "Joining voice…"
-        VoiceConnectionState.RECONNECTING -> "Reconnecting…"
+        VoiceConnectionState.RECONNECTING -> "Reconnecting voice…"
         else -> {
             val count = displayParticipants.size
             if (count > 1) "Live Voice • $count" else "Live Voice"
@@ -4972,22 +5161,40 @@ private fun ActiveChatVoiceBar(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (voiceState.isMuted) "Mic muted" else if (voiceState.isSpeakerOn) "Speaker on" else "Earpiece",
+                    text = when {
+                        voiceState.connectionState == VoiceConnectionState.RECONNECTING -> "Restoring 48 kHz audio"
+                        voiceState.isMuted -> "Mic muted • ${voiceState.routeLabel}"
+                        else -> voiceState.routeLabel
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 11.5.sp,
                         lineHeight = 15.sp
                     ),
-                    color = if (voiceState.isMuted) colors.accentGold else colors.secondary,
+                    color = if (voiceState.isMuted || voiceState.connectionState == VoiceConnectionState.RECONNECTING) {
+                        colors.accentGold
+                    } else {
+                        colors.secondary
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val controlBorder = Color.White.copy(alpha = 0.10f)
+
+                DjTriggerButton(
+                    isPlaying = isDjPlaying,
+                    isActive = isDjActive,
+                    accentColor = djAccentColor,
+                    onClick = onOpenRoomDj,
+                    size = 36.dp,
+                    compactCircle = true,
+                    testTag = "chat_room_dj_button"
+                )
 
                 Box(
                     contentAlignment = Alignment.Center,

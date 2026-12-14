@@ -190,6 +190,147 @@ object MediaFileCache {
         }
     }
 
+    fun getNamedFile(context: Context, fileName: String): File? {
+        val safe = fileName.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
+        if (safe.isBlank()) return null
+        val target = File(cacheDirectory(context.applicationContext), safe)
+        if (target.exists() && target.isFile && target.length() > 0L) {
+            runCatching { target.setLastModified(System.currentTimeMillis()) }
+            return target
+        }
+        return null
+    }
+
+    fun writeNamedFileBytes(context: Context, fileName: String, bytes: ByteArray): File? {
+        if (bytes.isEmpty()) return null
+        val safe = fileName.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
+        if (safe.isBlank()) return null
+        val appCtx = context.applicationContext
+        val target = File(cacheDirectory(appCtx), safe)
+        return runCatching {
+            val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
+            FileOutputStream(tmp).use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            synchronized(ioLock) {
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    runCatching { tmp.delete() }
+                    return@runCatching null
+                }
+                runCatching { target.setLastModified(System.currentTimeMillis()) }
+                pruneLruLocked(appCtx)
+            }
+            target
+        }.getOrNull()
+    }
+
+    suspend fun getOrDownloadNamedFile(
+        context: Context,
+        fileName: String,
+        rawUrl: String,
+        maxSingleFileBytes: Long = 20L * 1024L * 1024L
+    ): File? = withContext(Dispatchers.IO) {
+        val safe = fileName.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val cleanUrl = rawUrl.trim()
+        if (safe.isBlank() || cleanUrl.isBlank()) return@withContext null
+        val appCtx = context.applicationContext
+        getNamedFile(appCtx, safe)?.let { return@withContext it }
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            return@withContext null
+        }
+        val target = File(cacheDirectory(appCtx), safe)
+        val completion = kotlinx.coroutines.CompletableDeferred<File?>()
+        val pending = inFlightDownloads.putIfAbsent(safe, completion)
+        if (pending != null) return@withContext pending.await()?.takeIf { it.length() <= maxSingleFileBytes }
+
+        try {
+            val req = Request.Builder().url(cleanUrl).get().build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val body = resp.body ?: return@withContext null
+                if (body.contentLength() > maxSingleFileBytes) return@withContext null
+
+                val parent = target.parentFile
+                if (parent != null && !parent.exists()) parent.mkdirs()
+                val tmp = File(parent, "${target.name}.${System.nanoTime()}.tmp")
+                var totalRead = 0L
+                val ok = runCatching {
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmp).use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                totalRead += read
+                                if (totalRead > maxSingleFileBytes) {
+                                    throw IllegalStateException("Vault file exceeds cache cap")
+                                }
+                                output.write(buf, 0, read)
+                            }
+                            output.flush()
+                        }
+                    }
+                    totalRead > 0L
+                }.onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) {
+                        tmp.delete()
+                        throw it
+                    }
+                }.getOrDefault(false)
+
+                if (!ok) {
+                    runCatching { tmp.delete() }
+                    return@withContext null
+                }
+
+                synchronized(ioLock) {
+                    if (target.exists()) target.delete()
+                    if (!tmp.renameTo(target)) {
+                        runCatching { tmp.delete() }
+                        return@withContext null
+                    }
+                    runCatching { target.setLastModified(System.currentTimeMillis()) }
+                    pruneLruLocked(appCtx)
+                }
+                target
+            }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            Log.d(TAG, "Named cache download skipped ($safe): ${t.message}")
+            null
+        } finally {
+            completion.complete(target.takeIf { it.isFile && it.length() > 0L })
+            inFlightDownloads.remove(safe, completion)
+        }
+    }
+
+    fun prefetchNamedFileInBackground(
+        context: Context,
+        fileName: String,
+        rawUrl: String,
+        maxSingleFileBytes: Long = 20L * 1024L * 1024L
+    ) {
+        val appCtx = context.applicationContext
+        if (getNamedFile(appCtx, fileName) != null) return
+        bgScope.launch {
+            getOrDownloadNamedFile(appCtx, fileName, rawUrl, maxSingleFileBytes)
+        }
+    }
+
+    fun evictNamedFile(context: Context, fileName: String) {
+        val safe = fileName.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
+        if (safe.isBlank()) return
+        synchronized(ioLock) {
+            runCatching {
+                val target = File(cacheDirectory(context.applicationContext), safe)
+                if (target.exists()) target.delete()
+            }
+        }
+    }
+
     fun diskSizeBytes(context: Context): Long = runCatching {
         val dir = cacheDirectory(context)
         if (!dir.exists()) 0L else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }

@@ -6,12 +6,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
@@ -57,11 +58,19 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.example.data.ChatRoom
 import com.example.data.MorganChatTheme
+import com.example.ui.theme.morganBounceClick
 import kotlin.math.roundToInt
 
+private val PopoverMint = Color(0xFF34D399)
+private val PopoverSky = Color(0xFF38BDF8)
+private val PopoverAmber = Color(0xFFFBBF24)
+private val PopoverIndigo = Color(0xFF818CF8)
+private val PopoverRose = Color(0xFFFB7185)
+private val PopoverSlate = Color(0xFF94A3B8)
+private val PopoverCrimson = Color(0xFFF87171)
+
 /**
- * Compact 240.dp frosted obsidian-glass popover replacing the stock wide M3 DropdownMenu
- * in the chat header overflow (`⋮`) menu.
+ * High-craft 248.dp Floating Control Panel popover for the chat header overflow (`⋮`) menu.
  */
 @Composable
 internal fun ChatOverflowGlassPopover(
@@ -90,40 +99,33 @@ internal fun ChatOverflowGlassPopover(
     LaunchedEffect(Unit) {
         entrance.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 165, easing = FastOutSlowInEasing)
         )
     }
 
     val isLight = chatTheme == MorganChatTheme.OAT_LIGHT
     val containerBg = when (chatTheme) {
-        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF0F1720).copy(alpha = 0.96f)
-        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF1C1816).copy(alpha = 0.97f)
-        MorganChatTheme.OAT_LIGHT -> Color(0xFFFCF9F4).copy(alpha = 0.98f)
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF0F212C)
+        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF1D1714)
+        MorganChatTheme.OAT_LIGHT -> Color(0xFFFCF9F4)
     }
-    val tileBg = when (chatTheme) {
-        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF182433)
-        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF28221E)
-        MorganChatTheme.OAT_LIGHT -> Color(0xFFEFEAE1)
+    val tileSurfaceBg = when (chatTheme) {
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF162C3A)
+        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF28201C)
+        MorganChatTheme.OAT_LIGHT -> Color(0xFFF1EAE0)
     }
-    val accentTint = when (chatTheme) {
-        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF5AE4B7)
-        MorganChatTheme.ESPRESSO_DARK -> Color(0xFFE07A5F)
-        MorganChatTheme.OAT_LIGHT -> Color(0xFFC85D3E)
-    }
-    val textPrimary = if (isLight) Color(0xFF1D1916) else Color(0xFFF3F6FA)
-    val textMuted = if (isLight) Color(0xFF6B625A) else Color(0xFF93A1B0)
-    val hairline = if (isLight) Color(0x14000000) else Color(0x12FFFFFF)
+    val textPrimary = if (isLight) Color(0xFF1D1916) else Color(0xFFF3F7FA)
+    val textMuted = if (isLight) Color(0xFF6B625A) else Color(0xFF93A7B8)
+    val lowAlphaDivider = if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.06f)
     val rimBrush = if (isLight) {
         Brush.verticalGradient(
-            listOf(Color.Black.copy(alpha = 0.12f), Color.Black.copy(alpha = 0.04f))
+            listOf(Color.Black.copy(alpha = 0.11f), Color.Black.copy(alpha = 0.04f))
         )
     } else {
         Brush.verticalGradient(
-            listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.05f))
+            listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.06f))
         )
     }
-    val badgeBg = if (isLight) Color(0x12000000) else Color(0x14FFFFFF)
-    val destructiveRed = Color(0xFFFF646E)
 
     val themeShortName = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> "Carnival"
@@ -131,9 +133,9 @@ internal fun ChatOverflowGlassPopover(
         MorganChatTheme.OAT_LIGHT -> "Oat"
     }
     val themeSwatchColor = when (chatTheme) {
-        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF39D2A2)
-        MorganChatTheme.ESPRESSO_DARK -> Color(0xFFD96B43)
-        MorganChatTheme.OAT_LIGHT -> Color(0xFFE5C9A8)
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> PopoverMint
+        MorganChatTheme.ESPRESSO_DARK -> Color(0xFFE85D2A)
+        MorganChatTheme.OAT_LIGHT -> Color(0xFF6B8E6E)
     }
 
     Popup(
@@ -142,17 +144,16 @@ internal fun ChatOverflowGlassPopover(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true)
     ) {
-        val progress = entrance.value
-        val scale = 0.88f + (0.12f * progress)
-
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(24.dp),
             color = containerBg,
-            shadowElevation = 18.dp,
+            shadowElevation = 14.dp,
             border = BorderStroke(1.dp, rimBrush),
             modifier = Modifier
-                .width(240.dp)
+                .width(248.dp)
                 .graphicsLayer {
+                    val progress = entrance.value
+                    val scale = 0.88f + (0.12f * progress)
                     scaleX = scale
                     scaleY = scale
                     alpha = progress
@@ -160,20 +161,25 @@ internal fun ChatOverflowGlassPopover(
                 }
                 .testTag("chat_overflow_glass_popover")
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // Top 2-column Quick-Action Tile Strip (Search | Mute)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                // Top 2 Quick Action Tiles (Search in Sky Blue | Mute in Amber when muted / cool Slate when unmuted)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 8.dp),
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OverflowQuickTile(
                         icon = Icons.Rounded.Search,
                         label = if (isSearchOpen) "Close" else "Search",
+                        iconTint = PopoverSky,
                         isActive = isSearchOpen,
-                        tileBg = tileBg,
-                        activeColor = accentTint,
+                        tileSurfaceBg = tileSurfaceBg,
                         textColor = textPrimary,
                         onClick = onToggleSearch,
                         modifier = Modifier
@@ -183,9 +189,9 @@ internal fun ChatOverflowGlassPopover(
                     OverflowQuickTile(
                         icon = if (isChatMuted) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff,
                         label = if (isChatMuted) "Unmute" else "Mute",
+                        iconTint = if (isChatMuted) PopoverAmber else PopoverSlate,
                         isActive = isChatMuted,
-                        tileBg = tileBg,
-                        activeColor = accentTint,
+                        tileSurfaceBg = tileSurfaceBg,
                         textColor = textPrimary,
                         onClick = onToggleMute,
                         modifier = Modifier
@@ -194,33 +200,37 @@ internal fun ChatOverflowGlassPopover(
                     )
                 }
 
-                HorizontalDivider(color = hairline, thickness = 0.5.dp)
+                Spacer(modifier = Modifier.height(2.dp))
 
-                // Compact Action Rows (42.dp height, 28.dp tinted icon badges)
+                // View Profile / Group Info (Soft Mint badge + chevron ›)
                 if (chat.isGroup || !chat.isDemoChat) {
-                    OverflowGlassRow(
+                    OverflowControlRow(
                         icon = if (chat.isGroup) Icons.Outlined.Info else Icons.Outlined.PersonOutline,
                         label = if (chat.isGroup) "Group Info" else "View Profile",
-                        iconTint = accentTint,
-                        badgeBg = accentTint.copy(alpha = 0.14f),
+                        iconTint = PopoverMint,
+                        badgeBg = PopoverMint.copy(alpha = 0.15f),
                         textColor = textPrimary,
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = textMuted.copy(alpha = 0.78f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
                         onClick = onOpenProfileOrGroupInfo,
                         modifier = Modifier.testTag(
                             if (chat.isGroup) "header_pill_group_info" else "header_pill_view_profile"
                         )
                     )
-                    HorizontalDivider(
-                        color = hairline,
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(horizontal = 14.dp)
-                    )
                 }
 
-                OverflowGlassRow(
+                // Pin Message / Pinned Messages (Soft Amber badge)
+                OverflowControlRow(
                     icon = Icons.Outlined.PushPin,
                     label = if (hasPinnedMessage) "Pinned Messages" else "Pin Message",
-                    iconTint = if (hasPinnedMessage) accentTint else textPrimary.copy(alpha = 0.86f),
-                    badgeBg = if (hasPinnedMessage) accentTint.copy(alpha = 0.14f) else badgeBg,
+                    iconTint = PopoverAmber,
+                    badgeBg = PopoverAmber.copy(alpha = 0.15f),
                     textColor = textPrimary,
                     trailing = if (hasPinnedMessage) {
                         {
@@ -228,32 +238,29 @@ internal fun ChatOverflowGlassPopover(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(accentTint)
+                                    .background(PopoverAmber)
                             )
                         }
-                    } else {
-                        null
-                    },
+                    } else null,
                     onClick = onPinnedMessages,
                     modifier = Modifier.testTag("header_pill_pin")
                 )
 
-                HorizontalDivider(
-                    color = hairline,
-                    thickness = 0.5.dp,
-                    modifier = Modifier.padding(horizontal = 14.dp)
-                )
-
-                OverflowGlassRow(
+                // Chat Lock (Soft Indigo badge + compact Off / On in Mint pill toggle)
+                OverflowControlRow(
                     icon = if (isChatLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
                     label = "Chat Lock",
-                    iconTint = if (isChatLocked) accentTint else textPrimary.copy(alpha = 0.86f),
-                    badgeBg = if (isChatLocked) accentTint.copy(alpha = 0.14f) else badgeBg,
+                    iconTint = PopoverIndigo,
+                    badgeBg = PopoverIndigo.copy(alpha = 0.15f),
                     textColor = textPrimary,
                     trailing = {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (isChatLocked) accentTint.copy(alpha = 0.18f) else badgeBg
+                            color = if (isChatLocked) PopoverMint.copy(alpha = 0.18f) else tileSurfaceBg,
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (isChatLocked) PopoverMint.copy(alpha = 0.38f) else lowAlphaDivider
+                            )
                         ) {
                             Text(
                                 text = if (isChatLocked) "On" else "Off",
@@ -261,8 +268,8 @@ internal fun ChatOverflowGlassPopover(
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                color = if (isChatLocked) accentTint else textMuted,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                color = if (isChatLocked) PopoverMint else textMuted,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.5.dp)
                             )
                         }
                     },
@@ -270,23 +277,23 @@ internal fun ChatOverflowGlassPopover(
                     modifier = Modifier.testTag("header_pill_lock")
                 )
 
-                HorizontalDivider(
-                    color = hairline,
-                    thickness = 0.5.dp,
-                    modifier = Modifier.padding(horizontal = 14.dp)
-                )
-
-                OverflowGlassRow(
+                // Chat Theme (Soft Rose/Multi-color badge + live swatch dot pill)
+                OverflowControlRow(
                     icon = Icons.Outlined.Palette,
                     label = "Chat Theme",
-                    iconTint = textPrimary.copy(alpha = 0.86f),
-                    badgeBg = badgeBg,
+                    iconTint = PopoverRose,
+                    badgeBrush = Brush.linearGradient(
+                        colors = listOf(
+                            PopoverRose.copy(alpha = 0.24f),
+                            PopoverIndigo.copy(alpha = 0.20f)
+                        )
+                    ),
                     textColor = textPrimary,
                     trailing = {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = tileBg,
-                            border = BorderStroke(0.5.dp, hairline)
+                            color = tileSurfaceBg,
+                            border = BorderStroke(0.75.dp, themeSwatchColor.copy(alpha = 0.28f))
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -303,9 +310,9 @@ internal fun ChatOverflowGlassPopover(
                                     text = themeShortName,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium
+                                        fontWeight = FontWeight.SemiBold
                                     ),
-                                    color = textPrimary.copy(alpha = 0.9f),
+                                    color = textPrimary.copy(alpha = 0.92f),
                                     maxLines = 1
                                 )
                             }
@@ -315,19 +322,23 @@ internal fun ChatOverflowGlassPopover(
                     modifier = Modifier.testTag("chat_theme_switch_button")
                 )
 
+                // Separated Destructive Action (thin 1.dp 6% white divider + subtle Crimson row)
                 if (!isAdminSpectating) {
-                    HorizontalDivider(color = hairline, thickness = 0.5.dp)
-                    OverflowGlassRow(
+                    HorizontalDivider(
+                        color = lowAlphaDivider,
+                        thickness = 1.dp,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                    OverflowControlRow(
                         icon = Icons.Outlined.DeleteOutline,
                         label = if (isExitAndDelete) "Exit & Delete Chat" else "Delete Chat",
-                        iconTint = destructiveRed,
-                        badgeBg = destructiveRed.copy(alpha = 0.14f),
-                        textColor = destructiveRed,
+                        iconTint = PopoverCrimson,
+                        badgeBg = PopoverCrimson.copy(alpha = 0.16f),
+                        rowBg = PopoverCrimson.copy(alpha = if (isLight) 0.08f else 0.07f),
+                        textColor = PopoverCrimson,
                         isBold = true,
                         onClick = onDeleteChat,
-                        modifier = Modifier
-                            .padding(bottom = 2.dp)
-                            .testTag("conversation_menu_delete_chat")
+                        modifier = Modifier.testTag("conversation_menu_delete_chat")
                     )
                 }
             }
@@ -339,57 +350,61 @@ internal fun ChatOverflowGlassPopover(
 private fun OverflowQuickTile(
     icon: ImageVector,
     label: String,
+    iconTint: Color,
     isActive: Boolean,
-    tileBg: Color,
-    activeColor: Color,
+    tileSurfaceBg: Color,
     textColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val bg = if (isActive) activeColor.copy(alpha = 0.16f) else tileBg
-    val fg = if (isActive) activeColor else textColor
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+    val shape = RoundedCornerShape(16.dp)
+    val bgTint = if (isActive) iconTint.copy(alpha = 0.18f) else iconTint.copy(alpha = 0.06f)
+    val borderColor = if (isActive) iconTint.copy(alpha = 0.42f) else iconTint.copy(alpha = 0.16f)
+    Surface(
+        shape = shape,
+        color = tileSurfaceBg,
+        border = BorderStroke(1.dp, borderColor),
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(bg)
-            .then(
-                if (isActive) {
-                    Modifier.border(0.75.dp, activeColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                } else {
-                    Modifier
-                }
-            )
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 6.dp)
+            .height(64.dp)
+            .morganBounceClick(pressedScale = 0.94f, haptic = true, playSound = false, onClick = onClick)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = fg,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium
-            ),
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .background(bgTint)
+                .padding(horizontal = 6.dp, vertical = 8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.height(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = if (isActive) iconTint else textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
 @Composable
-private fun OverflowGlassRow(
+private fun OverflowControlRow(
     icon: ImageVector,
     label: String,
     iconTint: Color,
-    badgeBg: Color,
+    badgeBg: Color = Color.Transparent,
+    badgeBrush: Brush? = null,
+    rowBg: Color = Color.Transparent,
     textColor: Color,
     isBold: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
@@ -400,22 +415,27 @@ private fun OverflowGlassRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(rowBg)
             .height(44.dp)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp)
+            .morganBounceClick(pressedScale = 0.97f, haptic = true, playSound = false, onClick = onClick)
+            .padding(horizontal = 8.dp)
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(28.dp)
+                .size(30.dp)
                 .clip(CircleShape)
-                .background(badgeBg)
+                .then(
+                    if (badgeBrush != null) Modifier.background(badgeBrush)
+                    else Modifier.background(badgeBg)
+                )
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(16.5.dp)
             )
         }
         Spacer(modifier = Modifier.width(10.dp))

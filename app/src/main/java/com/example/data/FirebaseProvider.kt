@@ -209,6 +209,18 @@ object FirebaseProvider {
         getRealtimeDatabase(context).getOrThrow()
 
     /**
+     * Re-establishes sleeping Firebase Realtime Database sockets cleanly after prolonged
+     * backgrounding or inactivity when entering presence or real-time game sessions.
+     */
+    fun wakeRealtimeDatabase(context: Context? = appContextRef) {
+        runCatching {
+            getRealtimeDatabase(context).getOrNull()?.goOnline()
+        }.onFailure { err ->
+            Log.w(TAG, "RTDB goOnline() skipped: ${err.message}")
+        }
+    }
+
+    /**
      * Lazily creates the Realtime Database instance using the explicit RTDB_URL constant.
      * NEVER calls bare FirebaseDatabase.getInstance().
      */

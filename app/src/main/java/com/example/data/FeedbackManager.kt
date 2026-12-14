@@ -324,6 +324,9 @@ object FeedbackManager {
         val gen = poolGeneration.incrementAndGet()
         scope.launch {
             val pool = runCatching {
+                // Mix seamlessly on top of Agora's 48 kHz GAME_STREAMING media stream:
+                // strictly USAGE_GAME + CONTENT_TYPE_SONIFICATION and NEVER request AudioManager
+                // audio focus (AUDIOFOCUS_GAIN / AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_GAME)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)

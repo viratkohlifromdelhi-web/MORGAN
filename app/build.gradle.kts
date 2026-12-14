@@ -135,8 +135,6 @@ android {
       useLegacyPackaging = true
       excludes += setOf(
         "**/libagora_spatial_audio_extension.so",
-        "**/libagora_ai_noise_suppression_extension.so",
-        "**/libagora_ai_echo_cancellation_extension.so",
         "**/libagora_ffmpeg_extension.so",
         "**/libagora_audio_beauty_extension.so"
       )
@@ -221,7 +219,7 @@ dependencies {
   implementation(libs.okhttp)
   implementation("io.agora.rtc:voice-sdk:4.7.1")
   implementation("io.github.cvb941:kchesslib:1.0.5")
-  // implementation(libs.play.services.location)
+  implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

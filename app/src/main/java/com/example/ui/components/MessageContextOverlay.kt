@@ -63,9 +63,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -84,7 +84,6 @@ import com.example.data.FeedbackManager
 import com.example.data.MessageDeliveryStatus
 import com.example.data.MessageType
 import com.example.data.MorganChatTheme
-import androidx.compose.ui.graphics.graphicsLayer
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganThemeDefaults
 import com.example.ui.theme.morganBounceClick
@@ -93,6 +92,13 @@ import kotlinx.coroutines.delay
 
 private val QUICK_EMOJIS = listOf("❤️", "😂", "🔥", "😮", "😢", "🙏")
 private val MORE_EMOJIS = listOf("👍", "🎉", "💯", "😍", "🤯", "👏", "🤝", "👀")
+
+// Distinct semantic action accents for the tinted squircle quick grid
+private val MintAccent = Color(0xFF34D399)
+private val SkyAccent = Color(0xFF38BDF8)
+private val VioletAccent = Color(0xFFA78BFA)
+private val AmberAccent = Color(0xFFFBBF24)
+private val CrimsonAccent = Color(0xFFF87171)
 
 @Composable
 fun MessageContextOverlay(
@@ -117,37 +123,48 @@ fun MessageContextOverlay(
     onDelete: (ChatMessage) -> Unit,
     chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL
 ) {
-    val overlay = MorganThemeDefaults.overlayColors
     val isLight = chatTheme == MorganChatTheme.OAT_LIGHT
-    val glassBg = when (chatTheme) {
-        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF0F1720).copy(alpha = 0.96f)
-        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF1C1816).copy(alpha = 0.97f)
-        MorganChatTheme.OAT_LIGHT -> Color(0xFFFCF9F4).copy(alpha = 0.98f)
+    val scrimColor = if (isLight) {
+        Color(0xFF071118).copy(alpha = 0.54f)
+    } else {
+        Color(0xFF071118).copy(alpha = 0.72f)
     }
-    val tileBg = when (chatTheme) {
-        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF182433)
-        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF28221E)
-        MorganChatTheme.OAT_LIGHT -> Color(0xFFEFEAE1)
+    val reactionCapsuleBg = when (chatTheme) {
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF132633)
+        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF211A17)
+        MorganChatTheme.OAT_LIGHT -> Color(0xFFFCF9F4)
+    }
+    val plusButtonBg = when (chatTheme) {
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF1E3A4C)
+        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF332924)
+        MorganChatTheme.OAT_LIGHT -> Color(0xFFEBE4D8)
+    }
+    val detailCardBg = when (chatTheme) {
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF10202B)
+        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF1C1714)
+        MorganChatTheme.OAT_LIGHT -> Color(0xFFFCF9F4)
+    }
+    val tileBaseBg = when (chatTheme) {
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF0E1D27)
+        MorganChatTheme.ESPRESSO_DARK -> Color(0xFF1B1512)
+        MorganChatTheme.OAT_LIGHT -> Color(0xFFFAF6F0)
     }
     val accentColor = when (chatTheme) {
-        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF5AE4B7)
-        MorganChatTheme.ESPRESSO_DARK -> Color(0xFFE07A5F)
-        MorganChatTheme.OAT_LIGHT -> Color(0xFFC85D3E)
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> MintAccent
+        MorganChatTheme.ESPRESSO_DARK -> Color(0xFFE85D2A)
+        MorganChatTheme.OAT_LIGHT -> Color(0xFF4F7955)
     }
-    val textPrimary = if (isLight) Color(0xFF1D1916) else Color(0xFFF3F6FA)
-    val textSecondary = if (isLight) Color(0xFF6B625A) else Color(0xFF97A6B6)
-    val insetHairline = if (isLight) Color(0x14000000) else Color(0x12FFFFFF)
-    val rimBrush = if (isLight) {
-        Brush.verticalGradient(
-            listOf(Color.Black.copy(alpha = 0.13f), Color.Black.copy(alpha = 0.04f))
-        )
+    val textPrimary = if (isLight) Color(0xFF1D1916) else Color(0xFFF3F7FA)
+    val textSecondary = if (isLight) Color(0xFF6B625A) else Color(0xFF93A7B8)
+    val insetHairline = if (isLight) Color(0x14000000) else Color.White.copy(alpha = 0.08f)
+    val capsuleBorder = if (isLight) {
+        Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.12f), Color.Black.copy(alpha = 0.04f)))
     } else {
-        Brush.verticalGradient(
-            listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f))
-        )
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.06f)))
     }
-    val badgeBg = if (isLight) Color(0x12000000) else Color(0x14FFFFFF)
-    val destructive = Color(0xFFFF646E)
+    val detailCardBorder = if (isLight) Color.Black.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.09f)
+    val dangerWellBg = if (isLight) Color(0xFFFDECEC) else Color(0xFF2A1419).copy(alpha = 0.55f)
+    val dangerWellBorder = CrimsonAccent.copy(alpha = if (isLight) 0.28f else 0.18f)
 
     if (target != null) {
         BackHandler(onBack = onDismiss)
@@ -158,7 +175,7 @@ fun MessageContextOverlay(
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(120))
     ) {
-        val retained = remember { androidx.compose.runtime.mutableStateOf(target) }
+        val retained = remember { mutableStateOf(target) }
         if (target != null) androidx.compose.runtime.SideEffect { retained.value = target }
         val message = target ?: retained.value ?: return@AnimatedVisibility
         val isOwn = message.senderId == currentUserId
@@ -167,9 +184,9 @@ fun MessageContextOverlay(
         var showMoreEmojis by remember(message.id) { mutableStateOf(false) }
         var deleteExpanded by remember(message.id) { mutableStateOf(false) }
 
-        val bubbleScale = remember(message.id) { Animatable(0.94f) }
+        val bubbleScale = remember(message.id) { Animatable(0.93f) }
         LaunchedEffect(message.id) {
-            bubbleScale.snapTo(0.94f)
+            bubbleScale.snapTo(0.93f)
             bubbleScale.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(
@@ -182,7 +199,7 @@ fun MessageContextOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(overlay.scrim)
+                .background(scrimColor)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -203,29 +220,29 @@ fun MessageContextOverlay(
                         onClick = {}
                     ),
                 horizontalAlignment = if (isOwn) Alignment.End else Alignment.Start,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // PART 1: Slim 46.dp Floating Reaction Capsule
+                // PART 1: Sleek Floating Emoji Reaction Capsule (#132633 + top-lit border + 25ms staggered pop)
                 if (!isDeleted && !message.isSystemMessage) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = glassBg,
-                        shadowElevation = 14.dp,
-                        border = BorderStroke(1.dp, rimBrush),
+                        color = reactionCapsuleBg,
+                        shadowElevation = 10.dp,
+                        border = BorderStroke(1.dp, capsuleBorder),
                         modifier = Modifier.testTag("reaction_pill_bar")
                     ) {
                         Row(
                             modifier = Modifier
-                                .height(46.dp)
+                                .height(48.dp)
                                 .padding(horizontal = 9.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             QUICK_EMOJIS.forEachIndexed { idx, emoji ->
                                 val userReacted = message.reactions[emoji]?.contains(currentUserId) == true
-                                val emojiScale = remember(message.id, emoji) { Animatable(0.72f) }
+                                val emojiScale = remember(message.id, emoji) { Animatable(0.6f) }
                                 LaunchedEffect(message.id, emoji) {
-                                    delay(idx * 18L)
+                                    delay(idx * 25L)
                                     emojiScale.animateTo(
                                         targetValue = 1f,
                                         animationSpec = MorganMotion.ReactionPopSpring
@@ -233,7 +250,7 @@ fun MessageContextOverlay(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(38.dp)
                                         .graphicsLayer {
                                             val s = emojiScale.value
                                             scaleX = s
@@ -243,13 +260,13 @@ fun MessageContextOverlay(
                                         .then(
                                             if (userReacted) {
                                                 Modifier
-                                                    .background(accentColor.copy(alpha = 0.20f))
-                                                    .border(1.dp, accentColor.copy(alpha = 0.65f), CircleShape)
+                                                    .background(MintAccent.copy(alpha = 0.20f))
+                                                    .border(1.dp, MintAccent.copy(alpha = 0.58f), CircleShape)
                                             } else {
                                                 Modifier
                                             }
                                         )
-                                        .morganBounceClick(pressedScale = 0.88f, haptic = false, playSound = false) {
+                                        .morganBounceClick(pressedScale = 0.86f, haptic = true, playSound = false) {
                                             FeedbackManager.dispatchUi(
                                                 if (userReacted) com.example.data.feedback.FeedbackEventKind.MSG_REACTION_REMOVE
                                                 else com.example.data.feedback.FeedbackEventKind.MSG_REACTION_ADD,
@@ -261,18 +278,19 @@ fun MessageContextOverlay(
                                         .testTag("react_emoji_$emoji"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(text = emoji, fontSize = 20.sp)
+                                    Text(text = emoji, fontSize = 21.sp)
                                 }
                             }
 
-                            Spacer(modifier = Modifier.width(2.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
 
                             Box(
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(32.dp)
                                     .clip(CircleShape)
-                                    .background(tileBg)
-                                    .clickable {
+                                    .background(plusButtonBg)
+                                    .border(0.75.dp, Color.White.copy(alpha = if (isLight) 0.0f else 0.14f), CircleShape)
+                                    .morganBounceClick(pressedScale = 0.90f, haptic = true, playSound = false) {
                                         FeedbackManager.playUiTap()
                                         showMoreEmojis = !showMoreEmojis
                                     }
@@ -283,7 +301,7 @@ fun MessageContextOverlay(
                                     imageVector = if (showMoreEmojis) Icons.Rounded.Close else Icons.Rounded.Add,
                                     contentDescription = if (showMoreEmojis) "Close extra reactions" else "More reactions",
                                     tint = textPrimary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
@@ -296,9 +314,9 @@ fun MessageContextOverlay(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = glassBg,
-                            shadowElevation = 12.dp,
-                            border = BorderStroke(1.dp, rimBrush),
+                            color = reactionCapsuleBg,
+                            shadowElevation = 10.dp,
+                            border = BorderStroke(1.dp, capsuleBorder),
                             modifier = Modifier.testTag("reaction_more_row")
                         ) {
                             Row(
@@ -310,18 +328,18 @@ fun MessageContextOverlay(
                                     val userReacted = message.reactions[emoji]?.contains(currentUserId) == true
                                     Box(
                                         modifier = Modifier
-                                            .size(34.dp)
+                                            .size(36.dp)
                                             .clip(CircleShape)
                                             .then(
                                                 if (userReacted) {
                                                     Modifier
-                                                        .background(accentColor.copy(alpha = 0.20f))
-                                                        .border(1.dp, accentColor.copy(alpha = 0.65f), CircleShape)
+                                                        .background(MintAccent.copy(alpha = 0.20f))
+                                                        .border(1.dp, MintAccent.copy(alpha = 0.58f), CircleShape)
                                                 } else {
                                                     Modifier
                                                 }
                                             )
-                                            .clickable {
+                                            .morganBounceClick(pressedScale = 0.88f, haptic = true, playSound = false) {
                                                 FeedbackManager.dispatchUi(
                                                     if (userReacted) com.example.data.feedback.FeedbackEventKind.MSG_REACTION_REMOVE
                                                     else com.example.data.feedback.FeedbackEventKind.MSG_REACTION_ADD,
@@ -340,7 +358,7 @@ fun MessageContextOverlay(
                     }
                 }
 
-                // PART 2: Authentic Focused Message Preview Bubble (zero "You" header on own/1-on-1 messages)
+                // PART 2: Focused Message Bubble with soft elevation glow
                 FocusedSpotlightBubble(
                     message = message,
                     isOwn = isOwn,
@@ -354,115 +372,115 @@ fun MessageContextOverlay(
                     }
                 )
 
-                // PART 3 & PART 4: Hybrid Horizontal Quick-Action Strip + Compact Secondary Detail Card (264.dp)
+                // PART 3 & PART 4: Floating Color-Tinted Quick Grid + Refined Info/Delete Card
                 Column(
-                    modifier = Modifier.width(264.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.width(284.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // PART 3: Horizontal 4-Tile Quick-Action Strip (Reply | Copy | Forward | Pin)
+                    // PART 3: 4 Distinct Subtly Tinted Floating Squircle Tiles (NO outer double-border box!)
                     if (!isDeleted && !message.isSystemMessage) {
                         val hasCopyable = message.text.isNotBlank() || !message.mediaUrl.isNullOrBlank()
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = glassBg,
-                            shadowElevation = 16.dp,
-                            border = BorderStroke(1.dp, rimBrush),
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("message_context_actions")
+                                .testTag("message_context_actions"),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
+                            TintedSpotlightQuickTile(
+                                label = stringResource(R.string.action_reply),
+                                icon = Icons.AutoMirrored.Outlined.Reply,
+                                tint = MintAccent,
+                                baseBg = tileBaseBg,
+                                isLight = isLight,
+                                labelColor = textPrimary,
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onDismiss()
+                                    onReply(message)
+                                },
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                SpotlightQuickTile(
-                                    label = stringResource(R.string.action_reply),
-                                    icon = Icons.AutoMirrored.Outlined.Reply,
-                                    iconTint = textPrimary,
+                                    .weight(1f)
+                                    .testTag("message_action_reply")
+                            )
+
+                            if (hasCopyable) {
+                                TintedSpotlightQuickTile(
+                                    label = "Copy",
+                                    icon = Icons.Outlined.ContentCopy,
+                                    tint = SkyAccent,
+                                    baseBg = tileBaseBg,
+                                    isLight = isLight,
                                     labelColor = textPrimary,
-                                    tileBg = tileBg,
                                     onClick = {
                                         FeedbackManager.playUiTap()
                                         onDismiss()
-                                        onReply(message)
+                                        onCopy(message)
                                     },
                                     modifier = Modifier
                                         .weight(1f)
-                                        .testTag("message_action_reply")
+                                        .testTag("message_action_copy")
                                 )
+                            }
 
-                                if (hasCopyable) {
-                                    SpotlightQuickTile(
-                                        label = "Copy",
-                                        icon = Icons.Outlined.ContentCopy,
-                                        iconTint = textPrimary,
-                                        labelColor = textPrimary,
-                                        tileBg = tileBg,
-                                        onClick = {
-                                            FeedbackManager.playUiTap()
-                                            onDismiss()
-                                            onCopy(message)
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("message_action_copy")
-                                    )
-                                }
+                            TintedSpotlightQuickTile(
+                                label = "Forward",
+                                icon = Icons.AutoMirrored.Outlined.Forward,
+                                tint = VioletAccent,
+                                baseBg = tileBaseBg,
+                                isLight = isLight,
+                                labelColor = textPrimary,
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onDismiss()
+                                    onForward(message)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("message_action_forward")
+                            )
 
-                                SpotlightQuickTile(
-                                    label = "Forward",
-                                    icon = Icons.AutoMirrored.Outlined.Forward,
-                                    iconTint = textPrimary,
-                                    labelColor = textPrimary,
-                                    tileBg = tileBg,
+                            if (canPin) {
+                                TintedSpotlightQuickTile(
+                                    label = if (isPinned) "Unpin" else "Pin",
+                                    icon = Icons.Outlined.PushPin,
+                                    tint = AmberAccent,
+                                    baseBg = tileBaseBg,
+                                    isLight = isLight,
+                                    labelColor = if (isPinned) AmberAccent else textPrimary,
+                                    isHighlighted = isPinned,
                                     onClick = {
                                         FeedbackManager.playUiTap()
                                         onDismiss()
-                                        onForward(message)
+                                        onPinToggle(message)
                                     },
                                     modifier = Modifier
                                         .weight(1f)
-                                        .testTag("message_action_forward")
+                                        .testTag("message_action_pin")
                                 )
-
-                                if (canPin) {
-                                    SpotlightQuickTile(
-                                        label = if (isPinned) "Unpin" else "Pin",
-                                        icon = Icons.Outlined.PushPin,
-                                        iconTint = if (isPinned) accentColor else textPrimary,
-                                        labelColor = if (isPinned) accentColor else textPrimary,
-                                        tileBg = if (isPinned) accentColor.copy(alpha = 0.16f) else tileBg,
-                                        onClick = {
-                                            FeedbackManager.playUiTap()
-                                            onDismiss()
-                                            onPinToggle(message)
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("message_action_pin")
-                                    )
-                                }
                             }
                         }
                     }
 
-                    // PART 4: Compact Secondary Detail Card (Edit, Message Info + status pill, expandable Delete)
+                    // PART 4: Refined Info & Delete Card (#10202B, 20.dp radius, 9% white border)
                     if (!message.isSystemMessage) {
                         val showEditRow = !isDeleted && canEdit
                         val showInfoRow = !isDeleted && (isOwn || isGroupChat)
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = glassBg,
-                            shadowElevation = 16.dp,
-                            border = BorderStroke(1.dp, rimBrush),
+                            shape = RoundedCornerShape(20.dp),
+                            color = detailCardBg,
+                            shadowElevation = 14.dp,
+                            border = BorderStroke(1.dp, detailCardBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("message_context_destructive_card")
                         ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 var renderedAnyRow = false
 
                                 if (showEditRow) {
@@ -470,11 +488,25 @@ fun MessageContextOverlay(
                                         label = stringResource(R.string.action_edit),
                                         icon = Icons.Outlined.Edit,
                                         iconTint = accentColor,
-                                        badgeBg = accentColor.copy(alpha = 0.14f),
+                                        badgeBg = accentColor.copy(alpha = 0.15f),
                                         textColor = textPrimary,
-                                        trailingPill = "15m",
-                                        pillBg = accentColor.copy(alpha = 0.15f),
-                                        pillTextColor = accentColor,
+                                        trailingContent = {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = accentColor.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = "15m",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    ).withTabularDigits(),
+                                                    color = accentColor,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        },
                                         onClick = {
                                             FeedbackManager.playUiTap()
                                             onDismiss()
@@ -486,23 +518,58 @@ fun MessageContextOverlay(
                                 }
 
                                 if (showInfoRow) {
-                                    if (renderedAnyRow) {
-                                        SpotlightInsetDivider(color = insetHairline)
-                                    }
-                                    val (statusPillBg, statusPillFg) = when (receiptStatus) {
-                                        MessageDeliveryStatus.SEEN -> accentColor.copy(alpha = 0.18f) to accentColor
-                                        MessageDeliveryStatus.DELIVERED -> Color(0xFF6FA8DC).copy(alpha = 0.18f) to Color(0xFF7CB7EC)
-                                        else -> badgeBg to textSecondary
+                                    val (statusLabel, statusTint, showDoubleTick) = when (receiptStatus) {
+                                        MessageDeliveryStatus.SEEN -> Triple(
+                                            if (isGroupChat && !seenSummary.isNullOrBlank()) seenSummary else "Read",
+                                            MintAccent,
+                                            true
+                                        )
+                                        MessageDeliveryStatus.DELIVERED -> Triple(
+                                            if (isGroupChat && !seenSummary.isNullOrBlank()) seenSummary else "Delivered",
+                                            SkyAccent,
+                                            true
+                                        )
+                                        else -> Triple(
+                                            seenSummary ?: "Sent",
+                                            textSecondary,
+                                            false
+                                        )
                                     }
                                     SpotlightDetailRow(
                                         label = "Message Info",
                                         icon = Icons.Outlined.Info,
-                                        iconTint = textPrimary.copy(alpha = 0.9f),
-                                        badgeBg = badgeBg,
+                                        iconTint = SkyAccent,
+                                        badgeBg = SkyAccent.copy(alpha = 0.15f),
                                         textColor = textPrimary,
-                                        trailingPill = seenSummary,
-                                        pillBg = statusPillBg,
-                                        pillTextColor = statusPillFg,
+                                        trailingContent = {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = statusTint.copy(alpha = 0.16f),
+                                                border = BorderStroke(0.75.dp, statusTint.copy(alpha = 0.30f))
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (showDoubleTick) Icons.Rounded.DoneAll else Icons.Rounded.Done,
+                                                        contentDescription = null,
+                                                        tint = statusTint,
+                                                        modifier = Modifier.size(12.5.dp)
+                                                    )
+                                                    Text(
+                                                        text = statusLabel,
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        ).withTabularDigits(),
+                                                        color = statusTint,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        },
                                         onClick = {
                                             FeedbackManager.playUiTap()
                                             onDismiss()
@@ -514,40 +581,46 @@ fun MessageContextOverlay(
                                 }
 
                                 if (renderedAnyRow) {
-                                    HorizontalDivider(color = insetHairline, thickness = 0.5.dp)
+                                    HorizontalDivider(
+                                        color = insetHairline,
+                                        thickness = 0.75.dp,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                                    )
                                 }
 
-                                // Inline Expandable Delete Row
+                                // Soft Crimson Expandable Delete Accordion with recessed Danger Well
                                 if (!isDeleted && canDeleteForEveryone) {
                                     val chevronRotation by animateFloatAsState(
                                         targetValue = if (deleteExpanded) 180f else 0f,
-                                        animationSpec = tween(160),
+                                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
                                         label = "deleteChevron"
                                     )
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .padding(horizontal = 6.dp)
+                                            .clip(RoundedCornerShape(14.dp))
                                             .height(44.dp)
                                             .clickable {
                                                 FeedbackManager.playUiTap()
                                                 deleteExpanded = !deleteExpanded
                                             }
-                                            .padding(horizontal = 12.dp)
+                                            .padding(horizontal = 8.dp)
                                             .testTag("message_action_delete_toggle"),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Box(
                                             contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .size(28.dp)
+                                                .size(30.dp)
                                                 .clip(CircleShape)
-                                                .background(destructive.copy(alpha = 0.14f))
+                                                .background(CrimsonAccent.copy(alpha = 0.16f))
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Outlined.DeleteOutline,
                                                 contentDescription = null,
-                                                tint = destructive,
-                                                modifier = Modifier.size(16.5.dp)
+                                                tint = CrimsonAccent,
+                                                modifier = Modifier.size(17.dp)
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(10.dp))
@@ -557,73 +630,81 @@ fun MessageContextOverlay(
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             ),
-                                            color = destructive,
+                                            color = CrimsonAccent,
                                             modifier = Modifier.weight(1f)
                                         )
                                         Icon(
                                             imageVector = Icons.Rounded.KeyboardArrowDown,
                                             contentDescription = null,
-                                            tint = destructive.copy(alpha = 0.8f),
+                                            tint = CrimsonAccent.copy(alpha = 0.85f),
                                             modifier = Modifier
-                                                .size(18.dp)
+                                                .size(19.dp)
                                                 .rotate(chevronRotation)
                                         )
                                     }
 
                                     AnimatedVisibility(
                                         visible = deleteExpanded,
-                                        enter = expandVertically(tween(150)) + fadeIn(tween(130)),
-                                        exit = shrinkVertically(tween(120)) + fadeOut(tween(100))
+                                        enter = expandVertically(spring(dampingRatio = 0.82f, stiffness = 420f)) + fadeIn(tween(140)),
+                                        exit = shrinkVertically(tween(130)) + fadeOut(tween(100))
                                     ) {
-                                        Column(
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = dangerWellBg,
+                                            border = BorderStroke(0.75.dp, dangerWellBorder),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .background(if (isLight) Color(0x08000000) else Color(0x0AFFFFFF))
+                                                .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)
                                         ) {
-                                            HorizontalDivider(color = insetHairline, thickness = 0.5.dp)
-                                            SpotlightDetailRow(
-                                                label = "Delete for Me",
-                                                icon = Icons.Outlined.VisibilityOff,
-                                                iconTint = textSecondary,
-                                                badgeBg = badgeBg,
-                                                textColor = textPrimary,
-                                                onClick = {
-                                                    FeedbackManager.dispatchUi(
-                                                        com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
-                                                        id = "del_me_${message.id}"
-                                                    )
-                                                    onDismiss()
-                                                    onDeleteForMe(message)
-                                                },
-                                                modifier = Modifier.testTag("message_action_delete_for_me")
-                                            )
-                                            SpotlightInsetDivider(color = insetHairline)
-                                            SpotlightDetailRow(
-                                                label = if (isOwn) "Delete for Everyone" else "Delete for Everyone (Admin)",
-                                                icon = Icons.Outlined.DeleteOutline,
-                                                iconTint = destructive,
-                                                badgeBg = destructive.copy(alpha = 0.14f),
-                                                textColor = destructive,
-                                                isBold = true,
-                                                onClick = {
-                                                    FeedbackManager.dispatchUi(
-                                                        com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
-                                                        id = "del_all_${message.id}"
-                                                    )
-                                                    onDismiss()
-                                                    onDelete(message)
-                                                },
-                                                modifier = Modifier.testTag("message_action_delete")
-                                            )
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 4.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                SpotlightDetailRow(
+                                                    label = "Delete for Me",
+                                                    icon = Icons.Outlined.VisibilityOff,
+                                                    iconTint = textSecondary,
+                                                    badgeBg = Color.White.copy(alpha = if (isLight) 0.55f else 0.08f),
+                                                    textColor = textPrimary,
+                                                    onClick = {
+                                                        FeedbackManager.dispatchUi(
+                                                            com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
+                                                            id = "del_me_${message.id}"
+                                                        )
+                                                        onDismiss()
+                                                        onDeleteForMe(message)
+                                                    },
+                                                    modifier = Modifier.testTag("message_action_delete_for_me")
+                                                )
+                                                SpotlightDetailRow(
+                                                    label = if (isOwn) "Delete for Everyone" else "Delete for Everyone (Admin)",
+                                                    icon = Icons.Outlined.DeleteOutline,
+                                                    iconTint = CrimsonAccent,
+                                                    badgeBg = CrimsonAccent.copy(alpha = 0.18f),
+                                                    textColor = CrimsonAccent,
+                                                    isBold = true,
+                                                    onClick = {
+                                                        FeedbackManager.dispatchUi(
+                                                            com.example.data.feedback.FeedbackEventKind.UI_DESTRUCTIVE_CONFIRM,
+                                                            id = "del_all_${message.id}"
+                                                        )
+                                                        onDismiss()
+                                                        onDelete(message)
+                                                    },
+                                                    modifier = Modifier.testTag("message_action_delete")
+                                                )
+                                            }
                                         }
                                     }
                                 } else {
                                     SpotlightDetailRow(
                                         label = "Delete for Me",
                                         icon = Icons.Outlined.VisibilityOff,
-                                        iconTint = destructive,
-                                        badgeBg = destructive.copy(alpha = 0.14f),
-                                        textColor = destructive,
+                                        iconTint = CrimsonAccent,
+                                        badgeBg = CrimsonAccent.copy(alpha = 0.16f),
+                                        textColor = CrimsonAccent,
                                         isBold = true,
                                         onClick = {
                                             FeedbackManager.dispatchUi(
@@ -646,41 +727,59 @@ fun MessageContextOverlay(
 }
 
 @Composable
-private fun SpotlightQuickTile(
+private fun TintedSpotlightQuickTile(
     label: String,
     icon: ImageVector,
-    iconTint: Color,
+    tint: Color,
+    baseBg: Color,
+    isLight: Boolean,
     labelColor: Color,
-    tileBg: Color,
+    isHighlighted: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+    val shape = RoundedCornerShape(18.dp)
+    val fillAlpha = when {
+        isHighlighted -> 0.24f
+        isLight -> 0.16f
+        else -> 0.14f
+    }
+    val borderAlpha = if (isHighlighted) 0.45f else 0.22f
+    Surface(
+        shape = shape,
+        color = baseBg,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, tint.copy(alpha = borderAlpha)),
         modifier = modifier
-            .clip(RoundedCornerShape(13.dp))
-            .background(tileBg)
-            .morganBounceClick(pressedScale = 0.91f, haptic = false, playSound = false, onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 4.dp)
+            .height(68.dp)
+            .morganBounceClick(pressedScale = 0.94f, haptic = true, playSound = false, onClick = onClick)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = iconTint,
-            modifier = Modifier.size(19.dp)
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
-            ),
-            color = labelColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .background(tint.copy(alpha = fillAlpha))
+                .padding(horizontal = 4.dp, vertical = 8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(21.dp)
+            )
+            Spacer(modifier = Modifier.height(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -692,24 +791,24 @@ private fun SpotlightDetailRow(
     badgeBg: Color,
     textColor: Color,
     isBold: Boolean = false,
-    trailingPill: String? = null,
-    pillBg: Color = Color.Transparent,
-    pillTextColor: Color = Color.Unspecified,
+    trailingContent: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
             .height(44.dp)
-            .morganBounceClick(pressedScale = 0.968f, haptic = false, playSound = false, onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .morganBounceClick(pressedScale = 0.97f, haptic = true, playSound = false, onClick = onClick)
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(28.dp)
+                .size(30.dp)
                 .clip(CircleShape)
                 .background(badgeBg)
         ) {
@@ -717,7 +816,7 @@ private fun SpotlightDetailRow(
                 imageVector = icon,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(16.5.dp)
+                modifier = Modifier.size(17.dp)
             )
         }
         Spacer(modifier = Modifier.width(10.dp))
@@ -732,23 +831,9 @@ private fun SpotlightDetailRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        if (!trailingPill.isNullOrBlank()) {
+        if (trailingContent != null) {
             Spacer(modifier = Modifier.width(6.dp))
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = pillBg
-            ) {
-                Text(
-                    text = trailingPill,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ).withTabularDigits(),
-                    color = pillTextColor,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp)
-                )
-            }
+            trailingContent()
         }
     }
 }
@@ -763,7 +848,6 @@ private fun FocusedSpotlightBubble(
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
-    val overlay = MorganThemeDefaults.overlayColors
     val bubbleShape = RoundedCornerShape(22.dp)
     val textColor = if (isOwn) chatColors.onOutgoingBubble else chatColors.onIncomingBubble
     val timeColor = if (isOwn) chatColors.outgoingTimestamp else chatColors.incomingTimestamp
@@ -776,101 +860,110 @@ private fun FocusedSpotlightBubble(
     }
     val thumbUrl = resolvedMedia.firstOrNull()?.let { it.thumbnailUrl.ifBlank { it.url } }
 
-    Box(
+    Surface(
+        shape = bubbleShape,
+        color = Color.Transparent,
+        shadowElevation = 18.dp,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isOwn) accentColor.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.14f)
+        ),
         modifier = modifier
-            .widthIn(min = 64.dp, max = 304.dp)
-            .defaultMinSize(minHeight = 40.dp)
-            .clip(bubbleShape)
-            .then(
-                if (isOwn) {
-                    Modifier.background(chatColors.outgoingBubbleBrush, shape = bubbleShape)
-                } else {
-                    Modifier
-                        .background(chatColors.incomingBubble, shape = bubbleShape)
-                        .border(0.75.dp, overlay.hairline, bubbleShape)
-                }
-            )
-            .padding(horizontal = 15.dp, vertical = 10.dp)
     ) {
-        Column(
-            horizontalAlignment = if (isOwn) Alignment.End else Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+        Box(
+            modifier = Modifier
+                .widthIn(min = 64.dp, max = 304.dp)
+                .defaultMinSize(minHeight = 40.dp)
+                .clip(bubbleShape)
+                .then(
+                    if (isOwn) {
+                        Modifier.background(chatColors.outgoingBubbleBrush, shape = bubbleShape)
+                    } else {
+                        Modifier.background(chatColors.incomingBubble, shape = bubbleShape)
+                    }
+                )
+                .padding(horizontal = 15.dp, vertical = 10.dp)
         ) {
-            // Strictly omit "You" header; show sender name only on incoming group chat messages
-            if (isGroupChat && !isOwn && message.senderName.isNotBlank()) {
-                Text(
-                    text = message.senderName,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.SansSerif,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = accentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (!thumbUrl.isNullOrBlank() && !message.isDeletedEffective) {
-                AsyncImage(
-                    model = thumbUrl,
-                    contentDescription = "Media preview",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(width = 160.dp, height = 112.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                )
-            }
-
-            val snippet = message.previewSnippet()
-            val showInlineMeta = thumbUrl.isNullOrBlank() && snippet.length <= 26 && !snippet.contains('\n')
-
-            if (showInlineMeta) {
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+            Column(
+                horizontalAlignment = if (isOwn) Alignment.End else Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                // Strictly omit "You" header; show sender name only on incoming group chat messages
+                if (isGroupChat && !isOwn && message.senderName.isNotBlank()) {
                     Text(
-                        text = snippet,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontFamily = chatColors.bubbleFontFamily,
-                            fontSize = 15.5.sp,
-                            lineHeight = 21.sp,
-                            fontStyle = if (message.isDeletedEffective) FontStyle.Italic else FontStyle.Normal
+                        text = message.senderName,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
                         ),
-                        color = if (message.isDeletedEffective) timeColor else textColor,
-                        maxLines = 4,
+                        color = accentColor,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (!thumbUrl.isNullOrBlank() && !message.isDeletedEffective) {
+                    AsyncImage(
+                        model = thumbUrl,
+                        contentDescription = "Media preview",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(width = 160.dp, height = 112.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                    )
+                }
+
+                val snippet = message.previewSnippet()
+                val showInlineMeta = thumbUrl.isNullOrBlank() && snippet.length <= 26 && !snippet.contains('\n')
+
+                if (showInlineMeta) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = snippet,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontFamily = chatColors.bubbleFontFamily,
+                                fontSize = 15.5.sp,
+                                lineHeight = 21.sp,
+                                fontStyle = if (message.isDeletedEffective) FontStyle.Italic else FontStyle.Normal
+                            ),
+                            color = if (message.isDeletedEffective) timeColor else textColor,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        SpotlightMetaStamp(
+                            message = message,
+                            isOwn = isOwn,
+                            receiptStatus = receiptStatus,
+                            timeColor = timeColor
+                        )
+                    }
+                } else {
+                    if (snippet.isNotBlank() && (thumbUrl.isNullOrBlank() || message.text.isNotBlank())) {
+                        Text(
+                            text = snippet,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontFamily = chatColors.bubbleFontFamily,
+                                fontSize = 15.sp,
+                                lineHeight = 20.5.sp,
+                                fontStyle = if (message.isDeletedEffective) FontStyle.Italic else FontStyle.Normal
+                            ),
+                            color = if (message.isDeletedEffective) timeColor else textColor,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     SpotlightMetaStamp(
                         message = message,
                         isOwn = isOwn,
                         receiptStatus = receiptStatus,
-                        timeColor = timeColor
+                        timeColor = timeColor,
+                        modifier = Modifier.align(Alignment.End)
                     )
                 }
-            } else {
-                if (snippet.isNotBlank() && (thumbUrl.isNullOrBlank() || message.text.isNotBlank())) {
-                    Text(
-                        text = snippet,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontFamily = chatColors.bubbleFontFamily,
-                            fontSize = 15.sp,
-                            lineHeight = 20.5.sp,
-                            fontStyle = if (message.isDeletedEffective) FontStyle.Italic else FontStyle.Normal
-                        ),
-                        color = if (message.isDeletedEffective) timeColor else textColor,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                SpotlightMetaStamp(
-                    message = message,
-                    isOwn = isOwn,
-                    receiptStatus = receiptStatus,
-                    timeColor = timeColor,
-                    modifier = Modifier.align(Alignment.End)
-                )
             }
         }
     }
@@ -924,13 +1017,4 @@ private fun SpotlightMetaStamp(
             )
         }
     }
-}
-
-@Composable
-private fun SpotlightInsetDivider(color: Color) {
-    HorizontalDivider(
-        thickness = 0.5.dp,
-        color = color,
-        modifier = Modifier.padding(start = 50.dp, end = 12.dp)
-    )
 }

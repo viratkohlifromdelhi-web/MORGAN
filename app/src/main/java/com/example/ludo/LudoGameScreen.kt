@@ -139,6 +139,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.admin.AdminSettings
+import com.example.data.DjPlaybackStatus
 import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
 import com.example.data.VoiceCallManager
@@ -149,7 +150,11 @@ import com.example.data.feedback.FeedbackEventKind
 import com.example.data.feedback.FeedbackOrigin
 import com.example.games.tokenFResultReveal
 import com.example.ui.components.CopyableErrorBanner
+import com.example.ui.components.DjTriggerButton
 import com.example.ui.components.GradientActionButton
+import com.example.ui.components.NowPlayingPill
+import com.example.ui.components.RoomDjPalette
+import com.example.ui.components.RoomDjSheet
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.CandyOrange
 import com.example.ui.theme.LocalReducedMotion
@@ -159,6 +164,7 @@ import com.example.ui.theme.NoirGradientAmber
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -441,6 +447,7 @@ fun LudoGameScreen(
 
     val context = LocalContext.current
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val localDjState by VoiceCallManager.djState.collectAsStateWithLifecycle()
     val activeRoomCodeForVoice = (meta?.roomCode ?: boardState.activeRoomCode).orEmpty().trim()
     val ludoVoiceChannelId = remember(activeRoomCodeForVoice, isLocalTestMode) {
         if (!isLocalTestMode && activeRoomCodeForVoice.isNotBlank()) {
@@ -450,11 +457,34 @@ fun LudoGameScreen(
         }
     }
     val isInThisLudoVoice = ludoVoiceChannelId != null && voiceState.isInChannel(ludoVoiceChannelId)
+    val roomDjFlow = remember(ludoVoiceChannelId) {
+        if (ludoVoiceChannelId != null) VoiceCallManager.observeChannelDjState(ludoVoiceChannelId)
+        else flowOf(null)
+    }
+    val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
+    var showRoomDjSheet by remember(ludoVoiceChannelId) { mutableStateOf(false) }
+    val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
+    val isLudoDjPlaying = isInThisLudoVoice && (
+        (localDjState.activeChannelId == ludoVoiceChannelId && localDjState.status == DjPlaybackStatus.PLAYING) ||
+            (roomDjState?.isPlaying == true)
+        )
+    val isLudoDjActive = isInThisLudoVoice && (
+        (localDjState.activeChannelId == ludoVoiceChannelId && localDjState.isBroadcasting) ||
+            (roomDjState?.isActive == true)
+        )
 
     LaunchedEffect(voiceState.errorMessage) {
         val err = voiceState.errorMessage ?: return@LaunchedEffect
         Toast.makeText(context, err, Toast.LENGTH_LONG).show()
         VoiceCallManager.clearError()
+    }
+
+    LaunchedEffect(localDjState.toastMessage, showRoomDjSheet) {
+        if (!showRoomDjSheet) {
+            val msg = localDjState.toastMessage ?: return@LaunchedEffect
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            VoiceCallManager.clearDjToast()
+        }
     }
 
     val startJoinLudoVoice: () -> Unit = {
@@ -563,6 +593,13 @@ fun LudoGameScreen(
                         showVoiceControls = ludoVoiceChannelId != null,
                         isInThisVoice = isInThisLudoVoice,
                         voiceState = voiceState,
+                        isDjPlaying = isLudoDjPlaying,
+                        isDjActive = isLudoDjActive,
+                        djAccentColor = djPalette.accent,
+                        onOpenRoomDj = {
+                            FeedbackManager.playUiTap()
+                            showRoomDjSheet = true
+                        },
                         onJoinVoice = handleJoinLudoVoice,
                         onToggleVoiceMute = {
                             FeedbackManager.playUiTap()
@@ -574,6 +611,7 @@ fun LudoGameScreen(
                         },
                         onLeaveVoice = {
                             FeedbackManager.playUiTap()
+                            showRoomDjSheet = false
                             VoiceCallManager.leaveChannel()
                         },
                         onMinimizeToChats = onMinimizeToChats,
@@ -582,6 +620,21 @@ fun LudoGameScreen(
                         onToggleAdminDock = onToggleAdminDock,
                         onToggleMute = onToggleMute,
                         onRequestLeave = handleRequestLeave
+                    )
+                    NowPlayingPill(
+                        djState = roomDjState,
+                        palette = djPalette,
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            if (isInThisLudoVoice) {
+                                showRoomDjSheet = true
+                            } else {
+                                Toast.makeText(context, "Join Live Voice to open Room DJ.", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 2.dp)
                     )
                     LudoArenaContent(
                         boardState = boardState,
@@ -691,6 +744,13 @@ fun LudoGameScreen(
                     showVoiceControls = ludoVoiceChannelId != null,
                     isInThisVoice = isInThisLudoVoice,
                     voiceState = voiceState,
+                    isDjPlaying = isLudoDjPlaying,
+                    isDjActive = isLudoDjActive,
+                    djAccentColor = djPalette.accent,
+                    onOpenRoomDj = {
+                        FeedbackManager.playUiTap()
+                        showRoomDjSheet = true
+                    },
                     onJoinVoice = handleJoinLudoVoice,
                     onToggleVoiceMute = {
                         FeedbackManager.playUiTap()
@@ -702,6 +762,7 @@ fun LudoGameScreen(
                     },
                     onLeaveVoice = {
                         FeedbackManager.playUiTap()
+                        showRoomDjSheet = false
                         VoiceCallManager.leaveChannel()
                     },
                     onMinimizeToChats = onMinimizeToChats,
@@ -711,6 +772,21 @@ fun LudoGameScreen(
                     onToggleMute = onToggleMute,
                     onRequestLeave = handleRequestLeave,
                     modifier = Modifier.statusBarsPadding()
+                )
+                NowPlayingPill(
+                    djState = roomDjState,
+                    palette = djPalette,
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        if (isInThisLudoVoice) {
+                            showRoomDjSheet = true
+                        } else {
+                            Toast.makeText(context, "Join Live Voice to open Room DJ.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
                 )
 
                 LudoClassicArenaPanel(
@@ -813,37 +889,62 @@ fun LudoGameScreen(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
-                    LudoGameTopBar(
-                        meta = meta,
-                        boardTheme = boardTheme,
-                        isLocalTestMode = isLocalTestMode,
-                        isFullSandbox = isFullSandbox,
-                        isMuted = isMuted,
-                        showAdminTrigger = showAdminTopTrigger,
-                        showVoiceControls = ludoVoiceChannelId != null,
-                        isInThisVoice = isInThisLudoVoice,
-                        voiceState = voiceState,
-                        onJoinVoice = handleJoinLudoVoice,
-                        onToggleVoiceMute = {
-                            FeedbackManager.playUiTap()
-                            VoiceCallManager.toggleMute()
-                        },
-                        onToggleVoiceDeafen = {
-                            FeedbackManager.playUiTap()
-                            VoiceCallManager.toggleDeafen()
-                        },
-                        onLeaveVoice = {
-                            FeedbackManager.playUiTap()
-                            VoiceCallManager.leaveChannel()
-                        },
-                        onMinimizeToChats = onMinimizeToChats,
-                        onOpenThemePicker = { showThemePicker = true },
-                        onRestartLocalMatch = onRestartLocalMatch,
-                        onToggleAdminDock = onToggleAdminDock,
-                        onToggleMute = onToggleMute,
-                        onRequestLeave = handleRequestLeave,
-                        modifier = Modifier.statusBarsPadding()
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        LudoGameTopBar(
+                            meta = meta,
+                            boardTheme = boardTheme,
+                            isLocalTestMode = isLocalTestMode,
+                            isFullSandbox = isFullSandbox,
+                            isMuted = isMuted,
+                            showAdminTrigger = showAdminTopTrigger,
+                            showVoiceControls = ludoVoiceChannelId != null,
+                            isInThisVoice = isInThisLudoVoice,
+                            voiceState = voiceState,
+                            isDjPlaying = isLudoDjPlaying,
+                            isDjActive = isLudoDjActive,
+                            djAccentColor = djPalette.accent,
+                            onOpenRoomDj = {
+                                FeedbackManager.playUiTap()
+                                showRoomDjSheet = true
+                            },
+                            onJoinVoice = handleJoinLudoVoice,
+                            onToggleVoiceMute = {
+                                FeedbackManager.playUiTap()
+                                VoiceCallManager.toggleMute()
+                            },
+                            onToggleVoiceDeafen = {
+                                FeedbackManager.playUiTap()
+                                VoiceCallManager.toggleDeafen()
+                            },
+                            onLeaveVoice = {
+                                FeedbackManager.playUiTap()
+                                showRoomDjSheet = false
+                                VoiceCallManager.leaveChannel()
+                            },
+                            onMinimizeToChats = onMinimizeToChats,
+                            onOpenThemePicker = { showThemePicker = true },
+                            onRestartLocalMatch = onRestartLocalMatch,
+                            onToggleAdminDock = onToggleAdminDock,
+                            onToggleMute = onToggleMute,
+                            onRequestLeave = handleRequestLeave,
+                            modifier = Modifier.statusBarsPadding()
+                        )
+                        NowPlayingPill(
+                            djState = roomDjState,
+                            palette = djPalette,
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                if (isInThisLudoVoice) {
+                                    showRoomDjSheet = true
+                                } else {
+                                    Toast.makeText(context, "Join Live Voice to open Room DJ.", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                        )
+                    }
                 },
                 bottomBar = {
                     Column(
@@ -1002,6 +1103,15 @@ fun LudoGameScreen(
                     LudoBoardThemePrefs.setTheme(picked)
                 },
                 onDismiss = { showThemePicker = false }
+            )
+        }
+
+        if (showRoomDjSheet && isInThisLudoVoice) {
+            RoomDjSheet(
+                djUsername = myPlayer?.username?.ifBlank { myPlayer.displayName } ?: "Player",
+                roomDjState = roomDjState,
+                palette = djPalette,
+                onDismiss = { showRoomDjSheet = false }
             )
         }
 
@@ -1277,6 +1387,10 @@ private fun LudoGameTopBar(
     showVoiceControls: Boolean,
     isInThisVoice: Boolean,
     voiceState: VoiceCallUiState,
+    isDjPlaying: Boolean,
+    isDjActive: Boolean,
+    djAccentColor: Color,
+    onOpenRoomDj: () -> Unit,
     onJoinVoice: () -> Unit,
     onToggleVoiceMute: () -> Unit,
     onToggleVoiceDeafen: () -> Unit,
@@ -1413,9 +1527,21 @@ private fun LudoGameTopBar(
                                 strokeWidth = 1.8.dp,
                                 color = Color(0xFF22C55E),
                                 modifier = Modifier
-                                    .padding(horizontal = 4.dp)
+                                    .padding(start = 4.dp, end = 2.dp)
                                     .size(12.dp)
                             )
+                            if (voiceState.connectionState == VoiceConnectionState.RECONNECTING) {
+                                Text(
+                                    text = "Reconnecting voice…",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 10.sp
+                                    ),
+                                    color = Color(0xFFFDE68A),
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(end = 3.dp)
+                                )
+                            }
                         }
                         IconButton(
                             onClick = onToggleVoiceMute,
@@ -1443,6 +1569,15 @@ private fun LudoGameTopBar(
                                 modifier = Modifier.size(17.dp)
                             )
                         }
+                        DjTriggerButton(
+                            isPlaying = isDjPlaying,
+                            isActive = isDjActive,
+                            accentColor = djAccentColor,
+                            onClick = onOpenRoomDj,
+                            size = 32.dp,
+                            compactCircle = true,
+                            testTag = "ludo_room_dj_button"
+                        )
                         IconButton(
                             onClick = onLeaveVoice,
                             modifier = Modifier

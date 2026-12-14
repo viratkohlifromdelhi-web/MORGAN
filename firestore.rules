@@ -287,5 +287,16 @@ service cloud.firestore {
       allow create: if isSignedIn() && request.resource.data.reporterUid == request.auth.uid;
       allow read, update, delete: if isSuperAdmin();
     }
+
+    match /shared_music/{trackId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+        && request.resource.data.uploadedByUid == request.auth.uid
+        && request.resource.data.fileSizeBytes <= 15728640;
+      allow update: if request.auth != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['playCount']);
+      allow delete: if request.auth != null
+        && request.auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2';
+    }
   }
 }

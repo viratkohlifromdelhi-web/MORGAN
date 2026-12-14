@@ -1,6 +1,7 @@
 package com.example.ui
 
 import com.example.ui.theme.morganEngraving
+import android.Manifest
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.LocationCity
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,21 +71,22 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatSchemaConstants
 import com.example.data.FeedbackManager
+import com.example.data.LocationHelper
 import com.example.data.ProfileCompletionValidator
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 /**
- * Mandatory, non-dismissible Complete Profile Gate for ALL Morgan users (new and returning)
- * whose Firestore `users/{uid}` document is missing a valid Display Name, Username, Email,
- * or `+91` 10-digit Phone Number.
+ * Mandatory, non-dismissible Complete Profile Gate for Morgan users whose Firestore
+ * `users/{uid}` document is missing a valid Display Name or unique Username.
  *
- * Strictly performs client-side format validation ONLY — zero OTP, zero SMS codes,
- * and zero verification emails. Once all 4 required fields are valid, tapping
- * "Save & Continue" writes directly to Firestore and unlocks the workspace immediately.
+ * Phone and Email are strictly optional and validated ONLY if non-blank.
+ * During account creation, requests exact GPS location (`ACCESS_FINE_LOCATION`) to
+ * auto-detect the user's city or village and save coordinates to `users/{uid}`.
  */
 @Composable
 fun CompleteProfileScreen(
@@ -113,9 +116,69 @@ fun CompleteProfileScreen(
     var seededPhone by rememberSaveable { mutableStateOf(false) }
     var seededExtras by rememberSaveable { mutableStateOf(false) }
 
+    var detectedLatitude by rememberSaveable { mutableStateOf<Double?>(null) }
+    var detectedLongitude by rememberSaveable { mutableStateOf<Double?>(null) }
+    var detectedLocationUpdatedAt by rememberSaveable { mutableStateOf<Long?>(null) }
+    var isDetectingLocation by remember { mutableStateOf(false) }
+    var locationStatusMessage by remember { mutableStateOf<String?>(null) }
+    var locationAutoPrompted by rememberSaveable { mutableStateOf(false) }
+
     var attemptedSubmit by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun fetchExactLocation() {
+        if (isDetectingLocation) return
+        isDetectingLocation = true
+        locationStatusMessage = "Detecting exact location & city/village..."
+        scope.launch {
+            val res = LocationHelper.detectExactLocationAndCity(context)
+            isDetectingLocation = false
+            res.onSuccess { detected ->
+                detectedLatitude = detected.latitude
+                detectedLongitude = detected.longitude
+                detectedLocationUpdatedAt = detected.updatedAtMs
+                if (detected.cityOrVillage.isNotBlank()) {
+                    city = detected.cityOrVillage.take(80)
+                    locationStatusMessage = "Detected: ${detected.cityOrVillage} (${String.format(Locale.US, "%.4f, %.4f", detected.latitude, detected.longitude)})"
+                } else {
+                    locationStatusMessage = "GPS saved (${String.format(Locale.US, "%.4f, %.4f", detected.latitude, detected.longitude)}) — enter your city or village below"
+                }
+            }.onFailure { err ->
+                locationStatusMessage = err.localizedMessage ?: "Couldn't detect location. You can enter your city manually."
+            }
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            LocationHelper.hasAnyLocationPermission(context)
+        if (granted) {
+            fetchExactLocation()
+        } else {
+            locationStatusMessage = "Location skipped — tap Detect anytime or enter your city/village manually."
+        }
+    }
+
+    // Request exact location during account creation to auto-populate city/village & coordinates
+    LaunchedEffect(Unit) {
+        if (!locationAutoPrompted) {
+            locationAutoPrompted = true
+            if (LocationHelper.hasAnyLocationPermission(context)) {
+                fetchExactLocation()
+            } else {
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            }
+        }
+    }
 
     // Pre-fill any fields already available so returning users only fill what's missing
     LaunchedEffect(userProfile, privateDetails, firebaseAuthEmail) {
@@ -158,6 +221,11 @@ fun CompleteProfileScreen(
         if (!seededExtras && profile != null) {
             if (bio.isBlank() && profile.bio.isNotBlank()) bio = profile.bio
             if (city.isBlank() && profile.city.isNotBlank()) city = profile.city
+            if (detectedLatitude == null && profile.latitude != null) detectedLatitude = profile.latitude
+            if (detectedLongitude == null && profile.longitude != null) detectedLongitude = profile.longitude
+            if (detectedLocationUpdatedAt == null && profile.locationUpdatedAt != null) {
+                detectedLocationUpdatedAt = profile.locationUpdatedAt
+            }
             seededExtras = true
         }
     }
@@ -178,16 +246,16 @@ fun CompleteProfileScreen(
     val isNameValid = ProfileCompletionValidator.isValidDisplayName(displayName)
     val normalizedUsername = ProfileCompletionValidator.normalizeUsername(username)
     val isUsernameValid = ProfileCompletionValidator.isValidUsername(normalizedUsername)
-    val isEmailValid = ProfileCompletionValidator.isValidEmail(email)
-    val isPhoneValid = ProfileCompletionValidator.isValidTenDigitNumber(phoneDigits)
-    val allRequiredValid = isNameValid && isUsernameValid && isEmailValid && isPhoneValid
+    val isEmailValid = ProfileCompletionValidator.isOptionalEmailValid(email)
+    val isPhoneValid = ProfileCompletionValidator.isOptionalTenDigitNumberValid(phoneDigits)
+    val isFormValid = isNameValid && isUsernameValid && isEmailValid && isPhoneValid
 
     val showNameError = (attemptedSubmit || displayName.isNotEmpty()) && !isNameValid
     val showUsernameError = (attemptedSubmit || username.isNotEmpty()) && !isUsernameValid
-    val showEmailError = (attemptedSubmit || email.isNotEmpty()) && !isEmailValid
-    val showPhoneError = (attemptedSubmit || phoneDigits.isNotEmpty()) && !isPhoneValid
+    val showEmailError = email.isNotBlank() && !isEmailValid
+    val showPhoneError = phoneDigits.isNotBlank() && !isPhoneValid
 
-    val completedCount = listOf(isNameValid, isUsernameValid, isEmailValid, isPhoneValid).count { it }
+    val completedCount = listOf(isNameValid, isUsernameValid).count { it }
 
     Box(
         modifier = modifier
@@ -228,7 +296,7 @@ fun CompleteProfileScreen(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = "REQUIRED SETUP · $completedCount/4",
+                            text = "REQUIRED SETUP · $completedCount/2",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.6.sp
@@ -251,7 +319,7 @@ fun CompleteProfileScreen(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Add your name, username, email, and mobile number to enter Morgan. Instant save — no OTP or email codes required.",
+                text = "Pick your display name and unique username to enter Morgan. Phone and email are completely optional.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary
             )
@@ -434,19 +502,154 @@ fun CompleteProfileScreen(
                             .testTag("onboarding_username_input")
                     )
 
-                    // 3. Email Address (strict Patterns.EMAIL_ADDRESS format check — no verification email)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Exact Location & Auto City/Village Card
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.hairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Location & City / Village",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontFamily = DisplayFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Auto-filled via exact GPS on signup",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.primaryContainer,
+                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(enabled = !isDetectingLocation) {
+                                    FeedbackManager.playUiTap()
+                                    if (LocationHelper.hasAnyLocationPermission(context)) {
+                                        fetchExactLocation()
+                                    } else {
+                                        locationPermissionLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                                Manifest.permission.ACCESS_COARSE_LOCATION
+                                            )
+                                        )
+                                    }
+                                }
+                                .testTag("complete_profile_detect_location_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isDetectingLocation) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.primary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MyLocation,
+                                        contentDescription = "Detect exact location",
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isDetectingLocation) "Locating..." else "Detect",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.primary
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = city,
+                        onValueChange = { city = it.take(80) },
+                        label = { Text("City / Village") },
+                        placeholder = { Text("Auto-detected from GPS or type manually") },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.LocationCity, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        supportingText = locationStatusMessage?.let { status ->
+                            { Text(status) }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("onboarding_city_input")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Optional Contact & Bio Card (Phone, Email, Bio — all strictly optional)
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.hairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Optional Details",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "Leave phone or email blank if you'd rather skip them.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    }
+
+                    // Optional Email Address (validated ONLY if typed)
                     OutlinedTextField(
                         value = email,
                         onValueChange = {
                             email = it.trim().take(254)
                             errorMessage = null
                         },
-                        label = { Text("Email Address *") },
+                        label = { Text("Email (Optional)") },
                         placeholder = { Text("you@example.com") },
                         leadingIcon = {
                             Icon(Icons.Rounded.Email, contentDescription = null, modifier = Modifier.size(19.dp))
                         },
-                        trailingIcon = if (isEmailValid) {
+                        trailingIcon = if (email.isNotBlank() && isEmailValid) {
                             {
                                 Icon(
                                     imageVector = Icons.Rounded.CheckCircle,
@@ -459,9 +662,9 @@ fun CompleteProfileScreen(
                         isError = showEmailError,
                         supportingText = {
                             if (showEmailError) {
-                                Text("Enter a valid email address")
+                                Text("Enter a valid email address or leave it blank")
                             } else {
-                                Text("Format check only — no verification email will be sent")
+                                Text("Optional — skip or add for account contact")
                             }
                         },
                         singleLine = true,
@@ -475,7 +678,7 @@ fun CompleteProfileScreen(
                             .testTag("onboarding_gmail_input")
                     )
 
-                    // 4. Phone Number: Locked +91 Prefix Pill + Strictly 10 Digits (NO OTP)
+                    // Optional Phone Number (+91 prefix + 10 digits — validated ONLY if typed)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -519,9 +722,9 @@ fun CompleteProfileScreen(
                                     phoneDigits = raw.filter { ch -> ch.isDigit() }.take(10)
                                     errorMessage = null
                                 },
-                                label = { Text("Mobile Number *") },
+                                label = { Text("Phone (Optional)") },
                                 placeholder = { Text("10-digit mobile number") },
-                                trailingIcon = if (isPhoneValid) {
+                                trailingIcon = if (phoneDigits.isNotBlank() && isPhoneValid) {
                                     {
                                         Icon(
                                             imageVector = Icons.Rounded.CheckCircle,
@@ -539,22 +742,24 @@ fun CompleteProfileScreen(
                                     ) {
                                         Text(
                                             text = if (showPhoneError) {
-                                                "Enter a valid 10-digit mobile number"
+                                                "Enter 10 digits or leave blank"
                                             } else {
-                                                "Saved as +91 — no OTP required"
+                                                "Optional — no OTP required"
                                             }
                                         )
-                                        Text(
-                                            text = "${phoneDigits.length}/10 digits",
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (isPhoneValid) colors.secondary else colors.textSecondary
-                                        )
+                                        if (phoneDigits.isNotEmpty()) {
+                                            Text(
+                                                text = "${phoneDigits.length}/10 digits",
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isPhoneValid) colors.secondary else colors.textSecondary
+                                            )
+                                        }
                                     }
                                 },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(
                                     keyboardType = KeyboardType.Number,
-                                    imeAction = ImeAction.Done
+                                    imeAction = ImeAction.Next
                                 ),
                                 colors = OutlinedTextFieldDefaults.colors(),
                                 shape = RoundedCornerShape(14.dp),
@@ -564,53 +769,13 @@ fun CompleteProfileScreen(
                             )
                         }
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Optional Bio & City Card
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.hairline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "Optional Details",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = DisplayFontFamily,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = colors.textPrimary
-                    )
-
-                    OutlinedTextField(
-                        value = city,
-                        onValueChange = { city = it.take(80) },
-                        label = { Text("City (optional)") },
-                        placeholder = { Text("e.g., Mumbai") },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.LocationCity, contentDescription = null, modifier = Modifier.size(18.dp))
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("onboarding_city_input")
-                    )
 
                     OutlinedTextField(
                         value = bio,
                         onValueChange = {
                             if (it.length <= ChatSchemaConstants.MAX_BIO_LENGTH) bio = it
                         },
-                        label = { Text("Bio (optional)") },
+                        label = { Text("Bio (Optional)") },
                         placeholder = { Text("A quick line about you") },
                         minLines = 2,
                         maxLines = 3,
@@ -648,12 +813,12 @@ fun CompleteProfileScreen(
                 onClick = {
                     FeedbackManager.playUiTap()
                     attemptedSubmit = true
-                    if (!allRequiredValid) {
+                    if (!isFormValid) {
                         errorMessage = when {
                             !isNameValid -> "Enter a display name (at least 2 characters)."
                             !isUsernameValid -> "Enter a valid username (3–24 lowercase letters, numbers, or underscores)."
-                            !isEmailValid -> "Enter a valid email address."
-                            else -> "Enter a valid 10-digit mobile number."
+                            !isEmailValid -> "Enter a valid email address or leave it blank."
+                            else -> "Enter a valid 10-digit mobile number or leave it blank."
                         }
                         return@GradientActionButton
                     }
@@ -666,7 +831,10 @@ fun CompleteProfileScreen(
                             email = email.trim(),
                             tenDigitPhone = phoneDigits,
                             bio = bio.trim(),
-                            city = city.trim()
+                            city = city.trim(),
+                            latitude = detectedLatitude,
+                            longitude = detectedLongitude,
+                            locationUpdatedAt = detectedLocationUpdatedAt
                         )
                         isSaving = false
                         res.onSuccess {
