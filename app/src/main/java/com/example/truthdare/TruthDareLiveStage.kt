@@ -160,7 +160,7 @@ fun TruthDareDockedStageCard(
 
     val cardBg = if (isDark) Color(0xFF1A1513) else Color(0xFFFFFBF4)
     val cardBorder = Brush.horizontalGradient(
-        colors = listOf(TdDareEmber.copy(alpha = 0.72f), TdStageGold.copy(alpha = 0.65f), TdTruthTeal.copy(alpha = 0.72f))
+        colors = listOf(TdDareEmber.copy(alpha = 0.46f), TdStageGold.copy(alpha = 0.42f), TdTruthTeal.copy(alpha = 0.46f))
     )
 
     val phaseBadge = when (session.status) {
@@ -182,10 +182,10 @@ fun TruthDareDockedStageCard(
         label = "td_stage_chevron_rot"
     )
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = cardBg,
-        border = BorderStroke(1.25.dp, cardBorder),
-        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, cardBorder),
+        shadowElevation = 6.dp,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)

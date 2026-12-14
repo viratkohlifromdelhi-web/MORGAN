@@ -3,6 +3,7 @@ package com.example.data
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.database.ContentObserver
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.SoundPool
@@ -93,7 +94,7 @@ object FeedbackManager {
     private const val KEY_REDUCE_MOTION = "reduce_motion"
     private const val KEY_QUIET_WHILE_TYPING = "quiet_while_typing"
     private const val SAMPLE_RATE = SoftEffects.SAMPLE_RATE
-    private const val CACHE_DIR_NAME = "sfx_v8"
+    private const val CACHE_DIR_NAME = "sfx_v10"
 
     private enum class Sfx(
         val rawResName: String,
@@ -188,6 +189,8 @@ object FeedbackManager {
     @Volatile private var deviceHasVibrator = false
     @Volatile private var deviceHasAmplitudeControl = false
     @Volatile private var supportedPrimitives: Set<Int> = emptySet()
+    @Volatile private var systemTouchHapticsEnabled = true
+    @Volatile private var touchHapticsObserver: ContentObserver? = null
 
     @Volatile
     private var soundPool: SoundPool? = null
@@ -271,6 +274,24 @@ object FeedbackManager {
             _hapticsEnabled.value = masterHaptics
         }
         vibrator = resolveVibrator(app)
+        refreshSystemTouchHaptics(app)
+        if (touchHapticsObserver == null) synchronized(this) {
+            if (touchHapticsObserver == null) {
+                val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                    override fun onChange(selfChange: Boolean) {
+                        refreshSystemTouchHaptics(app)
+                    }
+                }
+                runCatching {
+                    app.contentResolver.registerContentObserver(
+                        Settings.System.getUriFor(Settings.System.HAPTIC_FEEDBACK_ENABLED),
+                        false,
+                        observer
+                    )
+                    touchHapticsObserver = observer
+                }
+            }
+        }
         // Capability queries cross Binder; do them once during startup, never in click/tick paths.
         val vib = vibrator
         if (vib != null) runCatching {
@@ -330,6 +351,8 @@ object FeedbackManager {
                 }
             }
             prepareAndLoadAllSounds(app, pool, gen)
+            // Close the load-callback race: a very fast callback can run before soundIds is filled.
+            warmUpAudioMixer()
         }
     }
 
@@ -567,19 +590,17 @@ object FeedbackManager {
     }
 
     private fun currentEnvironment(): FeedbackEnvironment {
-        val ctx = appContext
-        val sysHaptic = if (ctx != null) {
-            runCatching {
-                Settings.System.getInt(
-                    ctx.contentResolver,
-                    Settings.System.HAPTIC_FEEDBACK_ENABLED,
-                    1
-                ) != 0
-            }.getOrDefault(true)
-        } else {
-            true
-        }
-        return _environment.value.copy(systemTouchHapticsEnabled = sysHaptic)
+        return _environment.value.copy(systemTouchHapticsEnabled = systemTouchHapticsEnabled)
+    }
+
+    private fun refreshSystemTouchHaptics(context: Context) {
+        systemTouchHapticsEnabled = runCatching {
+            Settings.System.getInt(
+                context.contentResolver,
+                Settings.System.HAPTIC_FEEDBACK_ENABLED,
+                1
+            ) != 0
+        }.getOrDefault(true)
     }
 
     private fun currentCapabilities(): FeedbackCapabilities = FeedbackCapabilities(
@@ -1426,7 +1447,7 @@ object FeedbackManager {
     }
 
     internal fun cleanupObsoleteGeneratedSfxDirs(context: Context) {
-        val legacyNames = listOf("sfx", "sfx_v2", "sfx_v3", "sfx_v4", "sfx_v5", "sfx_v6", "sfx_v7")
+        val legacyNames = listOf("sfx", "sfx_v2", "sfx_v3", "sfx_v4", "sfx_v5", "sfx_v6", "sfx_v7", "sfx_v8", "sfx_v9")
         legacyNames.forEach { legacyDirName ->
             runCatching {
                 val cacheLegacy = File(context.cacheDir, legacyDirName)

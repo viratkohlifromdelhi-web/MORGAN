@@ -643,16 +643,16 @@ fun FileMessageBlock(
     val cardBorder = when {
         isOwnMessage && isLightBubble -> Color.Black.copy(alpha = 0.14f)
         isOwnMessage -> Color.White.copy(alpha = 0.18f)
-        else -> MaterialTheme.colorScheme.outlineVariant
+        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(18.dp),
         color = cardBg,
         border = BorderStroke(1.dp, cardBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(enabled = fileUrl.isNotBlank()) {
                 runCatching {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fileUrl))

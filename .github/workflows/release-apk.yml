@@ -18,7 +18,9 @@ concurrency:
 
 jobs:
   release:
-    name: Build signed release and publish update site
+    name: Build APK and verify signing identity
+    outputs:
+      publish: ${{ steps.signing.outputs.publish }}
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
     steps:
@@ -155,7 +157,9 @@ jobs:
           CERT=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "${{ steps.build.outputs.apk }}" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')
           echo "Signing certificate SHA256 $CERT"
           test -n "$CERT"
-          if [[ "$CERT" == "$EXPECTED" ]]; then
+          # Automatic releases must also match the original public APK.
+          ORIGINAL=cff974314728f6f206a51dc0d9c82d82b346b807bfde017c6959cbd43f48c127
+          if [[ "$CERT" == "$EXPECTED" && "$CERT" == "$ORIGINAL" ]]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Test APK built. Signing identity differs, so public release and manifest are unchanged."
@@ -228,9 +232,11 @@ jobs:
           fi
 
       - name: Configure GitHub Pages
+        if: steps.signing.outputs.publish == 'true'
         uses: actions/configure-pages@v5
 
       - name: Upload Pages site
+        if: steps.signing.outputs.publish == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: docs
@@ -238,6 +244,7 @@ jobs:
   deploy:
     name: Publish GitHub Pages
     needs: release
+    if: needs.release.outputs.publish == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

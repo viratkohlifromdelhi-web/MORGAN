@@ -63,7 +63,8 @@ data class UiChatRow(
     val unreadCount: Int,
     val isLastMessageOutgoing: Boolean,
     val lastReceiptStatus: MessageDeliveryStatus,
-    val contentType: String
+    val contentType: String,
+    val hasDraft: Boolean = false
 )
 
 /**
@@ -136,7 +137,8 @@ data class UiMessageItem(
  */
 @Immutable
 data class UiMessageList(
-    val items: List<UiMessageItem> = emptyList()
+    val items: List<UiMessageItem> = emptyList(),
+    val chatId: String? = null
 )
 
 object UiDisplayModelMapper {
@@ -224,10 +226,11 @@ object UiDisplayModelMapper {
         onlineUserIds: Set<String>,
         typingByChatId: Map<String, List<TypingMemberInfo>>,
         activeVoiceByChannel: Map<String, List<VoiceParticipant>>,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        draftIds: Set<String> = emptySet()
     ): HomeFilteredLists {
         if (chats.isEmpty()) return HomeFilteredLists()
-        val allRows = buildUiChatRows(
+        val rows = buildUiChatRows(
             chats = chats,
             currentUserId = currentUserId,
             onlineUserIds = onlineUserIds,
@@ -235,6 +238,9 @@ object UiDisplayModelMapper {
             activeVoiceByChannel = activeVoiceByChannel,
             nowMillis = nowMillis
         )
+        val allRows = if (draftIds.isEmpty()) rows else rows.map { row ->
+            if (row.chatId in draftIds) row.copy(hasDraft = true) else row
+        }
         val unreadRows = ArrayList<UiChatRow>()
         val personalRows = ArrayList<UiChatRow>()
         val groupRows = ArrayList<UiChatRow>()

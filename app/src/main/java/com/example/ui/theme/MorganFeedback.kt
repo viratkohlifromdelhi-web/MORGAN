@@ -1,13 +1,19 @@
 package com.example.ui.theme
 
 import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -107,7 +113,22 @@ fun ProvideMorganFeedback(
     val context = LocalContext.current
     val prefsFlowState by FeedbackManager.preferencesState.collectAsState()
     val effectivePrefs = preferencesState ?: prefsFlowState
-    val systemOff = remember(context) { isSystemAnimatorDisabled(context) }
+    var systemOff by remember(context) { mutableStateOf(isSystemAnimatorDisabled(context)) }
+    DisposableEffect(context) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                systemOff = isSystemAnimatorDisabled(context)
+            }
+        }
+        val settingUri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+        val registered = runCatching {
+            context.contentResolver.registerContentObserver(settingUri, false, observer)
+            true
+        }.getOrDefault(false)
+        onDispose {
+            if (registered) runCatching { context.contentResolver.unregisterContentObserver(observer) }
+        }
+    }
     val reducedMotion = resolveReducedMotion(systemOff, effectivePrefs.reduceMotionOverride)
     val controller = remember { MorganFeedbackController() }
 

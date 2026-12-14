@@ -275,6 +275,7 @@ fun ConversationPane(
     dmPresence: UserPresenceInfo = UserPresenceInfo(),
     typingMembers: List<TypingMemberInfo> = emptyList(),
     onLifecycleResumedChanged: (Boolean) -> Unit = {},
+    onVisibleLatest: (String, String?) -> Unit = { _, _ -> },
     onClearTypingOnLeave: () -> Unit = {},
     onRetryFailedMessage: (String) -> Unit = {},
     onInviteToLudo: () -> Unit = {},
@@ -373,24 +374,6 @@ fun ConversationPane(
                 FeedbackManager.setTypingDraftNonEmpty(false)
                 com.example.data.ActiveChatTracker.clearActiveChatIfMatches(chat.id)
                 onClearTypingOnLeave()
-            }
-        }
-    }
-
-    LaunchedEffect(chat.id, isOverlayActive, messagesState.messages) {
-        val isRealChat = chat.id.isNotBlank() && !chat.id.startsWith("__warm_")
-        if (isOverlayActive && isRealChat && messagesState.messages.isNotEmpty()) {
-            val seenPairs = messagesState.messages
-                .asSequence()
-                .filter { !it.isPendingLocal && it.id.isNotBlank() }
-                .map { it.id to it.serverTimestampMs }
-                .toList()
-            if (seenPairs.isNotEmpty()) {
-                com.example.data.ActiveChatTracker.markMessagesSeen(
-                    context = context,
-                    chatId = chat.id,
-                    messages = seenPairs
-                )
             }
         }
     }
@@ -556,11 +539,30 @@ fun ConversationPane(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val picked = uris.map { uri ->
-                val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
-                PendingMediaDraft(uri = uri, isVideo = mime.startsWith("video/", ignoreCase = true))
+            scope.launch {
+                val picked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    uris.distinct().take(10).map { uri ->
+                        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+                        PendingMediaDraft(uri = uri, isVideo = mime.startsWith("video/", ignoreCase = true))
+                    }
+                }
+                val combined = (pendingMediaDrafts + picked).distinctBy { it.uri }
+                pendingMediaDrafts = combined.take(10)
+                if (combined.size > 10 || uris.size > 10) onShowSnackbar("You can send up to 10 items at once.")
             }
-            pendingMediaDrafts = (pendingMediaDrafts + picked).distinctBy { it.uri.toString() }.take(10)
+        }
+    }
+
+    val launchGalleryPicker: () -> Unit = {
+        showQuickMediaStrip = false
+        if (pendingMediaDrafts.size >= 10) {
+            onShowSnackbar("Remove an item before adding more. The limit is 10.")
+        } else runCatching {
+            multiPhotoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+            )
+        }.onFailure { err ->
+            onShowSnackbar("Gallery unavailable: ${err.localizedMessage ?: "Unable to open picker"}")
         }
     }
 
@@ -713,11 +715,12 @@ fun ConversationPane(
     val newestMessageKey = messages.lastOrNull()?.id
 
     // ReverseLayout = true: index 0 is the bottom-most (newest) item!
-    val isAtBottom by remember {
+    val isAtBottom by remember(listState) {
         derivedStateOf {
-            listState.firstVisibleItemIndex <= 1
+            listState.firstVisibleItemIndex == 0
         }
     }
+    val quietMotion = com.example.ui.theme.LocalReducedMotion.current
     var unreadWhileScrolledUp by remember(chat.id) { mutableIntStateOf(0) }
     var lastSeenMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
 
@@ -752,15 +755,16 @@ fun ConversationPane(
             (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
         ) {
             unreadWhileScrolledUp = 0
-            listState.animateScrollToItem(index = 0)
+            if (quietMotion) listState.scrollToItem(0) else listState.animateScrollToItem(index = 0)
         }
     }
 
     LaunchedEffect(chat.id, newestMessageKey, uploadState.isUploading) {
-        if (messages.isEmpty()) return@LaunchedEffect
+        if (messages.isEmpty() || isSearchOpen || !isOverlayActive) return@LaunchedEffect
         val latest = messages.lastOrNull()
         val isNewArrival = latest != null && latest.id != lastSeenMessageId
-        val wasFirstLoad = lastSeenMessageId == null
+        val previousId = lastSeenMessageId
+        val wasFirstLoad = previousId == null
         lastSeenMessageId = latest?.id
 
         if (wasFirstLoad || (isNewArrival && latest?.senderId == currentUserId)) {
@@ -768,21 +772,22 @@ fun ConversationPane(
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
                 listState.scrollToItem(index = 0)
             }
-        } else if (isAtBottom || latest?.senderId == currentUserId || uploadState.isUploading) {
+        } else if (!listState.isScrollInProgress && (isAtBottom || uploadState.isUploading)) {
             unreadWhileScrolledUp = 0
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
-                listState.animateScrollToItem(index = 0)
+                if (quietMotion) listState.scrollToItem(0) else listState.animateScrollToItem(index = 0)
             }
         } else if (isNewArrival) {
-            unreadWhileScrolledUp += 1
+            val previous = messages.indexOfLast { it.id == previousId }
+            unreadWhileScrolledUp += if (previous < 0) 1 else messages.size - previous - 1
         }
     }
 
     LaunchedEffect(typingMembers.isNotEmpty()) {
-        if (typingMembers.isNotEmpty() && isAtBottom &&
+        if (!isSearchOpen && !listState.isScrollInProgress && typingMembers.isNotEmpty() && isAtBottom &&
             (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
         ) {
-            listState.animateScrollToItem(index = 0)
+            if (quietMotion) listState.scrollToItem(0) else listState.animateScrollToItem(index = 0)
         }
     }
 
@@ -811,6 +816,20 @@ fun ConversationPane(
         }
     }
     val uiItems = uiMessageList.items
+    val latestRow = uiItems.firstOrNull()?.takeIf { row ->
+        newestMessageKey != null && row.containsMessageId(newestMessageKey)
+    }
+    val canSeeFeed = isOverlayActive && !isChatLocked && !isSearchOpen &&
+        pendingMediaDrafts.isEmpty() && mediaViewerPayload == null && !isAttachSheetOpen
+    LaunchedEffect(listState, canSeeFeed, latestRow?.stableId, newestMessageKey) {
+        if (!canSeeFeed || latestRow == null) {
+            onVisibleLatest(chat.id, null)
+        } else {
+            androidx.compose.runtime.snapshotFlow {
+                listState.layoutInfo.visibleItemsInfo.any { it.key == latestRow.stableId }
+            }.collect { visible -> onVisibleLatest(chat.id, newestMessageKey.takeIf { visible }) }
+        }
+    }
 
     val title = chat.displayTitle(currentUserId)
     val photoUrl = chat.displayPhotoUrl(currentUserId)
@@ -917,7 +936,7 @@ fun ConversationPane(
                     }
                 )
         ) {
-            // 1. Single-Row Opaque Top Header (extends behind status bar, 58dp main row, 0.5dp hairline)
+            // 1. Single-Row Opaque Top Header (extends behind status bar, 60dp main row, 0.5dp hairline)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -927,8 +946,8 @@ fun ConversationPane(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(58.dp)
-                        .padding(horizontal = 4.dp),
+                        .height(60.dp)
+                        .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (showBackButton) {
@@ -1909,9 +1928,9 @@ fun ConversationPane(
                     Box(contentAlignment = Alignment.TopEnd) {
                         Surface(
                             onClick = {
-                                unreadWhileScrolledUp = 0
+                                FeedbackManager.playUiTap()
                                 scope.launch {
-                                    listState.animateScrollToItem(0)
+                                    if (quietMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0)
                                 }
                             },
                             shape = CircleShape,
@@ -1919,7 +1938,7 @@ fun ConversationPane(
                             border = BorderStroke(0.5.dp, MorganTheme.colors.hairline),
                             shadowElevation = 4.dp,
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(46.dp)
                                 .testTag("scroll_to_bottom_fab")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -2229,10 +2248,7 @@ fun ConversationPane(
                     showQuickMediaStrip = showQuickMediaStrip,
                     onToggleQuickMediaStrip = { showQuickMediaStrip = !showQuickMediaStrip },
                     onQuickPickPhoto = {
-                        showQuickMediaStrip = false
-                        multiPhotoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                        )
+                        launchGalleryPicker()
                     },
                     onQuickPickVideo = {
                         showQuickMediaStrip = false
@@ -2390,11 +2406,7 @@ fun ConversationPane(
             onDismiss = { isAttachSheetOpen = false },
             onTakePhoto = { ensureCameraAndLaunch(false) },
             onRecordVideo = { ensureCameraAndLaunch(true) },
-            onPickPhoto = {
-                multiPhotoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                )
-            },
+            onPickPhoto = launchGalleryPicker,
             onPickVideo = {
                 videoPickerLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
@@ -2425,11 +2437,7 @@ fun ConversationPane(
             onRemoveAt = { idx ->
                 pendingMediaDrafts = pendingMediaDrafts.filterIndexed { i, _ -> i != idx }
             },
-            onAddMore = {
-                multiPhotoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                )
-            },
+            onAddMore = launchGalleryPicker,
             onDismiss = { pendingMediaDrafts = emptyList() },
             onSend = { drafts, caption ->
                 pendingMediaDrafts = emptyList()

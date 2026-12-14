@@ -145,8 +145,8 @@ fun MorganHeaderIconButton(
     val colors = MorganTheme.colors
     val bg = when {
         highlighted -> colors.primaryContainer
-        colors.isDark -> Color(0xFF221D1A)
-        else -> Color(0xFFECE4D6)
+        colors.isDark -> colors.surfaceElevated
+        else -> colors.surface
     }
     val borderColor = when {
         highlighted -> colors.primary.copy(alpha = 0.28f)
@@ -164,7 +164,7 @@ fun MorganHeaderIconButton(
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(CircleShape)
             .morganBounceClick(
-                pressedScale = 0.90f,
+                pressedScale = 0.96f,
                 playSound = true,
                 onClick = onClick
             )
@@ -195,8 +195,8 @@ fun MorganHeaderIconButton(
     val bg = when {
         accentFilled -> colors.primary
         highlighted -> colors.primaryContainer
-        colors.isDark -> Color(0xFF221D1A)
-        else -> Color(0xFFECE4D6)
+        colors.isDark -> colors.surfaceElevated
+        else -> colors.surface
     }
     val borderColor = when {
         accentFilled -> Color(0x24FFFFFF)
@@ -214,7 +214,7 @@ fun MorganHeaderIconButton(
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(CircleShape)
             .morganBounceClick(
-                pressedScale = 0.90f,
+                pressedScale = 0.96f,
                 playSound = true,
                 onClick = onClick
             )
@@ -240,8 +240,8 @@ fun MorganFilterChip(
     val colors = MorganTheme.colors
     val targetBg = when {
         selected -> colors.primary
-        colors.isDark -> Color(0xFF1F1B18)
-        else -> Color(0xFFEFE7DA)
+        colors.isDark -> colors.surfaceElevated
+        else -> colors.surfaceElevated
     }
     val targetFg = when {
         selected -> Color(0xFFFFF8F2)
@@ -285,7 +285,7 @@ fun MorganFilterChip(
                 playSound = false,
                 onClick = {
                     if (!selected) {
-                        FeedbackManager.dispatchUi(FeedbackEventKind.UI_FILTER_SELECT, id = "chip_$label")
+                        FeedbackManager.dispatchUi(FeedbackEventKind.UI_FILTER_SELECT, id = "chip_${label}_${FeedbackManager.nextLocalId()}")
                     }
                     onClick()
                 }
@@ -407,7 +407,7 @@ fun MorganEmptyState(
             Spacer(modifier = Modifier.height(MorganSpacing.xl))
             Surface(
                 onClick = {
-                    FeedbackManager.dispatchUi(FeedbackEventKind.UI_PRIMARY_CTA, id = "empty_primary")
+                    FeedbackManager.dispatchUi(FeedbackEventKind.UI_PRIMARY_CTA, id = "empty_primary_${FeedbackManager.nextLocalId()}")
                     onPrimaryAction()
                 },
                 shape = CircleShape,
@@ -436,7 +436,7 @@ fun MorganEmptyState(
             Spacer(modifier = Modifier.height(MorganSpacing.md))
             Surface(
                 onClick = {
-                    FeedbackManager.dispatchUi(FeedbackEventKind.UI_CONTACT, id = "empty_secondary")
+                    FeedbackManager.dispatchUi(FeedbackEventKind.UI_CONTACT, id = "empty_secondary_${FeedbackManager.nextLocalId()}")
                     onSecondaryAction()
                 },
                 shape = CircleShape,

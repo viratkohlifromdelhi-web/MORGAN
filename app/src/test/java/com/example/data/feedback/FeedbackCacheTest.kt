@@ -22,7 +22,7 @@ class FeedbackCacheTest {
 
     @Test
     fun atomicWavWriterProducesValidPcmAndRejectsTruncatedOrCorruptFiles() {
-        val outDir = tempDir.newFolder("sfx_v8")
+        val outDir = tempDir.newFolder("sfx_v10")
         val target = File(outDir, SoftEffectId.FELT.fileName)
         val samples = SoftEffects.generate(SoftEffectId.FELT)
 
@@ -43,13 +43,13 @@ class FeedbackCacheTest {
     }
 
     @Test
-    fun cacheVaultUsesVersion8DirectoryAndColdUnreadyTapSkipsWithoutFallbackError() {
+    fun cacheVaultUsesVersion9DirectoryAndColdUnreadyTapSkipsWithoutFallbackError() {
         val ctx = ApplicationProvider.getApplicationContext<Application>()
         val legacyDir = File(ctx.filesDir, "sfx_vault/sfx_v7").apply { mkdirs() }
         File(legacyDir, "sfx_ui_tap.wav").writeBytes(ByteArray(32) { 1 })
 
-        val vaultV8 = FeedbackManager.sfxVaultDir(ctx)
-        assertTrue("Expected cache dir to end with sfx_v8, got ${vaultV8.path}", vaultV8.path.endsWith("sfx_v8"))
+        val vaultV10 = FeedbackManager.sfxVaultDir(ctx)
+        assertTrue("Expected cache dir to end with sfx_v10, got ${vaultV10.path}", vaultV10.path.endsWith("sfx_v10"))
 
         // Cold launch before SoundPool load completes should skip playback cleanly
         FeedbackManager.diagnostics.clear()

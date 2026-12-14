@@ -1,5 +1,8 @@
 package com.example.ui
 
+import com.example.ui.theme.morganArrival
+import com.example.ui.theme.morganEngraving
+import com.example.ui.theme.morganHorizon
 import android.app.DatePickerDialog
 import android.content.Context
 import android.content.Intent
@@ -204,6 +207,13 @@ fun MagazineProfileScreen(
     val colors = MorganTheme.colors
     val context = LocalContext.current
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showChatThemes by remember { mutableStateOf(false) }
+    var showGames by remember { mutableStateOf(false) }
+    var showAppearance by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var showFeedbackDetails by remember { mutableStateOf(false) }
+    var showSystemTools by remember { mutableStateOf(false) }
+    var showPushDetails by remember { mutableStateOf(false) }
     var showAccountSetupDialog by remember { mutableStateOf(false) }
     var showUpdatePasswordDialog by remember { mutableStateOf(false) }
     var showBlockedUsersSheet by remember { mutableStateOf(false) }
@@ -212,6 +222,7 @@ fun MagazineProfileScreen(
     var quickBioDraft by remember(userProfile?.bio) { mutableStateOf(userProfile?.bio.orEmpty()) }
     var isSavingQuickBio by remember { mutableStateOf(false) }
     var selectedReviewMatch by remember { mutableStateOf<com.example.data.ChessMatchSummary?>(null) }
+    var avatarPickerError by remember { mutableStateOf<String?>(null) }
 
     val resolvedContactEmail = userProfile?.contactEmail?.takeIf { it.isNotBlank() }
         ?: privateDetails?.gmail?.takeIf { it.isNotBlank() }
@@ -266,7 +277,10 @@ fun MagazineProfileScreen(
     val avatarPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        if (uri != null) onUploadAvatar(uri)
+        if (uri != null) {
+            avatarPickerError = null
+            onUploadAvatar(uri)
+        }
     }
 
     val soundEnabled by FeedbackManager.soundEnabled.collectAsStateWithLifecycle()
@@ -288,7 +302,7 @@ fun MagazineProfileScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.canvas)
+                    .background(colors.canvas).morganHorizon(colors)
                     .statusBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(top = 12.dp, bottom = 10.dp),
@@ -298,9 +312,9 @@ fun MagazineProfileScreen(
                 Text(
                     text = "Profile",
                     style = MaterialTheme.typography.headlineLarge.copy(
-                        fontFamily = DisplayFontFamily,
+                        fontFamily = com.example.ui.theme.MorganEditorial,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 28.sp,
+                        fontSize = 32.sp,
                         letterSpacing = (-0.5).sp
                     ),
                     color = colors.textPrimary
@@ -426,7 +440,7 @@ fun MagazineProfileScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier.morganEngraving(colors, compact = true).morganArrival().padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     // Top Row: 78.dp Squircle Avatar + 3-column Tabular Stats (Followers | Following | Matches)
@@ -435,49 +449,64 @@ fun MagazineProfileScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
+                        Column(
                             modifier = Modifier
-                                .size(80.dp)
+                                .width(96.dp)
                                 .clickable(enabled = !isUploadingAvatar) {
                                     FeedbackManager.playUiTap()
-                                    avatarPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
+                                    avatarPickerError = null
+                                    runCatching {
+                                        avatarPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }.onFailure {
+                                        avatarPickerError = "Photo picker unavailable. Try again later."
+                                    }
                                 }
-                                .testTag("profile_upload_avatar_button")
+                                .testTag("profile_upload_avatar_button"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            MorganSquircleAvatar(
-                                name = displayName,
-                                photoUrl = userProfile?.photoURL.orEmpty(),
-                                size = 78.dp,
-                                seed = userProfile?.uid?.ifBlank { displayName } ?: displayName,
-                                isOnline = true
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.primary,
-                                border = BorderStroke(2.dp, colors.surface),
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(26.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (isUploadingAvatar) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(12.dp),
-                                            strokeWidth = 2.dp,
-                                            color = colors.onPrimary
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AddAPhoto,
-                                            contentDescription = stringResource(R.string.profile_upload_avatar_desc),
-                                            tint = colors.onPrimary,
-                                            modifier = Modifier.size(13.dp)
-                                        )
+                            Box(modifier = Modifier.size(80.dp)) {
+                                MorganSquircleAvatar(
+                                    name = displayName,
+                                    photoUrl = userProfile?.photoURL.orEmpty(),
+                                    size = 78.dp,
+                                    seed = userProfile?.uid?.ifBlank { displayName } ?: displayName,
+                                    isOnline = true
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.primary,
+                                    border = BorderStroke(2.dp, colors.surface),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(26.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (isUploadingAvatar) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(12.dp),
+                                                strokeWidth = 2.dp,
+                                                color = colors.onPrimary
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AddAPhoto,
+                                                contentDescription = stringResource(R.string.profile_upload_avatar_desc),
+                                                tint = colors.onPrimary,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
+                            Text(
+                                text = if (isUploadingAvatar) "Uploading…" else "Change photo",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isUploadingAvatar) colors.textSecondary else colors.primary,
+                                maxLines = 1
+                            )
                         }
 
                         Row(
@@ -516,6 +545,15 @@ fun MagazineProfileScreen(
                                     .testTag("profile_matches_stat")
                             )
                         }
+                    }
+
+                    avatarPickerError?.let { error ->
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            modifier = Modifier.testTag("profile_avatar_picker_error")
+                        )
                     }
 
                     // Name, @handle, rank badge, and inline-editable Bio
@@ -763,358 +801,368 @@ fun MagazineProfileScreen(
                 )
             }
 
-            // 3. 3-Tile Stat Trio (Ludo Wins, Matches, Friends) with tabular digits
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                ProfileMetricTile(
-                    value = ludoWins.toString(),
-                    label = "Ludo Wins",
-                    accentColor = colors.accentGold,
-                    modifier = Modifier.weight(1f)
-                )
-                ProfileMetricTile(
-                    value = ludoMatches.toString(),
-                    label = "Matches",
-                    accentColor = colors.primary,
-                    modifier = Modifier.weight(1f)
-                )
-                ProfileMetricTile(
-                    value = friendsCount.toString(),
-                    label = "Friends",
-                    accentColor = colors.secondary,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            // 3b. Persistent Ludo Stats 4-Column Card (Games, Win %, Cuts, Streak)
-            MorganTonalCard(
-                containerColor = colors.surface,
-                cornerRadius = 20.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("profile_ludo_stats_card")
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+            SettingsDisclosureRow(
+                title = "Games",
+                subtitle = "Ludo and Chess stats & match history",
+                expanded = showGames,
+                onClick = { showGames = !showGames },
+                tag = "profile_games_disclosure"
+            )
+            if (showGames) {
+                // 3. 3-Tile Stat Trio (Ludo Wins, Matches, Friends) with tabular digits
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "🎲 Ludo Stats",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontFamily = DisplayFontFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "Best streak: ${ludoStats.bestWinStreak} 🔥",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
-                            color = colors.accentGold
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ProfileMetricTile(
-                            value = ludoStats.gamesPlayed.toString(),
-                            label = "Games",
-                            accentColor = colors.primary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ProfileMetricTile(
-                            value = "${ludoStats.winPercent}%",
-                            label = "Win %",
-                            accentColor = colors.accentGold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ProfileMetricTile(
-                            value = ludoStats.totalCuts.toString(),
-                            label = "Cuts",
-                            accentColor = colors.danger,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ProfileMetricTile(
-                            value = ludoStats.currentWinStreak.toString(),
-                            label = "Streak 🔥",
-                            accentColor = colors.secondary,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    ProfileMetricTile(
+                        value = ludoWins.toString(),
+                        label = "Ludo Wins",
+                        accentColor = colors.accentGold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ProfileMetricTile(
+                        value = ludoMatches.toString(),
+                        label = "Matches",
+                        accentColor = colors.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ProfileMetricTile(
+                        value = friendsCount.toString(),
+                        label = "Friends",
+                        accentColor = colors.secondary,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-            }
 
-            // 3c. Persistent Chess Career Card (always visible even at 0 games; ELO, W/D/L, Accuracy, Move Quality & Recent Matches)
-            val chessStats = userProfile?.effectiveChessStats ?: com.example.data.ChessProfileStats()
-            MorganTonalCard(
-                containerColor = colors.surface,
-                cornerRadius = 20.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("profile_chess_career_card")
-            ) {
-                Column(
+                // 3b. Persistent Ludo Stats 4-Column Card (Games, Win %, Cuts, Streak)
+                MorganTonalCard(
+                    containerColor = colors.surface,
+                    cornerRadius = 20.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .testTag("profile_ludo_stats_card")
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "♟️ Chess Career",
+                                text = "🎲 Ludo Stats",
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontFamily = DisplayFontFamily,
                                     fontWeight = FontWeight.Bold
                                 ),
                                 color = colors.textPrimary
                             )
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.primaryContainer
-                            ) {
-                                Text(
-                                    text = "${chessStats.eloRating} ELO",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold)
-                                        .withTabularDigits(),
-                                    color = colors.primary,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = {
-                                FeedbackManager.playUiTap()
-                                onOpenChessHub()
-                            },
-                            shape = CircleShape,
-                            color = colors.secondaryContainer,
-                            modifier = Modifier.testTag("profile_chess_play_cta")
-                        ) {
                             Text(
-                                text = "Play Chess →",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = colors.secondary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                text = "Best streak: ${ludoStats.bestWinStreak} 🔥",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).withTabularDigits(),
+                                color = colors.accentGold
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ProfileMetricTile(
+                                value = ludoStats.gamesPlayed.toString(),
+                                label = "Games",
+                                accentColor = colors.primary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProfileMetricTile(
+                                value = "${ludoStats.winPercent}%",
+                                label = "Win %",
+                                accentColor = colors.accentGold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProfileMetricTile(
+                                value = ludoStats.totalCuts.toString(),
+                                label = "Cuts",
+                                accentColor = colors.danger,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProfileMetricTile(
+                                value = ludoStats.currentWinStreak.toString(),
+                                label = "Streak 🔥",
+                                accentColor = colors.secondary,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
+                }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // 3c. Persistent Chess Career Card (always visible even at 0 games; ELO, W/D/L, Accuracy, Move Quality & Recent Matches)
+                val chessStats = userProfile?.effectiveChessStats ?: com.example.data.ChessProfileStats()
+                MorganTonalCard(
+                    containerColor = colors.surface,
+                    cornerRadius = 20.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_chess_career_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        ProfileMetricTile(
-                            value = "${chessStats.wins}W·${chessStats.draws}D·${chessStats.losses}L",
-                            label = "Record",
-                            accentColor = colors.primary,
-                            modifier = Modifier.weight(1.35f)
-                        )
-                        ProfileMetricTile(
-                            value = if (chessStats.gamesPlayed > 0) "${chessStats.avgAccuracyPercent}%" else "—",
-                            label = "Avg Accuracy",
-                            accentColor = colors.secondary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ProfileMetricTile(
-                            value = chessStats.gamesPlayed.toString(),
-                            label = "Matches",
-                            accentColor = colors.accentGold,
-                            modifier = Modifier.weight(0.85f)
-                        )
-                    }
-
-                    // Brilliant / Great / Best Move Counters
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.surfaceElevated,
-                            modifier = Modifier.weight(1f)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "!! ${chessStats.brilliantMoves}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold)
-                                        .withTabularDigits(),
-                                    color = Color(0xFF22D3EE)
+                                    text = "♟️ Chess Career",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontFamily = DisplayFontFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = colors.textPrimary
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Brilliant",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.surfaceElevated,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = "! ${chessStats.greatMoves}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold)
-                                        .withTabularDigits(),
-                                    color = Color(0xFF60A5FA)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Great",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.surfaceElevated,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = "★ ${chessStats.bestMoves}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold)
-                                        .withTabularDigits(),
-                                    color = Color(0xFF4ADE80)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Best",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    if (chessStats.recentMatches.isNotEmpty()) {
-                        HorizontalDivider(color = colors.hairline, thickness = 0.6.dp)
-                        Text(
-                            text = "RECENT MATCHES",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp
-                            ),
-                            color = colors.textSecondary
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            chessStats.recentMatches.take(4).forEachIndexed { idx, match ->
-                                val resultColor = when (match.result.uppercase()) {
-                                    "WIN" -> Color(0xFF4ADE80)
-                                    "DRAW" -> colors.accentGold
-                                    else -> Color(0xFFFF6B6B)
-                                }
-                                val deltaText = when {
-                                    match.eloDelta > 0 -> "+${match.eloDelta}"
-                                    else -> "${match.eloDelta}"
-                                }
                                 Surface(
-                                    onClick = {
-                                        FeedbackManager.playUiTap()
-                                        selectedReviewMatch = match
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = colors.surfaceElevated,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("profile_chess_recent_match_$idx")
+                                    shape = CircleShape,
+                                    color = colors.primaryContainer
                                 ) {
-                                    Row(
+                                    Text(
+                                        text = "${chessStats.eloRating} ELO",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold)
+                                            .withTabularDigits(),
+                                        color = colors.primary,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onOpenChessHub()
+                                },
+                                shape = CircleShape,
+                                color = colors.secondaryContainer,
+                                modifier = Modifier.testTag("profile_chess_play_cta")
+                            ) {
+                                Text(
+                                    text = "Play Chess →",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.secondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ProfileMetricTile(
+                                value = "${chessStats.wins}W·${chessStats.draws}D·${chessStats.losses}L",
+                                label = "Record",
+                                accentColor = colors.primary,
+                                modifier = Modifier.weight(1.35f)
+                            )
+                            ProfileMetricTile(
+                                value = if (chessStats.gamesPlayed > 0) "${chessStats.avgAccuracyPercent}%" else "—",
+                                label = "Avg Accuracy",
+                                accentColor = colors.secondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProfileMetricTile(
+                                value = chessStats.gamesPlayed.toString(),
+                                label = "Matches",
+                                accentColor = colors.accentGold,
+                                modifier = Modifier.weight(0.85f)
+                            )
+                        }
+
+                        // Brilliant / Great / Best Move Counters
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.surfaceElevated,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "!! ${chessStats.brilliantMoves}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold)
+                                            .withTabularDigits(),
+                                        color = Color(0xFF22D3EE)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Brilliant",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.surfaceElevated,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "! ${chessStats.greatMoves}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold)
+                                            .withTabularDigits(),
+                                        color = Color(0xFF60A5FA)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Great",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.surfaceElevated,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "★ ${chessStats.bestMoves}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold)
+                                            .withTabularDigits(),
+                                        color = Color(0xFF4ADE80)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Best",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        if (chessStats.recentMatches.isNotEmpty()) {
+                            HorizontalDivider(color = colors.hairline, thickness = 0.6.dp)
+                            Text(
+                                text = "RECENT MATCHES",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp
+                                ),
+                                color = colors.textSecondary
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                chessStats.recentMatches.take(4).forEachIndexed { idx, match ->
+                                    val resultColor = when (match.result.uppercase()) {
+                                        "WIN" -> Color(0xFF4ADE80)
+                                        "DRAW" -> colors.accentGold
+                                        else -> Color(0xFFFF6B6B)
+                                    }
+                                    val deltaText = when {
+                                        match.eloDelta > 0 -> "+${match.eloDelta}"
+                                        else -> "${match.eloDelta}"
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            FeedbackManager.playUiTap()
+                                            selectedReviewMatch = match
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = colors.surfaceElevated,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            .testTag("profile_chess_recent_match_$idx")
                                     ) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = resultColor.copy(alpha = 0.16f)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = resultColor.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = match.result.take(1).uppercase(),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                                    color = resultColor,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "vs ${match.opponentName.ifBlank { "Opponent" }}",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = colors.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${match.accuracyPercent}% accuracy · ${match.timeControl}",
+                                                    style = MaterialTheme.typography.labelSmall.withTabularDigits(),
+                                                    color = colors.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                             Text(
-                                                text = match.result.take(1).uppercase(),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                                color = resultColor,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                text = deltaText,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                                    .withTabularDigits(),
+                                                color = resultColor
+                                            )
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                                contentDescription = "Review match",
+                                                tint = colors.textSecondary.copy(alpha = 0.65f),
+                                                modifier = Modifier.size(15.dp)
                                             )
                                         }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "vs ${match.opponentName.ifBlank { "Opponent" }}",
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                                color = colors.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${match.accuracyPercent}% accuracy · ${match.timeControl}",
-                                                style = MaterialTheme.typography.labelSmall.withTabularDigits(),
-                                                color = colors.textSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Text(
-                                            text = deltaText,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                                                .withTabularDigits(),
-                                            color = resultColor
-                                        )
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                            contentDescription = "Review match",
-                                            tint = colors.textSecondary.copy(alpha = 0.65f),
-                                            modifier = Modifier.size(15.dp)
-                                        )
                                     }
                                 }
                             }
+                        } else {
+                            Text(
+                                text = "Finish an online Chess match to record your ELO rating, accuracy, and match reviews.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
                         }
-                    } else {
-                        Text(
-                            text = "Finish an online Chess match to record your ELO rating, accuracy, and match reviews.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
-                        )
                     }
                 }
+
             }
 
             // 4. Guided Set Up Account Progress Card
@@ -1182,104 +1230,120 @@ fun MagazineProfileScreen(
                 }
             }
 
-            // 5. Appearance Settings — strictly separated into Global App Theme & Chat Window Theme
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionLabel("App Theme")
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    AppearancePillCard(
-                        title = "Espresso Dark",
-                        subtitle = "Default · Warm espresso & terracotta",
-                        swatchBg = EspressoCanvas,
-                        swatchAccent = EspressoPrimary,
-                        selected = themeSettings.themeMode == ThemeMode.ESPRESSO_DARK,
-                        onClick = {
-                            if (themeSettings.themeMode != ThemeMode.ESPRESSO_DARK) {
-                                FeedbackManager.playUiSelect()
-                            }
-                            onSelectThemeMode(ThemeMode.ESPRESSO_DARK)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("profile_theme_noir_card")
-                    )
-                    AppearancePillCard(
-                        title = "Oat Paper Light",
-                        subtitle = "Warm oat paper & deep matcha",
-                        swatchBg = OatCanvas,
-                        swatchAccent = OatPrimary,
-                        selected = themeSettings.themeMode == ThemeMode.OAT_LIGHT,
-                        onClick = {
-                            if (themeSettings.themeMode != ThemeMode.OAT_LIGHT) {
-                                FeedbackManager.playUiSelect()
-                            }
-                            onSelectThemeMode(ThemeMode.OAT_LIGHT)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("profile_theme_oat_card")
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(2.dp))
-                SectionLabel("Chat Window Theme")
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AppearancePillCard(
-                        title = "Midnight Carnival",
-                        subtitle = "Default for chats · Ocean blue, neon mint & carnival art",
-                        swatchBg = CarnivalSurface,
-                        swatchAccent = CarnivalPrimary,
-                        selected = themeSettings.chatTheme == MorganChatTheme.MIDNIGHT_CARNIVAL,
-                        onClick = {
-                            if (themeSettings.chatTheme != MorganChatTheme.MIDNIGHT_CARNIVAL) {
-                                FeedbackManager.playUiSelect()
-                            }
-                            onSelectChatTheme(MorganChatTheme.MIDNIGHT_CARNIVAL)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_chat_theme_carnival_card")
-                    )
+            SettingsDisclosureRow(
+                title = "Appearance",
+                subtitle = "App and chat themes",
+                expanded = showAppearance,
+                onClick = { showAppearance = !showAppearance },
+                tag = "profile_appearance_disclosure"
+            )
+            if (showAppearance) {
+                // 5. Appearance Settings — strictly separated into Global App Theme & Chat Window Theme
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SectionLabel("App Theme")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         AppearancePillCard(
                             title = "Espresso Dark",
-                            subtitle = "Warm charcoal & terracotta",
+                            subtitle = "Default · Warm espresso & terracotta",
                             swatchBg = EspressoCanvas,
                             swatchAccent = EspressoPrimary,
-                            selected = themeSettings.chatTheme == MorganChatTheme.ESPRESSO_DARK,
+                            selected = themeSettings.themeMode == ThemeMode.ESPRESSO_DARK,
                             onClick = {
-                                if (themeSettings.chatTheme != MorganChatTheme.ESPRESSO_DARK) {
+                                if (themeSettings.themeMode != ThemeMode.ESPRESSO_DARK) {
                                     FeedbackManager.playUiSelect()
                                 }
-                                onSelectChatTheme(MorganChatTheme.ESPRESSO_DARK)
+                                onSelectThemeMode(ThemeMode.ESPRESSO_DARK)
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("profile_chat_theme_espresso_card")
+                                .testTag("profile_theme_noir_card")
                         )
                         AppearancePillCard(
                             title = "Oat Paper Light",
-                            subtitle = "Oat paper & deep matcha",
+                            subtitle = "Warm oat paper & deep matcha",
                             swatchBg = OatCanvas,
                             swatchAccent = OatPrimary,
-                            selected = themeSettings.chatTheme == MorganChatTheme.OAT_LIGHT,
+                            selected = themeSettings.themeMode == ThemeMode.OAT_LIGHT,
                             onClick = {
-                                if (themeSettings.chatTheme != MorganChatTheme.OAT_LIGHT) {
+                                if (themeSettings.themeMode != ThemeMode.OAT_LIGHT) {
                                     FeedbackManager.playUiSelect()
                                 }
-                                onSelectChatTheme(MorganChatTheme.OAT_LIGHT)
+                                onSelectThemeMode(ThemeMode.OAT_LIGHT)
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("profile_chat_theme_oat_card")
+                                .testTag("profile_theme_oat_card")
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+                    SettingsDisclosureRow(
+                        title = "Chat window themes",
+                        subtitle = "${themeSettings.chatTheme.displayLabel} · Change chat appearance",
+                        expanded = showChatThemes,
+                        onClick = { showChatThemes = !showChatThemes },
+                        tag = "profile_chat_themes_disclosure"
+                    )
+                    if (showChatThemes) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AppearancePillCard(
+                            title = "Midnight Carnival",
+                            subtitle = "Default for chats · Ocean blue, neon mint & carnival art",
+                            swatchBg = CarnivalSurface,
+                            swatchAccent = CarnivalPrimary,
+                            selected = themeSettings.chatTheme == MorganChatTheme.MIDNIGHT_CARNIVAL,
+                            onClick = {
+                                if (themeSettings.chatTheme != MorganChatTheme.MIDNIGHT_CARNIVAL) {
+                                    FeedbackManager.playUiSelect()
+                                }
+                                onSelectChatTheme(MorganChatTheme.MIDNIGHT_CARNIVAL)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("profile_chat_theme_carnival_card")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AppearancePillCard(
+                                title = "Espresso Dark",
+                                subtitle = "Warm charcoal & terracotta",
+                                swatchBg = EspressoCanvas,
+                                swatchAccent = EspressoPrimary,
+                                selected = themeSettings.chatTheme == MorganChatTheme.ESPRESSO_DARK,
+                                onClick = {
+                                    if (themeSettings.chatTheme != MorganChatTheme.ESPRESSO_DARK) {
+                                        FeedbackManager.playUiSelect()
+                                    }
+                                    onSelectChatTheme(MorganChatTheme.ESPRESSO_DARK)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("profile_chat_theme_espresso_card")
+                            )
+                            AppearancePillCard(
+                                title = "Oat Paper Light",
+                                subtitle = "Oat paper & deep matcha",
+                                swatchBg = OatCanvas,
+                                swatchAccent = OatPrimary,
+                                selected = themeSettings.chatTheme == MorganChatTheme.OAT_LIGHT,
+                                onClick = {
+                                    if (themeSettings.chatTheme != MorganChatTheme.OAT_LIGHT) {
+                                        FeedbackManager.playUiSelect()
+                                    }
+                                    onSelectChatTheme(MorganChatTheme.OAT_LIGHT)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("profile_chat_theme_oat_card")
+                            )
+                        }
+                    }
                 }
+
             }
 
             // 6. Inset Grouped Settings Block: Account & Security
@@ -1462,142 +1526,178 @@ fun MagazineProfileScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
-                SectionLabel("Sound & touch")
-                FeedbackSettingsSection()
-            }
-
-            // 8. Inset Grouped Settings Block: Notifications, Push Health & System
-            var showStartupPermissionsSheet by remember { mutableStateOf(false) }
-            val resolvedUid = userProfile?.uid?.ifBlank { userProfile.id }.orEmpty()
-                .ifBlank { com.example.data.PushDiagnosticsStore.resolveCurrentUid(context).orEmpty() }
-            val resolvedName = userProfile?.displayName?.ifBlank { userProfile.username }.orEmpty()
-
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionLabel("Notifications & Push Health")
-                com.example.ui.components.PushDiagnosticsCard(
-                    uid = resolvedUid,
-                    displayName = resolvedName,
-                    onOpenStartupPermissions = { showStartupPermissionsSheet = true },
-                    onFeedback = { msg ->
-                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-                    }
+                SettingsDisclosureRow(
+                    title = "Advanced sound & touch",
+                    subtitle = "Levels, previews, haptic strength & motion",
+                    expanded = showFeedbackDetails,
+                    onClick = { showFeedbackDetails = !showFeedbackDetails },
+                    tag = "profile_feedback_details_disclosure"
                 )
+                if (showFeedbackDetails) FeedbackSettingsSection()
             }
 
-            if (showStartupPermissionsSheet) {
-                com.example.ui.components.StartupPermissionsSheet(
-                    onDismiss = { showStartupPermissionsSheet = false },
-                    onMaybeLater = { showStartupPermissionsSheet = false }
-                )
-            }
+            SettingsDisclosureRow(
+                title = "Advanced",
+                subtitle = "Diagnostics and maintenance tools",
+                expanded = showAdvanced,
+                onClick = { showAdvanced = !showAdvanced },
+                tag = "profile_advanced_disclosure"
+            )
+            if (showAdvanced) {
+                // 8. Inset Grouped Settings Block: Notifications, Push Health & System
+                var showStartupPermissionsSheet by remember { mutableStateOf(false) }
+                val resolvedUid = userProfile?.uid?.ifBlank { userProfile.id }.orEmpty()
+                    .ifBlank { com.example.data.PushDiagnosticsStore.resolveCurrentUid(context).orEmpty() }
+                val resolvedName = userProfile?.displayName?.ifBlank { userProfile.username }.orEmpty()
 
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionLabel("System")
-                MorganTonalCard(
-                    containerColor = colors.surface,
-                    cornerRadius = 20.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    val cacheScope = rememberCoroutineScope()
-                    var localOfflineCacheBytes by remember { mutableLongStateOf(-1L) }
-                    var localIsClearingCache by remember { mutableStateOf(false) }
-                    if (hoistedOfflineCacheBytes == null) {
-                        LaunchedEffect(Unit) {
-                            localOfflineCacheBytes = com.example.data.AssetVaultManager.computeOfflineStorageBytes(context)
-                        }
-                    }
-                    val effectiveCacheBytes = hoistedOfflineCacheBytes ?: localOfflineCacheBytes
-                    val effectiveClearing = if (onClearOfflineTempCaches != null) {
-                        isClearingOfflineCache
-                    } else {
-                        localIsClearingCache
-                    }
-                    val formattedCacheLabel = remember(effectiveCacheBytes, effectiveClearing) {
-                        when {
-                            effectiveClearing -> "Clearing temporary media & video cache…"
-                            effectiveCacheBytes < 0L -> "Calculating offline media & assets…"
-                            else -> "Offline media & assets: ${com.example.data.ChatSchemaConstants.formatFileSize(effectiveCacheBytes)}"
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 13.dp)
-                            .testTag("profile_offline_storage_row"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        SettingsSquircleIcon(
-                            icon = Icons.Rounded.Storage,
-                            tint = colors.accentGold
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "Offline Storage & Cache",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = formattedCacheLabel,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Surface(
-                            onClick = {
-                                if (!effectiveClearing) {
-                                    FeedbackManager.playUiTap()
-                                    if (onClearOfflineTempCaches != null) {
-                                        onClearOfflineTempCaches()
-                                    } else {
-                                        localIsClearingCache = true
-                                        cacheScope.launch {
-                                            localOfflineCacheBytes = com.example.data.AssetVaultManager.clearTempCaches(context)
-                                            localIsClearingCache = false
-                                        }
-                                    }
-                                }
-                            },
-                            enabled = !effectiveClearing,
-                            shape = CircleShape,
-                            color = colors.surfaceElevated,
-                            border = BorderStroke(1.dp, colors.hairline),
-                            modifier = Modifier.testTag("profile_clear_temp_cache_button")
-                        ) {
-                            Text(
-                                text = if (effectiveClearing) "Clearing…" else "Clear Media Cache",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.textPrimary,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                            )
-                        }
-                    }
-                    InsetHairlineDivider()
-                    SettingsActionRow(
-                        icon = Icons.Rounded.NetworkCheck,
-                        iconTint = colors.secondary,
-                        title = stringResource(R.string.diag_button_label),
-                        subtitle = "Verify Firestore, Realtime DB, Voice & Storage",
-                        onClick = { showDiagnostics = true },
-                        modifier = Modifier.testTag("profile_connection_check_button")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingsDisclosureRow(
+                        title = "Push diagnostics",
+                        subtitle = "Notification delivery and startup permissions",
+                        expanded = showPushDetails,
+                        onClick = { showPushDetails = !showPushDetails },
+                        tag = "profile_push_diagnostics_disclosure"
                     )
-                    InsetHairlineDivider()
-                    SettingsActionRow(
-                        icon = Icons.AutoMirrored.Rounded.Logout,
-                        iconTint = colors.danger,
-                        title = stringResource(R.string.profile_sign_out),
-                        subtitle = "Sign out of $handle on this device",
-                        titleColor = colors.danger,
-                        onClick = onSignOut,
-                        modifier = Modifier.testTag("magazine_sign_out_button")
+                    if (showPushDetails) com.example.ui.components.PushDiagnosticsCard(
+                        uid = resolvedUid,
+                        displayName = resolvedName,
+                        onOpenStartupPermissions = { showStartupPermissionsSheet = true },
+                        onFeedback = { msg ->
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     )
                 }
+
+                if (showStartupPermissionsSheet) {
+                    com.example.ui.components.StartupPermissionsSheet(
+                        onDismiss = { showStartupPermissionsSheet = false },
+                        onMaybeLater = { showStartupPermissionsSheet = false }
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionLabel("System")
+                    MorganTonalCard(
+                        containerColor = colors.surface,
+                        cornerRadius = 20.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        SettingsDisclosureRow(
+                            title = "Storage & maintenance",
+                            subtitle = "Offline cache and connection check",
+                            expanded = showSystemTools,
+                            onClick = { showSystemTools = !showSystemTools },
+                            tag = "profile_system_tools_disclosure"
+                        )
+                        if (showSystemTools) {
+                        val cacheScope = rememberCoroutineScope()
+                        var localOfflineCacheBytes by remember { mutableLongStateOf(-1L) }
+                        var localIsClearingCache by remember { mutableStateOf(false) }
+                        if (hoistedOfflineCacheBytes == null) {
+                            LaunchedEffect(Unit) {
+                                localOfflineCacheBytes = com.example.data.AssetVaultManager.computeOfflineStorageBytes(context)
+                            }
+                        }
+                        val effectiveCacheBytes = hoistedOfflineCacheBytes ?: localOfflineCacheBytes
+                        val effectiveClearing = if (onClearOfflineTempCaches != null) {
+                            isClearingOfflineCache
+                        } else {
+                            localIsClearingCache
+                        }
+                        val formattedCacheLabel = remember(effectiveCacheBytes, effectiveClearing) {
+                            when {
+                                effectiveClearing -> "Clearing temporary media & video cache…"
+                                effectiveCacheBytes < 0L -> "Calculating offline media & assets…"
+                                else -> "Offline media & assets: ${com.example.data.ChatSchemaConstants.formatFileSize(effectiveCacheBytes)}"
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 13.dp)
+                                .testTag("profile_offline_storage_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SettingsSquircleIcon(
+                                icon = Icons.Rounded.Storage,
+                                tint = colors.accentGold
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Offline Storage & Cache",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = formattedCacheLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                onClick = {
+                                    if (!effectiveClearing) {
+                                        FeedbackManager.playUiTap()
+                                        if (onClearOfflineTempCaches != null) {
+                                            onClearOfflineTempCaches()
+                                        } else {
+                                            localIsClearingCache = true
+                                            cacheScope.launch {
+                                                localOfflineCacheBytes = com.example.data.AssetVaultManager.clearTempCaches(context)
+                                                localIsClearingCache = false
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !effectiveClearing,
+                                shape = CircleShape,
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(1.dp, colors.hairline),
+                                modifier = Modifier.testTag("profile_clear_temp_cache_button")
+                            ) {
+                                Text(
+                                    text = if (effectiveClearing) "Clearing…" else "Clear Media Cache",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                        InsetHairlineDivider()
+                        SettingsActionRow(
+                            icon = Icons.Rounded.NetworkCheck,
+                            iconTint = colors.secondary,
+                            title = stringResource(R.string.diag_button_label),
+                            subtitle = "Verify Firestore, Realtime DB, Voice & Storage",
+                            onClick = { showDiagnostics = true },
+                            modifier = Modifier.testTag("profile_connection_check_button")
+                        )
+                        InsetHairlineDivider()
+                        }
+                    }
+                }
+            }
+
+            MorganTonalCard(
+                containerColor = colors.surface,
+                cornerRadius = 20.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                SettingsActionRow(
+                    icon = Icons.AutoMirrored.Rounded.Logout,
+                    iconTint = colors.danger,
+                    title = stringResource(R.string.profile_sign_out),
+                    subtitle = "Sign out of $handle on this device",
+                    titleColor = colors.danger,
+                    onClick = onSignOut,
+                    modifier = Modifier.testTag("magazine_sign_out_button")
+                )
             }
             }
         }
@@ -2022,6 +2122,37 @@ private fun SettingsActionRow(
             contentDescription = null,
             tint = colors.textSecondary.copy(alpha = 0.7f),
             modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsDisclosureRow(
+    title: String,
+    subtitle: String,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    tag: String
+) {
+    val colors = MorganTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.textPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Text(
+            text = if (expanded) "Hide" else "Show",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = colors.primary
         )
     }
 }

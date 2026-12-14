@@ -403,7 +403,11 @@ data class ChatRoom(
     val isDemoChat: Boolean
         get() = participantIds.contains(ChatSchemaConstants.DEMO_ARIA_UID)
 
-    fun unreadCountFor(uid: String): Int = (unreadCount[uid] ?: 0).coerceAtLeast(0)
+    fun unreadCountFor(uid: String): Int {
+        if (uid.isBlank() || lastMessageSenderId == uid) return 0
+        if (lastMessageTimestampMs > 0 && (readCursors[uid] ?: 0L) >= lastMessageTimestampMs) return 0
+        return (unreadCount[uid] ?: 0).coerceAtLeast(0)
+    }
 
     fun isGroupAdmin(uid: String): Boolean =
         isGroup && uid.isNotBlank() && (uid in adminIds || (createdBy.isNotBlank() && uid == createdBy))

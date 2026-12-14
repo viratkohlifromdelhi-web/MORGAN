@@ -212,8 +212,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Branded Android 12+ splash screen (Espresso Dark + ic_morgan_fg); never blocks on network/Firestore.
-        installSplashScreen()
+        val launchScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+
+        launchScreen.setOnExitAnimationListener { splash ->
+            val reduced = com.example.data.FeedbackManager.preferencesState.value.reduceMotionOverride ==
+                com.example.data.feedback.ReduceMotionPreference.REDUCE
+            if (reduced || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                splash.remove()
+            } else {
+                splash.view.animate().alpha(0f).scaleX(1.045f).scaleY(1.045f)
+                    .setDuration(180L).setInterpolator(android.view.animation.DecelerateInterpolator())
+                    .withEndAction { splash.remove() }.start()
+            }
+        }
 
         // 1. MIUI-proof Safe-Boot check BEFORE Compose, Firebase, or loggers touch anything.
         val savedCrash = runCatching { CrashStore.readCrash(this) }.getOrNull()
@@ -573,13 +585,10 @@ fun MorganAppRoot(
                                             withFrameNanos { }
                                             runCatching { (context as? ComponentActivity)?.reportFullyDrawn() }
 
-                                            // Gate live Firestore/RTDB listeners & background services strictly AFTER Frame 1 settles + 350ms
-                                            com.example.ui.awaitFirstFrameAndIdle()
-                                            delay(350L)
-
+                                            // Begin critical listeners immediately after the first frame.
                                             workspaceViewModel.startRealtimeSync()
                                             watchdogArmed = true
-
+                                            com.example.ui.awaitFirstFrameAndIdle()
                                             launch(Dispatchers.IO + ioErrorHandler) {
                                                 runCatching { com.example.data.VoiceCallManager.init(appCtx) }
                                                 // Keep initial user interaction completely free of secondary service/WorkManager contention
@@ -646,10 +655,7 @@ fun MorganAppRoot(
                                                         .background(MaterialTheme.colorScheme.background),
                                                     contentAlignment = Alignment.Center
                                                 ) {
-                                                    androidx.compose.material3.CircularProgressIndicator(
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        strokeWidth = 3.dp
-                                                    )
+                                                    com.example.ui.theme.MorganLaunchSignature()
                                                 }
                                             }
 

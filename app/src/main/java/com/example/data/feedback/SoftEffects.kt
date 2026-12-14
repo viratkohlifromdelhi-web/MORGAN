@@ -32,21 +32,26 @@ enum class SoftEffectId(
     val lowPassHz: Double,
     val peak: Float,
     val baseGain: Float,
-    val hasPaperRamp: Boolean = false
+    val hasPaperRamp: Boolean = false,
+    /** Weight and pitch of a short, damped body resonance under the filtered contact noise. */
+    val bodyHz: Double = 0.0,
+    val bodyMix: Double = 0.0
 ) {
     FELT(
         resName = "sfx_ui_tap",
         fileName = "sfx_ui_tap.wav",
         seed = 4101,
-        totalMs = 42,
-        attackMs = 3,
-        decayMs = 9,
-        fadeMs = 8,
-        centerHz = 650.0,
-        bandwidthHz = 600.0,
-        lowPassHz = 1950.0,
-        peak = 0.30f,
-        baseGain = 0.22f
+        totalMs = 48,
+        attackMs = 4,
+        decayMs = 11,
+        fadeMs = 12,
+        centerHz = 730.0,
+        bandwidthHz = 350.0,
+        lowPassHz = 1370.0,
+        peak = 0.26f,
+        baseGain = 0.16f,
+        bodyHz = 465.0,
+        bodyMix = 0.22
     ),
     LATCH(
         resName = "sfx_ui_latch",
@@ -60,7 +65,9 @@ enum class SoftEffectId(
         bandwidthHz = 690.0,
         lowPassHz = 2500.0,
         peak = 0.32f,
-        baseGain = 0.23f
+        baseGain = 0.205f,
+        bodyHz = 390.0,
+        bodyMix = 0.18
     ),
     CLOSE(
         resName = "sfx_ui_close",
@@ -88,8 +95,10 @@ enum class SoftEffectId(
         bandwidthHz = 950.0,
         lowPassHz = 2500.0,
         peak = 0.34f,
-        baseGain = 0.25f,
-        hasPaperRamp = true
+        baseGain = 0.235f,
+        hasPaperRamp = true,
+        bodyHz = 280.0,
+        bodyMix = 0.22
     ),
     BRUSH(
         resName = "sfx_msg_received",
@@ -272,7 +281,14 @@ object SoftEffects {
                 1.0
             }
 
-            val shaped = if (i == 0 || i == n - 1) 0.0 else lpState2 * env * paperRamp
+            val body = if (effect.bodyMix > 0.0) {
+                sin(2.0 * PI * effect.bodyHz * (t / 1000.0)) *
+                    exp(-max(0.0, t - attackMs) / (decayMs * 0.72))
+            } else {
+                0.0
+            }
+            val contact = lpState2 * (1.0 - effect.bodyMix) + body * effect.bodyMix
+            val shaped = if (i == 0 || i == n - 1) 0.0 else contact * env * paperRamp
             check(shaped.isFinite()) { "Non-finite sample generated for ${effect.name} at $i" }
             raw[i] = shaped
             val a = abs(shaped)

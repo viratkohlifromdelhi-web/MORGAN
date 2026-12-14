@@ -151,12 +151,13 @@ object AppPreloader {
      * on [Dispatchers.IO] so Home Messages populates immediately on Frame 1 without parsing message
      * histories, World directory, rivalries, or touching Coil's 250 MB disk cache.
      */
+    @Synchronized
     fun hydrateFastChatIndexAsync(context: Context, uid: String) {
         val cleanUid = uid.trim()
         if (cleanUid.isBlank()) return
         val appCtx = context.applicationContext
         appContextRef = appCtx
-        if (activeUid == cleanUid && _isInitialCacheReady.value) return
+        if (activeUid == cleanUid && (_isInitialCacheReady.value || hydrateJob?.isActive == true)) return
         activeUid = cleanUid
 
         hydrateJob?.cancel()
@@ -334,7 +335,7 @@ object AppPreloader {
     }
 
     fun updateCachedChats(rooms: List<ChatRoom>) {
-        if (rooms.isNotEmpty() || _cachedChats.value.isNotEmpty()) {
+        if (rooms != _cachedChats.value) {
             _cachedChats.value = rooms
             val uid = activeUid
             val ctx = appContextRef

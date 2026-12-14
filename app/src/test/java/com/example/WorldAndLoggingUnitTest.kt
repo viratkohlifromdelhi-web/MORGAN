@@ -145,4 +145,18 @@ class WorldAndLoggingUnitTest {
         assertTrue(jsonText.contains("\"eventType\": \"LUDO_MATCH_FINISHED\""))
         assertTrue(jsonText.contains("\"won\": true"))
     }
+
+    @Test
+    fun staleUnreadCountDoesNotResurfaceAfterReading() {
+        val room = com.example.data.ChatRoom(
+            unreadCount = mapOf("me" to 2, "other" to 1),
+            lastMessageSenderId = "friend", lastMessageTimestampMs = 100L,
+            readCursors = mapOf("me" to 100L)
+        )
+        assertEquals(0, room.unreadCountFor("me"))
+        assertEquals(1, room.unreadCountFor("other"))
+        assertEquals(2, room.copy(lastMessageTimestampMs = 101L).unreadCountFor("me"))
+        assertEquals(2, room.copy(lastMessageTimestampMs = 0L).unreadCountFor("me"))
+        assertEquals(0, room.copy(lastMessageTimestampMs = 101L, lastMessageSenderId = "me").unreadCountFor("me"))
+    }
 }

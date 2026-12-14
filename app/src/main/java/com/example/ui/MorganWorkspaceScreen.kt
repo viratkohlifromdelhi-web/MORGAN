@@ -724,6 +724,7 @@ fun MorganWorkspaceScreen(
                             onRefresh = viewModel::refreshWorldUsers,
                             onLoadMore = viewModel::loadMoreWorldUsers,
                             onSearchQueryChange = viewModel::updateWorldSearchQuery,
+                            onNewChat = viewModel::openNewChatModal,
                             onSelectFilter = viewModel::selectWorldFilter,
                             onStartChatWithUser = { target ->
                                 viewModel.startDirectMessageWithUser(target) {
@@ -882,7 +883,7 @@ fun MorganWorkspaceScreen(
                                     ConversationPane(
                                         chat = selectedRoom,
                                         currentUserId = viewModel.currentUserId,
-                                        messagesState = messagesState,
+                                        messagesState = if (messagesState.chatId == null || messagesState.chatId == selectedRoom.id) messagesState else ActiveMessagesState(isLoading = true),
                                         uploadState = uploadState,
                                         composerTextFlow = viewModel.composerText,
                                         replyTargetFlow = viewModel.replyTarget,
@@ -921,6 +922,7 @@ fun MorganWorkspaceScreen(
                                         dmPresence = activeDmPresence,
                                         typingMembers = activeChatTypingMembers,
                                         onLifecycleResumedChanged = viewModel::setChatScreenResumed,
+                                        onVisibleLatest = viewModel::setVisibleLatest,
                                         onClearTypingOnLeave = { viewModel.clearTypingStatus(selectedRoom.id) },
                                         onRetryFailedMessage = viewModel::retryFailedMessage,
                                         onInviteToLudo = handleInviteActiveChatToLudo,
@@ -979,7 +981,7 @@ fun MorganWorkspaceScreen(
                                         onSendTruthDareLeaderboardMessage = { encoded ->
                                             viewModel.sendTruthDareLeaderboardMessage(selectedRoom.id, encoded)
                                         },
-                                        precomputedMessageList = uiMessageList,
+                                        precomputedMessageList = uiMessageList.takeIf { it.chatId == selectedRoom.id } ?: UiMessageList(),
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1033,13 +1035,11 @@ fun MorganWorkspaceScreen(
                             }
                     ) {
                         // Keep-Alive Root Tab Engine:
-                        // Paints ONLY Messages on Frame 1, then gently staggers ONLY the 3 lightweight
-                        // root tabs (World, Groups, Profile) at Idle + 600ms (150ms apart). Heavy overlays
-                        // (ConversationPane, Games Hub, ContactProfile, AdminPanel) remain strictly on-demand.
+                        // Mount tabs on first visit and retain scroll positions thereafter.
                         KeepAliveTabHost(
                             selectedIndex = workspacePaneKey.ordinal,
                             tabCount = WorkspacePaneKey.entries.size,
-                            prewarmDelayMs = 600L,
+                            prewarmDelayMs = null,
                             perTabStaggerMs = 150L,
                             modifier = Modifier.fillMaxSize()
                         ) { paneIndex ->
@@ -1087,6 +1087,7 @@ fun MorganWorkspaceScreen(
                                         onRefresh = viewModel::refreshWorldUsers,
                                         onLoadMore = viewModel::loadMoreWorldUsers,
                                         onSearchQueryChange = viewModel::updateWorldSearchQuery,
+                                        onNewChat = viewModel::openNewChatModal,
                                         onSelectFilter = viewModel::selectWorldFilter,
                                         onStartChatWithUser = { target ->
                                             viewModel.startDirectMessageWithUser(target) {
@@ -1222,8 +1223,8 @@ fun MorganWorkspaceScreen(
                         isOpen = selectedRoom != null,
                         prewarmDelayMs = null,
                         disposeWhenClosed = false,
-                        slideDistance = 18.dp,
-                        scaleFrom = 1f,
+                        slideDistance = 32.dp,
+                        scaleFrom = 0.988f,
                         zIndex = 2f,
                         onProgressChanged = { chatOverlayProgress = it },
                         modifier = Modifier.fillMaxSize()
@@ -1247,7 +1248,7 @@ fun MorganWorkspaceScreen(
                                 ConversationPane(
                                     chat = roomToShow,
                                     currentUserId = viewModel.currentUserId,
-                                    messagesState = messagesState,
+                                    messagesState = if (messagesState.chatId == null || messagesState.chatId == roomToShow.id) messagesState else ActiveMessagesState(isLoading = true),
                                     uploadState = uploadState,
                                     composerTextFlow = viewModel.composerText,
                                     replyTargetFlow = viewModel.replyTarget,
@@ -1286,6 +1287,7 @@ fun MorganWorkspaceScreen(
                                     dmPresence = activeDmPresence,
                                     typingMembers = activeChatTypingMembers,
                                     onLifecycleResumedChanged = viewModel::setChatScreenResumed,
+                                    onVisibleLatest = viewModel::setVisibleLatest,
                                     onClearTypingOnLeave = { viewModel.clearTypingStatus(roomToShow.id) },
                                     onRetryFailedMessage = viewModel::retryFailedMessage,
                                     onInviteToLudo = handleInviteActiveChatToLudo,
@@ -1344,7 +1346,7 @@ fun MorganWorkspaceScreen(
                                     onSendTruthDareLeaderboardMessage = { encoded ->
                                         viewModel.sendTruthDareLeaderboardMessage(roomToShow.id, encoded)
                                     },
-                                    precomputedMessageList = uiMessageList,
+                                    precomputedMessageList = uiMessageList.takeIf { it.chatId == roomToShow.id } ?: UiMessageList(),
                                     modifier = Modifier.fillMaxSize()
                                 )
                         }
@@ -1375,8 +1377,8 @@ fun MorganWorkspaceScreen(
             isOpen = isLudoOverlayOpen && !hasActiveOnlineGame,
             prewarmDelayMs = null,
             disposeWhenClosed = true,
-            slideFraction = 0.28f,
-            scaleFrom = 0.97f,
+            slideFraction = 0.14f,
+            scaleFrom = 0.982f,
             zIndex = 3f,
             onProgressChanged = { gamesHubOverlayProgress = it },
             modifier = Modifier.fillMaxSize()
@@ -1871,8 +1873,8 @@ fun MorganWorkspaceScreen(
             prewarmDelayMs = null,
             shouldPrewarm = false,
             disposeWhenClosed = true,
-            slideFraction = 0.28f,
-            scaleFrom = 0.97f,
+            slideFraction = 0.14f,
+            scaleFrom = 0.982f,
             zIndex = 6f,
             onProgressChanged = { adminOverlayProgress = it },
             modifier = Modifier.fillMaxSize()
@@ -2012,8 +2014,8 @@ fun MorganWorkspaceScreen(
             isOpen = isGroupInfoOpen && activeGroupForInfo != null && activeGroupForInfo.isGroup,
             prewarmDelayMs = null,
             disposeWhenClosed = true,
-            slideFraction = 0.28f,
-            scaleFrom = 0.97f,
+            slideFraction = 0.14f,
+            scaleFrom = 0.982f,
             zIndex = 7f,
             onProgressChanged = { groupInfoOverlayProgress = it },
             modifier = Modifier.fillMaxSize()
@@ -2085,8 +2087,8 @@ fun MorganWorkspaceScreen(
             isOpen = targetProfileUid != null,
             prewarmDelayMs = null,
             disposeWhenClosed = true,
-            slideFraction = 0.28f,
-            scaleFrom = 0.97f,
+            slideFraction = 0.14f,
+            scaleFrom = 0.982f,
             zIndex = 8f,
             onProgressChanged = { contactProfileOverlayProgress = it },
             modifier = Modifier.fillMaxSize()

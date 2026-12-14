@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -59,7 +60,8 @@ data class TypingMemberInfo(
 data class MessageWindowSnapshot(
     val messages: List<ChatMessage>,
     val oldestSnapshot: DocumentSnapshot?,
-    val mightHaveMore: Boolean
+    val mightHaveMore: Boolean,
+    val fromCache: Boolean = false
 )
 
 data class OlderMessagesPage(
@@ -1463,7 +1465,8 @@ class ChatRepository(
         emitAll(
             db.collection("chats")
                 .whereArrayContains("participantIds", uid)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
+                .filter { !it.metadata.isFromCache || !it.isEmpty || AppPreloader.cachedChats.value.isEmpty() }
                 .map { snapshot ->
                     snapshot.documents
                         .mapNotNull { doc -> runCatching { doc.toChatRoom() }.getOrNull() }
@@ -2486,6 +2489,7 @@ class ChatRepository(
                     val chronological = docs.mapNotNull { doc -> runCatching { doc.toChatMessage() }.getOrNull() }.reversed()
                     MessageWindowSnapshot(
                         messages = chronological,
+                        fromCache = snapshot.metadata.isFromCache,
                         oldestSnapshot = docs.lastOrNull(),
                         mightHaveMore = docs.size >= ChatSchemaConstants.INITIAL_MESSAGE_PAGE_SIZE.toInt()
                     )

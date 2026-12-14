@@ -1,5 +1,6 @@
 package com.example.games
 
+import com.example.ui.theme.morganEngraving
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
@@ -253,7 +254,7 @@ fun GameWaitingRoomView(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvas)
+            .background(colors.canvas).morganEngraving(colors)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()

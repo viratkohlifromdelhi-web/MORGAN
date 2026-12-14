@@ -1,5 +1,7 @@
 package com.example.ui
 
+import com.example.ui.theme.morganArrival
+import com.example.ui.theme.morganEngraving
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -440,7 +442,7 @@ fun ContactProfileScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(18.dp),
+                                .morganEngraving(colors, compact = true).padding(18.dp).morganArrival(),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             // Top Row: 78.dp Squircle Avatar + 3-column tabular stats (Followers | Following | Matches)
@@ -1529,7 +1531,7 @@ fun ContactProfileScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(colors.canvas)
+                    .background(colors.canvas).morganEngraving(colors, compact = true)
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {

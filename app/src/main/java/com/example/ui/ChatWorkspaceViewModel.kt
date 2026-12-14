@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -104,7 +105,8 @@ data class ActiveMessagesState(
     val errorMessage: String? = null,
     val canLoadOlder: Boolean = false,
     val isLoadingOlder: Boolean = false,
-    val isSending: Boolean = false
+    val isSending: Boolean = false,
+    val chatId: String? = null
 )
 
 @androidx.compose.runtime.Immutable
@@ -174,6 +176,20 @@ class ChatWorkspaceViewModel(
         }
     }
 
+    // Publish only the badge IDs when leaving a room, never draft text or keystrokes.
+    private val drafts = LinkedHashMap<String, String>()
+    private val draftIds = MutableStateFlow<Set<String>>(emptySet())
+    private var beforeEdit = ""
+
+    private fun forgetDraft(chatId: String) {
+        drafts.remove(chatId)
+        draftIds.value = drafts.keys.toSet()
+        if (_selectedChatId.value == chatId) {
+            _composerText.value = ""
+            beforeEdit = ""
+        }
+    }
+
     private val _composerText = MutableStateFlow("")
     val composerText: StateFlow<String> = _composerText.asStateFlow()
 
@@ -186,6 +202,7 @@ class ChatWorkspaceViewModel(
     private val _uploadState = MutableStateFlow(MediaUploadState())
     val uploadState: StateFlow<MediaUploadState> = _uploadState.asStateFlow()
     private var activeUploadJob: Job? = null
+    private var retryMediaSave: (suspend () -> Unit)? = null
     private var lastFailedMediaBatch: Pair<List<PendingMediaDraft>, String>? = null
 
     private val _olderMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -223,6 +240,10 @@ class ChatWorkspaceViewModel(
     private var typingClearJob: Job? = null
     private var lastTypingWriteAtMs: Long = 0L
     private var lastTypingWriteChatId: String? = null
+    private val visibleLatest = MutableStateFlow<Pair<String, String>?>(null)
+    fun setVisibleLatest(chatId: String, messageId: String?) {
+        if (chatId == _selectedChatId.value) visibleLatest.value = messageId?.let { chatId to it }
+    }
     private val _isChatForegroundResumed = MutableStateFlow(false)
     private val syncedDeliveryCursors = mutableMapOf<String, Long>()
     private val syncedReadCursors = mutableMapOf<String, Long>()
@@ -632,7 +653,14 @@ class ChatWorkspaceViewModel(
             if (!enabled) {
                 com.example.data.AppPreloader.cachedChats
             } else {
-                repository.observeUserChats(currentUserId)
+                // Keep listening to disk hydration until the first usable query arrives.
+                val remote = kotlinx.coroutines.flow.flow<List<ChatRoom>?> {
+                    emit(null)
+                    repository.observeUserChats(currentUserId).collect { emit(it) }
+                }.flowOn(Dispatchers.Default)
+                combine(remote, com.example.data.AppPreloader.cachedChats) { live, cached ->
+                    live ?: cached
+                }.distinctUntilChanged()
             }
         },
         deletedUserIds,
@@ -1012,6 +1040,7 @@ class ChatWorkspaceViewModel(
         data object Idle : LiveMessagesStream
         data object Loading : LiveMessagesStream
         data class Ready(
+            val chatId: String,
             val messages: List<ChatMessage>,
             val oldestSnapshot: DocumentSnapshot?,
             val mightHaveMore: Boolean
@@ -1030,6 +1059,7 @@ class ChatWorkspaceViewModel(
                     if (ramCached.isNotEmpty()) {
                         emit(
                             LiveMessagesStream.Ready(
+                                chatId = chatId,
                                 messages = ramCached,
                                 oldestSnapshot = null,
                                 mightHaveMore = false
@@ -1037,7 +1067,7 @@ class ChatWorkspaceViewModel(
                         )
                     }
                     val appCtx = com.example.data.AppPreloader.boundContext()
-                    val diskSnapshot = if (appCtx != null) {
+                    val diskSnapshot = if (appCtx != null && ramCached.isEmpty()) {
                         com.example.data.AppPreloader.loadChatMessagesFromDiskIfNeeded(
                             context = appCtx,
                             uid = currentUserId,
@@ -1053,6 +1083,7 @@ class ChatWorkspaceViewModel(
                     if (localMessages.isNotEmpty() && localMessages.size != ramCached.size) {
                         emit(
                             LiveMessagesStream.Ready(
+                                chatId = chatId,
                                 messages = localMessages,
                                 oldestSnapshot = null,
                                 mightHaveMore = false
@@ -1066,6 +1097,8 @@ class ChatWorkspaceViewModel(
                     // A bounded live window also refreshes edits and restores a real pagination cursor.
                     val streamFlow =
                         repository.observeLatestMessages(chatId, currentUserId)
+                            .flowOn(Dispatchers.Default)
+                            .filter { !it.fromCache || it.messages.isNotEmpty() || localMessages.isEmpty() }
                             .map<_, LiveMessagesStream> { window ->
                                 if (oldestLoadedCursor == null) {
                                     oldestLoadedCursor = window.oldestSnapshot
@@ -1094,6 +1127,7 @@ class ChatWorkspaceViewModel(
                                 localMessages = window.messages
                                 com.example.data.AppPreloader.updateCachedMessages(chatId, window.messages)
                                 LiveMessagesStream.Ready(
+                                    chatId = chatId,
                                     messages = window.messages,
                                     oldestSnapshot = window.oldestSnapshot,
                                     mightHaveMore = window.mightHaveMore
@@ -1115,7 +1149,7 @@ class ChatWorkspaceViewModel(
             }
         }
         .onEach { live ->
-            if (live is LiveMessagesStream.Ready && _pendingMessages.value.isNotEmpty()) {
+            if (live is LiveMessagesStream.Ready && live.chatId == _selectedChatId.value && _pendingMessages.value.isNotEmpty()) {
                 val liveIds = live.messages.mapTo(hashSetOf()) { it.id }
                 _pendingMessages.update { list -> list.filterNot { it.id in liveIds } }
             }
@@ -1159,6 +1193,7 @@ class ChatWorkspaceViewModel(
 
                 ActiveMessagesState(
                     isLoading = false,
+                    chatId = live.chatId,
                     messages = mergedMessages,
                     errorMessage = null,
                     canLoadOlder = canLoadMore,
@@ -1190,15 +1225,17 @@ class ChatWorkspaceViewModel(
         chatsState,
         onlineUserIds,
         homeTypingByChatId,
-        activeVoiceByChannel
-    ) { state, onlineIds, typingMap, voiceMap ->
+        activeVoiceByChannel,
+        draftIds
+    ) { state, onlineIds, typingMap, voiceMap, draftsInHome ->
         val rooms = (state as? UiState.Success)?.data ?: return@combine HomeFilteredLists()
         UiDisplayModelMapper.buildHomeFilteredLists(
             chats = rooms,
             currentUserId = currentUserId,
             onlineUserIds = onlineIds,
             typingByChatId = typingMap,
-            activeVoiceByChannel = voiceMap
+            activeVoiceByChannel = voiceMap,
+            draftIds = draftsInHome
         )
     }
         .flowOn(Dispatchers.Default)
@@ -1226,40 +1263,6 @@ class ChatWorkspaceViewModel(
         )
 
     /**
-     * RAM-hydrated multi-chat UI message pool for the top 20 most recent DMs & Groups.
-     * Pre-computes formatted timestamps, cluster shapes, album groups, and sender colors
-     * strictly on [Dispatchers.Default] right after startup so tapping ANY chat renders on Frame 0.
-     */
-    val preloadedMessagesByChatId: StateFlow<Map<String, List<UiMessageItem>>> = combine(
-        chatsState,
-        com.example.data.AppPreloader.cachedMessagesByChatId
-    ) { state, cachedByChat ->
-        val rooms = (state as? UiState.Success)?.data ?: com.example.data.AppPreloader.cachedChats.value
-        if (rooms.isEmpty() || cachedByChat.isEmpty()) return@combine emptyMap()
-        val result = LinkedHashMap<String, List<UiMessageItem>>(20)
-        rooms.take(20).forEach { room ->
-            val raw = cachedByChat[room.id]
-            if (!raw.isNullOrEmpty()) {
-                val visible = raw.takeLast(40).filterNot { currentUserId in it.deletedForUids }
-                if (visible.isNotEmpty()) {
-                    result[room.id] = UiDisplayModelMapper.buildReversedUiMessageItems(
-                        messages = visible,
-                        chat = room,
-                        currentUserId = currentUserId
-                    )
-                }
-            }
-        }
-        result
-    }
-        .flowOn(Dispatchers.Default)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = emptyMap()
-        )
-
-    /**
      * Off-main-thread pre-computed reversed UiMessageItems for the active conversation,
      * with incremental item-reference reuse (`previousItemsByKey`) and room-metadata scoping
      * so sending 1 message does NOT re-format or re-allocate any of the previous messages.
@@ -1275,26 +1278,21 @@ class ChatWorkspaceViewModel(
                 old?.lastMessageStatus == new?.lastMessageStatus
         }
 
-    val uiMessageItems: StateFlow<List<UiMessageItem>> = run {
+    val uiMessageList: StateFlow<UiMessageList> = run {
         var lastChatId: String? = null
         var previousByKey: Map<String, UiMessageItem> = emptyMap()
         combine(
             messageMappingChatRoom,
-            activeMessagesState.map { it.messages }.distinctUntilChanged(),
-            preloadedMessagesByChatId
-        ) { chat, rawMessages, preloadedPool ->
+            activeMessagesState.map { it.chatId to it.messages }.distinctUntilChanged()
+        ) { chat, (sourceChatId, messages) ->
             if (chat == null) {
                 lastChatId = null
                 previousByKey = emptyMap()
-                return@combine emptyList<UiMessageItem>()
+                return@combine UiMessageList()
             }
-            if (rawMessages.isEmpty()) {
-                val preloaded = preloadedPool[chat.id].orEmpty()
-                if (lastChatId != chat.id) {
-                    lastChatId = chat.id
-                    previousByKey = preloaded.associateBy { it.key }
-                }
-                return@combine preloaded
+            val rawMessages = if (sourceChatId == chat.id) messages else {
+                com.example.data.AppPreloader.cachedMessagesByChatId.value[chat.id].orEmpty()
+                    .takeLast(40).filterNot { currentUserId in it.deletedForUids }
             }
             val cache = if (lastChatId == chat.id) previousByKey else emptyMap()
             val mapped = UiDisplayModelMapper.buildReversedUiMessageItems(
@@ -1305,24 +1303,16 @@ class ChatWorkspaceViewModel(
             )
             lastChatId = chat.id
             previousByKey = mapped.associateBy { it.key }
-            mapped
+            UiMessageList(mapped, chat.id)
         }
             .distinctUntilChanged()
             .flowOn(Dispatchers.Default)
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.Eagerly,
-                initialValue = emptyList()
+                initialValue = UiMessageList()
             )
     }
-
-    val uiMessageList: StateFlow<UiMessageList> = uiMessageItems
-        .map { UiMessageList(it) }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = UiMessageList()
-        )
 
     init {
         viewModelScope.launch {
@@ -1391,8 +1381,11 @@ class ChatWorkspaceViewModel(
         // Step 3 (Seen) + per-message deliveredTo / readBy / status receipts:
         // ONLY when ConversationPane is open AND lifecycle is RESUMED.
         viewModelScope.launch {
-            combine(activeChat, activeMessagesState, _isChatForegroundResumed) { chat, msgState, isResumed ->
-                Triple(chat, msgState.messages, isResumed)
+            combine(activeChat, activeMessagesState, _isChatForegroundResumed, visibleLatest) { chat, msgState, resumed, visible ->
+                val current = chat?.takeIf { it.id == msgState.chatId && it.id == _selectedChatId.value }
+                val canRead = resumed && visible != null && visible.first == current?.id &&
+                    visible.second == msgState.messages.lastOrNull()?.id
+                Triple(current, msgState.messages, canRead)
             }.collect { (chat, messages, isResumed) ->
                 if (chat == null) return@collect
 
@@ -1463,7 +1456,9 @@ class ChatWorkspaceViewModel(
                     chat.lastMessageSenderId != currentUserId &&
                     chat.lastMessageSenderId != ChatSchemaConstants.SYSTEM_SENDER_ID
                 val latestIncomingChatTs = if (isLastIncoming) chat.lastMessageTimestampMs else 0L
-                val targetTs = maxOf(latestIncomingMsgTs, latestIncomingChatTs)
+                // The chat index can arrive before the actual message window.
+                if (latestIncomingChatTs > latestIncomingMsgTs) return@collect
+                val targetTs = latestIncomingMsgTs
                 val remoteReadCursor = chat.readCursors[currentUserId] ?: 0L
                 val localReadCursor = syncedReadCursors[chat.id] ?: 0L
                 val otherRecipientsForLast = chat.participantIds.filter {
@@ -1749,13 +1744,22 @@ class ChatWorkspaceViewModel(
         if (previousChatId == chatId) return
         if (previousChatId != null) {
             clearTypingStatus(previousChatId)
+            val text = if (_editingTarget.value != null) beforeEdit else _composerText.value
+            if (text.isNotEmpty() && previousChatId !in _locallyDeletedChatIds.value) {
+                drafts[previousChatId] = text
+            }
         }
+        beforeEdit = ""
+        val restored = chatId?.let { drafts.remove(it) }.orEmpty()
+        draftIds.value = drafts.keys.toSet()
         activeUploadJob?.cancel()
         activeUploadJob = null
         lastFailedMediaBatch = null
+        retryMediaSave = null
         _uploadState.value = MediaUploadState()
         olderPageJob?.cancel()
         oldestLoadedCursor = null
+        visibleLatest.value = null
         _selectedChatId.value = chatId
         if (!chatId.isNullOrBlank()) {
             FeedbackManager.warmUpChatAudio()
@@ -1766,13 +1770,19 @@ class ChatWorkspaceViewModel(
         _exhaustedOlder.value = false
         _replyTarget.value = null
         _editingTarget.value = null
-        _composerText.value = ""
+        _composerText.value = restored
     }
 
     suspend fun prepareForSignOut() {
+        drafts.clear()
+        draftIds.value = emptySet()
+        beforeEdit = ""
+        _composerText.value = ""
         _isChatForegroundResumed.value = false
         clearTypingStatus()
         activeUploadJob?.cancel()
+        retryMediaSave = null
+        lastFailedMediaBatch = null
         _uploadState.value = MediaUploadState()
         _selectedChatId.value = null
         _olderMessages.value = emptyList()
@@ -1835,7 +1845,7 @@ class ChatWorkspaceViewModel(
 
     fun startReply(message: ChatMessage) {
         if (message.deleted) return
-        _editingTarget.value = null
+        if (_editingTarget.value != null) cancelEditing()
         _replyTarget.value = message
     }
 
@@ -1846,13 +1856,16 @@ class ChatWorkspaceViewModel(
     fun startEditing(message: ChatMessage) {
         if (!message.canBeEditedBy(currentUserId)) return
         _replyTarget.value = null
+        if (_editingTarget.value == null) beforeEdit = _composerText.value
         _editingTarget.value = message
         _composerText.value = message.text
     }
 
     fun cancelEditing() {
+        if (_editingTarget.value == null) return
         _editingTarget.value = null
-        _composerText.value = ""
+        _composerText.value = beforeEdit
+        beforeEdit = ""
     }
 
     fun cancelUpload() {
@@ -1860,6 +1873,7 @@ class ChatWorkspaceViewModel(
         activeUploadJob?.cancel()
         activeUploadJob = null
         lastFailedMediaBatch = null
+        retryMediaSave = null
         _uploadState.value = MediaUploadState()
         if (wasUploading) {
             _snackbarEvents.tryEmit("Upload cancelled")
@@ -1867,8 +1881,15 @@ class ChatWorkspaceViewModel(
     }
 
     fun retryLastFailedMediaUpload(context: Context) {
+        if (_uploadState.value.isUploading || !_uploadState.value.canRetry) return
+        retryMediaSave?.let { save ->
+            retryMediaSave = null
+            activeUploadJob = viewModelScope.launch { save() }
+            return
+        }
         val failed = lastFailedMediaBatch ?: return
         lastFailedMediaBatch = null
+        retryMediaSave = null
         _uploadState.value = MediaUploadState()
         sendMediaBatch(context = context, items = failed.first, caption = failed.second)
     }
@@ -2019,13 +2040,11 @@ class ChatWorkspaceViewModel(
         val editing = _editingTarget.value
         if (editing != null) {
             if (text == editing.text.trim()) {
-                _editingTarget.value = null
-                _composerText.value = ""
+                cancelEditing()
                 return
             }
             val isLatest = activeMessagesState.value.messages.lastOrNull { !it.isSendingLocal && !it.isFailedLocal }?.id == editing.id
-            _editingTarget.value = null
-            _composerText.value = ""
+            cancelEditing()
             FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.MSG_EDIT_COMMIT, id = "edit_${editing.id}")
             val isOnlineNow = com.example.data.NetworkMonitor.isOnline.value
             if (isOnlineNow) {
@@ -2342,6 +2361,10 @@ class ChatWorkspaceViewModel(
         val sender = currentUserProfile.value ?: fallbackCurrentUserProfile()
         val reply = buildCurrentReplyPreview()
         val cleanCaption = caption.trim()
+        val originalDraft = _composerText.value
+        val originalReply = _replyTarget.value
+        retryMediaSave = null
+        lastFailedMediaBatch = null
         val otherUids = activeChat.value?.participantIds
             ?.filter { it.isNotBlank() && it != sender.uid }
             .orEmpty()
@@ -2521,63 +2544,78 @@ class ChatWorkspaceViewModel(
             }
             lastFailedMediaBatch = null
 
-            _composerText.value = ""
-            _replyTarget.value = null
             val allVideos = cleanUploaded.all { it.isVideo }
             val msgType = if (allVideos) MessageType.VIDEO else MessageType.IMAGE
             val primaryItem = cleanUploaded.first()
             val albumId = if (cleanUploaded.size > 1) "alb_${UUID.randomUUID().toString().take(10)}" else null
 
-            val sendRes = repository.sendRichMessage(
-                chatId = chatId,
-                senderId = sender.uid,
-                senderName = sender.displayName,
-                type = msgType,
-                text = cleanCaption,
-                mediaUrl = primaryItem.url,
-                mediaUrls = if (cleanUploaded.size > 1) cleanUploaded.map { it.url } else null,
-                mediaItems = cleanUploaded,
-                thumbnailUrl = cleanUploaded.firstOrNull { it.thumbnailUrl.isNotBlank() }?.thumbnailUrl,
-                mediaDurationMs = cleanUploaded.firstOrNull { it.isVideo && it.durationMs > 0L }?.durationMs,
-                albumId = albumId,
-                fileName = firstFileNameRef.get(),
-                fileSize = totalBytesCounter.get(),
-                durationSec = primaryItem.durationMs.takeIf { it > 0L }?.let { (it + 500L) / 1000L },
-                replyTo = reply,
-                otherParticipantIds = otherUids
-            )
-            _uploadState.value = MediaUploadState()
-            activeUploadJob = null
-
-            sendRes.onSuccess { id ->
-                ActivityLogger.log(
-                    eventType = ActivityLogEvent.MEDIA_UPLOADED,
-                    screen = "Conversation",
-                    payload = mapOf(
-                        "chatId" to chatId,
-                        "messageId" to id,
-                        "type" to msgType.wireValue,
-                        "count" to cleanUploaded.size,
-                        "bytes" to totalBytesCounter.get()
-                    ),
-                    uidOverride = currentUserId
+            val messageId = UUID.randomUUID().toString()
+            val preview = capped.first().uri
+            suspend fun saveUploaded() {
+                if (chatId != _selectedChatId.value) return
+                _uploadState.value = MediaUploadState(
+                    isUploading = true, progress = .97f, statusLabel = "Sending...", previewUri = preview
                 )
-                maybeTriggerAriaReply(
-                    chatId,
-                    msgType,
-                    cleanCaption.ifBlank {
-                        when {
-                            cleanUploaded.size > 1 -> "${cleanUploaded.size} media items"
-                            msgType == MessageType.VIDEO -> "Video"
-                            else -> "Photo"
-                        }
-                    },
-                    id,
-                    null
+                val sendRes = repository.sendRichMessage(
+                    messageId = messageId,
+                    chatId = chatId,
+                    senderId = sender.uid,
+                    senderName = sender.displayName,
+                    type = msgType,
+                    text = cleanCaption,
+                    mediaUrl = primaryItem.url,
+                    mediaUrls = if (cleanUploaded.size > 1) cleanUploaded.map { it.url } else null,
+                    mediaItems = cleanUploaded,
+                    thumbnailUrl = cleanUploaded.firstOrNull { it.thumbnailUrl.isNotBlank() }?.thumbnailUrl,
+                    mediaDurationMs = cleanUploaded.firstOrNull { it.isVideo && it.durationMs > 0L }?.durationMs,
+                    albumId = albumId,
+                    fileName = firstFileNameRef.get(),
+                    fileSize = totalBytesCounter.get(),
+                    durationSec = primaryItem.durationMs.takeIf { it > 0L }?.let { (it + 500L) / 1000L },
+                    replyTo = reply,
+                    otherParticipantIds = otherUids
                 )
-            }.onFailure { err ->
-                reportExactError("Save media message failed", err)
+                if (chatId != _selectedChatId.value) return
+                activeUploadJob = null
+                sendRes.onSuccess { id ->
+                    _uploadState.value = MediaUploadState()
+                    if (_composerText.value == originalDraft) _composerText.value = ""
+                    if (_replyTarget.value == originalReply) _replyTarget.value = null
+                    ActivityLogger.log(
+                        eventType = ActivityLogEvent.MEDIA_UPLOADED,
+                        screen = "Conversation",
+                        payload = mapOf(
+                            "chatId" to chatId,
+                            "messageId" to id,
+                            "type" to msgType.wireValue,
+                            "count" to cleanUploaded.size,
+                            "bytes" to totalBytesCounter.get()
+                        ),
+                        uidOverride = currentUserId
+                    )
+                    maybeTriggerAriaReply(
+                        chatId,
+                        msgType,
+                        cleanCaption.ifBlank {
+                            when {
+                                cleanUploaded.size > 1 -> "${cleanUploaded.size} media items"
+                                msgType == MessageType.VIDEO -> "Video"
+                                else -> "Photo"
+                            }
+                        },
+                        id,
+                        null
+                    )
+                }.onFailure { err ->
+                    retryMediaSave = { saveUploaded() }
+                    _uploadState.value = MediaUploadState(
+                        previewUri = preview, statusLabel = "Message not sent",
+                        failedError = "Files uploaded. Retry to send your message.", canRetry = true
+                    )
+                    reportExactError("Save media message failed", err)
+                }
             }
+            saveUploaded()
         }
     }
 
@@ -3353,6 +3391,7 @@ class ChatWorkspaceViewModel(
                         context = context.applicationContext
                     )
                     if (summary.success) {
+                        forgetDraft(chat.id)
                         _locallyDeletedChatIds.update { it + chat.id }
                         if (_selectedChatId.value == chat.id) {
                             selectChat(null)
@@ -3382,6 +3421,7 @@ class ChatWorkspaceViewModel(
                         currentAdmins = chat.adminIds,
                         participantInfo = chat.participantInfo
                     ).onSuccess {
+                        forgetDraft(chat.id)
                         _locallyDeletedChatIds.update { it + chat.id }
                         com.example.data.AppPreloader.removeDeletedChat(chat.id)
                         com.example.data.OfflineSnapshotStore.removeChatSnapshot(
@@ -3423,7 +3463,8 @@ class ChatWorkspaceViewModel(
                 participantInfo = chat.participantInfo
             ).onSuccess {
                 _snackbarEvents.tryEmit("You left ${chat.displayTitle(currentUserId)}")
-                selectChat(null)
+                forgetDraft(chat.id)
+                if (_selectedChatId.value == chat.id) selectChat(null)
                 onExited()
             }.onFailure { err ->
                 reportExactError("Exit group failed", err)
@@ -3449,6 +3490,7 @@ class ChatWorkspaceViewModel(
                 actorUsername = me.username,
                 groupName = chat.displayTitle(currentUserId)
             ).onSuccess {
+                forgetDraft(chat.id)
                 _locallyDeletedChatIds.update { it + chat.id }
                 com.example.data.AppPreloader.removeDeletedChat(chat.id)
                 _snackbarEvents.tryEmit("Group deleted")

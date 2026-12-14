@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.ui.theme.morganEngraving
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -191,7 +192,7 @@ fun CompleteProfileScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvas)
+            .background(colors.canvas).morganEngraving(colors)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .imePadding()
             .testTag("complete_profile_gate_screen")

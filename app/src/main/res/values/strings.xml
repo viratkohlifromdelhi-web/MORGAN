@@ -110,7 +110,7 @@
     <string name="chats_filter_personal">Personal</string>
     <string name="chats_filter_groups">Groups</string>
     <string name="chats_welcome_banner">WELCOME BACK!</string>
-    <string name="nav_tab_chats">Chats</string>
+    <string name="nav_tab_chats">Home</string>
     <string name="nav_tab_groups">Groups</string>
     <string name="nav_tab_profile">Profile</string>
     <string name="profile_stats_chats">Chats</string>

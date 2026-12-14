@@ -1,5 +1,6 @@
 package com.example.games
 
+import com.example.ui.theme.morganEngraving
 import android.util.Log
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
@@ -242,7 +243,7 @@ fun GamePrepOverlay(
                 .testTag("game_prep_overlay_${gameKind.name.lowercase()}")
         ) {
             Column(
-                modifier = Modifier
+                modifier = Modifier.morganEngraving(colors, compact = true)
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp, vertical = if (compact) 20.dp else 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

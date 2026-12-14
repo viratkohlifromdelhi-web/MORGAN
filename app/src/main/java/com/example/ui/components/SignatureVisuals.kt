@@ -35,12 +35,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Public
@@ -64,6 +64,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -251,9 +253,10 @@ fun FloatingPillNavDock(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val largeText = LocalDensity.current.fontScale > 1.3f
     val selectWithHaptic: (WorkspaceNavTab) -> Unit = { tab ->
         if (tab != activeTab) {
-            FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.UI_SELECT, id = "dock_${tab.name}")
+            FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.UI_SELECT, id = "dock_${tab.name}_${FeedbackManager.nextLocalId()}")
         }
         onSelectTab(tab)
     }
@@ -265,18 +268,21 @@ fun FloatingPillNavDock(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             shape = RoundedCornerShape(28.dp),
-            color = colors.surface,
-            shadowElevation = if (colors.isDark) 8.dp else 10.dp,
+            color = colors.surfaceElevated,
+            shadowElevation = if (colors.isDark) 4.dp else 6.dp,
             tonalElevation = 0.dp,
-            border = if (colors.isDark) BorderStroke(0.5.dp, colors.hairline) else null,
+            border = BorderStroke(
+                1.dp,
+                androidx.compose.ui.graphics.Brush.linearGradient(listOf(colors.primary.copy(.33f), colors.hairline, colors.secondary.copy(.26f)))
+            ),
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .height(62.dp)
+                .fillMaxWidth(0.94f)
+                .height(if (largeText) 78.dp else 64.dp)
                 .testTag("floating_pill_nav_dock")
         ) {
             Row(
@@ -286,16 +292,16 @@ fun FloatingPillNavDock(
                     .drawSlidingPillBase(
                         state = deckState,
                         selectedIndex = activeIndex,
-                        indicatorColor = colors.primaryContainer,
+                        indicatorColor = colors.primary.copy(alpha = if (colors.isDark) .19f else .12f),
                         cornerRadius = 999.dp,
-                        indicatorBorderColor = if (colors.isDark) colors.primary.copy(alpha = 0.16f) else Color.Transparent
+                        indicatorBorderColor = colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.14f)
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 DockTabChip(
                     selected = activeTab == WorkspaceNavTab.CHATS,
                     label = stringResource(R.string.nav_tab_chats),
-                    icon = if (activeTab == WorkspaceNavTab.CHATS) Icons.Rounded.ChatBubble else Icons.Outlined.ChatBubbleOutline,
+                    icon = if (activeTab == WorkspaceNavTab.CHATS) Icons.Rounded.Home else Icons.Outlined.Home,
                     onClick = { selectWithHaptic(WorkspaceNavTab.CHATS) },
                     modifier = Modifier
                         .weight(1f)
@@ -353,9 +359,10 @@ fun MorganNavigationRail(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val largeText = LocalDensity.current.fontScale > 1.3f
     val selectWithHaptic: (WorkspaceNavTab) -> Unit = { tab ->
         if (tab != activeTab) {
-            FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.UI_SELECT, id = "rail_${tab.name}")
+            FeedbackManager.dispatchUi(com.example.data.feedback.FeedbackEventKind.UI_SELECT, id = "rail_${tab.name}_${FeedbackManager.nextLocalId()}")
         }
         onSelectTab(tab)
     }
@@ -364,7 +371,7 @@ fun MorganNavigationRail(
         color = colors.surfaceSubtle,
         tonalElevation = 0.dp,
         modifier = modifier
-            .width(86.dp)
+            .width(if (largeText) 112.dp else 92.dp)
             .fillMaxHeight()
             .testTag("morgan_navigation_rail")
     ) {
@@ -373,7 +380,7 @@ fun MorganNavigationRail(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(vertical = 18.dp, horizontal = 10.dp),
+                .padding(vertical = 20.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -400,7 +407,7 @@ fun MorganNavigationRail(
             RailNavItem(
                 selected = activeTab == WorkspaceNavTab.CHATS,
                 label = stringResource(R.string.nav_tab_chats),
-                icon = if (activeTab == WorkspaceNavTab.CHATS) Icons.Rounded.ChatBubble else Icons.Outlined.ChatBubbleOutline,
+                icon = if (activeTab == WorkspaceNavTab.CHATS) Icons.Rounded.Home else Icons.Outlined.Home,
                 onClick = { selectWithHaptic(WorkspaceNavTab.CHATS) },
                 modifier = Modifier.testTag("rail_tab_chats")
             )
@@ -459,19 +466,20 @@ private fun RailNavItem(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val reduced = com.example.ui.theme.LocalReducedMotion.current
     val pillBg by animateColorAsState(
-        targetValue = if (selected) colors.primaryContainer else Color.Transparent,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (selected) colors.primary.copy(alpha = .14f) else Color.Transparent,
+        animationSpec = if (reduced) tween(0) else spring(stiffness = Spring.StiffnessMediumLow),
         label = "rail_bg"
     )
     val iconFg by animateColorAsState(
         targetValue = if (selected) colors.primary else colors.textSecondary,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (reduced) tween(0) else spring(stiffness = Spring.StiffnessMediumLow),
         label = "rail_fg"
     )
     val iconScale by animateFloatAsState(
-        targetValue = if (selected) 1.10f else 1.0f,
-        animationSpec = MorganMotion.TactilePressSpring,
+        targetValue = if (selected && !reduced) 1.10f else 1.0f,
+        animationSpec = if (reduced) tween(0) else MorganMotion.TactilePressSpring,
         label = "rail_icon_scale"
     )
 
@@ -480,7 +488,8 @@ private fun RailNavItem(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = modifier
             .fillMaxWidth()
-            .morganBounceClick(pressedScale = 0.968f, haptic = false, playSound = false, onClick = onClick)
+            .morganBounceClick(pressedScale = if (reduced) 1f else 0.968f, haptic = false, playSound = false, onClick = onClick)
+            .semantics { this.selected = selected }
             .clip(RoundedCornerShape(16.dp))
             .padding(vertical = 4.dp)
     ) {
@@ -494,11 +503,12 @@ private fun RailNavItem(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = null,
                 tint = iconFg,
                 modifier = Modifier
                     .size(21.dp)
                     .graphicsLayer {
+                        translationY = if (reduced) 0f else -(iconScale - 1f) * 19.dp.toPx()
                         scaleX = iconScale
                         scaleY = iconScale
                     }
@@ -511,7 +521,7 @@ private fun RailNavItem(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             ),
             color = if (selected) colors.textPrimary else colors.textSecondary,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -526,21 +536,23 @@ private fun DockTabChip(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val reduced = com.example.ui.theme.LocalReducedMotion.current
     val fg by animateColorAsState(
         targetValue = if (selected) colors.primary else colors.textSecondary,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = tween(durationMillis = if (reduced) 0 else 150),
         label = "dock_fg"
     )
     val iconScale by animateFloatAsState(
-        targetValue = if (selected) 1.08f else 1.0f,
-        animationSpec = MorganMotion.GentleDeckSpring,
+        targetValue = if (selected && !reduced) 1.10f else 1.0f,
+        animationSpec = if (reduced) tween(0) else MorganMotion.GentleDeckSpring,
         label = "dock_icon_scale"
     )
 
     Column(
         modifier = modifier
             .fillMaxHeight()
-            .morganBounceClick(pressedScale = 0.968f, haptic = false, playSound = false, onClick = onClick)
+            .morganBounceClick(pressedScale = if (reduced) 1f else 0.968f, haptic = false, playSound = false, onClick = onClick)
+            .semantics { this.selected = selected }
             .clip(CircleShape)
             .padding(horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -548,11 +560,12 @@ private fun DockTabChip(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = fg,
             modifier = Modifier
                 .size(20.dp)
                 .graphicsLayer {
+                    translationY = if (reduced) 0f else -(iconScale - 1f) * 19.dp.toPx()
                     scaleX = iconScale
                     scaleY = iconScale
                 }
@@ -568,8 +581,8 @@ private fun DockTabChip(
                 letterSpacing = 0.sp
             ),
             color = fg,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = 2,
+            softWrap = true,
             overflow = TextOverflow.Ellipsis
         )
     }

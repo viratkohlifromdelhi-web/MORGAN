@@ -1,5 +1,8 @@
 package com.example.ui
 
+import com.example.ui.theme.morganArrival
+import com.example.ui.theme.morganEngraving
+import com.example.ui.theme.homeSky
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
@@ -70,7 +73,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -124,7 +126,6 @@ import com.example.ui.theme.morganBounceCombinedClick
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class ChatHubFilter {
@@ -168,6 +169,7 @@ fun ChatListPane(
     val colors = MorganTheme.colors
     val isAdmin = SuperAdminIdentity.isSuperAdminUser(currentUser)
     val haptics = LocalHapticFeedback.current
+    var replaySky by remember { mutableIntStateOf(0) }
     var titleTapCount by remember { mutableIntStateOf(0) }
     var lastTitleTapMs by remember { mutableLongStateOf(0L) }
 
@@ -201,7 +203,6 @@ fun ChatListPane(
         }
     }
     val homeLists = precomputedHomeLists ?: fallbackHomeLists ?: HomeFilteredLists()
-    val pagerScope = rememberCoroutineScope()
     val selectedFilterIndex = when (resolvedFilter) {
         ChatHubFilter.ALL -> 0
         ChatHubFilter.UNREAD -> 1
@@ -213,26 +214,15 @@ fun ChatListPane(
         pageCount = { 3 }
     )
 
-    // Cold-start protection: Frame 0 composes ONLY Page 0 (All), then waits 1.8s after idle
-    // before pre-mounting 1 neighbor page so initial scrolling & taps stay 100% responsive.
-    var pagerOffscreenLimit by remember { mutableIntStateOf(if (selectedFilterIndex == 0) 0 else 1) }
-    if (selectedFilterIndex != 0 && pagerOffscreenLimit < 1) {
-        pagerOffscreenLimit = 1
-    }
-    LaunchedEffect(Unit) {
-        if (pagerOffscreenLimit < 1) {
-            awaitFirstFrameAndIdle()
-            kotlinx.coroutines.delay(1_800L)
-            pagerOffscreenLimit = 1
-        }
-    }
-
-    // Sync external filter updates (e.g., tapping bottom Groups/Chats tab) into HorizontalPager
-    LaunchedEffect(selectedFilterIndex) {
-        if (filterPagerState.currentPage != selectedFilterIndex && !filterPagerState.isScrollInProgress) {
-            filterPagerState.animateScrollToPage(
+    val pagerOffscreenLimit = 0
+    val reducedMotion = com.example.ui.theme.LocalReducedMotion.current
+    val latestFilter by androidx.compose.runtime.rememberUpdatedState(resolvedFilter)
+    LaunchedEffect(selectedFilterIndex, reducedMotion) {
+        if (filterPagerState.currentPage != selectedFilterIndex || filterPagerState.isScrollInProgress) {
+            if (reducedMotion) filterPagerState.scrollToPage(selectedFilterIndex)
+            else filterPagerState.animateScrollToPage(
                 page = selectedFilterIndex,
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)
+                animationSpec = androidx.compose.animation.core.tween(210)
             )
         }
     }
@@ -243,7 +233,7 @@ fun ChatListPane(
             .distinctUntilChanged()
             .collect { settled ->
                 val targetFilter = chatHubFilterForPage(settled)
-                if (targetFilter != resolvedFilter && !(resolvedFilter == ChatHubFilter.PERSONAL && settled == 0)) {
+                if (targetFilter != latestFilter && !(latestFilter == ChatHubFilter.PERSONAL && settled == 0)) {
                     onSelectFilter(targetFilter)
                 }
             }
@@ -254,14 +244,18 @@ fun ChatListPane(
             .fillMaxSize()
             .background(colors.canvas)
     ) {
+        Box(Modifier.fillMaxWidth().height(182.dp).graphicsLayer { clip = true }
+            .homeSky(colors, replaySky) {
+                filterPagerState.currentPage + filterPagerState.currentPageOffsetFraction
+            })
         // Locked outer Column: fixed top header, fixed filter row, presence-only live rail,
         // and weight(1f) content viewport with zero animateContentSize().
         Column(modifier = Modifier.fillMaxSize()) {
-            // Fixed Editorial Top Header ("Messages")
+            // Home masthead
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
+                    .statusBarsPadding().morganArrival()
                     .padding(top = 12.dp, bottom = 8.dp)
             ) {
                 Row(
@@ -271,19 +265,28 @@ fun ChatListPane(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
                         Text(
-                            text = "Messages",
-                            style = MaterialTheme.typography.headlineLarge.copy(
+                            text = "MORGAN",
+                            style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = DisplayFontFamily,
-                                fontSize = 28.sp,
-                                lineHeight = 34.sp,
+                                fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.5).sp
+                                letterSpacing = 1.5.sp
+                            ),
+                            color = colors.primary
+                        )
+                        Text(
+                            text = stringResource(R.string.nav_tab_chats),
+                            style = MaterialTheme.typography.headlineLarge.copy(
+                                fontFamily = com.example.ui.theme.MorganEditorial,
+                                fontSize = 32.sp,
+                                lineHeight = 36.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-0.8).sp
                             ),
                             color = colors.textPrimary,
                             maxLines = 1,
@@ -306,129 +309,21 @@ fun ChatListPane(
                                             onOpenAdminPanel()
                                         }
                                     }
-                                } else {
-                                    Modifier
-                                }
-                            )
-                        )
-                    }
-
-                    // 3-icon header cluster: Search | Vibrant 4-Color Ludo Games Hub | New Chat (+)
-                    MorganHeaderIconButton(
-                        onClick = onOpenNewChat,
-                        modifier = Modifier.testTag("header_search_chat_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = stringResource(R.string.chats_new_chat),
-                            tint = if (colors.isDark) Color(0xFFF4EBDC) else colors.textPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    // Restored classic 4-color Ludo board emblem (preserves 1.5s hold admin shortcut for admins)
-                    if (isAdmin) {
-                        val gamesBg = when {
-                            hasOngoingLudoRoom -> colors.primaryContainer
-                            colors.isDark -> Color(0xFF221D1A)
-                            else -> Color(0xFFECE4D6)
-                        }
-                        val gamesBorder = when {
-                            hasOngoingLudoRoom -> colors.primary.copy(alpha = 0.28f)
-                            colors.isDark -> Color(0x16FFFFFF)
-                            else -> Color(0x14000000)
-                        }
-                        var isGamesPressed by remember { mutableStateOf(false) }
-                        val gamesScale by animateFloatAsState(
-                            targetValue = if (isGamesPressed) 0.90f else 1f,
-                            animationSpec = MorganMotion.TactilePressSpring,
-                            label = "admin_games_bounce_scale"
-                        )
-                        Surface(
-                            shape = CircleShape,
-                            color = gamesBg,
-                            border = BorderStroke(1.dp, gamesBorder),
-                            shadowElevation = 0.dp,
-                            tonalElevation = 0.dp,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .graphicsLayer {
-                                    scaleX = gamesScale
-                                    scaleY = gamesScale
-                                }
-                                .clip(CircleShape)
-                                .pointerInput(Unit) {
-                                    awaitEachGesture {
-                                        awaitFirstDown(requireUnconsumed = false)
-                                        isGamesPressed = true
-                                        try {
-                                            var heldForAdmin = false
-                                            val releasedEarly = withTimeoutOrNull(1500L) {
-                                                waitForUpOrCancellation()
-                                            }
-                                            if (releasedEarly == null) {
-                                                heldForAdmin = true
-                                                isGamesPressed = false
-                                                FeedbackManager.dispatchUi(
-                                                    com.example.data.feedback.FeedbackEventKind.UI_LONG_PRESS,
-                                                    id = "admin_games_hold"
-                                                )
-                                                onOpenAdminPanel()
-                                                waitForUpOrCancellation()
-                                            }
-                                            if (!heldForAdmin && releasedEarly != null) {
-                                                FeedbackManager.playUiTap()
-                                                onOpenLudo()
-                                            }
-                                        } finally {
-                                            isGamesPressed = false
-                                        }
+                                } else if (!reducedMotion) {
+                                    Modifier.clickable(onClickLabel = "Replay sky animation") {
+                                        FeedbackManager.playUiTap()
+                                        replaySky++
                                     }
-                                }
-                                .testTag("header_ludo_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                LudoTopBarEmblem(
-                                    hasActiveRoom = hasOngoingLudoRoom,
-                                    size = 22.dp
-                                )
-                            }
-                        }
-                    } else {
-                        MorganHeaderIconButton(
-                            onClick = onOpenLudo,
-                            highlighted = hasOngoingLudoRoom,
-                            modifier = Modifier.testTag("header_ludo_button")
-                        ) {
-                            LudoTopBarEmblem(
-                                hasActiveRoom = hasOngoingLudoRoom,
-                                size = 22.dp
+                                } else Modifier
                             )
-                        }
-                    }
-
-                    MorganHeaderIconButton(
-                        onClick = {
-                            if (resolvedFilter == ChatHubFilter.GROUPS) {
-                                onOpenCreateGroup()
-                            } else {
-                                onOpenNewChat()
-                            }
-                        },
-                        accentFilled = true,
-                        modifier = Modifier.testTag("header_compose_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = if (resolvedFilter == ChatHubFilter.GROUPS) {
-                                "Create Group"
-                            } else {
-                                stringResource(R.string.chats_new_chat)
-                            },
-                            tint = Color(0xFFFFF8F2),
-                            modifier = Modifier.size(20.dp)
                         )
                     }
+
+                    GamesTicket(
+                        active = hasOngoingLudoRoom,
+                        onOpen = onOpenLudo,
+                        onAdmin = if (isAdmin) onOpenAdminPanel else null
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -452,7 +347,7 @@ fun ChatListPane(
                         SlidingFilterPillItem(
                             key = "filter_voice",
                             label = if (liveVoiceChatsCount > 0) "Voice Live · $liveVoiceChatsCount" else "Voice Live",
-                            leadingDotColor = if (liveVoiceChatsCount > 0) Color(0xFF4ADE80) else null,
+                            leadingDotColor = if (liveVoiceChatsCount > 0) colors.secondary else null,
                             testTag = "chat_filter_voice_live"
                         )
                     )
@@ -466,12 +361,6 @@ fun ChatListPane(
                     onSelect = { idx ->
                         val next = chatHubFilterForPage(idx)
                         onSelectFilter(next)
-                        pagerScope.launch {
-                            filterPagerState.animateScrollToPage(
-                                page = idx,
-                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)
-                            )
-                        }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -571,9 +460,7 @@ fun ChatListPane(
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
-                            // Keep-Alive 4-Page HorizontalPager (All | Unread | Groups | Voice Live):
-                            // Frame 0 starts at offscreen = 0 for fast cold start, then flips to 3 after idle
-                            // so all 4 filter lists stay warm in memory with independent LazyListStates.
+                            // Rows already have unique chat IDs from UiDisplayModelMapper.
                             HorizontalPager(
                                 state = filterPagerState,
                                 beyondViewportPageCount = pagerOffscreenLimit,
@@ -582,9 +469,7 @@ fun ChatListPane(
                             ) { pageIndex ->
                                 val pageFilter = chatHubFilterForPage(pageIndex)
                                 val pageListState = rememberLazyListState()
-                                val rowsForPage = remember(homeLists, pageFilter) {
-                                    homeLists.rowsFor(pageFilter).distinctBy { it.chatId }
-                                }
+                                val rowsForPage = homeLists.rowsFor(pageFilter)
                                 FilterChatListPage(
                                     pageFilter = pageFilter,
                                     rows = rowsForPage,
@@ -598,12 +483,6 @@ fun ChatListPane(
                                     onOpenWorld = onOpenWorld,
                                     onShowAllChats = {
                                         onSelectFilter(ChatHubFilter.ALL)
-                                        pagerScope.launch {
-                                            filterPagerState.animateScrollToPage(
-                                                page = 0,
-                                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)
-                                            )
-                                        }
                                     }
                                 )
                             }
@@ -638,6 +517,12 @@ private fun FilterChatListPage(
     val colors = MorganTheme.colors
     val haptics = LocalHapticFeedback.current
 
+    val reduced = com.example.ui.theme.LocalReducedMotion.current
+    val arrival = remember { androidx.compose.animation.core.Animatable(if (reduced) 1f else 0f) }
+    LaunchedEffect(reduced) {
+        if (reduced || listState.firstVisibleItemIndex > 0) arrival.snapTo(1f)
+        else arrival.animateTo(1f, tween(325, easing = androidx.compose.animation.core.LinearEasing))
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -756,6 +641,12 @@ private fun FilterChatListPage(
                 val row = rows[index]
                 val chat = row.chat
                 MorganChatThreadRow(
+                    modifier = if (index >= 6 || reduced) Modifier else Modifier.graphicsLayer {
+                        val fraction = ((arrival.value - index * .065f) / .675f).coerceIn(0f, 1f)
+                        val rest = 1f - androidx.compose.animation.core.LinearOutSlowInEasing.transform(fraction)
+                        translationY = 12.dp.toPx() * rest
+                        alpha = 1f - .34f * rest
+                    },
                     chat = chat,
                     precomputed = row,
                     currentUserId = currentUserId,
@@ -798,8 +689,8 @@ private fun ActiveFriendsRail(
         ),
         label = "rail_live_ring_alpha"
     )
-    val liveRingBrush = remember {
-        Brush.linearGradient(listOf(Color(0xFFE4582E), Color(0xFF4ADE80)))
+    val liveRingBrush = remember(colors) {
+        Brush.linearGradient(listOf(colors.primary, colors.secondary))
     }
 
     Column(
@@ -865,7 +756,7 @@ private fun ActiveFriendsRail(
                         if (isVoiceLive) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color(0xFFE4582E),
+                                color = colors.primary,
                                 border = BorderStroke(1.5.dp, colors.canvas),
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
@@ -880,7 +771,7 @@ private fun ActiveFriendsRail(
                                     Icon(
                                         imageVector = Icons.Rounded.Mic,
                                         contentDescription = "Live voice",
-                                        tint = Color(0xFFFFF8F2),
+                                        tint = colors.onPrimary,
                                         modifier = Modifier.size(9.5.dp)
                                     )
                                     Text(
@@ -891,7 +782,7 @@ private fun ActiveFriendsRail(
                                             fontWeight = FontWeight.ExtraBold,
                                             letterSpacing = 0.2.sp
                                         ),
-                                        color = Color(0xFFFFF8F2),
+                                        color = colors.onPrimary,
                                         maxLines = 1
                                     )
                                 }
@@ -967,7 +858,7 @@ private fun GameInvitePreviewBadge(
     }
 }
 
-private val ChatTileShape = RoundedCornerShape(18.dp)
+private val ChatTileShape = RoundedCornerShape(22.dp)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1017,20 +908,15 @@ private fun MorganChatThreadRow(
 
     // Theme-matched Floating Tonal Tile tokens (zero blurred shadow() or Card elevation inside LazyColumn)
     val tileBg = when {
-        isSelected && colors.isDark -> Color(0xFF28221E)
-        isSelected && !colors.isDark -> Color(0xFFEBE2D4)
-        hasUnread && colors.isDark -> Color(0xFF241916)
-        hasUnread && !colors.isDark -> Color(0xFFFBF0E8)
-        colors.isDark -> Color(0xFF1C1816)
-        else -> Color(0xFFF4EDE2)
+        isSelected -> androidx.compose.ui.graphics.lerp(colors.surface, colors.primary, .14f)
+        hasUnread -> androidx.compose.ui.graphics.lerp(colors.surface, colors.primary, .075f)
+        else -> colors.surface
     }
     val tileBorder = when {
-        isVoiceLive -> Color(0xFF4ADE80).copy(alpha = 0.35f)
-        hasUnread && colors.isDark -> Color(0xFFE4582E).copy(alpha = 0.34f)
-        hasUnread && !colors.isDark -> Color(0xFFE4582E).copy(alpha = 0.30f)
-        isSelected -> colors.primary.copy(alpha = 0.28f)
-        colors.isDark -> Color.White.copy(alpha = 0.08f)
-        else -> Color.Black.copy(alpha = 0.07f)
+        isVoiceLive -> colors.success.copy(alpha = .46f)
+        hasUnread -> colors.primary.copy(alpha = .36f)
+        isSelected -> colors.primary.copy(alpha = .46f)
+        else -> colors.hairline
     }
 
     Row(
@@ -1040,13 +926,13 @@ private fun MorganChatThreadRow(
             .background(tileBg)
             .border(1.dp, tileBorder, ChatTileShape)
             .morganBounceCombinedClick(
-                pressedScale = 1f,
+                pressedScale = 0.987f,
                 haptic = false,
                 playSound = true,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("chat_item_${chat.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1055,7 +941,7 @@ private fun MorganChatThreadRow(
             name = title,
             photoUrl = photoUrl,
             seed = chat.id,
-            size = 50.dp,
+            size = 52.dp,
             isGroup = chat.isGroup,
             isOnline = isOnline,
             isVoiceActive = isVoiceLive
@@ -1076,8 +962,8 @@ private fun MorganChatThreadRow(
                     text = title,
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontFamily = DisplayFontFamily,
-                        fontSize = 15.5.sp,
-                        lineHeight = 20.sp,
+                        fontSize = 16.sp,
+                        lineHeight = 21.sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = (-0.1).sp
                     ),
@@ -1128,6 +1014,11 @@ private fun MorganChatThreadRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (precomputed?.hasDraft == true) {
+                    Text("Draft", color = colors.primary,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1, modifier = Modifier.padding(end = 6.dp).testTag("home_draft_${chat.id}"))
+                }
                 if (typingPreview != null) {
                     Text(
                         text = typingPreview,
@@ -1236,10 +1127,10 @@ private fun MorganChatThreadRow(
                         modifier = Modifier
                             .graphicsLayer { alpha = badgeAlpha }
                             .clip(CircleShape)
-                            .background(Color(0xFF4ADE80).copy(alpha = if (colors.isDark) 0.16f else 0.20f))
+                            .background(colors.secondary.copy(alpha = if (colors.isDark) 0.16f else 0.20f))
                             .border(
                                 width = 0.8.dp,
-                                color = Color(0xFF4ADE80).copy(alpha = 0.42f),
+                                color = colors.secondary.copy(alpha = 0.42f),
                                 shape = CircleShape
                             )
                             .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1250,7 +1141,7 @@ private fun MorganChatThreadRow(
                         Icon(
                             imageVector = Icons.Rounded.GraphicEq,
                             contentDescription = "Live voice active",
-                            tint = if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
+                            tint = colors.secondary,
                             modifier = Modifier.size(10.dp)
                         )
                         Text(
@@ -1260,7 +1151,7 @@ private fun MorganChatThreadRow(
                                 lineHeight = 11.sp,
                                 fontWeight = FontWeight.ExtraBold
                             ).withTabularDigits(),
-                            color = if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
+                            color = colors.secondary,
                             maxLines = 1
                         )
                     }
@@ -1273,7 +1164,7 @@ private fun MorganChatThreadRow(
                             lineHeight = 14.sp,
                             fontWeight = if (hasUnread) FontWeight.Medium else FontWeight.Normal
                         ).withTabularDigits(),
-                        color = if (hasUnread) Color(0xFFE4582E) else colors.textSecondary,
+                        color = if (hasUnread) colors.primary else colors.textSecondary,
                         maxLines = 1
                     )
                 }
@@ -1286,7 +1177,7 @@ private fun MorganChatThreadRow(
                         .defaultMinSize(minWidth = 20.dp)
                         .height(20.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFE4582E))
+                        .background(colors.primary)
                         .padding(horizontal = 6.dp)
                 ) {
                     Text(
@@ -1296,7 +1187,7 @@ private fun MorganChatThreadRow(
                             lineHeight = 13.sp,
                             fontWeight = FontWeight.Bold
                         ).withTabularDigits(),
-                        color = Color(0xFFFFF8F2),
+                        color = colors.onPrimary,
                         maxLines = 1
                     )
                 }

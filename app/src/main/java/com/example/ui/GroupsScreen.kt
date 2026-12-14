@@ -1,5 +1,7 @@
 package com.example.ui
 
+import com.example.ui.theme.morganEngraving
+import com.example.ui.theme.morganHorizon
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -102,7 +104,7 @@ fun GroupsScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.canvas)
+                .background(colors.canvas).morganHorizon(colors)
                 .statusBarsPadding()
                 .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)
         ) {
@@ -115,8 +117,8 @@ fun GroupsScreen(
                     Text(
                         text = "Groups",
                         style = MaterialTheme.typography.headlineLarge.copy(
-                            fontFamily = DisplayFontFamily,
-                            fontSize = 28.sp,
+                            fontFamily = com.example.ui.theme.MorganEditorial,
+                            fontSize = 32.sp,
                             lineHeight = 34.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.5).sp
