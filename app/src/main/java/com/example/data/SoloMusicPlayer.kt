@@ -1,9 +1,19 @@
 package com.example.data
 
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.MediaPlayer
+import android.net.Uri
 import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,6 +25,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Low-frequency reactive playback state for Mode B (Solo Listening) outside an active Agora voice room.
@@ -56,25 +69,39 @@ data class SoloPlaybackProgress(
 )
 
 /**
- * Lightweight, dependency-free Solo Music Player backed by Android [MediaPlayer] on [Dispatchers.IO].
+ * High-reliability Solo Music Player backed by AndroidX Media3 [ExoPlayer].
  *
- * - Uses `AudioAttributes.USAGE_MEDIA` + `CONTENT_TYPE_MUSIC` WITHOUT requesting exclusive audio focus,
- *   ensuring game `SoundPool` SFX (dice rolls, piece moves, captures) play cleanly without stuttering.
- * - Automatically yields via [stop] whenever [VoiceCallManager.joinChannel] connects to Agora Voice
- *   so solo playback never clashes with live room voice or Room DJ mixing.
+ * - Supports HTTP/HTTPS cross-protocol redirects (Audius 302 content-node redirects and Radio Browser
+ *   Icecast/Shoutcast streams), custom `User-Agent`, chunked streams, and local cached Vault MP3 files.
+ * - Uses `C.USAGE_MEDIA` + `C.AUDIO_CONTENT_TYPE_MUSIC` with `handleAudioFocus = false` so game
+ *   `SoundPool` SFX (dice rolls, captures, moves) never duck or stutter.
+ * - Automatically yields via [stop] whenever [VoiceCallManager.joinChannel] connects to Agora Voice.
  */
 object SoloMusicPlayer {
     private const val TAG = "SoloMusicPlayer"
+    private const val USER_AGENT = "MorganAndroid/1.0"
     private const val STREAM_UNAVAILABLE_MSG = "Stream unavailable — try another station or track"
 
-    private val playerLock = Any()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     @Volatile
-    private var mediaPlayer: MediaPlayer? = null
+    private var appContext: Context? = null
+
+    private var exoPlayer: ExoPlayer? = null
+    private val playbackGeneration = AtomicLong(0L)
 
     @Volatile
-    private var playbackGeneration: Long = 0L
+    private var activeGeneration: Long = 0L
+
+    @Volatile
+    private var activeTrackRef: DjTrack? = null
+
+    @Volatile
+    private var activeSourceUsed: String = ""
+
+    @Volatile
+    private var activeRetryAttempted: Boolean = false
 
     @Volatile
     private var progressJob: Job? = null
@@ -84,6 +111,12 @@ object SoloMusicPlayer {
 
     private val _progress = MutableStateFlow(SoloPlaybackProgress())
     val progress: StateFlow<SoloPlaybackProgress> = _progress.asStateFlow()
+
+    fun init(context: Context) {
+        if (appContext == null) {
+            appContext = context.applicationContext
+        }
+    }
 
     fun clearToast() {
         _state.update { it.copy(toastMessage = null) }
@@ -96,6 +129,7 @@ object SoloMusicPlayer {
      */
     fun playVaultTrack(context: Context, track: SharedTrack) {
         val appCtx = context.applicationContext
+        init(appCtx)
         val cacheName = SharedMusicRepository.cacheFileName(track.id)
         val cachedFile = MediaFileCache.getNamedFile(appCtx, cacheName)
         if (cachedFile == null && track.audioUrl.isNotBlank()) {
@@ -111,7 +145,7 @@ object SoloMusicPlayer {
             sourcePathOverride = cachedFile?.absolutePath
         )
 
-        scope.launch {
+        ioScope.launch {
             SharedMusicRepository.incrementPlayCount(track.id)
         }
     }
@@ -123,19 +157,24 @@ object SoloMusicPlayer {
         track: DjTrack,
         sourcePathOverride: String? = null
     ) {
-        val source = sourcePathOverride?.takeIf { it.isNotBlank() } ?: track.streamUrl
-        if (source.isBlank()) {
+        val rawSource = sourcePathOverride?.takeIf { it.isNotBlank() } ?: track.streamUrl.trim()
+        if (rawSource.isBlank()) {
+            _state.update { it.copy(toastMessage = STREAM_UNAVAILABLE_MSG) }
+            return
+        }
+
+        val ctx = appContext
+        if (ctx == null) {
+            Log.e(TAG, "SoloMusicPlayer.init(context) has not been called yet")
             _state.update { it.copy(toastMessage = STREAM_UNAVAILABLE_MSG) }
             return
         }
 
         val currentVol = _state.value.volume.coerceIn(0, 100)
-        val generation: Long
-        synchronized(playerLock) {
-            playbackGeneration += 1L
-            generation = playbackGeneration
-            releasePlayerLocked()
-        }
+        val generation = playbackGeneration.incrementAndGet()
+        activeGeneration = generation
+        activeTrackRef = track
+        activeRetryAttempted = false
         stopProgressTicker()
 
         val initialDurationMs = if (!track.isRadio && track.durationSec > 0) {
@@ -153,106 +192,20 @@ object SoloMusicPlayer {
             toastMessage = null
         )
 
-        scope.launch {
-            try {
-                val player = MediaPlayer().apply {
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    val scalar = (currentVol / 100f).coerceIn(0f, 1f)
-                    setVolume(scalar, scalar)
-                    setDataSource(source)
+        ioScope.launch {
+            val mediaUri = resolveMediaUri(rawSource)
+            if (playbackGeneration.get() != generation) return@launch
+            activeSourceUsed = mediaUri.toString()
 
-                    setOnPreparedListener { mp ->
-                        val shouldStart = synchronized(playerLock) {
-                            generation == playbackGeneration && mediaPlayer === mp
-                        }
-                        if (!shouldStart) {
-                            runCatching { mp.release() }
-                            return@setOnPreparedListener
-                        }
-                        val resolvedDuration = if (track.isRadio) {
-                            0L
-                        } else {
-                            runCatching { mp.duration.toLong() }
-                                .getOrDefault(0L)
-                                .takeIf { it > 0L }
-                                ?: initialDurationMs
-                        }
-                        runCatching {
-                            val vol = (_state.value.volume / 100f).coerceIn(0f, 1f)
-                            mp.setVolume(vol, vol)
-                            mp.start()
-                        }.onSuccess {
-                            _progress.value = SoloPlaybackProgress(
-                                positionMs = 0L,
-                                durationMs = resolvedDuration
-                            )
-                            _state.update {
-                                it.copy(
-                                    status = DjPlaybackStatus.PLAYING,
-                                    durationMs = resolvedDuration,
-                                    toastMessage = null
-                                )
-                            }
-                            if (!track.isRadio) {
-                                startProgressTicker(generation)
-                            }
-                        }.onFailure { err ->
-                            Log.e(TAG, "Solo MediaPlayer start failed for ${track.title}", err)
-                            handlePlaybackError(generation)
-                        }
-                    }
-
-                    setOnCompletionListener { mp ->
-                        val isCurrent = synchronized(playerLock) {
-                            generation == playbackGeneration && mediaPlayer === mp
-                        }
-                        if (!isCurrent) return@setOnCompletionListener
-                        stopProgressTicker()
-                        synchronized(playerLock) {
-                            releasePlayerLocked()
-                        }
-                        _progress.value = SoloPlaybackProgress()
-                        _state.update {
-                            SoloPlaybackState(volume = it.volume)
-                        }
-                    }
-
-                    setOnErrorListener { mp, what, extra ->
-                        Log.w(TAG, "Solo MediaPlayer error what=$what extra=$extra for ${track.title}")
-                        val isCurrent = synchronized(playerLock) {
-                            generation == playbackGeneration && mediaPlayer === mp
-                        }
-                        if (isCurrent) {
-                            handlePlaybackError(generation)
-                        } else {
-                            runCatching { mp.release() }
-                        }
-                        true
-                    }
-                }
-
-                val attached = synchronized(playerLock) {
-                    if (generation == playbackGeneration) {
-                        mediaPlayer = player
-                        true
-                    } else {
-                        false
-                    }
-                }
-                if (!attached) {
-                    runCatching { player.release() }
-                    return@launch
-                }
-
-                player.prepareAsync()
-            } catch (err: Throwable) {
-                Log.e(TAG, "Solo MediaPlayer setup failed for $source", err)
-                handlePlaybackError(generation)
+            withContext(Dispatchers.Main.immediate) {
+                if (playbackGeneration.get() != generation) return@withContext
+                startExoPlaybackOnMain(
+                    context = ctx,
+                    mediaUri = mediaUri,
+                    track = track,
+                    volumePercent = _state.value.volume,
+                    generation = generation
+                )
             }
         }
     }
@@ -262,25 +215,28 @@ object SoloMusicPlayer {
         val track = current.activeTrack ?: return
         when (current.status) {
             DjPlaybackStatus.PLAYING -> {
-                synchronized(playerLock) {
-                    runCatching { mediaPlayer?.pause() }
-                }
                 stopProgressTicker()
                 _state.update { it.copy(status = DjPlaybackStatus.PAUSED) }
+                mainScope.launch {
+                    runCatching { exoPlayer?.pause() }
+                }
             }
             DjPlaybackStatus.PAUSED -> {
-                val generation = synchronized(playerLock) {
-                    val mp = mediaPlayer ?: return
-                    runCatching {
-                        val vol = (current.volume / 100f).coerceIn(0f, 1f)
-                        mp.setVolume(vol, vol)
-                        mp.start()
-                    }
-                    playbackGeneration
-                }
+                val generation = activeGeneration
                 _state.update { it.copy(status = DjPlaybackStatus.PLAYING) }
-                if (!track.isRadio) {
-                    startProgressTicker(generation)
+                mainScope.launch {
+                    val player = exoPlayer
+                    if (player == null) {
+                        playTrack(track)
+                        return@launch
+                    }
+                    runCatching {
+                        player.volume = (current.volume / 100f).coerceIn(0f, 1f)
+                        player.play()
+                    }
+                    if (!track.isRadio) {
+                        startProgressTicker(generation)
+                    }
                 }
             }
             DjPlaybackStatus.FAILED -> {
@@ -295,13 +251,11 @@ object SoloMusicPlayer {
         if (!current.isSeekable) return
         val maxDur = _progress.value.durationMs.takeIf { it > 0L } ?: current.durationMs
         val clamped = targetMs.coerceIn(0L, maxDur.coerceAtLeast(1L))
-        synchronized(playerLock) {
-            runCatching {
-                mediaPlayer?.seekTo(clamped.toInt())
-            }
-        }
         _progress.update {
             it.copy(positionMs = clamped, durationMs = maxDur)
+        }
+        mainScope.launch {
+            runCatching { exoPlayer?.seekTo(clamped) }
         }
     }
 
@@ -309,34 +263,223 @@ object SoloMusicPlayer {
         val clamped = volumePercent.coerceIn(0, 100)
         val scalar = clamped / 100f
         _state.update { it.copy(volume = clamped) }
-        synchronized(playerLock) {
-            runCatching { mediaPlayer?.setVolume(scalar, scalar) }
+        mainScope.launch {
+            runCatching { exoPlayer?.volume = scalar }
         }
     }
 
     /**
-     * Immediately stops and releases the Solo MediaPlayer. Called both by the user's Stop control
+     * Immediately stops Solo playback. Called both by the user's Stop control
      * and automatically by [VoiceCallManager.joinChannel] for clean audio handoff into Agora Voice.
      */
     fun stop() {
+        playbackGeneration.incrementAndGet()
+        activeTrackRef = null
+        activeSourceUsed = ""
         stopProgressTicker()
-        synchronized(playerLock) {
-            playbackGeneration += 1L
-            releasePlayerLocked()
-        }
         _progress.value = SoloPlaybackProgress()
         val currentVolume = _state.value.volume
         if (_state.value.activeTrack != null || _state.value.status != DjPlaybackStatus.IDLE) {
             _state.value = SoloPlaybackState(volume = currentVolume)
         }
+        mainScope.launch {
+            runCatching {
+                exoPlayer?.stop()
+                exoPlayer?.clearMediaItems()
+            }
+        }
+    }
+
+    private suspend fun resolveMediaUri(rawSource: String): Uri {
+        val trimmed = rawSource.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            val file = File(trimmed.removePrefix("file://"))
+            return if (file.exists()) Uri.fromFile(file) else Uri.parse(trimmed)
+        }
+        val finalUrl = RoomDjRepository.resolvePlayableStreamUrl(trimmed)
+        return Uri.parse(finalUrl)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun getOrCreatePlayerOnMain(context: Context): ExoPlayer {
+        exoPlayer?.let { return it }
+
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(15_000)
+            .setDefaultRequestProperties(mapOf("Icy-MetaData" to "0"))
+
+        val dataSourceFactory = DefaultDataSource.Factory(context.applicationContext, httpFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        return ExoPlayer.Builder(context.applicationContext)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ false)
+            .build()
+            .also { player ->
+                player.addListener(playerListener)
+                exoPlayer = player
+            }
+    }
+
+    private fun startExoPlaybackOnMain(
+        context: Context,
+        mediaUri: Uri,
+        track: DjTrack,
+        volumePercent: Int,
+        generation: Long
+    ) {
+        try {
+            val player = getOrCreatePlayerOnMain(context)
+            player.stop()
+            player.clearMediaItems()
+            player.volume = (volumePercent / 100f).coerceIn(0f, 1f)
+            player.setMediaItem(MediaItem.fromUri(mediaUri))
+            player.prepare()
+            player.playWhenReady = true
+        } catch (err: Throwable) {
+            Log.e(TAG, "ExoPlayer setup failed for ${track.title} ($mediaUri)", err)
+            handlePlaybackError(generation)
+        }
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val generation = activeGeneration
+            if (playbackGeneration.get() != generation) return
+            val track = activeTrackRef ?: return
+            val player = exoPlayer ?: return
+
+            when (playbackState) {
+                Player.STATE_BUFFERING -> {
+                    if (player.playWhenReady) {
+                        _state.update {
+                            if (it.activeTrack == null) it
+                            else it.copy(status = DjPlaybackStatus.BUFFERING)
+                        }
+                    }
+                }
+                Player.STATE_READY -> {
+                    val rawDuration = player.duration
+                    val resolvedDuration = if (track.isRadio) {
+                        0L
+                    } else if (rawDuration > 0L && rawDuration != C.TIME_UNSET) {
+                        rawDuration
+                    } else {
+                        if (track.durationSec > 0) track.durationSec * 1000L else _state.value.durationMs
+                    }
+
+                    val nextStatus = if (player.playWhenReady) {
+                        DjPlaybackStatus.PLAYING
+                    } else {
+                        DjPlaybackStatus.PAUSED
+                    }
+
+                    _progress.update {
+                        it.copy(
+                            positionMs = player.currentPosition.coerceAtLeast(0L),
+                            durationMs = resolvedDuration
+                        )
+                    }
+                    _state.update {
+                        if (it.activeTrack == null) it
+                        else it.copy(
+                            status = nextStatus,
+                            durationMs = resolvedDuration,
+                            toastMessage = null
+                        )
+                    }
+                    if (!track.isRadio && player.playWhenReady) {
+                        startProgressTicker(generation)
+                    } else {
+                        stopProgressTicker()
+                    }
+                }
+                Player.STATE_ENDED -> {
+                    stopProgressTicker()
+                    activeTrackRef = null
+                    _progress.value = SoloPlaybackProgress()
+                    _state.update { SoloPlaybackState(volume = it.volume) }
+                }
+                Player.STATE_IDLE -> Unit
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val generation = activeGeneration
+            if (playbackGeneration.get() != generation) return
+            val track = activeTrackRef
+            val ctx = appContext
+            Log.w(
+                TAG,
+                "Solo ExoPlayer error (${error.errorCodeName}) for ${track?.title}: ${error.message}",
+                error
+            )
+
+            // Automatic recovery #1: For Vault MP3s, download to disk cache and play locally.
+            if (!activeRetryAttempted && track != null && ctx != null && track.sourceType == DjSourceType.VAULT && track.streamUrl.isNotBlank()) {
+                activeRetryAttempted = true
+                ioScope.launch {
+                    val cacheName = SharedMusicRepository.cacheFileName(track.id)
+                    val localFile = MediaFileCache.getOrDownloadNamedFile(
+                        context = ctx,
+                        fileName = cacheName,
+                        rawUrl = track.streamUrl
+                    )
+                    if (playbackGeneration.get() != generation) return@launch
+                    if (localFile != null && localFile.exists() && localFile.length() > 0L) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (playbackGeneration.get() != generation) return@withContext
+                            startExoPlaybackOnMain(
+                                context = ctx,
+                                mediaUri = Uri.fromFile(localFile),
+                                track = track,
+                                volumePercent = _state.value.volume,
+                                generation = generation
+                            )
+                        }
+                    } else {
+                        handlePlaybackError(generation)
+                    }
+                }
+                return
+            }
+
+            // Automatic recovery #2: If pre-resolved URL differed from original streamUrl, retry original once.
+            if (!activeRetryAttempted && track != null && ctx != null &&
+                track.streamUrl.isNotBlank() &&
+                !activeSourceUsed.equals(track.streamUrl, ignoreCase = true)
+            ) {
+                activeRetryAttempted = true
+                activeSourceUsed = track.streamUrl
+                startExoPlaybackOnMain(
+                    context = ctx,
+                    mediaUri = Uri.parse(track.streamUrl),
+                    track = track,
+                    volumePercent = _state.value.volume,
+                    generation = generation
+                )
+                return
+            }
+
+            handlePlaybackError(generation)
+        }
     }
 
     private fun handlePlaybackError(generation: Long) {
+        if (playbackGeneration.get() != generation) return
         stopProgressTicker()
-        synchronized(playerLock) {
-            if (generation != playbackGeneration) return
-            releasePlayerLocked()
-        }
+        activeTrackRef = null
+        activeSourceUsed = ""
         _progress.value = SoloPlaybackProgress()
         _state.update {
             SoloPlaybackState(
@@ -344,31 +487,30 @@ object SoloMusicPlayer {
                 toastMessage = STREAM_UNAVAILABLE_MSG
             )
         }
+        mainScope.launch {
+            runCatching {
+                exoPlayer?.stop()
+                exoPlayer?.clearMediaItems()
+            }
+        }
     }
 
     private fun startProgressTicker(generation: Long) {
         stopProgressTicker()
-        progressJob = scope.launch {
+        progressJob = mainScope.launch {
             while (isActive) {
                 delay(500L)
-                val snapshot = synchronized(playerLock) {
-                    if (generation != playbackGeneration) return@synchronized null
-                    val mp = mediaPlayer ?: return@synchronized null
-                    runCatching {
-                        if (mp.isPlaying) {
-                            mp.currentPosition.toLong() to mp.duration.toLong()
-                        } else {
-                            null
-                        }
-                    }.getOrNull()
-                } ?: continue
-
-                val (pos, dur) = snapshot
-                _progress.update { current ->
-                    current.copy(
-                        positionMs = pos.coerceAtLeast(0L),
-                        durationMs = if (dur > 0L) dur else current.durationMs
-                    )
+                if (playbackGeneration.get() != generation) break
+                val player = exoPlayer ?: break
+                if (player.isPlaying) {
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+                    _progress.update { current ->
+                        current.copy(
+                            positionMs = pos,
+                            durationMs = if (dur > 0L) dur else current.durationMs
+                        )
+                    }
                 }
             }
         }
@@ -377,19 +519,6 @@ object SoloMusicPlayer {
     private fun stopProgressTicker() {
         progressJob?.cancel()
         progressJob = null
-    }
-
-    private fun releasePlayerLocked() {
-        val existing = mediaPlayer
-        mediaPlayer = null
-        if (existing != null) {
-            runCatching { existing.setOnPreparedListener(null) }
-            runCatching { existing.setOnCompletionListener(null) }
-            runCatching { existing.setOnErrorListener(null) }
-            runCatching { if (existing.isPlaying) existing.stop() }
-            runCatching { existing.reset() }
-            runCatching { existing.release() }
-        }
     }
 
     fun formatMillis(ms: Long): String {

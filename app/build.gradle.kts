@@ -135,7 +135,6 @@ android {
       useLegacyPackaging = true
       excludes += setOf(
         "**/libagora_spatial_audio_extension.so",
-        "**/libagora_ffmpeg_extension.so",
         "**/libagora_audio_beauty_extension.so"
       )
     }

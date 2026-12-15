@@ -53,6 +53,26 @@
         }
       }
     },
+    "voiceDjState": {
+      "$channelId": {
+        ".read": "auth != null",
+        ".write": "auth != null && (!newData.exists() || newData.child('djUid').val() == auth.uid || data.child('djUid').val() == auth.uid || !data.exists())"
+      }
+    },
+    "voiceControls": {
+      "$channelId": {
+        ".read": "auth != null",
+        "hostMuted": {
+          ".write": "auth != null"
+        },
+        "speakTargets": {
+          "$uid": {
+            ".write": "auth != null && auth.uid == $uid"
+          }
+        },
+        ".write": "auth != null && !newData.exists()"
+      }
+    },
     "ludoInvites": {
       "$targetUid": {
         ".read": "auth != null && auth.uid == $targetUid",

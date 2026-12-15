@@ -58,6 +58,8 @@ class App : Application(), ImageLoaderFactory {
         runCatching { PushDispatcher.bindContext(this) }
         runCatching { AppLifecycleTracker.init() }
         runCatching { ActiveChatTracker.init(this) }
+        runCatching { com.example.data.SoloMusicPlayer.init(this) }
+        runCatching { VoiceCallManager.init(this) }
 
         // Defer all disk, prefs, channel, network, and Stage-1 fast index hydration off Main thread
         val appCtx = applicationContext

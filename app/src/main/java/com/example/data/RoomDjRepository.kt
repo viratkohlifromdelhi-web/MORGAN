@@ -96,12 +96,15 @@ object RoomDjRepository {
     private val RADIO_HOSTS = listOf(
         "https://de1.api.radio-browser.info/json/stations/search",
         "https://fr1.api.radio-browser.info/json/stations/search",
-        "https://nl1.api.radio-browser.info/json/stations/search"
+        "https://nl1.api.radio-browser.info/json/stations/search",
+        "https://at1.api.radio-browser.info/json/stations/search",
+        "https://all.api.radio-browser.info/json/stations/search"
     )
 
     private val AUDIUS_HOSTS = listOf(
+        "https://api.audius.co/v1",
         "https://discoveryprovider.audius.co/v1",
-        "https://api.audius.co/v1"
+        "https://discoveryprovider2.audius.co/v1"
     )
 
     data class DjMoodChip(
@@ -139,7 +142,43 @@ object RoomDjRepository {
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(true)
             .build()
+    }
+
+    /**
+     * Resolves HTTP 301/302/307/308 redirects (such as Audius `/v1/tracks/{id}/stream` and
+     * Radio Browser redirectors) to their final direct media URL without downloading the body.
+     * Falls back cleanly to [rawUrl] if resolution fails or the source is a local file path.
+     */
+    suspend fun resolvePlayableStreamUrl(rawUrl: String): String = withContext(Dispatchers.IO) {
+        val clean = rawUrl.trim()
+        if (!clean.startsWith("http://", ignoreCase = true) &&
+            !clean.startsWith("https://", ignoreCase = true)
+        ) {
+            return@withContext clean
+        }
+        runCatching {
+            val req = Request.Builder()
+                .url(clean)
+                .header("User-Agent", RADIO_USER_AGENT)
+                .header("Range", "bytes=0-1")
+                .header("Icy-MetaData", "0")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { response ->
+                val finalUrl = response.request.url.toString().trim()
+                if (finalUrl.startsWith("http://", ignoreCase = true) ||
+                    finalUrl.startsWith("https://", ignoreCase = true)
+                ) {
+                    finalUrl
+                } else {
+                    clean
+                }
+            }
+        }.onFailure { err ->
+            Log.d(TAG, "Stream URL redirect pre-resolve fallback for $clean: ${err.message}")
+        }.getOrDefault(clean)
     }
 
     suspend fun fetchRadioStations(
@@ -299,10 +338,19 @@ object RoomDjRepository {
             val obj = jsonArray.optJSONObject(i) ?: continue
             val resolvedUrl = obj.optString("url_resolved").trim()
                 .ifBlank { obj.optString("url").trim() }
-            if (!resolvedUrl.startsWith("https://", ignoreCase = true)) continue
+            if (!resolvedUrl.startsWith("https://", ignoreCase = true) &&
+                !resolvedUrl.startsWith("http://", ignoreCase = true)
+            ) continue
+            val isHlsFlag = obj.optInt("hls", 0) == 1
             val lowerUrl = resolvedUrl.lowercase()
-            // Skip raw playlist wrapper files that Agora native decoder cannot stream directly.
-            if (lowerUrl.endsWith(".pls") || lowerUrl.endsWith(".m3u") || lowerUrl.endsWith(".asx")) continue
+            // Skip HLS/playlist wrappers that direct progressive MP3/AAC players & Agora cannot open directly.
+            if (isHlsFlag ||
+                lowerUrl.contains(".m3u8") ||
+                lowerUrl.endsWith(".pls") ||
+                lowerUrl.endsWith(".m3u") ||
+                lowerUrl.endsWith(".asx") ||
+                lowerUrl.endsWith(".xspf")
+            ) continue
             if (!seenUrls.add(resolvedUrl)) continue
 
             val title = obj.optString("name").trim()
@@ -310,6 +358,7 @@ object RoomDjRepository {
             if (title.isBlank()) continue
 
             val codec = obj.optString("codec").trim().uppercase()
+            if (codec == "HLS" || codec == "UNKNOWN") continue
             val bitrate = obj.optInt("bitrate", 0)
             val country = obj.optString("country").trim()
             val rawTags = obj.optString("tags").trim()

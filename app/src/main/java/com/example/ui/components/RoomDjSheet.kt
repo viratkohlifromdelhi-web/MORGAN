@@ -125,6 +125,11 @@ fun RoomDjSheet(
     joinVoiceLabel: String = "Join GC Voice to broadcast to everyone"
 ) {
     val context = LocalContext.current
+    remember(context) {
+        SoloMusicPlayer.init(context)
+        VoiceCallManager.init(context)
+        true
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
     val localDj by VoiceCallManager.djState.collectAsStateWithLifecycle()

@@ -121,7 +121,7 @@ object VoiceCallManager {
     private const val SPEAKING_VOLUME_THRESHOLD = 15
     private const val SPEAKING_UI_THROTTLE_MS = 180L
     private const val TOKEN_EXPIRE_SECONDS = 86_400
-    private const val DEFAULT_DJ_VOLUME = 30
+    private const val DEFAULT_DJ_VOLUME = 55
     private const val DJ_STREAM_UNAVAILABLE_MSG = "Stream unavailable — try another station or track"
 
     /**
@@ -199,6 +199,16 @@ object VoiceCallManager {
     val djState: StateFlow<LocalDjControlState> = _djState.asStateFlow()
 
     private val djBgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val djPlaybackGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    @Volatile
+    private var activeDjMixSource: String = ""
+
+    @Volatile
+    private var activeDjRetryAttempted: Boolean = false
+
+    @Volatile
+    private var activeDjUsername: String = "DJ"
 
     /**
      * Cold-start safe context binding ONLY.
@@ -577,7 +587,15 @@ object VoiceCallManager {
         val cycle = if (track.isRadio) -1 else 1
         val safeDjName = djUsername.trim().ifBlank { "DJ" }
         val djUid = voice.localFirebaseUid.orEmpty()
-        val mixSource = mixSourcePathOverride?.takeIf { it.isNotBlank() } ?: track.streamUrl
+        val rawMixSource = mixSourcePathOverride?.takeIf { it.isNotBlank() } ?: track.streamUrl.trim()
+        if (rawMixSource.isBlank()) {
+            _djState.update { it.copy(toastMessage = DJ_STREAM_UNAVAILABLE_MSG) }
+            return
+        }
+
+        val generation = djPlaybackGeneration.incrementAndGet()
+        activeDjRetryAttempted = false
+        activeDjUsername = safeDjName
 
         synchronized(engineLock) {
             val engine = rtcEngine
@@ -585,48 +603,112 @@ object VoiceCallManager {
                 _djState.update { it.copy(toastMessage = DJ_STREAM_UNAVAILABLE_MSG) }
                 return
             }
-
             // Stop any active stream cleanly before starting the next track.
             runCatching { engine.stopAudioMixing() }
+        }
 
-            _djState.value = LocalDjControlState(
-                activeTrack = track,
-                activeChannelId = channelId,
-                status = DjPlaybackStatus.BUFFERING,
-                musicVolume = volume,
-                toastMessage = null
-            )
+        _djState.value = LocalDjControlState(
+            activeTrack = track,
+            activeChannelId = channelId,
+            status = DjPlaybackStatus.BUFFERING,
+            musicVolume = volume,
+            toastMessage = null
+        )
 
-            publishDjStateToRtdb(
-                sanitizedChannel = channelId,
-                track = track,
-                djUid = djUid,
-                djUsername = safeDjName,
-                isPlaying = false,
-                isBuffering = true
-            )
+        publishDjStateToRtdb(
+            sanitizedChannel = channelId,
+            track = track,
+            djUid = djUid,
+            djUsername = safeDjName,
+            isPlaying = false,
+            isBuffering = true
+        )
 
-            val result = runCatching {
-                val code = engine.startAudioMixing(mixSource, false, cycle)
-                if (code == 0) {
-                    engine.adjustAudioMixingVolume(volume)
-                }
-                code
-            }.getOrElse { err ->
-                Log.e(TAG, "Agora startAudioMixing exception for $mixSource", err)
-                -1
+        djBgScope.launch {
+            val resolvedSource = if (
+                rawMixSource.startsWith("http://", ignoreCase = true) ||
+                rawMixSource.startsWith("https://", ignoreCase = true)
+            ) {
+                RoomDjRepository.resolvePlayableStreamUrl(rawMixSource)
+            } else {
+                rawMixSource
             }
 
-            if (result != 0) {
-                Log.w(TAG, "Agora startAudioMixing failed with code=$result for ${track.title}")
-                runCatching { engine.stopAudioMixing() }
+            if (djPlaybackGeneration.get() != generation) return@launch
+            activeDjMixSource = resolvedSource
+
+            val startCode = startAgoraMixIfCurrent(
+                source = resolvedSource,
+                cycle = cycle,
+                volume = _djState.value.musicVolume.coerceIn(0, 100),
+                generation = generation
+            )
+
+            if (startCode == 0 || djPlaybackGeneration.get() != generation) return@launch
+
+            // Automatic Vault fallback: if remote URL couldn't open directly, cache to local disk and retry.
+            val ctx = appContext
+            if (track.sourceType == DjSourceType.VAULT && ctx != null && track.streamUrl.isNotBlank()) {
+                activeDjRetryAttempted = true
+                val localFile = MediaFileCache.getOrDownloadNamedFile(
+                    context = ctx,
+                    fileName = SharedMusicRepository.cacheFileName(track.id),
+                    rawUrl = track.streamUrl
+                )
+                if (djPlaybackGeneration.get() != generation) return@launch
+                if (localFile != null && localFile.exists() && localFile.length() > 0L) {
+                    activeDjMixSource = localFile.absolutePath
+                    val localCode = startAgoraMixIfCurrent(
+                        source = localFile.absolutePath,
+                        cycle = 1,
+                        volume = _djState.value.musicVolume.coerceIn(0, 100),
+                        generation = generation
+                    )
+                    if (localCode == 0 || djPlaybackGeneration.get() != generation) return@launch
+                }
+            }
+
+            Log.w(TAG, "Agora startAudioMixing failed with code=$startCode for ${track.title} ($resolvedSource)")
+            synchronized(engineLock) {
+                runCatching { rtcEngine?.stopAudioMixing() }
+            }
+            if (djPlaybackGeneration.get() == generation) {
                 clearDjStateFromRtdb()
                 _djState.value = LocalDjControlState(
-                    musicVolume = volume,
+                    musicVolume = _djState.value.musicVolume,
                     toastMessage = DJ_STREAM_UNAVAILABLE_MSG
                 )
             }
         }
+    }
+
+    private fun startAgoraMixIfCurrent(
+        source: String,
+        cycle: Int,
+        volume: Int,
+        generation: Long
+    ): Int {
+        synchronized(engineLock) {
+            if (djPlaybackGeneration.get() != generation || !_state.value.isInVoice) return 0
+            val engine = rtcEngine ?: return -1
+            return runCatching {
+                val code = engine.startAudioMixing(source, false, cycle)
+                if (code == 0) {
+                    applyMixingVolumeLocked(engine, volume)
+                }
+                code
+            }.getOrElse { err ->
+                Log.e(TAG, "Agora startAudioMixing exception for $source", err)
+                -1
+            }
+        }
+    }
+
+    private fun applyMixingVolumeLocked(engine: RtcEngine, volume: Int) {
+        val clamped = volume.coerceIn(0, 100)
+        runCatching { engine.adjustAudioMixingVolume(clamped) }
+        runCatching { engine.adjustAudioMixingPlayoutVolume(clamped) }
+        runCatching { engine.adjustAudioMixingPublishVolume(clamped) }
     }
 
     fun togglePauseResume() {
@@ -643,9 +725,12 @@ object VoiceCallManager {
             }
             DjPlaybackStatus.PAUSED -> {
                 synchronized(engineLock) {
-                    runCatching {
-                        rtcEngine?.resumeAudioMixing()
-                        rtcEngine?.adjustAudioMixingVolume(currentDj.musicVolume.coerceIn(0, 100))
+                    val engine = rtcEngine
+                    if (engine != null) {
+                        runCatching {
+                            engine.resumeAudioMixing()
+                            applyMixingVolumeLocked(engine, currentDj.musicVolume)
+                        }
                     }
                 }
                 _djState.update { it.copy(status = DjPlaybackStatus.PLAYING) }
@@ -654,13 +739,15 @@ object VoiceCallManager {
             else -> {
                 // If user taps play on a failed/idle state with a loaded track, re-trigger play.
                 if (currentDj.status == DjPlaybackStatus.FAILED) {
-                    playTrack(track, djUsername = "DJ")
+                    playTrack(track, djUsername = activeDjUsername)
                 }
             }
         }
     }
 
     fun stopDj() {
+        djPlaybackGeneration.incrementAndGet()
+        activeDjMixSource = ""
         val currentVolume = _djState.value.musicVolume
         synchronized(engineLock) {
             runCatching { rtcEngine?.stopAudioMixing() }
@@ -673,7 +760,7 @@ object VoiceCallManager {
         val clamped = volume.coerceIn(0, 100)
         _djState.update { it.copy(musicVolume = clamped) }
         synchronized(engineLock) {
-            runCatching { rtcEngine?.adjustAudioMixingVolume(clamped) }
+            rtcEngine?.let { applyMixingVolumeLocked(it, clamped) }
         }
     }
 
@@ -1024,6 +1111,8 @@ object VoiceCallManager {
     }
 
     fun leaveChannel() {
+        djPlaybackGeneration.incrementAndGet()
+        activeDjMixSource = ""
         synchronized(engineLock) {
             teardownAudioEngineLocked()
         }
@@ -1502,19 +1591,19 @@ object VoiceCallManager {
 
         override fun onAudioMixingStateChanged(state: Int, reason: Int) {
             val currentDj = _djState.value
+            val activeTrack = currentDj.activeTrack ?: return
             val channelId = currentDj.activeChannelId ?: _state.value.activeChannelId
+            val generation = djPlaybackGeneration.get()
             when (state) {
                 Constants.AUDIO_MIXING_STATE_PLAYING -> {
                     synchronized(engineLock) {
-                        runCatching {
-                            rtcEngine?.adjustAudioMixingVolume(currentDj.musicVolume.coerceIn(0, 100))
-                        }
+                        rtcEngine?.let { applyMixingVolumeLocked(it, currentDj.musicVolume) }
                     }
                     _djState.update {
                         if (it.activeTrack == null) it
                         else it.copy(status = DjPlaybackStatus.PLAYING, toastMessage = null)
                     }
-                    if (!channelId.isNullOrBlank() && currentDj.activeTrack != null) {
+                    if (!channelId.isNullOrBlank()) {
                         updateRtdbDjPlaybackFlags(channelId, isPlaying = true, isBuffering = false)
                     }
                 }
@@ -1523,7 +1612,7 @@ object VoiceCallManager {
                         if (it.activeTrack == null) it
                         else it.copy(status = DjPlaybackStatus.PAUSED)
                     }
-                    if (!channelId.isNullOrBlank() && currentDj.activeTrack != null) {
+                    if (!channelId.isNullOrBlank()) {
                         updateRtdbDjPlaybackFlags(channelId, isPlaying = false, isBuffering = false)
                     }
                 }
@@ -1535,7 +1624,64 @@ object VoiceCallManager {
                     }
                 }
                 Constants.AUDIO_MIXING_STATE_FAILED -> {
-                    Log.w(TAG, "Agora audio mixing failed (reason=$reason) for ${currentDj.activeTrack?.title}")
+                    Log.w(TAG, "Agora audio mixing failed (reason=$reason) for ${activeTrack.title} ($activeDjMixSource)")
+
+                    // Auto-recovery #1: For Vault MP3s, download to local disk cache and mix from local file.
+                    val ctx = appContext
+                    if (!activeDjRetryAttempted &&
+                        activeTrack.sourceType == DjSourceType.VAULT &&
+                        ctx != null &&
+                        activeTrack.streamUrl.isNotBlank()
+                    ) {
+                        activeDjRetryAttempted = true
+                        djBgScope.launch {
+                            val localFile = MediaFileCache.getOrDownloadNamedFile(
+                                context = ctx,
+                                fileName = SharedMusicRepository.cacheFileName(activeTrack.id),
+                                rawUrl = activeTrack.streamUrl
+                            )
+                            if (djPlaybackGeneration.get() != generation) return@launch
+                            if (localFile != null && localFile.exists() && localFile.length() > 0L) {
+                                activeDjMixSource = localFile.absolutePath
+                                val code = startAgoraMixIfCurrent(
+                                    source = localFile.absolutePath,
+                                    cycle = 1,
+                                    volume = _djState.value.musicVolume,
+                                    generation = generation
+                                )
+                                if (code == 0) return@launch
+                            }
+                            if (djPlaybackGeneration.get() == generation) {
+                                synchronized(engineLock) {
+                                    runCatching { rtcEngine?.stopAudioMixing() }
+                                }
+                                clearDjStateFromRtdb()
+                                _djState.value = LocalDjControlState(
+                                    musicVolume = _djState.value.musicVolume,
+                                    toastMessage = DJ_STREAM_UNAVAILABLE_MSG
+                                )
+                            }
+                        }
+                        return
+                    }
+
+                    // Auto-recovery #2: If pre-resolved URL failed, retry once with original streamUrl.
+                    if (!activeDjRetryAttempted &&
+                        activeTrack.streamUrl.isNotBlank() &&
+                        !activeDjMixSource.equals(activeTrack.streamUrl, ignoreCase = true)
+                    ) {
+                        activeDjRetryAttempted = true
+                        activeDjMixSource = activeTrack.streamUrl
+                        val cycle = if (activeTrack.isRadio) -1 else 1
+                        val retryCode = startAgoraMixIfCurrent(
+                            source = activeTrack.streamUrl,
+                            cycle = cycle,
+                            volume = currentDj.musicVolume,
+                            generation = generation
+                        )
+                        if (retryCode == 0) return
+                    }
+
                     synchronized(engineLock) {
                         runCatching { rtcEngine?.stopAudioMixing() }
                     }
