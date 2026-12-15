@@ -101,6 +101,24 @@ object ClassicArenaPawnSpriteCache {
             trimMid = Color(0xFFD8A84A),
             trimDark = Color(0xFF8A6018)
         )
+        LudoSeat.PURPLE -> ClassicArenaJewelSpec(
+            highlight = Color(0xFFE9D5FF),
+            mid = Color(0xFFA855F7),
+            deep = Color(0xFF581C87),
+            subsurfaceGlow = Color(0xFFC084FC),
+            trimBright = Color(0xFFFFFFFF),
+            trimMid = Color(0xFFD6CEE6),
+            trimDark = Color(0xFF6B5B8A)
+        )
+        LudoSeat.ORANGE -> ClassicArenaJewelSpec(
+            highlight = Color(0xFFFED7AA),
+            mid = Color(0xFFF97316),
+            deep = Color(0xFF9A3412),
+            subsurfaceGlow = Color(0xFFFB923C),
+            trimBright = Color(0xFFFFF4D6),
+            trimMid = Color(0xFFE5B55C),
+            trimDark = Color(0xFF8C5A16)
+        )
     }
 
     fun getSprite(seatIndex: Int): ImageBitmap {

@@ -43,7 +43,8 @@ object PlotTwistLudoDiceEngine {
         activeUids: List<String> = emptyList(),
         tokensToWin: Int = 4,
         shieldedSeats: Set<Int> = emptySet(),
-        rng: Xoshiro256PlusPlus = Xoshiro256PlusPlus()
+        rng: Xoshiro256PlusPlus = Xoshiro256PlusPlus(),
+        isSixPlayer: Boolean = false
     ): DirectorLudoDiceEngine.DirectorRollResult {
         val rngState = game.rngState
         val (deck, activeThreshold) = FairDiceDeckEngine.ensureDeckWithThreshold(
@@ -61,10 +62,13 @@ object PlotTwistLudoDiceEngine {
         val lastCutRoll = rngState.lastMajorCutRoll[uid] ?: -999
         val heat = rngState.heat.coerceIn(0.05f, 1.0f)
 
-        val activeTokens = mySteps.count { it in LudoEngine.START_STEP until LudoEngine.HOME_STEP }
+        val homeStep = LudoEngine.homeStep(isSixPlayer)
+        val homeLaneStart = LudoEngine.homeLaneStartStep(isSixPlayer)
+        val homeLaneEnd = LudoEngine.homeLaneEndStep(isSixPlayer)
+        val activeTokens = mySteps.count { it in LudoEngine.START_STEP until homeStep }
         val baseTokens = mySteps.count { it == LudoEngine.BASE_STEP }
-        val inHomeLaneTokens = mySteps.filter { it in LudoEngine.HOME_LANE_START_STEP until LudoEngine.HOME_STEP }
-        val unfinishedCount = mySteps.count { it < LudoEngine.HOME_STEP }
+        val inHomeLaneTokens = mySteps.filter { it in homeLaneStart until homeStep }
+        val unfinishedCount = mySteps.count { it < homeStep }
         val onlyHomeLaneRemaining = unfinishedCount > 0 && inHomeLaneTokens.size == unfinishedCount
 
         // Layer 1: Opening Grace Period (first 2 rolls per player) — 100% pure Fair Dice Deck + Xoshiro256++
@@ -85,7 +89,8 @@ object PlotTwistLudoDiceEngine {
                 mySteps = mySteps,
                 seat = seat,
                 cooldown = cooldown,
-                nextHeat = (heat - 0.02f).coerceIn(0.08f, 1.0f)
+                nextHeat = (heat - 0.02f).coerceIn(0.08f, 1.0f),
+                isSixPlayer = isSixPlayer
             )
             return DirectorLudoDiceEngine.DirectorRollResult(
                 dice = face,
@@ -98,9 +103,9 @@ object PlotTwistLudoDiceEngine {
         val baseProbs = FairDiceDeckEngine.smoothDeckPriors(deck)
         val utility = DoubleArray(7) { 0.0 }
 
-        val (leadOverSecond, trailBehindLeader) = computeStandings(game, seat, activeSeats, tokensToWin)
+        val (leadOverSecond, trailBehindLeader) = computeStandings(game, seat, activeSeats, tokensToWin, isSixPlayer)
         val faceStats = Array(7) { d ->
-            if (d in 1..6) scanFaceTelemetry(game, seat, d, activeSeats, shieldedSeats)
+            if (d in 1..6) scanFaceTelemetry(game, seat, d, activeSeats, shieldedSeats, isSixPlayer)
             else FaceTelemetry()
         }
 
@@ -110,14 +115,14 @@ object PlotTwistLudoDiceEngine {
         val minAssistedCount = trackedUids.minOf { rngState.assistedCount[it] ?: 0 }
         val parityAllowsAssist = myAssistedCount <= minAssistedCount + 2
 
-        // Strictly disable ALL rubber-band comeback boosts whenever any opponent is in the final 51..55 tiles
+        // Strictly disable ALL rubber-band comeback boosts whenever any opponent is in the final home stretch
         val anyOpponentInWinningLine = activeSeats.any { oppSeat ->
             if (oppSeat == seat || oppSeat in game.finishOrder) {
                 false
             } else {
                 val oppTokens = game.tokensForSeat(oppSeat)
-                val oppUnfinished = oppTokens.filter { it < LudoEngine.HOME_STEP }
-                oppUnfinished.isNotEmpty() && oppUnfinished.all { it in 51..55 }
+                val oppUnfinished = oppTokens.filter { it < homeStep }
+                oppUnfinished.isNotEmpty() && oppUnfinished.all { it in homeLaneStart..homeLaneEnd }
             }
         }
 
@@ -212,7 +217,8 @@ object PlotTwistLudoDiceEngine {
             seat = seat,
             cooldown = cooldown,
             nextHeat = nextHeat,
-            didAssist = twistFired
+            didAssist = twistFired,
+            isSixPlayer = isSixPlayer
         )
 
         if (rolled == 6 && subtleFlavor.isBlank()) {
@@ -306,10 +312,13 @@ object PlotTwistLudoDiceEngine {
         seat: Int,
         cooldown: Int,
         nextHeat: Float,
-        didAssist: Boolean = false
+        didAssist: Boolean = false,
+        isSixPlayer: Boolean = false
     ): LudoRngState {
+        val homeStep = LudoEngine.homeStep(isSixPlayer)
+        val safeIndices = LudoEngine.safeGlobalIndices(isSixPlayer)
         val nextRollsSinceSix = if (face == 6) 0 else (rollsSinceSix + 1)
-        val finishedByRoll = onlyHomeLaneRemaining && inHomeLaneTokens.any { it + face == LudoEngine.HOME_STEP }
+        val finishedByRoll = onlyHomeLaneRemaining && inHomeLaneTokens.any { it + face == homeStep }
         val nextStuckExact = when {
             !onlyHomeLaneRemaining -> 0
             finishedByRoll -> 0
@@ -317,8 +326,8 @@ object PlotTwistLudoDiceEngine {
         }
         val nextCooldown = (cooldown - 1).coerceAtLeast(0)
         val hasPieceOnSafeStar = mySteps.any { step ->
-            val g = LudoEngine.toGlobalOuterIndex(seat, step)
-            g != null && g in LudoEngine.SAFE_GLOBAL_INDICES
+            val g = LudoEngine.toGlobalOuterIndex(seat, step, isSixPlayer)
+            g != null && g in safeIndices
         }
         val nextCamped = if (hasPieceOnSafeStar) {
             ((rngState.campedStarTurns[uid] ?: 0) + 1).coerceAtMost(10)
@@ -358,9 +367,11 @@ object PlotTwistLudoDiceEngine {
         game: LudoGameState,
         seat: Int,
         activeSeats: List<Int>,
-        tokensToWin: Int
+        tokensToWin: Int,
+        isSixPlayer: Boolean = false
     ): Pair<Double, Double> {
-        val maxScore = (tokensToWin.coerceIn(1, 4) * LudoEngine.HOME_STEP).toDouble()
+        val homeStep = LudoEngine.homeStep(isSixPlayer)
+        val maxScore = (tokensToWin.coerceIn(1, 4) * homeStep).toDouble()
         fun seatProgress(s: Int): Double {
             val sortedSteps = game.tokensForSeat(s)
                 .map { it.coerceAtLeast(0) }
@@ -384,18 +395,25 @@ object PlotTwistLudoDiceEngine {
         seat: Int,
         dice: Int,
         activeSeats: List<Int>,
-        shieldedSeats: Set<Int>
+        shieldedSeats: Set<Int>,
+        isSixPlayer: Boolean = false
     ): FaceTelemetry {
         val mySteps = game.tokensForSeat(seat)
-        val movable = LudoEngine.computeMovableTokens(mySteps, dice)
+        val movable = LudoEngine.computeMovableTokens(mySteps, dice, isSixPlayer)
         if (movable.isEmpty()) return FaceTelemetry()
 
-        // Collect all active rival tokens on the outer 52-tile loop
+        val trackSize = LudoEngine.outerLoopSize(isSixPlayer)
+        val safeIndices = LudoEngine.safeGlobalIndices(isSixPlayer)
+        val homeLaneStart = LudoEngine.homeLaneStartStep(isSixPlayer)
+        val homeStep = LudoEngine.homeStep(isSixPlayer)
+        val outerLast = LudoEngine.outerLastStep(isSixPlayer)
+
+        // Collect all active rival tokens on the outer loop
         val rivalOuterTokens = mutableListOf<Triple<Int, Int, Int>>() // (rivalSeat, rivalStep, globalIdx)
         for (otherSeat in activeSeats) {
             if (otherSeat == seat) continue
             for (rStep in game.tokensForSeat(otherSeat)) {
-                val g = LudoEngine.toGlobalOuterIndex(otherSeat, rStep)
+                val g = LudoEngine.toGlobalOuterIndex(otherSeat, rStep, isSixPlayer)
                 if (g != null) {
                     rivalOuterTokens.add(Triple(otherSeat, rStep, g))
                 }
@@ -412,10 +430,10 @@ object PlotTwistLudoDiceEngine {
         for (tokenIdx in movable) {
             val fromStep = mySteps[tokenIdx]
             val toStep = if (fromStep == LudoEngine.BASE_STEP) LudoEngine.START_STEP else (fromStep + dice)
-            val fromGlobal = LudoEngine.toGlobalOuterIndex(seat, fromStep)
-            val toGlobal = LudoEngine.toGlobalOuterIndex(seat, toStep)
-            val fromSafe = fromGlobal != null && fromGlobal in LudoEngine.SAFE_GLOBAL_INDICES
-            val toSafe = toGlobal != null && toGlobal in LudoEngine.SAFE_GLOBAL_INDICES
+            val fromGlobal = LudoEngine.toGlobalOuterIndex(seat, fromStep, isSixPlayer)
+            val toGlobal = LudoEngine.toGlobalOuterIndex(seat, toStep, isSixPlayer)
+            val fromSafe = fromGlobal != null && fromGlobal in safeIndices
+            val toSafe = toGlobal != null && toGlobal in safeIndices
 
             var tokenHasTacticalOption = false
 
@@ -431,34 +449,35 @@ object PlotTwistLudoDiceEngine {
 
             // 2. Hunted piece escaping to safe star ("stump" save)
             val isCurrentlyHunted = fromGlobal != null && !fromSafe && rivalOuterTokens.any { (_, _, rGlobal) ->
-                val distBehind = forwardRingDistance(rGlobal, fromGlobal)
+                val distBehind = forwardRingDistance(rGlobal, fromGlobal, trackSize)
                 distBehind in 1..5
             }
-            if (isCurrentlyHunted && (toSafe || toStep >= LudoEngine.HOME_LANE_START_STEP)) {
+            if (isCurrentlyHunted && (toSafe || toStep >= homeLaneStart)) {
                 savesHunted = true
                 tokenHasTacticalOption = true
             }
 
             // 3. Home entry or entering safe home lane
-            if (toStep == LudoEngine.HOME_STEP) {
+            if (toStep == homeStep) {
                 reachesHome = true
                 tokenHasTacticalOption = true
-            } else if (fromStep < LudoEngine.HOME_LANE_START_STEP && toStep >= LudoEngine.HOME_LANE_START_STEP) {
+            } else if (fromStep < homeLaneStart && toStep >= homeLaneStart) {
                 tokenHasTacticalOption = true
             }
 
-            // 4. Leapfrog Flip (was 1..4 behind rival, jumps 1..2 ahead) OR Stalking Shadow (trails leader in 40..50 by 2..5)
+            // 4. Leapfrog Flip OR Stalking Shadow
             if (fromGlobal != null && toGlobal != null) {
+                val stalkMin = (outerLast - 10).coerceAtLeast(0)
                 for ((_, rStep, rGlobal) in rivalOuterTokens) {
-                    val distAheadBefore = forwardRingDistance(fromGlobal, rGlobal)
-                    val distAheadAfter = forwardRingDistance(rGlobal, toGlobal)
+                    val distAheadBefore = forwardRingDistance(fromGlobal, rGlobal, trackSize)
+                    val distAheadAfter = forwardRingDistance(rGlobal, toGlobal, trackSize)
                     if (distAheadBefore in 1..4 && distAheadAfter in 1..2) {
                         leapfrogOrShadow = true
                         tokenHasTacticalOption = true
                     }
-                    if (rStep in 40..50) {
-                        val stalkDist = forwardRingDistance(toGlobal, rGlobal)
-                        if (stalkDist in 2..5 && forwardRingDistance(fromGlobal, rGlobal) > stalkDist) {
+                    if (rStep in stalkMin..outerLast) {
+                        val stalkDist = forwardRingDistance(toGlobal, rGlobal, trackSize)
+                        if (stalkDist in 2..5 && forwardRingDistance(fromGlobal, rGlobal, trackSize) > stalkDist) {
                             leapfrogOrShadow = true
                             tokenHasTacticalOption = true
                         }
@@ -481,7 +500,7 @@ object PlotTwistLudoDiceEngine {
             }
         }
 
-        val activeMovableCount = movable.count { mySteps[it] in LudoEngine.START_STEP until LudoEngine.HOME_STEP }
+        val activeMovableCount = movable.count { mySteps[it] in LudoEngine.START_STEP until homeStep }
         val isDilemma = tacticalPieceCount >= 2 || (activeMovableCount >= 2 && tacticalPieceCount >= 1 && (savesHunted || maxCaptureVictimStep >= 0 || reachesHome))
 
         return FaceTelemetry(
@@ -495,7 +514,7 @@ object PlotTwistLudoDiceEngine {
         )
     }
 
-    /** Clockwise forward distance from [fromGlobal] to [toGlobal] on the 52-tile outer loop (`0..51`). */
-    private fun forwardRingDistance(fromGlobal: Int, toGlobal: Int): Int =
-        ((toGlobal - fromGlobal) % TRACK_SIZE + TRACK_SIZE) % TRACK_SIZE
+    /** Clockwise forward distance from [fromGlobal] to [toGlobal] on the outer loop (`52` or `72` tiles). */
+    private fun forwardRingDistance(fromGlobal: Int, toGlobal: Int, trackSize: Int = TRACK_SIZE): Int =
+        ((toGlobal - fromGlobal) % trackSize + trackSize) % trackSize
 }

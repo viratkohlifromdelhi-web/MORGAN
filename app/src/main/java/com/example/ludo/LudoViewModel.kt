@@ -66,7 +66,10 @@ data class LudoBoardUiState(
     val isMatchEntered: Boolean = false
 ) {
     val orderedPlayers: List<LudoPlayer> get() = players.values.sortedBy { it.seat }
-    val activeSeats: List<Int> get() = orderedPlayers.map { it.seat }
+    val activeSeats: List<Int> get() = orderedPlayers.filter { !it.isLeft }.map { it.seat }
+    val leftSeats: Set<Int> get() = orderedPlayers.filter { it.isLeft }.map { it.seat }.toSet()
+    val isSixPlayerBoard: Boolean
+        get() = (meta?.isSixPlayerBoard == true) || players.values.any { it.seat >= 4 }
     fun playerBySeat(seat: Int): LudoPlayer? = players.values.firstOrNull { it.seat == seat }
     fun playerByUid(uid: String): LudoPlayer? =
         players[uid] ?: players.values.firstOrNull { it.uid == uid }
@@ -155,6 +158,7 @@ class LudoViewModel(
     private var timerJob: Job? = null
     private var turnHealthJob: Job? = null
     private var autoActionJob: Job? = null
+    private var rapidAiJob: Job? = null
     private var bannerClearJob: Job? = null
     private var missingVerifyJob: Job? = null
     private var submittingSafetyJob: Job? = null
@@ -167,6 +171,7 @@ class LudoViewModel(
     private var lastSyncedShieldKey: String? = null
     private var lastLoggedFinishedKey: String? = null
     private var lastValidRoom: LudoRoomSnapshot? = null
+    private var previousOnlineByUid: Map<String, Boolean> = emptyMap()
     private var estimatedAnimEndAtMs: Long = 0L
     private var seenReactionIds: MutableSet<String> = mutableSetOf()
     private var reactionsAttachedAtMs: Long = 0L
@@ -339,7 +344,7 @@ class LudoViewModel(
     }
 
     fun selectMaxPlayers(count: Int) {
-        _lobbyState.update { it.copy(selectedMaxPlayers = count.coerceIn(2, 4), errorMessage = null) }
+        _lobbyState.update { it.copy(selectedMaxPlayers = count.coerceIn(2, 6), errorMessage = null) }
     }
 
     fun selectGameMode(mode: LudoGameMode) {
@@ -600,6 +605,32 @@ class LudoViewModel(
         }
     }
 
+    /**
+     * Room Creator (Host) ONLY: removes a player from the match (vanishes pieces, no AI takeover,
+     * blocks re-entry, and auto-wins if only 1 active player remains).
+     */
+    fun removePlayerByHost(targetUid: String) {
+        val state = _boardState.value
+        val code = state.activeRoomCode ?: return
+        val hostUid = effectiveUserId()
+        if (state.meta?.hostUid != hostUid || targetUid.isBlank() || targetUid == hostUid) return
+        viewModelScope.launch {
+            repository.removePlayerByHost(
+                roomCode = code,
+                hostUid = hostUid,
+                targetUid = targetUid,
+                currentSnapshot = currentSnapshotForCommit(),
+                serverNowMs = serverNowMs()
+            ).onSuccess { removedHandle ->
+                _toastEvents.tryEmit("Removed $removedHandle from match")
+                showBanner("$removedHandle removed by host", kind = LudoBannerKind.EVENT, durationMs = 2_000L)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Unable to remove player"
+                reportDebugError("RemovePlayer", msg, emitToast = true)
+            }
+        }
+    }
+
     fun retryActiveRoom() {
         val code = _boardState.value.activeRoomCode?.trim()?.uppercase() ?: return
         ensureRealtimeConnected()
@@ -656,6 +687,7 @@ class LudoViewModel(
     private fun resetLocalRoomState() {
         detachRoomListeners()
         lastValidRoom = null
+        previousOnlineByUid = emptyMap()
         _boardState.value = LudoBoardUiState()
         _chatMessages.value = emptyList()
         _reactionBubbles.value = emptyMap()
@@ -805,7 +837,8 @@ class LudoViewModel(
             LudoEngine.pickSmartAdminDice(
                 game = game,
                 seat = myPlayer.seat,
-                shieldedSeats = _adminOverrides.value.shieldedSeats
+                shieldedSeats = _adminOverrides.value.shieldedSeats,
+                isSixPlayer = state.isSixPlayerBoard
             )
         } else {
             null // Handled uniformly by DirectorLudoDiceEngine inside repository.rollDice
@@ -928,13 +961,15 @@ class LudoViewModel(
             return
         }
 
-        val valid = LudoEngine.computeMovableTokens(seatTokens, game.diceValue)
+        val isSixPlayer = state.isSixPlayerBoard
+        val homeStep = LudoEngine.homeStep(isSixPlayer)
+        val valid = LudoEngine.computeMovableTokens(seatTokens, game.diceValue, isSixPlayer)
         if (tokenIdx !in valid) {
             FeedbackManager.playInvalidAction()
             val reason = when {
                 pos == LudoEngine.BASE_STEP && game.diceValue != 6 -> "Roll a 6 to unlock a piece"
-                pos == LudoEngine.HOME_STEP -> "This piece is already Home!"
-                pos + game.diceValue > LudoEngine.HOME_STEP -> "Need exact ${LudoEngine.HOME_STEP - pos} to enter Home"
+                pos == homeStep -> "This piece is already Home!"
+                pos + game.diceValue > homeStep -> "Need exact ${homeStep - pos} to enter Home"
                 else -> "Piece #${tokenIdx + 1} can't move with ${game.diceValue}"
             }
             showBanner(reason, kind = LudoBannerKind.ERROR, durationMs = 2_200L)
@@ -1293,6 +1328,26 @@ class LudoViewModel(
                             } else {
                                 lastValidRoom?.players ?: _boardState.value.players
                             }
+                            val localUid = effectiveUserId()
+                            val localPlayer = mergedPlayers[localUid]
+                                ?: mergedPlayers.values.firstOrNull { it.uid == localUid }
+                            if (localPlayer != null && (localPlayer.isLeft || localPlayer.removedByHost)) {
+                                com.example.data.VoiceCallManager.leaveChannel()
+                                _toastEvents.tryEmit("You were removed by the room host")
+                                resetLocalRoomState()
+                                return@collect
+                            }
+                            if (event.meta.status == LudoRoomStatus.PLAYING && previousOnlineByUid.isNotEmpty()) {
+                                mergedPlayers.values.forEach { p ->
+                                    if (!p.isLeft && previousOnlineByUid[p.uid] == false && p.isEffectivelyOnline) {
+                                        val backMsg = "${p.handle} is back!"
+                                        _toastEvents.tryEmit(backMsg)
+                                        showBanner(backMsg, kind = LudoBannerKind.EVENT, durationMs = 2_000L)
+                                    }
+                                }
+                            }
+                            previousOnlineByUid = mergedPlayers.mapValues { it.value.isEffectivelyOnline }
+
                             val currentGame = lastValidRoom?.game ?: _boardState.value.game
                             lastValidRoom = LudoRoomSnapshot(
                                 meta = event.meta,
@@ -1545,14 +1600,30 @@ class LudoViewModel(
         val diceValue: Int,
         val finishOrder: List<Int>,
         val winners: List<String>,
-        val playersCount: Int
+        val playersCount: Int,
+        val activePlayerOnline: Boolean,
+        val activePlayerLeft: Boolean,
+        val coordinatorUid: String
     )
+
+    private fun pickCoordinatorUid(state: LudoBoardUiState): String? {
+        val hostUid = state.meta?.hostUid.orEmpty()
+        val hostPlayer = if (hostUid.isNotBlank()) state.playerByUid(hostUid) else null
+        if (hostPlayer != null && !hostPlayer.isLeft && hostPlayer.isEffectivelyOnline) {
+            return hostPlayer.uid
+        }
+        return state.orderedPlayers
+            .filter { !it.isLeft && it.isEffectivelyOnline }
+            .minByOrNull { it.seat }
+            ?.uid
+    }
 
     private fun startSelfHealingTurnCollector(roomCode: String) {
         turnHealthJob?.cancel()
         turnHealthJob = viewModelScope.launch {
             _boardState
                 .map { state ->
+                    val turnPlayer = state.playerBySeat(state.game.turnSeat)
                     TurnHealthSignature(
                         status = state.meta?.status,
                         actionSeq = canonicalActionSeq(state.game),
@@ -1562,7 +1633,10 @@ class LudoViewModel(
                         diceValue = state.game.diceValue,
                         finishOrder = state.game.finishOrder,
                         winners = state.game.winners,
-                        playersCount = state.players.size
+                        playersCount = state.players.size,
+                        activePlayerOnline = turnPlayer?.isEffectivelyOnline ?: true,
+                        activePlayerLeft = turnPlayer?.isLeft ?: false,
+                        coordinatorUid = pickCoordinatorUid(state).orEmpty()
                     )
                 }
                 .distinctUntilChanged()
@@ -1572,13 +1646,14 @@ class LudoViewModel(
                     val game = state.game
                     val activeUid = effectiveUserId()
                     val myPlayer = state.playerByUid(activeUid)
+                    val activePlayer = state.playerBySeat(game.turnSeat)
 
-                    // Guard A: Turn parked on a finished player -> advance cleanly to next unfinished seat
-                    val turnOnFinishedSeat = game.turnSeat in game.finishOrder ||
+                    // Guard A: Turn parked on a finished OR removed ("LEFT") player -> skip cleanly, NEVER run AI
+                    val turnOnSkippedSeat = game.turnSeat in game.finishOrder ||
+                        (activePlayer?.isLeft == true) ||
                         (game.currentTurnUid.isNotBlank() && game.currentTurnUid in game.winners)
-                    if (turnOnFinishedSeat && game.phase != LudoGamePhase.FINISHED && lastRepairAttemptSeq != sig.actionSeq) {
-                        val onlinePlayers = state.orderedPlayers.filter { it.online }
-                        val coordinatorUid = onlinePlayers.minByOrNull { it.seat }?.uid
+                    if (turnOnSkippedSeat && game.phase != LudoGamePhase.FINISHED && lastRepairAttemptSeq != sig.actionSeq) {
+                        val coordinatorUid = pickCoordinatorUid(state)
                         if (coordinatorUid == activeUid || myPlayer?.seat == game.turnSeat) {
                             lastRepairAttemptSeq = sig.actionSeq
                             val snap = currentSnapshotForCommit()
@@ -1602,8 +1677,27 @@ class LudoViewModel(
                         return@collect
                     }
 
+                    // Guard A2: Rapid Offline AI Takeover (< ~0.8s total: 350ms roll -> 300ms best move)
+                    // Strictly NEVER runs for removed ("LEFT") players; aborts instantly if player reconnects!
+                    if (activePlayer != null && !activePlayer.isLeft && !activePlayer.isEffectivelyOnline && game.phase != LudoGamePhase.FINISHED) {
+                        val coordinatorUid = pickCoordinatorUid(state)
+                        if (coordinatorUid == activeUid) {
+                            scheduleRapidOfflineAiStep(
+                                roomCode = roomCode,
+                                expectedSeq = sig.actionSeq,
+                                targetSeat = activePlayer.seat,
+                                targetUid = activePlayer.uid,
+                                phase = game.phase
+                            )
+                        }
+                        return@collect
+                    } else {
+                        rapidAiJob?.cancel()
+                    }
+
                     // Guard B: Active local player stuck in MOVE phase with invalid diceValue !in 1..6
                     val isMyTurn = myPlayer != null &&
+                        !myPlayer.isLeft &&
                         game.turnSeat == myPlayer.seat &&
                         (game.currentTurnUid.isBlank() || game.currentTurnUid == activeUid)
                     if (isMyTurn && game.phase == LudoGamePhase.MOVE && game.diceValue !in 1..6) {
@@ -1630,11 +1724,89 @@ class LudoViewModel(
                         return@collect
                     }
 
-                    // Guard C: Valid MOVE phase for local player -> zero-move auto-pass (with 1 retry) or single-move pacing hold
+                    // Guard C: Valid MOVE phase for local player -> zero-move auto-pass (with 1 retry)
                     if (isMyTurn && game.phase == LudoGamePhase.MOVE) {
                         scheduleAutoActionIfNeeded(roomCode, game)
                     }
                 }
+        }
+    }
+
+    /**
+     * Rapid Offline AI Takeover:
+     * - ROLL phase: waits 350ms (plus brief animation remainder capped at 350ms) and commits dice roll.
+     * - MOVE phase: waits 300ms and executes best legal move (or passes turn if 0 moves).
+     * Total offline turn stays under ~0.8s and immediately yields control if the player reconnects.
+     */
+    private fun scheduleRapidOfflineAiStep(
+        roomCode: String,
+        expectedSeq: Long,
+        targetSeat: Int,
+        targetUid: String,
+        phase: LudoGamePhase
+    ) {
+        rapidAiJob?.cancel()
+        rapidAiJob = viewModelScope.launch {
+            val stepDelay = if (phase == LudoGamePhase.ROLL) 350L else 300L
+            delay(stepDelay)
+            val latest = _boardState.value
+            val latestPlayer = latest.playerBySeat(targetSeat) ?: return@launch
+            if (latest.meta?.status != LudoRoomStatus.PLAYING) return@launch
+            if (canonicalActionSeq(latest.game) != expectedSeq) return@launch
+            if (latest.game.turnSeat != targetSeat || latest.game.phase != phase) return@launch
+            if (latestPlayer.isLeft || latestPlayer.isEffectivelyOnline) return@launch
+            if (pickCoordinatorUid(latest) != effectiveUserId()) return@launch
+
+            val snap = currentSnapshotForCommit() ?: return@launch
+            val overrides = _adminOverrides.value
+            val nowMs = serverNowMs()
+            if (phase == LudoGamePhase.ROLL) {
+                repository.rollDice(
+                    roomCode = roomCode,
+                    seat = targetSeat,
+                    dice = null,
+                    actorUid = targetUid,
+                    resetMissedTurns = false,
+                    ignoreTripleSixPenalty = false,
+                    currentSnapshot = snap,
+                    serverNowMs = nowMs,
+                    cachedAdminOverrides = overrides
+                ).onFailure { err ->
+                    reportDebugError("OfflineAiRoll", err)
+                }
+            } else if (phase == LudoGamePhase.MOVE) {
+                val bestToken = LudoEngine.chooseSmartAutoMove(
+                    game = latest.game,
+                    seat = targetSeat,
+                    dice = latest.game.diceValue,
+                    shieldedSeats = overrides.shieldedSeats,
+                    isSixPlayer = latest.isSixPlayerBoard,
+                    excludedSeats = latest.leftSeats
+                )
+                if (bestToken != null) {
+                    repository.moveToken(
+                        roomCode = roomCode,
+                        seat = targetSeat,
+                        tokenIdx = bestToken,
+                        actorUid = targetUid,
+                        resetMissedTurns = false,
+                        currentSnapshot = snap,
+                        serverNowMs = nowMs,
+                        cachedAdminOverrides = overrides
+                    ).onFailure { err ->
+                        reportDebugError("OfflineAiMove", err)
+                    }
+                } else {
+                    repository.passTurn(
+                        roomCode = roomCode,
+                        expectedSeq = expectedSeq,
+                        currentSnapshot = snap,
+                        serverNowMs = nowMs
+                    ).onFailure { err ->
+                        reportDebugError("OfflineAiPass", err)
+                    }
+                }
+            }
         }
     }
 
@@ -1664,7 +1836,7 @@ class LudoViewModel(
                 showBanner("💀 $moverName burned 3 SIXES!", kind = LudoBannerKind.ERROR, durationMs = 1_800L)
             }
             LudoActionType.CAPTURE -> {
-                val victimName = if (action.capturedSeat in 0..3) {
+                val victimName = if (action.capturedSeat in 0..5) {
                     state.playerBySeat(action.capturedSeat)?.let {
                         it.displayName.ifBlank { it.handle }
                     } ?: LudoSeat.fromIndex(action.capturedSeat).label
@@ -1679,11 +1851,12 @@ class LudoViewModel(
                 showBanner(cutMsg, kind = LudoBannerKind.CAPTURE, durationMs = 2_200L)
             }
             LudoActionType.MOVE -> {
-                if (action.toStep == LudoEngine.HOME_STEP) {
+                val isSixPlayer = state.isSixPlayerBoard
+                if (action.toStep == LudoEngine.homeStep(isSixPlayer)) {
                     showBanner("✨ $moverName reached Home! +1 Roll", kind = LudoBannerKind.HOME, durationMs = 1_800L)
                 } else {
-                    val landedGlobal = LudoEngine.toGlobalOuterIndex(action.seat, action.toStep)
-                    if (landedGlobal != null && landedGlobal in LudoEngine.STAR_GLOBAL_INDICES) {
+                    val landedGlobal = LudoEngine.toGlobalOuterIndex(action.seat, action.toStep, isSixPlayer)
+                    if (landedGlobal != null && landedGlobal in LudoEngine.starGlobalIndices(isSixPlayer)) {
                         showBanner("⭐ $moverName landed on Safe Star!", kind = LudoBannerKind.EVENT, durationMs = 1_800L)
                     }
                 }
@@ -1824,7 +1997,7 @@ class LudoViewModel(
 
         autoActionJob?.cancel()
         val animWaitMs = (estimatedAnimEndAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-        val valid = LudoEngine.getValidTokenIndices(game, myPlayer.seat, game.diceValue)
+        val valid = LudoEngine.getValidTokenIndices(game, myPlayer.seat, game.diceValue, state.isSixPlayerBoard)
 
         if (valid.isEmpty()) {
             showBanner("No valid moves")
@@ -1896,33 +2069,20 @@ class LudoViewModel(
             it.copy(turnRemainingFraction = fraction, turnRemainingSeconds = seconds)
         }
 
-        // Track if active player is offline for >=5 seconds
+        // Removed ("LEFT") players are NEVER driven by timeout AI; offline non-left players are handled rapidly (<0.8s)
         val activePlayer = state.playerBySeat(game.turnSeat)
-        val activeOfflineLongEnough = if (activePlayer != null && !activePlayer.online) {
-            if (offlineTrackedSeat != game.turnSeat || offlineStartMs == null) {
-                offlineTrackedSeat = game.turnSeat
-                offlineStartMs = nowServerMs
-                false
-            } else {
-                (nowServerMs - (offlineStartMs ?: nowServerMs)) >= LudoEngine.OFFLINE_GRACE_MS
-            }
-        } else {
-            offlineTrackedSeat = -1
-            offlineStartMs = null
-            false
-        }
+        if (activePlayer == null || activePlayer.isLeft) return
+        if (!activePlayer.isEffectivelyOnline) return
 
-        // Require a full 5-second server-clock grace buffer past turnExpiresAt before any peer triggers timeout skip
+        // Require a full 5-second server-clock grace buffer past turnExpiresAt before any peer triggers AFK timeout skip
         val timedOut = nowServerMs > effectiveExpiresAt + 5_000L
-        if (!timedOut && !activeOfflineLongEnough) return
+        if (!timedOut) return
         if (state.isAnimatingOrSubmitting || state.isDiceRollingOptimistic) return
         if (SystemClock.elapsedRealtime() < estimatedAnimEndAtMs) return
         val actionSeq = canonicalActionSeq(game)
         if (lastTimeoutAttemptSeq == actionSeq) return
 
-        // Deterministic seat-based coordinator (identical for Host, Admin, and Client — zero isHost branching)
-        val onlinePlayers = state.orderedPlayers.filter { it.online }
-        val coordinatorUid = onlinePlayers.minByOrNull { it.seat }?.uid ?: return
+        val coordinatorUid = pickCoordinatorUid(state) ?: return
 
         if (coordinatorUid == effectiveUserId()) {
             lastTimeoutAttemptSeq = actionSeq
@@ -2015,6 +2175,7 @@ class LudoViewModel(
         timerJob?.cancel()
         turnHealthJob?.cancel()
         autoActionJob?.cancel()
+        rapidAiJob?.cancel()
         bannerClearJob?.cancel()
         missingVerifyJob?.cancel()
         submittingSafetyJob?.cancel()
@@ -2029,6 +2190,7 @@ class LudoViewModel(
         timerJob = null
         turnHealthJob = null
         autoActionJob = null
+        rapidAiJob = null
         bannerClearJob = null
         missingVerifyJob = null
         submittingSafetyJob = null

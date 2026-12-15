@@ -2,6 +2,7 @@ package com.example.ui
 
 import com.example.ui.theme.morganArrival
 import com.example.ui.theme.MorganTabHeaderBackdrop
+import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.morganEngraving
 import com.example.ui.theme.homeSky
 import androidx.compose.animation.AnimatedVisibility
@@ -256,12 +257,13 @@ fun ChatListPane(
         // Locked outer Column: fixed top header, fixed filter row, presence-only live rail,
         // and weight(1f) content viewport with zero animateContentSize().
         Column(modifier = Modifier.fillMaxSize()) {
-            // Home masthead
+            // Home masthead (pushed cleanly below status bar & dynamic pill cutouts)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding().morganArrival()
-                    .padding(top = 12.dp, bottom = 8.dp)
+                    .safeCutoutTopPadding(extraTop = 14.dp)
+                    .morganArrival()
+                    .padding(bottom = 8.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -331,7 +333,7 @@ fun ChatListPane(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
                 // GPU-only drawBehind GentleDeckSpring sliding pill bar: All | Unread | Voice Live
                 val unreadChatsCount = homeLists.unreadCount

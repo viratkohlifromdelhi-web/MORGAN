@@ -31,7 +31,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -50,6 +54,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,7 +74,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -190,6 +197,44 @@ fun RoomDjSheet(
         (!isInActiveVoice && soloState.isPlaying) ||
         (roomDjState?.isPlaying == true)
 
+    // Smooth top radial ambient glow tinted by the active playing track's artwork/genre palette
+    val activeGlowTarget = remember(
+        isInActiveVoice,
+        localDj.activeTrack,
+        roomDjState?.trackId,
+        roomDjState?.title,
+        roomDjState?.isActive,
+        soloState.activeTrack,
+        soloState.isActive,
+        palette.accent
+    ) {
+        val activeLocalTrack = if (isInActiveVoice && localDj.isBroadcasting) localDj.activeTrack else null
+        val activeSoloTrack = if (!isInActiveVoice && soloState.isActive) soloState.activeTrack else null
+        when {
+            activeLocalTrack != null -> resolveTrackAmbientColor(activeLocalTrack)
+            activeSoloTrack != null -> resolveTrackAmbientColor(activeSoloTrack)
+            isInActiveVoice && roomDjState != null && roomDjState.isActive -> {
+                if (roomDjState.sourceType == DjSourceType.RADIO) {
+                    resolveRadioStationTileStyle(roomDjState.title, roomDjState.trackId).accentColor
+                } else {
+                    resolveGenreArtStyle(
+                        title = roomDjState.title,
+                        subtitle = roomDjState.subtitle,
+                        tags = "",
+                        sourceType = roomDjState.sourceType,
+                        seedKey = roomDjState.trackId
+                    ).badgeAccent
+                }
+            }
+            else -> palette.accent
+        }
+    }
+    val ambientGlowColor by animateColorAsState(
+        targetValue = activeGlowTarget,
+        animationSpec = tween(durationMillis = 420),
+        label = "dj_sheet_ambient_glow"
+    )
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -200,6 +245,18 @@ fun RoomDjSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.sheetBg)
+                    .drawBehind {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    ambientGlowColor.copy(alpha = 0.14f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.5f, size.height * 2.4f),
+                                radius = size.width * 0.85f
+                            )
+                        )
+                    }
                     .padding(top = 10.dp, bottom = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -219,6 +276,20 @@ fun RoomDjSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.86f)
+                .drawBehind {
+                    val glowRadius = (size.width * 0.85f).coerceAtLeast(1f)
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                ambientGlowColor.copy(alpha = 0.14f),
+                                ambientGlowColor.copy(alpha = 0.05f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.5f, 0f),
+                            radius = glowRadius
+                        )
+                    )
+                }
                 .navigationBarsPadding()
         ) {
             // 1. Sleek Header: Animated Equalizer + Room DJ + Live Mode Badge + 34.dp Close Pill
@@ -306,9 +377,9 @@ fun RoomDjSheet(
                     }
                     Text(
                         text = if (isLiveRoomMode) {
-                            "Streaming directly into active voice room"
+                            "Broadcasting live to room"
                         } else {
-                            "Listen solo anywhere · Join voice anytime to broadcast"
+                            "Solo mode · Join voice to broadcast"
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                         color = palette.textSecondary,
@@ -543,7 +614,10 @@ fun RoomDjSheet(
                 ) {
                     when {
                         isLoading -> {
-                            DjTrackShimmerList(palette = palette)
+                            DjTrackShimmerList(
+                                palette = palette,
+                                isRadioGrid = activeSource == DjSourceType.RADIO
+                            )
                         }
                         errorMessage != null -> {
                             Column(
@@ -598,18 +672,94 @@ fun RoomDjSheet(
                                 )
                             }
                         }
-                        else -> {
-                            LazyColumn(
+                        activeSource == DjSourceType.RADIO -> {
+                            // Distinct 2-Column Visual Card Grid for Live Radio
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
                                 contentPadding = PaddingValues(
                                     start = 18.dp,
                                     end = 18.dp,
                                     top = 4.dp,
                                     bottom = 14.dp
                                 ),
-                                verticalArrangement = Arrangement.spacedBy(9.dp),
-                                modifier = Modifier.fillMaxSize()
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("room_dj_radio_grid")
                             ) {
                                 items(tracks, key = { "${it.sourceType.wireValue}_${it.id}" }) { track ->
+                                    val isCurrentVoice = isInActiveVoice && (
+                                        localDj.activeTrack?.id == track.id ||
+                                            (roomDjState?.trackId == track.id && roomDjState.isActive)
+                                        )
+                                    val isCurrentSolo = !isInActiveVoice &&
+                                        soloState.isActive &&
+                                        soloState.activeTrack?.id == track.id
+                                    val isCurrent = isCurrentVoice || isCurrentSolo
+
+                                    val isBufferingThis = if (isInActiveVoice) {
+                                        localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.BUFFERING
+                                    } else {
+                                        isCurrentSolo && soloState.isBuffering
+                                    }
+                                    val isPlayingThis = if (isInActiveVoice) {
+                                        (localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.PLAYING) ||
+                                            (localDj.activeTrack?.id != track.id && roomDjState?.trackId == track.id && roomDjState.isPlaying)
+                                    } else {
+                                        isCurrentSolo && soloState.isPlaying
+                                    }
+
+                                    LiveRadioGridCard(
+                                        track = track,
+                                        isCurrent = isCurrent,
+                                        isPlaying = isPlayingThis,
+                                        isBuffering = isBufferingThis,
+                                        palette = palette,
+                                        onClick = {
+                                            FeedbackManager.playUiTap()
+                                            if (isInActiveVoice) {
+                                                if (localDj.activeTrack?.id == track.id &&
+                                                    (localDj.status == DjPlaybackStatus.PLAYING || localDj.status == DjPlaybackStatus.PAUSED)
+                                                ) {
+                                                    VoiceCallManager.togglePauseResume()
+                                                } else {
+                                                    VoiceCallManager.playTrack(track = track, djUsername = djUsername)
+                                                }
+                                            } else {
+                                                if (isCurrentSolo &&
+                                                    (soloState.status == DjPlaybackStatus.PLAYING || soloState.status == DjPlaybackStatus.PAUSED)
+                                                ) {
+                                                    SoloMusicPlayer.togglePauseResume()
+                                                } else {
+                                                    SoloMusicPlayer.playTrack(track = track)
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            // Continuous sleek borderless list rows for On-Demand tracks
+                            val dividerColor = if (palette.isDark) {
+                                Color.White.copy(alpha = 0.05f)
+                            } else {
+                                palette.borderSubtle.copy(alpha = 0.55f)
+                            }
+                            LazyColumn(
+                                contentPadding = PaddingValues(
+                                    start = 10.dp,
+                                    end = 10.dp,
+                                    top = 4.dp,
+                                    bottom = 14.dp
+                                ),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                itemsIndexed(
+                                    items = tracks,
+                                    key = { _, it -> "${it.sourceType.wireValue}_${it.id}" }
+                                ) { index, track ->
                                     val isCurrentVoice = isInActiveVoice && (
                                         localDj.activeTrack?.id == track.id ||
                                             (roomDjState?.trackId == track.id && roomDjState.isActive)
@@ -658,6 +808,14 @@ fun RoomDjSheet(
                                             }
                                         }
                                     )
+
+                                    if (!isCurrent && index < tracks.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.8.dp,
+                                            color = dividerColor,
+                                            modifier = Modifier.padding(start = 72.dp, end = 12.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -754,6 +912,270 @@ private fun DjSegmentTab(
     }
 }
 
+private data class RadioStationTileStyle(
+    val brush: Brush,
+    val accentColor: Color,
+    val monogram: String
+)
+
+private val RADIO_STOP_WORDS = setOf(
+    "radio", "station", "live", "online", "music", "the", "of", "and",
+    "india", "hindi", "bollywood", "stream", "channel", "hd"
+)
+
+private val RADIO_DECADE_REGEX = Regex("""(?i)\b(?:19|20)?([5-9]0|00|10|20)'?s\b""")
+
+/**
+ * Extracts a crisp 2–3 character station monogram from a radio station name
+ * (e.g., "Bollywood 2010's" -> "10s", "Nostalgic Bollywood 90s" -> "90s",
+ * "Radio Udaan" -> "UD", "Hum FM 106.2" -> "FM", "Kumar Sanu Radio" -> "KS").
+ */
+internal fun extractRadioMonogram(stationName: String): String {
+    val trimmed = stationName.trim()
+    if (trimmed.isEmpty()) return "FM"
+
+    val decadeMatch = RADIO_DECADE_REGEX.find(trimmed)
+    if (decadeMatch != null) {
+        return "${decadeMatch.groupValues[1]}s"
+    }
+
+    val rawTokens = trimmed
+        .split(Regex("""[^A-Za-z0-9]+"""))
+        .filter { it.isNotBlank() }
+
+    val letterTokens = rawTokens.filter { token -> token.any { it.isLetter() } }
+    val meaningful = letterTokens.filterNot { it.lowercase() in RADIO_STOP_WORDS }
+    val pool = if (meaningful.isNotEmpty()) meaningful else letterTokens
+
+    if (pool.isEmpty()) return "FM"
+    if (pool.any { it.equals("fm", ignoreCase = true) } && pool.size <= 2) {
+        val nonFm = pool.firstOrNull { !it.equals("fm", ignoreCase = true) }
+        return if (nonFm != null && nonFm.length <= 2) "FM" else "FM"
+    }
+    if (pool.size == 1) {
+        val word = pool.first()
+        return word.take(2).uppercase()
+    }
+    return "${pool[0].first().uppercaseChar()}${pool[1].first().uppercaseChar()}"
+}
+
+/**
+ * Deterministic multi-color gradient tile hashed from the station name so adjacent
+ * stations never display the same fallback artwork.
+ */
+private fun resolveRadioStationTileStyle(
+    stationName: String,
+    seedKey: String
+): RadioStationTileStyle {
+    val palettes = listOf(
+        Triple(Color(0xFFE85D2A), Color(0xFFB91C1C), Color(0xFFFB923C)), // Sunset Terracotta
+        Triple(Color(0xFF7C3AED), Color(0xFF4338CA), Color(0xFFA78BFA)), // Deep Violet
+        Triple(Color(0xFF059669), Color(0xFF0F766E), Color(0xFF34D399)), // Emerald Teal
+        Triple(Color(0xFF2563EB), Color(0xFF4F46E5), Color(0xFF60A5FA)), // Royal Indigo
+        Triple(Color(0xFFDC2626), Color(0xFFD97706), Color(0xFFFBBF24)), // Crimson Gold
+        Triple(Color(0xFFDB2777), Color(0xFF9333EA), Color(0xFFF472B6)), // Magenta Rose
+        Triple(Color(0xFF0891B2), Color(0xFF1D4ED8), Color(0xFF22D3EE)), // Ocean Cyan
+        Triple(Color(0xFFEA580C), Color(0xFFBE185D), Color(0xFFFDBA74))  // Amber Berry
+    )
+    val hash = (stationName.trim().lowercase().hashCode() * 31 + seedKey.hashCode()) and 0x7FFFFFFF
+    val pick = palettes[hash % palettes.size]
+    return RadioStationTileStyle(
+        brush = Brush.linearGradient(listOf(pick.first, pick.second)),
+        accentColor = pick.third,
+        monogram = extractRadioMonogram(stationName)
+    )
+}
+
+private fun resolveTrackAmbientColor(track: DjTrack): Color {
+    return if (track.sourceType == DjSourceType.RADIO) {
+        resolveRadioStationTileStyle(track.title, track.id).accentColor
+    } else {
+        resolveGenreArtStyle(
+            title = track.title,
+            subtitle = track.subtitle,
+            tags = track.tags,
+            sourceType = track.sourceType,
+            seedKey = track.id
+        ).badgeAccent
+    }
+}
+
+/**
+ * Distinct 2-column visual station card for Live Radio with deterministic gradient monogram tiles,
+ * tap-anywhere playback (zero repetitive idle play circles), and active-only glow + equalizer.
+ */
+@Composable
+private fun LiveRadioGridCard(
+    track: DjTrack,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    palette: RoomDjPalette,
+    onClick: () -> Unit
+) {
+    val tileStyle = remember(track.id, track.title) {
+        resolveRadioStationTileStyle(stationName = track.title, seedKey = track.id)
+    }
+    var artworkLoaded by remember(track.artworkUrl) { mutableStateOf(false) }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = if (isCurrent) palette.cardActiveBg else palette.cardBg,
+        border = if (isCurrent) {
+            BorderStroke(1.dp, palette.accent.copy(alpha = 0.68f))
+        } else {
+            null
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("room_dj_track_card_${track.id}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                // 52.dp Station Artwork or Unique Multi-Color Monogram Tile + Subtle LIVE Corner Dot
+                Box(modifier = Modifier.size(52.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(tileStyle.brush),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!artworkLoaded) {
+                            Text(
+                                text = tileStyle.monogram,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = if (tileStyle.monogram.length >= 3) 16.sp else 18.sp,
+                                    letterSpacing = (-0.5).sp
+                                ),
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                        if (track.artworkUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = track.artworkUrl,
+                                contentDescription = track.title,
+                                contentScale = ContentScale.Crop,
+                                onSuccess = { artworkLoaded = true },
+                                onError = { artworkLoaded = false },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(14.dp))
+                            )
+                        }
+                    }
+
+                    // Tiny subtle LIVE indicator corner dot
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (isPlaying) palette.accent else Color(0xFFEF4444))
+                    )
+                }
+
+                // Active-only equalizer / buffering / paused badge (no idle play button clutter!)
+                when {
+                    isBuffering -> {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .size(18.dp)
+                        )
+                    }
+                    isPlaying -> {
+                        AnimatedEqualizerBars(
+                            isPlaying = true,
+                            barColor = palette.accent,
+                            barCount = 4,
+                            barWidth = 2.8.dp,
+                            maxHeight = 16.dp,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    isCurrent -> {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(palette.accentSoft),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Resume ${track.title}",
+                                tint = palette.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.surfaceInput)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "LIVE",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 8.5.sp,
+                                    letterSpacing = 0.4.sp
+                                ),
+                                color = palette.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp,
+                        lineHeight = 17.sp
+                    ),
+                    color = if (isCurrent) palette.accent else palette.textPrimary,
+                    maxLines = 2,
+                    minLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = track.subtitle.ifBlank { "Live Radio" },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Clean tap-anywhere borderless row for On-Demand tracks.
+ * Idle rows stay continuous & uncluttered without repetitive Play circles; the currently playing
+ * track stands out with an elevated tinted surface, soft accent border, and animated 4-bar equalizer.
+ */
 @Composable
 private fun DjTrackRowCard(
     track: DjTrack,
@@ -775,24 +1197,25 @@ private fun DjTrackRowCard(
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        color = if (isCurrent) palette.cardActiveBg else palette.cardBg,
+        shape = RoundedCornerShape(14.dp),
+        color = if (isCurrent) palette.cardActiveBg else Color.Transparent,
         border = if (isCurrent) BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)) else null,
         modifier = Modifier
             .fillMaxWidth()
+            .padding(vertical = if (isCurrent) 2.dp else 0.dp)
             .testTag("room_dj_track_card_${track.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 48.dp Cover Art or Vibrant Genre-Coded Gradient Badge
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(artStyle.brush),
                 contentAlignment = Alignment.Center
             ) {
@@ -809,7 +1232,7 @@ private fun DjTrackRowCard(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(12.dp))
                     )
                 }
             }
@@ -860,38 +1283,41 @@ private fun DjTrackRowCard(
                 }
             }
 
-            Spacer(modifier = Modifier.width(10.dp))
-
-            when {
-                isBuffering -> {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        color = palette.accent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                isPlaying -> {
-                    AnimatedEqualizerBars(
-                        isPlaying = true,
-                        barColor = palette.accent,
-                        barWidth = 3.dp,
-                        maxHeight = 18.dp
-                    )
-                }
-                else -> {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (isCurrent) palette.accent else palette.accentSoft),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Play ${track.title}",
-                            tint = if (isCurrent) palette.onAccent else palette.accent,
-                            modifier = Modifier.size(19.dp)
+            // Show indicator ONLY on the currently active track (frees ~48.dp for idle titles)
+            if (isBuffering || isPlaying || isCurrent) {
+                Spacer(modifier = Modifier.width(10.dp))
+                when {
+                    isBuffering -> {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                            modifier = Modifier.size(18.dp)
                         )
+                    }
+                    isPlaying -> {
+                        AnimatedEqualizerBars(
+                            isPlaying = true,
+                            barColor = palette.accent,
+                            barCount = 4,
+                            barWidth = 2.8.dp,
+                            maxHeight = 16.dp
+                        )
+                    }
+                    isCurrent -> {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(palette.accentSoft),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Resume ${track.title}",
+                                tint = palette.accent,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -947,12 +1373,22 @@ private fun DjDeckBar(
                     soloState.isBuffering
                 }
                 val volumePercent = if (showLocalVoiceDeck) localDj.musicVolume else soloState.volume
+                val displayTitle = if (activeTrack.sourceType == DjSourceType.VAULT) {
+                    cleanTrackDisplayName(activeTrack.title).ifBlank { activeTrack.title }
+                } else {
+                    activeTrack.title
+                }
+                val displaySubtitle = if (activeTrack.sourceType == DjSourceType.VAULT) {
+                    cleanTrackDisplayName(activeTrack.subtitle).ifBlank { "Community Vault" }
+                } else {
+                    activeTrack.subtitle
+                }
                 val statusSubtitle = when {
                     showLocalVoiceDeck && isBuffering -> "● Live in room · Buffering…"
-                    showLocalVoiceDeck && isPlaying -> "● Live in room · ${activeTrack.subtitle}"
+                    showLocalVoiceDeck && isPlaying -> "● Live in room · $displaySubtitle"
                     showLocalVoiceDeck -> "● Live in room · Paused"
                     isBuffering -> "Solo listen · Buffering…"
-                    isPlaying -> "Solo listen · ${activeTrack.subtitle}"
+                    isPlaying -> "Solo listen · $displaySubtitle"
                     else -> "Solo listen · Paused"
                 }
 
@@ -981,7 +1417,7 @@ private fun DjDeckBar(
                                     .clipToBounds()
                             ) {
                                 Text(
-                                    text = activeTrack.title,
+                                    text = displayTitle,
                                     style = MaterialTheme.typography.titleSmall.copy(
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 13.5.sp
@@ -1339,56 +1775,99 @@ private fun SlimDjSlider(
 }
 
 @Composable
-private fun DjTrackShimmerList(palette: RoomDjPalette) {
+private fun DjTrackShimmerList(
+    palette: RoomDjPalette,
+    isRadioGrid: Boolean = false
+) {
     val shimmer = rememberShimmerModifier()
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 18.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
-    ) {
-        repeat(6) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(palette.cardBg)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
+    if (isRadioGrid) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            repeat(3) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    repeat(2) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(palette.cardBg)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .then(shimmer)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.82f)
+                                        .height(13.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .then(shimmer)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.55f)
+                                        .height(10.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .then(shimmer)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+        ) {
+            repeat(6) {
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .then(shimmer)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.68f)
-                            .height(14.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .then(shimmer)
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.45f)
-                            .height(11.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .then(shimmer)
-                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.72f)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .then(shimmer)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.45f)
+                                .height(11.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .then(shimmer)
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.width(10.dp))
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .then(shimmer)
-                )
             }
         }
     }

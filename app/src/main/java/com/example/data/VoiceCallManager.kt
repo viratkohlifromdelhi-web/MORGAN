@@ -3,7 +3,9 @@ package com.example.data
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.util.Log
+import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
@@ -34,6 +36,7 @@ enum class VoiceConnectionState {
     RECONNECTING
 }
 
+@Immutable
 data class VoiceParticipant(
     val uid: String = "",
     val displayName: String = "",
@@ -41,6 +44,7 @@ data class VoiceParticipant(
     val joinedAt: Long = 0L
 )
 
+@Immutable
 data class VoiceCallUiState(
     val activeChannelId: String? = null,
     val activeContextLabel: String = "",
@@ -48,6 +52,7 @@ data class VoiceCallUiState(
     val localAgoraUid: Int = 0,
     val connectionState: VoiceConnectionState = VoiceConnectionState.IDLE,
     val isMuted: Boolean = false,
+    val isHostMutedMe: Boolean = false,
     val isSpeakerOn: Boolean = true,
     val isDeafened: Boolean = false,
     val activeAudioRoute: Int = Constants.AUDIO_ROUTE_DEFAULT,
@@ -112,7 +117,9 @@ object VoiceCallManager {
     private const val TAG = "VoiceCallManager"
     private const val VOICE_PRESENCE_ROOT = "voicePresence"
     private const val VOICE_DJ_STATE_ROOT = "voiceDjState"
+    private const val VOICE_CONTROLS_ROOT = "voiceControls"
     private const val SPEAKING_VOLUME_THRESHOLD = 15
+    private const val SPEAKING_UI_THROTTLE_MS = 180L
     private const val TOKEN_EXPIRE_SECONDS = 86_400
     private const val DEFAULT_DJ_VOLUME = 30
     private const val DJ_STREAM_UNAVAILABLE_MSG = "Stream unavailable — try another station or track"
@@ -140,8 +147,53 @@ object VoiceCallManager {
     @Volatile
     private var activeDjStateRef: DatabaseReference? = null
 
+    @Volatile
+    private var activeControlsRef: DatabaseReference? = null
+
+    @Volatile
+    private var activeControlsListener: ValueEventListener? = null
+
+    @Volatile
+    private var activeLocalSpeakTargetRef: DatabaseReference? = null
+
+    @Volatile
+    private var lastSpeakingEmitMs: Long = 0L
+
+    @Volatile
+    private var userDesiredMuted: Boolean = false
+
+    private val knownParticipantUids = LinkedHashSet<String>()
+
     private val _state = MutableStateFlow(VoiceCallUiState())
     val state: StateFlow<VoiceCallUiState> = _state.asStateFlow()
+
+    /**
+     * Isolated 180ms-throttled speaking-ring stream so leaf avatar badges animate smoothly at 60fps
+     * without forcing parent game board Canvases to recompose on every Agora volume callback.
+     */
+    private val _speakingAgoraUidsFlow = MutableStateFlow<Set<Int>>(emptySet())
+    val speakingAgoraUidsFlow: StateFlow<Set<Int>> = _speakingAgoraUidsFlow.asStateFlow()
+
+    /** Remote Firebase UIDs muted strictly on this local device. */
+    private val _locallyMutedUids = MutableStateFlow<Set<String>>(emptySet())
+    val locallyMutedUids: StateFlow<Set<String>> = _locallyMutedUids.asStateFlow()
+
+    /**
+     * Local player's active "Speak To" target UIDs.
+     * Empty set means speaking to **Everyone** ("ALL").
+     */
+    private val _speakTargetUids = MutableStateFlow<Set<String>>(emptySet())
+    val speakTargetUids: StateFlow<Set<String>> = _speakTargetUids.asStateFlow()
+
+    /** Firebase UIDs globally muted for everybody in the current room by the Room Host. */
+    private val _hostMutedUids = MutableStateFlow<Set<String>>(emptySet())
+    val hostMutedUids: StateFlow<Set<String>> = _hostMutedUids.asStateFlow()
+
+    /**
+     * Synced map of remote speaker UID -> selected target UIDs (`null` means `"ALL"`).
+     */
+    private val _remoteSpeakTargets = MutableStateFlow<Map<String, Set<String>?>>(emptyMap())
+    val remoteSpeakTargets: StateFlow<Map<String, Set<String>?>> = _remoteSpeakTargets.asStateFlow()
 
     private val _djState = MutableStateFlow(LocalDjControlState(musicVolume = DEFAULT_DJ_VOLUME))
     val djState: StateFlow<LocalDjControlState> = _djState.asStateFlow()
@@ -179,6 +231,294 @@ object VoiceCallManager {
 
     fun clearDjToast() {
         _djState.update { it.copy(toastMessage = null) }
+    }
+
+    /**
+     * Registers all known Firebase UIDs in the active game room so Agora per-remote mute rules
+     * apply deterministically even as players join or reconnect.
+     */
+    fun registerRoomParticipantUids(uids: Collection<String>) {
+        var changed = false
+        synchronized(engineLock) {
+            for (raw in uids) {
+                val clean = raw.trim()
+                if (clean.isNotBlank() && knownParticipantUids.add(clean)) {
+                    changed = true
+                }
+            }
+            if (changed && _state.value.isInVoice) {
+                applyEffectiveRemoteMutesLocked()
+            }
+        }
+    }
+
+    /**
+     * 1. Mute/unmute a remote player strictly on THIS device only.
+     */
+    fun toggleLocalMute(targetUid: String) {
+        val cleanUid = targetUid.trim()
+        val current = _state.value
+        if (cleanUid.isBlank() || cleanUid == current.localFirebaseUid) return
+        val next = _locallyMutedUids.value.let { existing ->
+            if (cleanUid in existing) existing - cleanUid else existing + cleanUid
+        }
+        _locallyMutedUids.value = next
+        synchronized(engineLock) {
+            knownParticipantUids.add(cleanUid)
+            if (_state.value.isInVoice) {
+                applyEffectiveRemoteMutesLocked()
+            }
+        }
+        if (cleanUid in next) {
+            _speakingAgoraUidsFlow.update { it - toAgoraUid(cleanUid) }
+        }
+    }
+
+    /**
+     * 2. Selective "Speak To" targeting: empty set = Everyone ("ALL"); non-empty = only those UIDs.
+     */
+    fun setSpeakTargetUids(targetUids: Set<String>) {
+        val current = _state.value
+        val myUid = current.localFirebaseUid?.trim().orEmpty()
+        val cleaned = targetUids
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it != myUid }
+            .toSet()
+        _speakTargetUids.value = cleaned
+        val channelId = current.activeChannelId
+        if (current.isInVoice && !channelId.isNullOrBlank() && myUid.isNotBlank()) {
+            publishSpeakTargetsToRtdb(channelId, myUid, cleaned)
+        }
+    }
+
+    fun toggleSpeakTarget(targetUid: String) {
+        val clean = targetUid.trim()
+        val myUid = _state.value.localFirebaseUid?.trim().orEmpty()
+        if (clean.isBlank() || clean == myUid) return
+        val existing = _speakTargetUids.value
+        val next = if (clean in existing) existing - clean else existing + clean
+        setSpeakTargetUids(next)
+    }
+
+    fun resetSpeakTargetsToEveryone() {
+        setSpeakTargetUids(emptySet())
+    }
+
+    /**
+     * 3. Room Creator (Host/Admin) global mute/unmute for everybody in the room.
+     * Caller MUST verify `hostUid == currentUserId` before invoking.
+     */
+    fun setHostGlobalMute(channelId: String, targetUid: String, muted: Boolean) {
+        val sanitized = sanitizeChannelId(channelId)
+        val cleanTarget = targetUid.trim()
+        if (sanitized.isBlank() || cleanTarget.isBlank()) return
+        runCatching {
+            val ref = FirebaseProvider.rtdb()
+                .getReference(VOICE_CONTROLS_ROOT)
+                .child(sanitized)
+                .child("hostMuted")
+                .child(cleanTarget)
+            if (muted) {
+                ref.setValue(true)
+            } else {
+                ref.removeValue()
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to update hostMuted[$sanitized/$cleanTarget]=$muted", err)
+        }
+    }
+
+    fun clearRoomVoiceControls(channelId: String) {
+        val sanitized = sanitizeChannelId(channelId)
+        if (sanitized.isBlank()) return
+        runCatching {
+            FirebaseProvider.rtdb()
+                .getReference(VOICE_CONTROLS_ROOT)
+                .child(sanitized)
+                .removeValue()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to clear voiceControls[$sanitized]", err)
+        }
+    }
+
+    private fun attachVoiceControlsObserver(sanitizedChannel: String) {
+        detachVoiceControlsObserver()
+        val authUser = FirebaseProvider.getAuth().getOrNull()?.currentUser ?: return
+        if (authUser.uid.isBlank()) return
+
+        runCatching {
+            val ref = FirebaseProvider.rtdb()
+                .getReference(VOICE_CONTROLS_ROOT)
+                .child(sanitizedChannel)
+            val listener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val hostMuted = LinkedHashSet<String>()
+                    val hostSnap = snapshot.child("hostMuted")
+                    for (child in hostSnap.children) {
+                        val uid = child.key?.trim().orEmpty()
+                        val isMuted = child.value as? Boolean ?: false
+                        if (uid.isNotBlank() && isMuted) {
+                            hostMuted.add(uid)
+                        }
+                    }
+
+                    val speakTargetsMap = LinkedHashMap<String, Set<String>?>()
+                    val speakSnap = snapshot.child("speakTargets")
+                    for (child in speakSnap.children) {
+                        val speakerUid = child.key?.trim().orEmpty()
+                        if (speakerUid.isBlank()) continue
+                        val rawVal = child.value
+                        when (rawVal) {
+                            is String -> {
+                                if (rawVal.equals("ALL", ignoreCase = true) || rawVal.isBlank()) {
+                                    speakTargetsMap[speakerUid] = null
+                                } else {
+                                    val parsed = rawVal.split(",")
+                                        .map { it.trim() }
+                                        .filter { it.isNotBlank() }
+                                        .toSet()
+                                    speakTargetsMap[speakerUid] = parsed.ifEmpty { null }
+                                }
+                            }
+                            is Map<*, *> -> {
+                                val parsed = rawVal.entries
+                                    .filter { it.value == true }
+                                    .mapNotNull { it.key?.toString()?.trim()?.takeIf { k -> k.isNotBlank() } }
+                                    .toSet()
+                                speakTargetsMap[speakerUid] = parsed.ifEmpty { null }
+                            }
+                            else -> speakTargetsMap[speakerUid] = null
+                        }
+                    }
+
+                    _hostMutedUids.value = hostMuted
+                    _remoteSpeakTargets.value = speakTargetsMap
+
+                    synchronized(engineLock) {
+                        knownParticipantUids.addAll(hostMuted)
+                        knownParticipantUids.addAll(speakTargetsMap.keys)
+                        if (_state.value.isInVoice) {
+                            applyHostLocalMuteLocked()
+                            applyEffectiveRemoteMutesLocked()
+                        }
+                    }
+                }
+
+                override fun onCancelled(error: DatabaseError) {
+                    Log.w(TAG, "voiceControls[$sanitizedChannel] listener cancelled: ${error.message}")
+                }
+            }
+            activeControlsRef = ref
+            activeControlsListener = listener
+            ref.addValueEventListener(listener)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to attach voiceControls observer for $sanitizedChannel", err)
+        }
+    }
+
+    private fun detachVoiceControlsObserver() {
+        val ref = activeControlsRef
+        val listener = activeControlsListener
+        activeControlsRef = null
+        activeControlsListener = null
+        if (ref != null && listener != null) {
+            runCatching { ref.removeEventListener(listener) }
+        }
+        val localTargetRef = activeLocalSpeakTargetRef
+        activeLocalSpeakTargetRef = null
+        if (localTargetRef != null) {
+            runCatching {
+                localTargetRef.onDisconnect().cancel()
+                localTargetRef.removeValue()
+            }
+        }
+    }
+
+    private fun resetGranularVoiceState() {
+        userDesiredMuted = false
+        _locallyMutedUids.value = emptySet()
+        _speakTargetUids.value = emptySet()
+        _hostMutedUids.value = emptySet()
+        _remoteSpeakTargets.value = emptyMap()
+        _speakingAgoraUidsFlow.value = emptySet()
+        synchronized(engineLock) {
+            knownParticipantUids.clear()
+        }
+    }
+
+    private fun publishSpeakTargetsToRtdb(
+        sanitizedChannel: String,
+        firebaseUid: String,
+        targets: Set<String>
+    ) {
+        runCatching {
+            val ref = FirebaseProvider.rtdb()
+                .getReference(VOICE_CONTROLS_ROOT)
+                .child(sanitizedChannel)
+                .child("speakTargets")
+                .child(firebaseUid)
+            activeLocalSpeakTargetRef = ref
+            ref.onDisconnect().removeValue()
+            if (targets.isEmpty()) {
+                ref.setValue("ALL")
+            } else {
+                val payload = LinkedHashMap<String, Boolean>(targets.size)
+                targets.forEach { payload[it] = true }
+                ref.setValue(payload)
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to publish speakTargets[$sanitizedChannel/$firebaseUid]", err)
+        }
+    }
+
+    private fun applyHostLocalMuteLocked() {
+        val current = _state.value
+        val myUid = current.localFirebaseUid ?: return
+        val hostMutedMe = myUid in _hostMutedUids.value
+        if (hostMutedMe) {
+            runCatching { rtcEngine?.muteLocalAudioStream(true) }
+            if (!current.isHostMutedMe || !current.isMuted) {
+                _state.update { it.copy(isHostMutedMe = true, isMuted = true) }
+            }
+            _speakingAgoraUidsFlow.update { it - current.localAgoraUid }
+        } else if (current.isHostMutedMe) {
+            val restoredMuted = userDesiredMuted
+            runCatching { rtcEngine?.muteLocalAudioStream(restoredMuted) }
+            _state.update { it.copy(isHostMutedMe = false, isMuted = restoredMuted) }
+        }
+    }
+
+    private fun isRemoteMutedByRules(remoteUid: String, localUid: String?): Boolean {
+        if (remoteUid.isBlank() || remoteUid == localUid) return false
+        if (_state.value.isDeafened) return true
+        if (remoteUid in _locallyMutedUids.value) return true
+        if (remoteUid in _hostMutedUids.value) return true
+        val remoteTargets = _remoteSpeakTargets.value[remoteUid]
+        if (remoteTargets != null && !localUid.isNullOrBlank() && localUid !in remoteTargets) {
+            return true
+        }
+        return false
+    }
+
+    private fun applyEffectiveRemoteMutesLocked() {
+        val engine = rtcEngine ?: return
+        val current = _state.value
+        if (!current.isInVoice) return
+        val myUid = current.localFirebaseUid
+        val allKnown = LinkedHashSet<String>(knownParticipantUids).apply {
+            addAll(_locallyMutedUids.value)
+            addAll(_hostMutedUids.value)
+            addAll(_remoteSpeakTargets.value.keys)
+        }
+        for (remoteUid in allKnown) {
+            if (remoteUid.isBlank() || remoteUid == myUid) continue
+            val shouldMute = isRemoteMutedByRules(remoteUid, myUid)
+            val remoteAgoraUid = toAgoraUid(remoteUid)
+            runCatching { engine.muteRemoteAudioStream(remoteAgoraUid, shouldMute) }
+            if (shouldMute) {
+                _speakingAgoraUidsFlow.update { it - remoteAgoraUid }
+            }
+        }
     }
 
     /**
@@ -557,6 +897,10 @@ object VoiceCallManager {
                     publishMicrophoneTrack = true
                 }
 
+                // Reset granular voice controls cleanly for the new channel session
+                resetGranularVoiceState()
+                knownParticipantUids.add(safeUid)
+
                 _state.value = VoiceCallUiState(
                     activeChannelId = sanitizedChannel,
                     activeContextLabel = contextLabel.trim().ifBlank { "Live Voice" },
@@ -564,6 +908,7 @@ object VoiceCallManager {
                     localAgoraUid = localAgoraUid,
                     connectionState = VoiceConnectionState.JOINING,
                     isMuted = false,
+                    isHostMutedMe = false,
                     isSpeakerOn = defaultSpeaker,
                     isDeafened = false,
                     activeAudioRoute = if (defaultSpeaker) Constants.AUDIO_ROUTE_SPEAKERPHONE else Constants.AUDIO_ROUTE_EARPIECE,
@@ -590,10 +935,14 @@ object VoiceCallManager {
                     displayName = displayName.trim().ifBlank { "Player" },
                     agoraUid = localAgoraUid
                 )
+                attachVoiceControlsObserver(sanitizedChannel)
+                publishSpeakTargetsToRtdb(sanitizedChannel, safeUid, emptySet())
             } catch (err: Throwable) {
                 Log.e(TAG, "Unexpected Agora joinChannel exception", err)
                 teardownAudioEngineLocked()
                 FeedbackManager.setVoiceDucking(false)
+                detachVoiceControlsObserver()
+                resetGranularVoiceState()
                 clearVoicePresence()
                 _state.value = VoiceCallUiState(
                     errorMessage = "Voice call error: ${err.message ?: "unknown error"}"
@@ -605,9 +954,20 @@ object VoiceCallManager {
     fun toggleMute() {
         val current = _state.value
         if (!current.isInVoice) return
+        // Host global mute locks the target player's mic until Host unmutes them.
+        if (current.isHostMutedMe) {
+            synchronized(engineLock) {
+                runCatching { rtcEngine?.muteLocalAudioStream(true) }
+            }
+            return
+        }
         val nextMuted = !current.isMuted
+        userDesiredMuted = nextMuted
         synchronized(engineLock) {
             runCatching { rtcEngine?.muteLocalAudioStream(nextMuted) }
+        }
+        if (nextMuted) {
+            _speakingAgoraUidsFlow.update { it - current.localAgoraUid }
         }
         _state.update { state ->
             state.copy(
@@ -642,9 +1002,6 @@ object VoiceCallManager {
         val current = _state.value
         if (!current.isInVoice) return
         val nextDeafened = !current.isDeafened
-        synchronized(engineLock) {
-            runCatching { rtcEngine?.muteAllRemoteAudioStreams(nextDeafened) }
-        }
         _state.update { state ->
             state.copy(
                 isDeafened = nextDeafened,
@@ -655,6 +1012,15 @@ object VoiceCallManager {
                 }
             )
         }
+        if (nextDeafened) {
+            _speakingAgoraUidsFlow.update { it.filter { id -> id == current.localAgoraUid }.toSet() }
+        }
+        synchronized(engineLock) {
+            runCatching { rtcEngine?.muteAllRemoteAudioStreams(nextDeafened) }
+            if (!nextDeafened) {
+                applyEffectiveRemoteMutesLocked()
+            }
+        }
     }
 
     fun leaveChannel() {
@@ -663,6 +1029,8 @@ object VoiceCallManager {
         }
         clearDjStateFromRtdb()
         _djState.value = LocalDjControlState(musicVolume = _djState.value.musicVolume)
+        detachVoiceControlsObserver()
+        resetGranularVoiceState()
         clearVoicePresence()
         FeedbackManager.setVoiceDucking(false)
         _state.value = VoiceCallUiState()
@@ -943,9 +1311,13 @@ object VoiceCallManager {
             _state.update { state ->
                 state.copy(remoteAgoraUids = state.remoteAgoraUids + uid)
             }
+            synchronized(engineLock) {
+                applyEffectiveRemoteMutesLocked()
+            }
         }
 
         override fun onUserOffline(uid: Int, reason: Int) {
+            _speakingAgoraUidsFlow.update { it - uid }
             _state.update { state ->
                 state.copy(
                     remoteAgoraUids = state.remoteAgoraUids - uid,
@@ -973,25 +1345,43 @@ object VoiceCallManager {
             val current = _state.value
             if (!current.isInVoice) return
 
+            // 180ms throttle for 60fps board recomposition isolation
+            val nowMs = SystemClock.elapsedRealtime()
+            if (nowMs - lastSpeakingEmitMs < SPEAKING_UI_THROTTLE_MS) return
+            lastSpeakingEmitMs = nowMs
+
+            val myUid = current.localFirebaseUid
+            val mutedAgoraUids = HashSet<Int>()
+            for (uid in _locallyMutedUids.value) mutedAgoraUids.add(toAgoraUid(uid))
+            for (uid in _hostMutedUids.value) mutedAgoraUids.add(toAgoraUid(uid))
+            if (!myUid.isNullOrBlank()) {
+                for ((speakerUid, targets) in _remoteSpeakTargets.value) {
+                    if (targets != null && myUid !in targets) {
+                        mutedAgoraUids.add(toAgoraUid(speakerUid))
+                    }
+                }
+            }
+
             val activeSpeakers = HashSet<Int>()
             for (info in speakers) {
                 if (info.volume > SPEAKING_VOLUME_THRESHOLD) {
                     if (info.uid == 0) {
-                        if (!current.isMuted && current.localAgoraUid != 0) {
+                        if (!current.isMuted && !current.isHostMutedMe && current.localAgoraUid != 0) {
                             activeSpeakers.add(current.localAgoraUid)
                         }
-                    } else if (!current.isDeafened) {
+                    } else if (!current.isDeafened && info.uid !in mutedAgoraUids) {
                         activeSpeakers.add(info.uid)
                     }
                 }
             }
-            if (activeSpeakers != current.speakingAgoraUids) {
-                _state.update { it.copy(speakingAgoraUids = activeSpeakers) }
+            if (activeSpeakers != _speakingAgoraUidsFlow.value) {
+                _speakingAgoraUidsFlow.value = activeSpeakers
             }
         }
 
         override fun onConnectionInterrupted() {
             Log.w(TAG, "Agora connection interrupted; holding voice session for automatic reconnect")
+            _speakingAgoraUidsFlow.value = emptySet()
             _state.update { state ->
                 if (state.activeChannelId == null) state
                 else state.copy(
@@ -1003,6 +1393,7 @@ object VoiceCallManager {
 
         override fun onConnectionLost() {
             Log.w(TAG, "Agora connection lost on 4G/network dip; staying in RECONNECTING for seamless auto-rejoin")
+            _speakingAgoraUidsFlow.value = emptySet()
             _state.update { state ->
                 if (state.activeChannelId == null) state
                 else state.copy(
@@ -1027,8 +1418,13 @@ object VoiceCallManager {
                             errorMessage = null
                         )
                     }
+                    synchronized(engineLock) {
+                        applyHostLocalMuteLocked()
+                        applyEffectiveRemoteMutesLocked()
+                    }
                 }
                 Constants.CONNECTION_STATE_RECONNECTING -> {
+                    _speakingAgoraUidsFlow.value = emptySet()
                     _state.update { s ->
                         if (s.activeChannelId == null) s
                         else s.copy(
@@ -1044,6 +1440,8 @@ object VoiceCallManager {
                         }
                         clearDjStateFromRtdb()
                         _djState.value = LocalDjControlState(musicVolume = _djState.value.musicVolume)
+                        detachVoiceControlsObserver()
+                        resetGranularVoiceState()
                         FeedbackManager.setVoiceDucking(false)
                         clearVoicePresence()
                         _state.value = VoiceCallUiState(
@@ -1052,6 +1450,7 @@ object VoiceCallManager {
                     } else {
                         // Brief 4G/network drop: keep user in room with non-blocking reconnecting status.
                         Log.w(TAG, "Transient CONNECTION_STATE_FAILED (reason=$reason); keeping RECONNECTING state")
+                        _speakingAgoraUidsFlow.value = emptySet()
                         _state.update { s ->
                             if (s.activeChannelId == null) s
                             else s.copy(
@@ -1091,6 +1490,8 @@ object VoiceCallManager {
                 }
                 clearDjStateFromRtdb()
                 _djState.value = LocalDjControlState(musicVolume = _djState.value.musicVolume)
+                detachVoiceControlsObserver()
+                resetGranularVoiceState()
                 FeedbackManager.setVoiceDucking(false)
                 clearVoicePresence()
                 _state.value = VoiceCallUiState(errorMessage = reasonText)
@@ -1148,6 +1549,7 @@ object VoiceCallManager {
         }
 
         override fun onLeaveChannel(stats: RtcStats?) {
+            _speakingAgoraUidsFlow.value = emptySet()
             _state.update { state ->
                 if (state.connectionState == VoiceConnectionState.IDLE) state
                 else state.copy(

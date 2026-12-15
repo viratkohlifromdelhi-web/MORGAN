@@ -47,7 +47,8 @@ object LudoUniversalFairnessGuard {
         activeSeats: List<Int>,
         activeUids: List<String>,
         profile: GuardrailProfile = GuardrailProfile.FULL_ORGANIC,
-        rng: Xoshiro256PlusPlus? = null
+        rng: Xoshiro256PlusPlus? = null,
+        isSixPlayer: Boolean = false
     ): DirectorLudoDiceEngine.DirectorRollResult {
         val preRng = preRollGame.rngState
         val resolvedActiveUids = buildList {
@@ -65,13 +66,16 @@ object LudoUniversalFairnessGuard {
             }
         }.distinct().ifEmpty { listOf(uid) }
 
+        val homeStep = LudoEngine.homeStep(isSixPlayer)
+        val homeStretchMin = LudoEngine.homeLaneStartStep(isSixPlayer)
+        val homeStretchMax = LudoEngine.homeLaneEndStep(isSixPlayer)
         val myTokens = preRollGame.tokensForSeat(seat)
         val validFaces = (1..6).filter { face ->
-            LudoEngine.computeMovableTokens(myTokens, face).isNotEmpty()
+            LudoEngine.computeMovableTokens(myTokens, face, isSixPlayer).isNotEmpty()
         }
-        val unfinishedTokens = myTokens.filter { it < LudoEngine.HOME_STEP }
+        val unfinishedTokens = myTokens.filter { it < homeStep }
         val isHomeStretchEndgame = unfinishedTokens.isNotEmpty() &&
-            unfinishedTokens.all { it in HOME_STRETCH_MIN..HOME_STRETCH_MAX }
+            unfinishedTokens.all { it in homeStretchMin..homeStretchMax }
 
         val weights = DoubleArray(6) { 1.0 / 6.0 }
         var modified = false
@@ -97,10 +101,10 @@ object LudoUniversalFairnessGuard {
 
             // 2. Multi-Piece Tactical Deployment Curve
             //    Pure natural dice on player rolls 1–2 (playerRolls < 2), skipped on double-6 or
-            //    when no tokens remain in Base or when player is in the 51..55 home stretch.
+            //    when no tokens remain in Base or when player is in the home stretch.
             val playerRolls = preRng.playerRollCount[uid] ?: 0
             val rollsSinceSix = preRng.rollsSinceSix[uid] ?: (preRollGame.pity[uid] ?: 0)
-            val activeTrackCount = myTokens.count { it in LudoEngine.START_STEP..HOME_STRETCH_MAX }
+            val activeTrackCount = myTokens.count { it in LudoEngine.START_STEP..homeStretchMax }
             val inBaseCount = myTokens.count { it == LudoEngine.BASE_STEP }
 
             if (
@@ -159,15 +163,15 @@ object LudoUniversalFairnessGuard {
                         modified = true
                     }
                 } else {
-                    val myRemaining = unfinishedTokens.sumOf { (LudoEngine.HOME_STEP - it).coerceAtLeast(0) }
+                    val myRemaining = unfinishedTokens.sumOf { (homeStep - it).coerceAtLeast(0) }
                     val closestOpponentRemaining = activeSeats
                         .filter { it != seat && it !in preRollGame.finishOrder }
                         .minOfOrNull { oppSeat ->
                             preRollGame.tokensForSeat(oppSeat).sumOf { step ->
                                 when {
-                                    step >= LudoEngine.HOME_STEP -> 0
-                                    step < 0 -> LudoEngine.HOME_STEP + 1
-                                    else -> (LudoEngine.HOME_STEP - step).coerceAtLeast(0)
+                                    step >= homeStep -> 0
+                                    step < 0 -> homeStep + 1
+                                    else -> (homeStep - step).coerceAtLeast(0)
                                 }
                             }
                         } ?: Int.MAX_VALUE
@@ -288,15 +292,19 @@ object LudoUniversalFairnessGuard {
         dice: Int,
         wasTripleSixBurn: Boolean,
         validTokenIndices: List<Int>,
-        seatToUid: Map<Int, String>
+        seatToUid: Map<Int, String>,
+        isSixPlayer: Boolean = false
     ): Pair<LudoRngState, LudoMatchStats> {
+        val homeStep = LudoEngine.homeStep(isSixPlayer)
+        val homeStretchMin = LudoEngine.homeLaneStartStep(isSixPlayer)
+        val homeStretchMax = LudoEngine.homeLaneEndStep(isSixPlayer)
         val isInvalidTurn = wasTripleSixBurn || validTokenIndices.isEmpty()
         val prevInvalid = rngState.consecutiveInvalidTurns[uid] ?: 0
         val nextInvalid = if (isInvalidTurn) prevInvalid + 1 else 0
 
-        val preUnfinished = preRollGame.tokensForSeat(seat).filter { it < LudoEngine.HOME_STEP }
+        val preUnfinished = preRollGame.tokensForSeat(seat).filter { it < homeStep }
         val wasHomeStretchEndgame = preUnfinished.isNotEmpty() &&
-            preUnfinished.all { it in HOME_STRETCH_MIN..HOME_STRETCH_MAX }
+            preUnfinished.all { it in homeStretchMin..homeStretchMax }
         val prevHomeStall = rngState.homeStretchStallTurns[uid] ?: 0
         val nextHomeStall = when {
             !wasHomeStretchEndgame -> 0
@@ -341,7 +349,8 @@ object LudoUniversalFairnessGuard {
             existing = stats.wasTrailingBig,
             tokens = postRollState.tokens,
             totalMatchRolls = updatedRng.totalMatchRolls,
-            seatToUid = seatToUid
+            seatToUid = seatToUid,
+            isSixPlayer = isSixPlayer
         )
 
         val updatedStats = stats.copy(
@@ -364,7 +373,8 @@ object LudoUniversalFairnessGuard {
         captured: Boolean,
         landedSafeStar: Boolean,
         totalMatchRolls: Int,
-        seatToUid: Map<Int, String>
+        seatToUid: Map<Int, String>,
+        isSixPlayer: Boolean = false
     ): LudoMatchStats {
         var cutsMade = prevStats.cutsMade
         var timesCut = prevStats.timesCut
@@ -386,7 +396,8 @@ object LudoUniversalFairnessGuard {
             existing = prevStats.wasTrailingBig,
             tokens = postMoveState.tokens,
             totalMatchRolls = totalMatchRolls,
-            seatToUid = seatToUid
+            seatToUid = seatToUid,
+            isSixPlayer = isSixPlayer
         )
         return prevStats.copy(
             cutsMade = cutsMade,
@@ -401,15 +412,17 @@ object LudoUniversalFairnessGuard {
         existing: Map<String, Boolean>,
         tokens: Map<Int, List<Int>>,
         totalMatchRolls: Int,
-        seatToUid: Map<Int, String>
+        seatToUid: Map<Int, String>,
+        isSixPlayer: Boolean = false
     ): Map<String, Boolean> {
         if (totalMatchRolls < TRAILING_BIG_MIN_ROLLS || seatToUid.size < 2) return existing
-        val maxScore = 4 * LudoEngine.HOME_STEP // 224
+        val homeStep = LudoEngine.homeStep(isSixPlayer)
+        val maxScore = 4 * homeStep
         val progressByUid = LinkedHashMap<String, Float>()
         seatToUid.forEach { (seat, u) ->
             if (u.isBlank()) return@forEach
             val steps = tokens[seat] ?: return@forEach
-            val sum = steps.sumOf { if (it < 0) 0 else it.coerceAtMost(LudoEngine.HOME_STEP) }
+            val sum = steps.sumOf { if (it < 0) 0 else it.coerceAtMost(homeStep) }
             progressByUid[u] = sum.toFloat() / maxScore.toFloat()
         }
         val leaderProgress = progressByUid.values.maxOrNull() ?: return existing

@@ -56,7 +56,7 @@ fun SoloLudoSetupSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val colors = MorganTheme.colors
 
-    var maxPlayers by remember { mutableIntStateOf(initialConfig.maxPlayers.coerceIn(2, 4)) }
+    var maxPlayers by remember { mutableIntStateOf(initialConfig.maxPlayers.coerceIn(2, 6)) }
     var selectedSeat by remember { mutableIntStateOf(initialConfig.humanSeat) }
     var selectedMode by remember { mutableStateOf(initialConfig.mode) }
     var selectedGameMode by remember { mutableStateOf(initialConfig.gameMode) }
@@ -122,9 +122,9 @@ fun SoloLudoSetupSheet(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(2, 3, 4).forEach { count ->
+                    listOf(2, 3, 4, 5, 6).forEach { count ->
                         val selected = maxPlayers == count
                         val seats = LudoEngine.seatOrderForMaxPlayers(count)
                         Surface(
@@ -133,7 +133,7 @@ fun SoloLudoSetupSheet(
                                 maxPlayers = count
                                 if (selectedSeat !in seats) selectedSeat = seats.last()
                             },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = if (selected) colors.primaryContainer else colors.surfaceElevated,
                             border = if (selected) BorderStroke(1.5.dp, colors.primary) else null,
                             modifier = Modifier
@@ -141,22 +141,22 @@ fun SoloLudoSetupSheet(
                                 .testTag("solo_ludo_players_${count}p")
                         ) {
                             Column(
-                                modifier = Modifier.padding(vertical = 10.dp),
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
                                     text = "${count}P",
-                                    style = MaterialTheme.typography.titleMedium.withTabularDigits().copy(
+                                    style = MaterialTheme.typography.titleSmall.withTabularDigits().copy(
                                         fontWeight = FontWeight.ExtraBold
                                     ),
                                     color = if (selected) colors.primary else colors.textPrimary
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                     seats.forEach { s ->
                                         Box(
                                             modifier = Modifier
-                                                .size(8.dp)
+                                                .size(6.dp)
                                                 .clip(CircleShape)
                                                 .background(LudoSeat.fromIndex(s).color)
                                         )
@@ -168,7 +168,7 @@ fun SoloLudoSetupSheet(
                 }
             }
 
-            // 2. Your Seat Color (preserving classic 4-player piece colors)
+            // 2. Your Seat Color
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "YOUR SEAT COLOR",
@@ -177,7 +177,7 @@ fun SoloLudoSetupSheet(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     availableSeats.forEach { seatIdx ->
                         val seatEnum = LudoSeat.fromIndex(seatIdx)
@@ -187,7 +187,7 @@ fun SoloLudoSetupSheet(
                                 FeedbackManager.playUiTap()
                                 selectedSeat = seatIdx
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = if (selected) seatEnum.color.copy(alpha = 0.22f) else colors.surfaceElevated,
                             border = if (selected) BorderStroke(2.dp, seatEnum.color) else null,
                             modifier = Modifier
@@ -195,20 +195,21 @@ fun SoloLudoSetupSheet(
                                 .testTag("solo_ludo_seat_${seatEnum.label.lowercase()}")
                         ) {
                             Column(
-                                modifier = Modifier.padding(vertical = 10.dp),
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(16.dp)
+                                        .size(14.dp)
                                         .clip(CircleShape)
                                         .background(seatEnum.color)
                                 )
                                 Text(
-                                    text = seatEnum.label,
+                                    text = seatEnum.label.take(if (availableSeats.size >= 5) 3 else 6),
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.textPrimary
+                                    color = colors.textPrimary,
+                                    maxLines = 1
                                 )
                             }
                         }

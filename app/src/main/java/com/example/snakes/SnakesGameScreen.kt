@@ -16,10 +16,12 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -30,15 +32,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -55,26 +60,31 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HeadsetMic
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +96,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -93,6 +104,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -109,6 +121,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -140,8 +153,11 @@ import com.example.data.feedback.FeedbackEventKind
 import com.example.data.feedback.FeedbackOrigin
 import com.example.games.tokenFResultReveal
 import com.example.ludo.LudoSoundboardSting
-import com.example.ui.components.DjTriggerButton
-import com.example.ui.components.GameMusicMicroPill
+import com.example.ui.components.GameOverflowAction
+import com.example.ui.components.GamePlayerActionSheet
+import com.example.ui.components.GameTopBar
+import com.example.ui.components.GameVoiceControlSheet
+import com.example.ui.components.GameVoicePlayer
 import com.example.ui.components.KineticStickerCard
 import com.example.ui.components.KineticStickerCategory
 import com.example.ui.components.KineticStickerMiniPill
@@ -150,10 +166,13 @@ import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.RoomDjPalette
 import com.example.ui.components.RoomDjSheet
+import com.example.ui.components.VoiceAvatarMuteBadge
+import com.example.ui.components.rememberIsPlayerSpeaking
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.safeCutoutTopPadding
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlin.math.PI
@@ -229,6 +248,7 @@ fun SnakesGameScreen(
     onSendChatMessage: (String, Boolean) -> Unit,
     onToggleChatDrawer: (Boolean) -> Unit,
     onTurnAnimationFinished: (String) -> Unit = {},
+    onRemovePlayer: (String) -> Unit = {},
     onRematch: () -> Unit,
     onLeaveRoom: () -> Unit,
     modifier: Modifier = Modifier
@@ -262,22 +282,29 @@ fun SnakesGameScreen(
     }
     val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
     var showRoomDjSheet by remember(snakesVoiceChannelId) { mutableStateOf(false) }
+    var showVoiceControlSheet by remember(snakesVoiceChannelId) { mutableStateOf(false) }
+    var selectedPlayerForAction by remember(meta.roomCode) { mutableStateOf<GameVoicePlayer?>(null) }
     val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
-    val sanitizedSnakesChannel = remember(snakesVoiceChannelId) {
-        snakesVoiceChannelId?.let { VoiceCallManager.sanitizeChannelId(it) }
+
+    val voicePlayers = remember(orderedPlayers, currentUserId, meta.hostUid) {
+        orderedPlayers.map { p ->
+            GameVoicePlayer(
+                uid = p.uid,
+                name = p.bestName,
+                handle = p.handle,
+                photoUrl = p.photoUrl,
+                accentColor = p.seatEnum.accentColor,
+                isSelf = p.uid == currentUserId,
+                isHost = p.uid == meta.hostUid,
+                isBot = p.isBot,
+                isLeft = p.isLeft,
+                isOfflineAi = !p.isLeft && !p.isBot && !p.isOnline
+            )
+        }
     }
-    val isSnakesDjPlaying = isInVoice && (
-        (localDjState.activeChannelId == sanitizedSnakesChannel && localDjState.status == DjPlaybackStatus.PLAYING) ||
-            (roomDjState?.isPlaying == true)
-        )
-    val isSnakesDjActive = isInVoice && (
-        (localDjState.activeChannelId == sanitizedSnakesChannel && localDjState.isBroadcasting) ||
-            (roomDjState?.isActive == true)
-        )
-    val voiceParticipantCount = if (isInVoice) {
-        (voiceState.remoteAgoraUids.size + 1).coerceAtLeast(1)
-    } else {
-        0
+
+    LaunchedEffect(orderedPlayers) {
+        VoiceCallManager.registerRoomParticipantUids(orderedPlayers.map { it.uid })
     }
 
     // Automatically apply gentle SFX ducking whenever Live Voice is active
@@ -301,11 +328,22 @@ fun SnakesGameScreen(
         game.phase == SnakesGamePhase.ROLLING &&
         game.turnUid == currentUserId
     val isFinished = meta.status == SnakesRoomStatus.FINISHED || game.phase == SnakesGamePhase.FINISHED
+    val isRoomHost = !uiState.isSoloMode && meta.hostUid == currentUserId && currentUserId.isNotBlank()
 
     var showLeaveDialog by remember { mutableStateOf(false) }
+    var showHostPlayersDialog by remember(meta.roomCode) { mutableStateOf(false) }
+    var pendingRemovePlayer by remember(meta.roomCode) { mutableStateOf<SnakesPlayer?>(null) }
     var showThemeMenu by remember { mutableStateOf(false) }
+    var showQuickReactionTray by remember { mutableStateOf(false) }
     var boardSizePx by remember { mutableIntStateOf(0) }
     var replyQuoteTarget by remember { mutableStateOf<String?>(null) }
+
+    val dismissAllLocalSheets: () -> Unit = {
+        showRoomDjSheet = false
+        showVoiceControlSheet = false
+        selectedPlayerForAction = null
+        showQuickReactionTray = false
+    }
 
     // Strict visual separation: pawns, HUD square numbers, and top ticker are driven ONLY by
     // the 4-stage animation state machine — never spoiling or teleporting ahead of the motion!
@@ -622,6 +660,7 @@ fun SnakesGameScreen(
             }
             val center = SnakesBoardGeometry.squareCenterPx(square, boardF)
             val occupants = latestRoom.orderedPlayers.filter { p ->
+                if (p.isLeft) return@filter false
                 val pPos = if (p.uid == moverUid) square else (displayedPositions[p.uid] ?: latestRoom.positionOf(p.uid))
                 pPos == square
             }
@@ -1093,62 +1132,81 @@ fun SnakesGameScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .safeCutoutTopPadding(extraTop = 8.dp)
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 1. Slim Top App Bar (46.dp) with Agora Live Voice Pill
-            SnakesTopAppBar(
-                roomCode = meta.roomCode,
-                mode = meta.mode,
+            // Zone 1: Unified Slim 48.dp Top Bar (Max 4 items + dynamic DJ micro-pill when playing)
+            val requestJoinSnakesVoice: () -> Unit = {
+                val hasMic = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasMic) startJoinVoice()
+                else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+            val snakesOverflowActions = remember(isRoomHost) {
+                if (isRoomHost) {
+                    listOf(
+                        GameOverflowAction(
+                            id = "manage_players",
+                            label = "Manage Players (Host)",
+                            icon = Icons.Rounded.Groups,
+                            onClick = {
+                                dismissAllLocalSheets()
+                                onToggleChatDrawer(false)
+                                showHostPlayersDialog = true
+                            }
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+
+            GameTopBar(
+                titleLabel = if (uiState.isSoloMode) "SNAKES · SOLO" else "SNAKES · ${orderedPlayers.size}P",
+                voiceChannelId = snakesVoiceChannelId,
+                voicePlayers = voicePlayers,
                 isSoloMode = uiState.isSoloMode,
-                isInVoice = isInVoice,
-                isVoiceMuted = voiceState.isMuted,
-                voiceParticipantCount = voiceParticipantCount,
-                isDjPlaying = isSnakesDjPlaying,
-                isDjActive = isSnakesDjActive,
-                djAccentColor = djPalette.accent,
                 roomDjState = roomDjState,
                 djPalette = djPalette,
-                onOpenRoomDj = {
-                    FeedbackManager.playUiTap()
-                    showRoomDjSheet = true
-                },
                 soundEnabled = soundEnabled,
                 hapticsEnabled = hapticsEnabled,
-                showThemeMenu = showThemeMenu,
-                selectedTheme = effectiveTheme,
+                unreadChatCount = uiState.unreadChatCount,
                 onBack = {
                     if (isFinished) handleLeaveConfirmed() else showLeaveDialog = true
                 },
-                onVoiceClick = {
-                    if (uiState.isSoloMode) {
-                        Toast.makeText(
-                            context,
-                            "Live Voice is available in Multiplayer rooms with friends",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    } else if (isInVoice) {
-                        VoiceCallManager.toggleMute()
-                    } else {
-                        val hasMic = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (hasMic) startJoinVoice()
-                        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
+                onJoinVoice = requestJoinSnakesVoice,
+                onOpenVoiceSheet = {
+                    dismissAllLocalSheets()
+                    onToggleChatDrawer(false)
+                    showVoiceControlSheet = true
                 },
-                onThemeMenuToggle = { showThemeMenu = it },
-                onSelectTheme = { theme ->
-                    showThemeMenu = false
-                    SnakesBoardThemePrefs.selectTheme(context, theme)
-                    onSelectTheme(theme)
+                onOpenRoomDj = {
+                    dismissAllLocalSheets()
+                    onToggleChatDrawer(false)
+                    showRoomDjSheet = true
+                },
+                onOpenChat = {
+                    dismissAllLocalSheets()
+                    openChatWithReply(null)
+                },
+                onOpenTheme = {
+                    dismissAllLocalSheets()
+                    onToggleChatDrawer(false)
+                    showThemeMenu = true
                 },
                 onToggleSound = { FeedbackManager.setSoundEnabled(!soundEnabled) },
-                onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) }
+                onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
+                extraOverflowActions = snakesOverflowActions,
+                onLeaveMatch = {
+                    if (isFinished) handleLeaveConfirmed() else showLeaveDialog = true
+                },
+                applyCutoutPadding = false
             )
 
+            // Single-sheet modal hygiene: only one sheet active at a time
             if (showRoomDjSheet) {
                 RoomDjSheet(
                     djUsername = myPlayer?.username?.ifBlank { myPlayer.displayName } ?: "Player",
@@ -1156,9 +1214,38 @@ fun SnakesGameScreen(
                     palette = djPalette,
                     onDismiss = { showRoomDjSheet = false }
                 )
+            } else if (showVoiceControlSheet && snakesVoiceChannelId != null) {
+                GameVoiceControlSheet(
+                    channelId = snakesVoiceChannelId,
+                    players = voicePlayers,
+                    isRoomHost = isRoomHost,
+                    onDismiss = { showVoiceControlSheet = false },
+                    onRemovePlayer = if (isRoomHost) {
+                        { vp ->
+                            showVoiceControlSheet = false
+                            pendingRemovePlayer = room.players[vp.uid]
+                        }
+                    } else null
+                )
+            } else {
+                selectedPlayerForAction?.let { target ->
+                    GamePlayerActionSheet(
+                        player = target,
+                        channelId = snakesVoiceChannelId,
+                        isInVoice = isInVoice,
+                        isRoomHost = isRoomHost,
+                        onJoinVoice = if (!uiState.isSoloMode) requestJoinSnakesVoice else null,
+                        onRemovePlayer = if (isRoomHost && !target.isSelf && !target.isBot) {
+                            { vp -> pendingRemovePlayer = room.players[vp.uid] }
+                        } else null,
+                        onDismiss = { selectedPlayerForAction = null }
+                    )
+                }
             }
 
-            // 2. Slim Synced Status Ticker (30.dp)
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // 2. Slim Synced Status Ticker (28.dp)
             SnakesStatusTicker(
                 statusText = displayedTickerText,
                 eventType = displayedEventType,
@@ -1167,33 +1254,57 @@ fun SnakesGameScreen(
                     .padding(horizontal = 8.dp, vertical = 2.dp)
             )
 
-            // 3. Compact Opponents Row (50.dp) — Start badge lives inside pod when pos == 0
+            // 3. Compact Opponents Strip — 1 row for 2-4P, 2 neat compact rows for 5-6P
             if (opponents.isNotEmpty()) {
-                Row(
+                val isCrowded = opponents.size > 3
+                val podHeight = if (isCrowded) 42.dp else 48.dp
+                val opponentRows = remember(opponents, isCrowded) {
+                    if (isCrowded) opponents.chunked(3) else listOf(opponents)
+                }
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 6.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    opponents.forEach { opp ->
-                        val oppSpeaking = isInVoice &&
-                            VoiceCallManager.toAgoraUid(opp.uid) in voiceState.speakingAgoraUids
-                        val oppTurn = !isFinished && game.turnUid == opp.uid
-                        SnakesPlayerHudPod(
-                            player = opp,
-                            position = displayedPositions[opp.uid] ?: room.positionOf(opp.uid),
-                            isTurn = oppTurn,
-                            timerFraction = if (oppTurn && !isAnimatingTurn) turnRemainingFraction else 0f,
-                            isSpeaking = oppSpeaking,
-                            speechPopup = activeSpeechByUid[opp.uid],
-                            startBadgeShakePx = if (lockedShakeUid == opp.uid) lockedShakeAnim.value else 0f,
-                            onTapSpeechPill = { popup ->
-                                FeedbackManager.playUiTap()
-                                openChatWithReply("${popup.senderName}: ${popup.text.take(40)}")
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
+                    opponentRows.forEach { rowOpps ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            rowOpps.forEach { opp ->
+                                val oppTurn = !isFinished && !opp.isLeft && game.turnUid == opp.uid
+                                val oppVoicePlayer = voicePlayers.firstOrNull { it.uid == opp.uid }
+                                val canTapOpp = !uiState.isSoloMode && !opp.isLeft && !opp.isBot && oppVoicePlayer != null
+                                SnakesPlayerHudPod(
+                                    player = opp,
+                                    position = displayedPositions[opp.uid] ?: room.positionOf(opp.uid),
+                                    isTurn = oppTurn,
+                                    timerFraction = if (oppTurn && !isAnimatingTurn) turnRemainingFraction else 0f,
+                                    isInVoice = isInVoice && !opp.isLeft,
+                                    speechPopup = activeSpeechByUid[opp.uid],
+                                    startBadgeShakePx = if (lockedShakeUid == opp.uid) lockedShakeAnim.value else 0f,
+                                    podHeight = podHeight,
+                                    onTapPlayer = if (canTapOpp) {
+                                        {
+                                            FeedbackManager.playUiTap()
+                                            dismissAllLocalSheets()
+                                            onToggleChatDrawer(false)
+                                            selectedPlayerForAction = oppVoicePlayer
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onTapSpeechPill = { popup ->
+                                        FeedbackManager.playUiTap()
+                                        dismissAllLocalSheets()
+                                        openChatWithReply("${popup.senderName}: ${popup.text.take(40)}")
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1251,6 +1362,20 @@ fun SnakesGameScreen(
                             )
                         }
                     }
+                    val localHaloPulse = if (!reducedMotion) {
+                        val pulseTransition = rememberInfiniteTransition(label = "snakes_local_token_halo")
+                        pulseTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 1f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(1_250, easing = FastOutSlowInEasing),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "snakes_local_token_halo_t"
+                        ).value
+                    } else {
+                        0.5f
+                    }
                     // Dynamic Gameplay Overlay Canvas (bursts, sparkles, active & stationary pawns)
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val bSize = size.minDimension
@@ -1298,9 +1423,10 @@ fun SnakesGameScreen(
                             }
                         }
 
-                        // Group stationary on-board pawns (`pos in 1..100`) by square so shared tiles offset neatly
+                        // Group stationary on-board pawns (`pos in 1..100`) by square; removed (LEFT) players vanish completely
                         val stationaryBySquare = linkedMapOf<Int, MutableList<SnakesPlayer>>()
                         orderedPlayers.forEach { p ->
+                            if (p.isLeft) return@forEach
                             if (activeMotion?.uid == p.uid) return@forEach
                             val pos = displayedPositions[p.uid] ?: room.positionOf(p.uid)
                             if (pos in 1..100) {
@@ -1310,7 +1436,7 @@ fun SnakesGameScreen(
 
                         // Subtle active-turn floor halo beneath stationary active player
                         orderedPlayers.forEach { p ->
-                            if (!isFinished && game.turnUid == p.uid && activeMotion?.uid != p.uid) {
+                            if (!p.isLeft && !isFinished && game.turnUid == p.uid && activeMotion?.uid != p.uid) {
                                 val pos = displayedPositions[p.uid] ?: room.positionOf(p.uid)
                                 if (pos in 1..100) {
                                     val center = SnakesBoardGeometry.squareCenterPx(pos, bSize)
@@ -1323,7 +1449,7 @@ fun SnakesGameScreen(
                             }
                         }
 
-                        // Render stationary 3D sculpted pawns in diagonal corners with crisp separation halos
+                        // Render stationary 3D sculpted pawns in multi-seat clusters (up to 6P) with pulsing local-player halo
                         stationaryBySquare.forEach { (sq, group) ->
                             val baseCenter = SnakesBoardGeometry.squareCenterPx(sq, bSize)
                             val count = group.size
@@ -1334,6 +1460,22 @@ fun SnakesGameScreen(
                             }.sortedBy { it.second.y }
 
                             positioned.forEach { (player, centerPt, slotScale) ->
+                                // Subtle pulsing halo identifying the local player's token on the upright 10x10 board
+                                if (player.uid == currentUserId && !isFinished) {
+                                    val haloRadius = cell * (0.31f + 0.08f * localHaloPulse) * slotScale.coerceAtLeast(0.7f)
+                                    val haloAlpha = 0.55f - 0.25f * localHaloPulse
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = haloAlpha * 0.32f),
+                                        radius = haloRadius,
+                                        center = Offset(centerPt.x, centerPt.y + cell * 0.06f)
+                                    )
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = haloAlpha),
+                                        radius = haloRadius,
+                                        center = Offset(centerPt.x, centerPt.y + cell * 0.06f),
+                                        style = Stroke(width = (cell * 0.055f).coerceAtLeast(1.8f))
+                                    )
+                                }
                                 drawSculptedSnakesPawn(
                                     seat = player.seatEnum,
                                     center = centerPt,
@@ -1350,7 +1492,7 @@ fun SnakesGameScreen(
                         // Render actively hopping / climbing / sliding pawn on top with sub-pixel smoothness
                         activeMotion?.let { motion ->
                             val player = room.players[motion.uid]
-                            if (player != null) {
+                            if (player != null && !player.isLeft) {
                                 drawSculptedSnakesPawn(
                                     seat = player.seatEnum,
                                     center = Offset(motion.xPx, motion.yPx),
@@ -1367,14 +1509,154 @@ fun SnakesGameScreen(
                 }
             }
 
-            // 5. Compact Local Player HUD + Clipped 3D Dice Bar (62.dp)
+            // Optional compact floating Quick Reaction / Soundboard tray (only when toggled open)
+            var showSnakesSoundboard by remember { mutableStateOf(false) }
+            var lastSnakesStingMs by remember { mutableLongStateOf(0L) }
+            AnimatedVisibility(
+                visible = showQuickReactionTray,
+                enter = expandVertically(tween(160)) + fadeIn(tween(140)),
+                exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surface,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (showSnakesSoundboard) {
+                                Color(0xFFF59E0B).copy(alpha = 0.65f)
+                            } else {
+                                colors.hairline.copy(alpha = 0.65f)
+                            }
+                        ),
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    ) {
+                        if (showSnakesSoundboard) {
+                            LazyRow(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                items(LudoSoundboardSting.entries, key = { it.key }) { sting ->
+                                    Surface(
+                                        onClick = {
+                                            val now = SystemClock.elapsedRealtime()
+                                            if (now - lastSnakesStingMs >= 1_200L) {
+                                                lastSnakesStingMs = now
+                                                val senderName = myPlayer?.bestName ?: "You"
+                                                FeedbackManager.playSoundboardSting(sting.key) {
+                                                    activeSpeechByUid[currentUserId] = ActiveSpeechPopup(
+                                                        senderName = senderName,
+                                                        text = "${sting.emoji} ${sting.label}",
+                                                        timestamp = System.currentTimeMillis(),
+                                                        durationMs = (sting.durationMs + 450L).coerceIn(1_800L, 3_600L),
+                                                        isSoundSting = true
+                                                    )
+                                                }
+                                                onSendReaction("sfx:${sting.key}")
+                                                showQuickReactionTray = false
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .testTag("snakes_soundboard_${sting.key}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(text = sting.emoji, fontSize = 14.sp)
+                                            Text(
+                                                text = sting.label,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 11.sp
+                                                ),
+                                                color = colors.textPrimary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                QUICK_SNAKES_EMOJIS.forEach { emoji ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                FeedbackManager.playEmojiPop()
+                                                activeSpeechByUid[currentUserId] = ActiveSpeechPopup(
+                                                    senderName = myPlayer?.bestName ?: "You",
+                                                    text = emoji,
+                                                    timestamp = System.currentTimeMillis(),
+                                                    durationMs = 4_200L,
+                                                    isSoundSting = false
+                                                )
+                                                onSendReaction(emoji)
+                                                showQuickReactionTray = false
+                                            }
+                                            .testTag("snakes_quick_emoji_$emoji"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(text = emoji, fontSize = 18.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            showSnakesSoundboard = !showSnakesSoundboard
+                        },
+                        shape = CircleShape,
+                        color = if (showSnakesSoundboard) Color(0xFFF59E0B).copy(alpha = 0.25f) else colors.surface,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (showSnakesSoundboard) Color(0xFFF59E0B) else colors.hairline.copy(alpha = 0.65f)
+                        ),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("snakes_soundboard_toggle_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(text = if (showSnakesSoundboard) "😀" else "🔊", fontSize = 15.sp)
+                        }
+                    }
+                }
+            }
+
+            // Zone 3: Slim Single-Row Bottom Action Dock (66.dp) — Local Player HUD + Quick Emoji + 3D Dice
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .height(66.dp)
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 val me = myPlayer ?: orderedPlayers.firstOrNull()
                 if (me != null) {
@@ -1383,23 +1665,48 @@ fun SnakesGameScreen(
                         position = displayedPositions[me.uid] ?: room.positionOf(me.uid),
                         isTurn = isMyTurn && !isFinished,
                         timerFraction = if (isMyTurn && !isAnimatingTurn) turnRemainingFraction else 0f,
-                        isSpeaking = isInVoice && !voiceState.isMuted &&
-                            (voiceState.localAgoraUid in voiceState.speakingAgoraUids || 0 in voiceState.speakingAgoraUids),
+                        isInVoice = isInVoice,
                         speechPopup = activeSpeechByUid[me.uid],
                         startBadgeShakePx = if (lockedShakeUid == me.uid) lockedShakeAnim.value else 0f,
                         onTapSpeechPill = { popup ->
                             FeedbackManager.playUiTap()
+                            dismissAllLocalSheets()
                             openChatWithReply("${popup.senderName}: ${popup.text.take(40)}")
                         },
                         modifier = Modifier.weight(1f)
                     )
                 }
 
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        showQuickReactionTray = !showQuickReactionTray
+                    },
+                    shape = CircleShape,
+                    color = if (showQuickReactionTray) colors.primary.copy(alpha = 0.22f) else colors.surface,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (showQuickReactionTray) colors.primary else colors.hairline.copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("snakes_quick_emoji_trigger")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.EmojiEmotions,
+                            contentDescription = "Quick emojis and soundboard",
+                            tint = if (showQuickReactionTray) colors.primary else colors.textPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+
                 // Strictly clipped Dice container so roll animation NEVER overflows the pod border!
                 val canTapDice = isMyTurn && !isAnimatingTurn && !uiState.isSubmittingRoll && !isFinished
                 Box(
                     modifier = Modifier
-                        .size(62.dp)
+                        .size(60.dp)
                         .clipToBounds(),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1416,192 +1723,6 @@ fun SnakesGameScreen(
                             }
                         }
                     )
-                }
-            }
-
-            // 6. Compact Floating Emoji + Soundboard + Table Chat Dock (50.dp)
-            var showSnakesSoundboard by remember { mutableStateOf(false) }
-            var lastSnakesStingMs by remember { mutableLongStateOf(0L) }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surface,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (showSnakesSoundboard) {
-                            Color(0xFFF59E0B).copy(alpha = 0.65f)
-                        } else {
-                            colors.hairline.copy(alpha = 0.65f)
-                        }
-                    ),
-                    modifier = Modifier.weight(1f).fillMaxHeight()
-                ) {
-                    if (showSnakesSoundboard) {
-                        LazyRow(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            items(LudoSoundboardSting.entries, key = { it.key }) { sting ->
-                                Surface(
-                                    onClick = {
-                                        val now = SystemClock.elapsedRealtime()
-                                        if (now - lastSnakesStingMs >= 1_200L) {
-                                            lastSnakesStingMs = now
-                                            val senderName = myPlayer?.bestName ?: "You"
-                                            // Fire audio & local reaction pill in exact same-frame lockstep!
-                                            FeedbackManager.playSoundboardSting(sting.key) {
-                                                activeSpeechByUid[currentUserId] = ActiveSpeechPopup(
-                                                    senderName = senderName,
-                                                    text = "${sting.emoji} ${sting.label}",
-                                                    timestamp = System.currentTimeMillis(),
-                                                    durationMs = (sting.durationMs + 450L).coerceIn(1_800L, 3_600L),
-                                                    isSoundSting = true
-                                                )
-                                            }
-                                            onSendReaction("sfx:${sting.key}")
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = Color(0xFFF59E0B).copy(alpha = 0.16f),
-                                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
-                                    modifier = Modifier
-                                        .height(32.dp)
-                                        .testTag("snakes_soundboard_${sting.key}")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(text = sting.emoji, fontSize = 14.sp)
-                                        Text(
-                                            text = sting.label,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 11.sp
-                                            ),
-                                            color = colors.textPrimary,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            QUICK_SNAKES_EMOJIS.forEach { emoji ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            FeedbackManager.playEmojiPop()
-                                            activeSpeechByUid[currentUserId] = ActiveSpeechPopup(
-                                                senderName = myPlayer?.bestName ?: "You",
-                                                text = emoji,
-                                                timestamp = System.currentTimeMillis(),
-                                                durationMs = 4_200L,
-                                                isSoundSting = false
-                                            )
-                                            onSendReaction(emoji)
-                                        }
-                                        .testTag("snakes_quick_emoji_$emoji"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(text = emoji, fontSize = 19.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Soundboard toggle button (🔊 / 😀)
-                Surface(
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        showSnakesSoundboard = !showSnakesSoundboard
-                    },
-                    shape = CircleShape,
-                    color = if (showSnakesSoundboard) {
-                        Color(0xFFF59E0B).copy(alpha = 0.25f)
-                    } else {
-                        colors.surface
-                    },
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (showSnakesSoundboard) Color(0xFFF59E0B) else colors.hairline.copy(alpha = 0.65f)
-                    ),
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("snakes_soundboard_toggle_btn")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = if (showSnakesSoundboard) "😀" else "🔊",
-                            fontSize = 16.sp
-                        )
-                    }
-                }
-
-                // Table Chat button with unread badge
-                Box {
-                    Surface(
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            openChatWithReply(null)
-                        },
-                        shape = CircleShape,
-                        color = colors.primary,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("snakes_open_chat_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.ChatBubble,
-                                contentDescription = "Open table chat",
-                                tint = colors.onPrimary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                    if (uiState.unreadChatCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = 2.dp, y = (-2).dp)
-                                .size(17.dp)
-                                .clip(CircleShape)
-                                .background(colors.danger),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = uiState.unreadChatCount.coerceAtMost(9).toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 9.sp
-                                ),
-                                color = Color.White
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -1673,6 +1794,189 @@ fun SnakesGameScreen(
                 dismissButton = {
                     TextButton(onClick = { showLeaveDialog = false }) {
                         Text("Stay")
+                    }
+                }
+            )
+        }
+
+        // Room Host: Manage Players Dialog
+        if (isRoomHost && showHostPlayersDialog) {
+            AlertDialog(
+                onDismissRequest = { showHostPlayersDialog = false },
+                title = {
+                    Text(
+                        text = "Room Players (${orderedPlayers.count { !it.isLeft }}/${orderedPlayers.size})",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        orderedPlayers.forEach { p ->
+                            val isSelf = p.uid == currentUserId
+                            val statusLabel = when {
+                                p.isLeft -> "Left"
+                                isSelf -> "Host · You"
+                                !p.isOnline && !p.isBot -> "Offline · AI"
+                                else -> "Online"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.surfaceElevated)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(if (p.isLeft) colors.textSecondary.copy(alpha = 0.4f) else p.seatEnum.accentColor)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = p.handle,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (p.isLeft) colors.textSecondary else colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = statusLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = when {
+                                            p.isLeft -> colors.textSecondary
+                                            !p.isOnline && !p.isBot -> colors.accentGold
+                                            else -> colors.secondary
+                                        }
+                                    )
+                                }
+                                if (!isSelf && !p.isLeft && !p.isBot) {
+                                    TextButton(
+                                        onClick = {
+                                            showHostPlayersDialog = false
+                                            pendingRemovePlayer = p
+                                        },
+                                        modifier = Modifier.testTag("snakes_dialog_remove_${p.seat}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PersonRemove,
+                                            contentDescription = "Remove ${p.handle}",
+                                            tint = colors.danger,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Remove",
+                                            color = colors.danger,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showHostPlayersDialog = false }) {
+                        Text("Close")
+                    }
+                }
+            )
+        }
+
+        // Room Host: Confirm Remove Player Dialog
+        pendingRemovePlayer?.let { target ->
+            AlertDialog(
+                onDismissRequest = { pendingRemovePlayer = null },
+                title = {
+                    Text(
+                        text = "Remove ${target.handle} from this match?",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text("Their pawn will disappear immediately, AI will not play for them, and they cannot rejoin this match.")
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val uid = target.uid
+                            pendingRemovePlayer = null
+                            onRemovePlayer(uid)
+                        },
+                        modifier = Modifier.testTag("snakes_confirm_remove_player")
+                    ) {
+                        Text("Remove", color = colors.danger, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingRemovePlayer = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        // Board Theme Picker Dialog (triggered from GameTopBar overflow menu)
+        if (showThemeMenu) {
+            AlertDialog(
+                onDismissRequest = { showThemeMenu = false },
+                title = { Text("Snakes Board Theme", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SnakesBoardTheme.entries.forEach { theme ->
+                            val selected = theme == effectiveTheme
+                            Surface(
+                                onClick = {
+                                    showThemeMenu = false
+                                    SnakesBoardThemePrefs.selectTheme(context, theme)
+                                    onSelectTheme(theme)
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) colors.primary.copy(alpha = 0.16f) else colors.surfaceElevated,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) colors.primary else colors.hairline.copy(alpha = 0.5f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(theme.swatchPrimary)
+                                            .border(2.dp, theme.swatchAccent, CircleShape)
+                                    )
+                                    Text(
+                                        text = theme.label,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (selected) {
+                                        Text(
+                                            text = "Active",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showThemeMenu = false }) {
+                        Text("Close")
                     }
                 }
             )
@@ -1758,253 +2062,7 @@ private fun DrawScope.drawSculptedSnakesPawn(
     }
 }
 
-@Composable
-private fun SnakesTopAppBar(
-    roomCode: String,
-    mode: SnakesMode,
-    isSoloMode: Boolean,
-    isInVoice: Boolean,
-    isVoiceMuted: Boolean,
-    voiceParticipantCount: Int,
-    isDjPlaying: Boolean,
-    isDjActive: Boolean,
-    djAccentColor: Color,
-    roomDjState: RoomDjState?,
-    djPalette: RoomDjPalette,
-    onOpenRoomDj: () -> Unit,
-    soundEnabled: Boolean,
-    hapticsEnabled: Boolean,
-    showThemeMenu: Boolean,
-    selectedTheme: SnakesBoardTheme,
-    onBack: () -> Unit,
-    onVoiceClick: () -> Unit,
-    onThemeMenuToggle: (Boolean) -> Unit,
-    onSelectTheme: (SnakesBoardTheme) -> Unit,
-    onToggleSound: () -> Unit,
-    onToggleHaptics: () -> Unit
-) {
-    val colors = MorganTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(46.dp)
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        IconButton(
-            onClick = onBack,
-            modifier = Modifier
-                .size(44.dp)
-                .testTag("snakes_back_button")
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back",
-                tint = colors.textPrimary,
-                modifier = Modifier.size(21.dp)
-            )
-        }
 
-        // Room Code + Mode Pill
-        Surface(
-            shape = CircleShape,
-            color = colors.surfaceElevated,
-            border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f))
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text(
-                    text = if (isSoloMode) "SOLO" else "#$roomCode",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = FontFamily.Monospace
-                    ),
-                    color = colors.textPrimary
-                )
-                Text(text = "•", color = colors.textSecondary, fontSize = 11.sp)
-                Text(
-                    text = mode.label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (mode == SnakesMode.RIVAL_CHAOS) colors.accentGold else colors.secondary
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        GameMusicMicroPill(
-            isInVoice = isInVoice,
-            roomDjState = roomDjState,
-            palette = djPalette,
-            onOpenSheet = onOpenRoomDj,
-            testTag = "snakes_music_micro_pill"
-        )
-
-        // Agora Live Voice Pill (always visible: interactive in multiplayer, subtle info hint in Solo)
-        Surface(
-            onClick = onVoiceClick,
-            shape = CircleShape,
-            color = when {
-                isSoloMode -> colors.surfaceElevated.copy(alpha = 0.55f)
-                isInVoice && !isVoiceMuted -> colors.secondary.copy(alpha = 0.18f)
-                isInVoice && isVoiceMuted -> colors.danger.copy(alpha = 0.18f)
-                else -> colors.surfaceElevated
-            },
-            border = BorderStroke(
-                width = 1.dp,
-                color = when {
-                    isSoloMode -> colors.hairline.copy(alpha = 0.45f)
-                    isInVoice && !isVoiceMuted -> colors.secondary
-                    isInVoice && isVoiceMuted -> colors.danger
-                    else -> colors.hairline.copy(alpha = 0.75f)
-                }
-            ),
-            modifier = Modifier
-                .height(34.dp)
-                .testTag("snakes_voice_button")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                val tint = when {
-                    isSoloMode -> colors.textSecondary.copy(alpha = 0.48f)
-                    isInVoice && !isVoiceMuted -> colors.secondary
-                    isInVoice && isVoiceMuted -> colors.danger
-                    else -> colors.textPrimary
-                }
-                Icon(
-                    imageVector = when {
-                        !isSoloMode && isInVoice && isVoiceMuted -> Icons.Rounded.MicOff
-                        !isSoloMode && isInVoice -> Icons.Rounded.Mic
-                        else -> Icons.Rounded.HeadsetMic
-                    },
-                    contentDescription = if (isSoloMode) {
-                        "Live Voice available in Multiplayer"
-                    } else if (isInVoice) {
-                        "Toggle voice mute"
-                    } else {
-                        "Join live voice"
-                    },
-                    tint = tint,
-                    modifier = Modifier.size(16.dp)
-                )
-                if (!isSoloMode) {
-                    Text(
-                        text = if (isInVoice) "Live • $voiceParticipantCount" else "Voice",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.5.sp
-                        ),
-                        color = tint
-                    )
-                }
-            }
-        }
-
-        if (!isSoloMode && isInVoice) {
-            DjTriggerButton(
-                isPlaying = isDjPlaying,
-                isActive = isDjActive,
-                accentColor = djAccentColor,
-                onClick = onOpenRoomDj,
-                size = 34.dp,
-                compactCircle = true,
-                testTag = "snakes_room_dj_button"
-            )
-        }
-
-        // Theme Switcher
-        Box {
-            IconButton(
-                onClick = { onThemeMenuToggle(true) },
-                modifier = Modifier
-                    .size(40.dp)
-                    .testTag("snakes_theme_switcher")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Palette,
-                    contentDescription = "Switch board theme",
-                    tint = colors.accentGold,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-            DropdownMenu(
-                expanded = showThemeMenu,
-                onDismissRequest = { onThemeMenuToggle(false) }
-            ) {
-                SnakesBoardTheme.entries.forEach { theme ->
-                    DropdownMenuItem(
-                        text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(theme.swatchPrimary)
-                                        .border(
-                                            width = 1.4.dp,
-                                            color = if (theme == SnakesBoardTheme.CLASSIC_MINT) {
-                                                Color(0xFF1A2126)
-                                            } else {
-                                                theme.swatchAccent
-                                            },
-                                            shape = RoundedCornerShape(4.dp)
-                                        )
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(0.5f)
-                                            .fillMaxHeight()
-                                            .align(Alignment.CenterEnd)
-                                            .background(theme.swatchSecondary)
-                                    )
-                                }
-                                Text(
-                                    text = theme.label,
-                                    fontWeight = if (theme == selectedTheme) FontWeight.ExtraBold else FontWeight.Normal
-                                )
-                            }
-                        },
-                        onClick = { onSelectTheme(theme) }
-                    )
-                }
-            }
-        }
-
-        IconButton(
-            onClick = onToggleSound,
-            modifier = Modifier.size(38.dp)
-        ) {
-            Icon(
-                imageVector = if (soundEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
-                contentDescription = "Toggle sound",
-                tint = if (soundEnabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.5f),
-                modifier = Modifier.size(19.dp)
-            )
-        }
-
-        IconButton(
-            onClick = onToggleHaptics,
-            modifier = Modifier.size(38.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Vibration,
-                contentDescription = "Toggle haptics",
-                tint = if (hapticsEnabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.5f),
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
-}
 
 @Composable
 private fun SnakesStatusTicker(
@@ -2052,15 +2110,34 @@ private fun SnakesPlayerHudPod(
     position: Int,
     isTurn: Boolean,
     timerFraction: Float,
-    isSpeaking: Boolean,
+    isInVoice: Boolean,
     speechPopup: ActiveSpeechPopup?,
     startBadgeShakePx: Float,
     onTapSpeechPill: (ActiveSpeechPopup) -> Unit,
+    podHeight: androidx.compose.ui.unit.Dp = 50.dp,
+    onTapPlayer: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
-    val seatColor = player.seatEnum.accentColor
+    val seatColor = if (player.isLeft) colors.textSecondary else player.seatEnum.accentColor
+    val isOfflineAi = !player.isLeft && !player.isBot && !player.isOnline
+    val isCompact = podHeight < 46.dp
+    // Isolated leaf speaking ring so parent board Canvas never recomposes when someone talks
+    val isSpeaking = rememberIsPlayerSpeaking(player.uid, isInVoice && !player.isLeft && !player.isBot)
     Box(modifier = modifier) {
+        val cardModifier = Modifier
+            .fillMaxWidth()
+            .height(podHeight)
+            .graphicsLayer { alpha = if (player.isLeft) 0.56f else 1f }
+            .then(
+                if (onTapPlayer != null) {
+                    Modifier
+                        .clickable(onClick = onTapPlayer)
+                        .testTag("snakes_player_pod_${player.seat}")
+                } else {
+                    Modifier
+                }
+            )
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = if (isTurn) colors.surfaceElevated else colors.surface,
@@ -2068,44 +2145,55 @@ private fun SnakesPlayerHudPod(
                 width = if (isTurn) 1.6.dp else 1.dp,
                 color = if (isTurn) seatColor else colors.hairline.copy(alpha = 0.65f)
             ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
+            modifier = cardModifier
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = if (isCompact) 6.dp else 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompact) 5.dp else 8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .border(
-                                width = if (isSpeaking) 2.2.dp else 1.6.dp,
-                                color = if (isSpeaking) colors.secondary else seatColor,
-                                shape = CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (player.isBot) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(seatColor.copy(alpha = 0.22f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(text = "🐍", fontSize = 15.sp)
+                    val avatarOuterSize = if (isCompact) 26.dp else 32.dp
+                    val avatarInnerSize = if (isCompact) 22.dp else 28.dp
+                    Box(modifier = Modifier.size(avatarOuterSize + 2.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(avatarOuterSize)
+                                .align(Alignment.Center)
+                                .clip(CircleShape)
+                                .border(
+                                    width = if (isSpeaking) 2.2.dp else 1.6.dp,
+                                    color = if (isSpeaking) Color(0xFF34D399) else seatColor,
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (player.isBot) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(seatColor.copy(alpha = 0.22f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(text = "🐍", fontSize = if (isCompact) 12.sp else 15.sp)
+                                }
+                            } else {
+                                MorganSquircleAvatar(
+                                    name = player.bestName,
+                                    photoUrl = player.photoUrl,
+                                    size = avatarInnerSize
+                                )
                             }
-                        } else {
-                            MorganSquircleAvatar(
-                                name = player.bestName,
-                                photoUrl = player.photoUrl,
-                                size = 28.dp
+                        }
+                        if (!player.isBot && !player.isLeft) {
+                            VoiceAvatarMuteBadge(
+                                uid = player.uid,
+                                isInVoice = isInVoice,
+                                badgeSize = if (isCompact) 13.dp else 14.dp,
+                                modifier = Modifier.align(Alignment.BottomEnd)
                             )
                         }
                     }
@@ -2115,54 +2203,94 @@ private fun SnakesPlayerHudPod(
                             text = player.bestName,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
+                                fontSize = if (isCompact) 10.5.sp else 12.sp
                             ),
-                            color = colors.textPrimary,
+                            color = if (player.isLeft) colors.textSecondary else colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (position <= 0) {
-                            Surface(
-                                shape = CircleShape,
-                                color = seatColor.copy(alpha = 0.16f),
-                                border = BorderStroke(0.8.dp, seatColor.copy(alpha = 0.55f)),
-                                modifier = Modifier.graphicsLayer {
-                                    translationX = startBadgeShakePx
-                                }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        when {
+                            player.isLeft -> {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.surfaceElevated,
+                                    border = BorderStroke(0.7.dp, colors.hairline.copy(alpha = 0.7f))
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(seatColor)
-                                    )
                                     Text(
-                                        text = "Start • Need 1",
+                                        text = "Left",
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 9.5.sp
+                                            fontSize = 8.5.sp
                                         ),
-                                        color = seatColor,
-                                        maxLines = 1
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
                                 }
                             }
-                        } else {
-                            Text(
-                                text = "Sq $position / 100",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 10.5.sp
-                                ),
-                                color = if (isTurn) seatColor else colors.textSecondary,
-                                maxLines = 1
-                            )
+                            isOfflineAi -> {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.accentGold.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.7.dp, colors.accentGold.copy(alpha = 0.55f))
+                                ) {
+                                    Text(
+                                        text = if (position > 0) "Offline · AI · $position" else "Offline · AI",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 8.5.sp
+                                        ),
+                                        color = colors.accentGold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            position <= 0 -> {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = seatColor.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.8.dp, seatColor.copy(alpha = 0.55f)),
+                                    modifier = Modifier.graphicsLayer {
+                                        translationX = startBadgeShakePx
+                                    }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(5.dp)
+                                                .clip(CircleShape)
+                                                .background(seatColor)
+                                        )
+                                        Text(
+                                            text = if (isCompact) "Need 1" else "Start • Need 1",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = if (isCompact) 8.5.sp else 9.5.sp
+                                            ),
+                                            color = seatColor,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            else -> {
+                                Text(
+                                    text = if (isCompact) "Sq $position" else "Sq $position / 100",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = if (isCompact) 9.5.sp else 10.5.sp
+                                    ),
+                                    color = if (isTurn) seatColor else colors.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -2388,6 +2516,7 @@ private fun Snakes3DDiceButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SnakesChatDrawerOverlay(
     messages: List<SnakesChatMessage>,
@@ -2402,22 +2531,31 @@ private fun SnakesChatDrawerOverlay(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
+    val coroutineScope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
     var showStickerPicker by remember { mutableStateOf(false) }
     var selectedStickerCategory by remember { mutableStateOf(KineticStickerCategory.LUDO_BANTER) }
     val listState = rememberLazyListState()
 
+    val isImeVisible = WindowInsets.isImeVisible
+    var quickBarManualOverride by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(isImeVisible) {
+        // Collapse quick banter & emojis automatically when typing so messages get max space
+        quickBarManualOverride = null
+    }
+    val showQuickBar = quickBarManualOverride ?: !isImeVisible
+
+    val reversedMessages = remember(messages) { messages.asReversed() }
+    val isScrolledUp by remember(listState) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 1 || listState.firstVisibleItemScrollOffset > 80
+        }
+    }
+
     val dismissDrawer: () -> Unit = {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         onClose()
-    }
-
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        delay(80L)
-        runCatching { focusRequester.requestFocus() }
-        keyboardController?.show()
     }
 
     BackHandler(enabled = true) { dismissDrawer() }
@@ -2435,14 +2573,12 @@ private fun SnakesChatDrawerOverlay(
             FeedbackManager.playMessageSent()
             onSendText(clean)
             draft = ""
-            keyboardController?.hide()
-            focusManager.clearFocus(force = true)
         }
     }
 
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+        if (messages.isNotEmpty() && !isScrolledUp) {
+            runCatching { listState.animateScrollToItem(0) }
         }
     }
 
@@ -2454,17 +2590,18 @@ private fun SnakesChatDrawerOverlay(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = dismissDrawer
-            ),
+            )
+            .padding(top = safeCutoutTopPadding(extraTop = 12.dp)),
         contentAlignment = Alignment.BottomCenter
     ) {
         Surface(
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             color = colors.surface,
-            border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.55f)),
+            border = BorderStroke(0.8.dp, colors.hairline.copy(alpha = 0.35f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
-                .fillMaxHeight(if (showStickerPicker) 0.68f else 0.56f)
+                .fillMaxHeight(0.84f)
                 .imePadding()
                 .navigationBarsPadding()
                 .clickable(
@@ -2474,126 +2611,204 @@ private fun SnakesChatDrawerOverlay(
                 )
                 .testTag("snakes_chat_drawer")
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Slim 48dp header
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = "Table Chat",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = DisplayFontFamily,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = colors.textPrimary
-                    )
-                    IconButton(
-                        onClick = dismissDrawer,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("snakes_close_chat_button")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close chat",
-                            tint = colors.textSecondary
+                            imageVector = Icons.Rounded.ChatBubble,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Room Chat",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            ),
+                            color = colors.textPrimary
                         )
                     }
-                }
-
-                // Quick Banter Chips (Lucky 1! instead of Lucky 6!)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(QUICK_SNAKES_BANTER) { banter ->
-                        Surface(
-                            onClick = {
-                                FeedbackManager.playEmojiPop()
-                                onSendSticker(banter)
-                            },
-                            shape = CircleShape,
-                            color = colors.surfaceElevated,
-                            border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.65f))
-                        ) {
-                            Text(
-                                text = banter,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.textPrimary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    Surface(
+                        onClick = dismissDrawer,
+                        shape = CircleShape,
+                        color = colors.surfaceElevated.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("snakes_close_chat_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close chat",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }
                 }
 
-                // Messages Feed
-                LazyColumn(
-                    state = listState,
+                HorizontalDivider(
+                    thickness = 0.8.dp,
+                    color = colors.hairline.copy(alpha = 0.35f)
+                )
+
+                // Weighted Message Viewport (reverseLayout = true so newest sits right above composer)
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp)
+                        .fillMaxWidth()
                 ) {
-                    if (messages.isEmpty()) {
-                        item {
-                            Text(
-                                text = "Send a quick sticker or message to the table!",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 22.dp)
-                            )
-                        }
-                    } else {
-                        items(messages, key = { it.id }) { msg ->
-                            val isMine = msg.senderUid == currentUserId
-                            val sticker = KineticStickerPack.resolveByUrl(msg.text)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
-                            ) {
-                                if (sticker != null) {
-                                    Column(
-                                        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
-                                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        if (!isMine) {
-                                            Text(
-                                                text = msg.senderName,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = SnakesSeat.fromIndex(msg.seat).accentColor
-                                            )
-                                        }
-                                        KineticStickerMiniPill(sticker = sticker)
-                                    }
-                                } else {
+                    LazyColumn(
+                        state = listState,
+                        reverseLayout = true,
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        if (reversedMessages.isEmpty()) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = if (isMine) colors.primary else colors.surfaceElevated
+                                        shape = RoundedCornerShape(50),
+                                        color = Color.White.copy(alpha = 0.06f)
                                     ) {
-                                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                                            if (!isMine) {
-                                                Text(
-                                                    text = msg.senderName,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = SnakesSeat.fromIndex(msg.seat).accentColor
-                                                )
-                                            }
+                                        Text(
+                                            text = "Send a quick sticker or message to the table!",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = colors.textSecondary,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(reversedMessages, key = { it.id }) { msg ->
+                                val isMine = msg.senderUid == currentUserId
+                                val isSystem = msg.senderUid.isBlank() ||
+                                    msg.senderUid.equals("system", ignoreCase = true) ||
+                                    msg.senderName.equals("System", ignoreCase = true)
+                                if (isSystem) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = Color.White.copy(alpha = 0.06f)
+                                        ) {
                                             Text(
                                                 text = msg.text,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = if (isMine) colors.onPrimary else colors.textPrimary
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                                color = colors.textSecondary,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                             )
+                                        }
+                                    }
+                                } else {
+                                    val sticker = KineticStickerPack.resolveByUrl(msg.text)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
+                                    ) {
+                                        if (sticker != null) {
+                                            Column(
+                                                horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
+                                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                if (!isMine) {
+                                                    Text(
+                                                        text = msg.senderName,
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 11.sp
+                                                        ),
+                                                        color = SnakesSeat.fromIndex(msg.seat).accentColor
+                                                    )
+                                                }
+                                                KineticStickerMiniPill(sticker = sticker)
+                                            }
+                                        } else {
+                                            Surface(
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = if (isMine) {
+                                                    colors.primary.copy(alpha = 0.22f)
+                                                } else {
+                                                    colors.surfaceElevated.copy(alpha = 0.92f)
+                                                },
+                                                modifier = Modifier.widthIn(max = 280.dp)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    if (!isMine) {
+                                                        Text(
+                                                            text = msg.senderName,
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 11.sp
+                                                            ),
+                                                            color = SnakesSeat.fromIndex(msg.seat).accentColor
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = msg.text,
+                                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                                        color = colors.textPrimary
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isScrolledUp && reversedMessages.isNotEmpty(),
+                        enter = fadeIn() + scaleIn(),
+                        exit = fadeOut() + scaleOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 8.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                coroutineScope.launch {
+                                    runCatching { listState.animateScrollToItem(0) }
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = colors.primary,
+                            shadowElevation = 4.dp
+                        ) {
+                            Text(
+                                text = "↓ Latest messages",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = colors.onPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
                         }
                     }
                 }
@@ -2603,11 +2818,12 @@ private fun SnakesChatDrawerOverlay(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.surfaceElevated,
-                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -2627,7 +2843,7 @@ private fun SnakesChatDrawerOverlay(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "Clear reply",
                                     tint = colors.textSecondary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
@@ -2635,11 +2851,16 @@ private fun SnakesChatDrawerOverlay(
                 }
 
                 // Inline Kinetic Sticker Picker Grid
-                if (showStickerPicker) {
+                AnimatedVisibility(
+                    visible = showStickerPicker,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(178.dp),
+                            .height(178.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2683,11 +2904,71 @@ private fun SnakesChatDrawerOverlay(
                     }
                 }
 
-                // High-Contrast Composer Row (Explicit textPrimary + primary cursor fixes invisible typing!)
+                // Single Auto-Collapsing 36dp Quick Bar (emojis + tonal banter chips)
+                AnimatedVisibility(
+                    visible = showQuickBar && !showStickerPicker,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(36.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(QUICK_SNAKES_EMOJIS) { emoji ->
+                            Surface(
+                                onClick = {
+                                    FeedbackManager.playEmojiPop()
+                                    onSendSticker(emoji)
+                                },
+                                shape = CircleShape,
+                                color = colors.surfaceElevated.copy(alpha = 0.9f),
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(text = emoji, fontSize = 15.sp)
+                                }
+                            }
+                        }
+                        items(QUICK_SNAKES_BANTER) { banter ->
+                            Surface(
+                                onClick = {
+                                    FeedbackManager.playEmojiPop()
+                                    onSendSticker(banter)
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = colors.surfaceElevated.copy(alpha = 0.9f),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 11.dp)
+                                ) {
+                                    Text(
+                                        text = banter,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp
+                                        ),
+                                        color = colors.textPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Sleek 44dp borderless tonal composer bar
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
                         onClick = {
@@ -2700,12 +2981,8 @@ private fun SnakesChatDrawerOverlay(
                         },
                         shape = CircleShape,
                         color = if (showStickerPicker) colors.primary.copy(alpha = 0.22f) else colors.surfaceElevated,
-                        border = BorderStroke(
-                            1.dp,
-                            if (showStickerPicker) colors.primary else colors.hairline.copy(alpha = 0.65f)
-                        ),
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(36.dp)
                             .testTag("snakes_sticker_toggle_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -2713,60 +2990,86 @@ private fun SnakesChatDrawerOverlay(
                                 imageVector = if (showStickerPicker) Icons.Rounded.Keyboard else Icons.Rounded.EmojiEmotions,
                                 contentDescription = "Toggle stickers",
                                 tint = if (showStickerPicker) colors.primary else colors.textSecondary,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
 
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it.take(200) },
-                        placeholder = {
-                            Text(
-                                text = "Say something…",
-                                color = colors.textSecondary,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            showStickerPicker = false
+                            quickBarManualOverride = !showQuickBar
                         },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = colors.textPrimary,
-                            fontSize = 15.sp
-                        ),
-                        singleLine = true,
+                        shape = CircleShape,
+                        color = if (showQuickBar) colors.primary.copy(alpha = 0.22f) else colors.surfaceElevated,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("snakes_quick_bar_toggle_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = "Toggle quick reactions",
+                                tint = if (showQuickBar) colors.primary else colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
                         shape = RoundedCornerShape(22.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = colors.textPrimary,
-                            unfocusedTextColor = colors.textPrimary,
-                            cursorColor = colors.primary,
-                            focusedContainerColor = colors.surfaceElevated,
-                            unfocusedContainerColor = colors.surfaceElevated,
-                            focusedBorderColor = colors.primary,
-                            unfocusedBorderColor = colors.hairline.copy(alpha = 0.7f),
-                            focusedPlaceholderColor = colors.textSecondary,
-                            unfocusedPlaceholderColor = colors.textSecondary
-                        ),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { submitDraft() }),
+                        color = colors.surfaceElevated,
                         modifier = Modifier
                             .weight(1f)
-                            .focusRequester(focusRequester)
-                            .testTag("snakes_chat_input")
-                    )
+                            .height(44.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    text = "Say something…",
+                                    color = colors.textSecondary,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp)
+                                )
+                            }
+                            BasicTextField(
+                                value = draft,
+                                onValueChange = { draft = it.take(200) },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = colors.textPrimary,
+                                    fontSize = 14.sp
+                                ),
+                                cursorBrush = SolidColor(colors.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { submitDraft() }),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
+                                    .testTag("snakes_chat_input")
+                            )
+                        }
+                    }
 
                     Surface(
                         onClick = submitDraft,
                         shape = CircleShape,
-                        color = colors.primary,
+                        color = if (draft.isNotBlank()) colors.primary else colors.surfaceElevated,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(36.dp)
                             .testTag("snakes_chat_send_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.Send,
                                 contentDescription = "Send",
-                                tint = colors.onPrimary,
-                                modifier = Modifier.size(20.dp)
+                                tint = if (draft.isNotBlank()) colors.onPrimary else colors.textSecondary,
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }

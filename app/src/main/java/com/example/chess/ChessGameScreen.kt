@@ -61,20 +61,14 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Handshake
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SwapVert
-import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -122,7 +116,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatRoom
-import com.example.data.DjPlaybackStatus
 import com.example.data.FeedbackManager
 import com.example.data.UserProfile
 import com.example.data.VoiceCallManager
@@ -134,17 +127,23 @@ import com.example.games.WaitingRoomChatMessage
 import com.example.games.WaitingRoomSeat
 import com.example.games.resolveGameContactPrecedence
 import com.example.games.tokenFResultReveal
-import com.example.ui.components.DjTriggerButton
-import com.example.ui.components.GameMusicMicroPill
+import com.example.ui.components.GameOverflowAction
+import com.example.ui.components.GamePlayerActionSheet
+import com.example.ui.components.GameTopBar
+import com.example.ui.components.GameVoiceControlSheet
+import com.example.ui.components.GameVoicePlayer
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.RoomDjPalette
 import com.example.ui.components.RoomDjSheet
+import com.example.ui.components.VoiceAvatarMuteBadge
+import com.example.ui.components.rememberIsPlayerSpeaking
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.flow.flowOf
 import kotlin.math.PI
@@ -228,13 +227,45 @@ fun ChessGameScreen(
     var showInviteSheet by remember { mutableStateOf(false) }
     var showChatSheet by remember { mutableStateOf(false) }
     var showRoomDjSheet by remember(room?.meta?.roomCode) { mutableStateOf(false) }
+    var showVoiceControlSheet by remember(room?.meta?.roomCode) { mutableStateOf(false) }
+    var selectedPlayerForAction by remember(room?.meta?.roomCode) { mutableStateOf<GameVoicePlayer?>(null) }
+    var showEmojiTray by remember(room?.meta?.roomCode) { mutableStateOf(false) }
     var pendingReplyTarget by remember(room?.meta?.roomCode) { mutableStateOf<ChessChatMessage?>(null) }
-    var showOverflowMenu by remember { mutableStateOf(false) }
     var manualFlipBoard by remember(room?.meta?.roomCode) { mutableStateOf(false) }
     var unreadChatCount by remember(room?.meta?.roomCode) { mutableIntStateOf(0) }
     var seenChatIds by remember(room?.meta?.roomCode) { mutableStateOf<Set<String>?>(null) }
     var activeSpeechPill by remember(room?.meta?.roomCode) { mutableStateOf<ChessChatMessage?>(null) }
     var activeReactionBubble by remember(room?.meta?.roomCode) { mutableStateOf<Pair<String, String>?>(null) }
+
+    // Single active modal sheet hygiene
+    fun openVoiceSheet() {
+        showRoomDjSheet = false
+        showChatSheet = false
+        selectedPlayerForAction = null
+        showVoiceControlSheet = true
+    }
+
+    fun openDjSheet() {
+        showVoiceControlSheet = false
+        showChatSheet = false
+        selectedPlayerForAction = null
+        showRoomDjSheet = true
+    }
+
+    fun openChatSheet(replyTarget: ChessChatMessage? = null) {
+        showVoiceControlSheet = false
+        showRoomDjSheet = false
+        selectedPlayerForAction = null
+        pendingReplyTarget = replyTarget
+        showChatSheet = true
+    }
+
+    fun openPlayerAction(target: GameVoicePlayer) {
+        showVoiceControlSheet = false
+        showRoomDjSheet = false
+        showChatSheet = false
+        selectedPlayerForAction = target
+    }
 
     val roomCode = room?.meta?.roomCode.orEmpty()
     val voiceChannelId = remember(roomCode) {
@@ -247,14 +278,6 @@ fun ChessGameScreen(
     }
     val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
     val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
-    val isChessDjPlaying = isInVoice && (
-        (localDjState.activeChannelId == voiceChannelId && localDjState.status == DjPlaybackStatus.PLAYING) ||
-            (roomDjState?.isPlaying == true)
-        )
-    val isChessDjActive = isInVoice && (
-        (localDjState.activeChannelId == voiceChannelId && localDjState.isBroadcasting) ||
-            (roomDjState?.isActive == true)
-        )
 
     LaunchedEffect(localDjState.toastMessage, showRoomDjSheet) {
         if (!showRoomDjSheet) {
@@ -292,37 +315,36 @@ fun ChessGameScreen(
         }
     }
 
-    fun toggleVoice() {
+    fun joinVoice() {
         FeedbackManager.playUiTap()
-        if (isInVoice) {
-            VoiceCallManager.leaveChannel()
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            VoiceCallManager.joinChannel(
+                channelId = voiceChannelId,
+                contextLabel = "Chess #$roomCode",
+                firebaseUid = currentUserId,
+                displayName = currentUserName.ifBlank { "Player" },
+                defaultSpeaker = true
+            )
         } else {
-            val hasMic = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasMic) {
-                VoiceCallManager.joinChannel(
-                    channelId = voiceChannelId,
-                    contextLabel = "Chess #$roomCode",
-                    firebaseUid = currentUserId,
-                    displayName = currentUserName.ifBlank { "Player" },
-                    defaultSpeaker = true
-                )
-            } else {
-                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
     BackHandler {
-        if (showChatSheet) {
-            showChatSheet = false
-            pendingReplyTarget = null
-        } else if (room != null && room.game.phaseEnum == ChessRoomStatus.PLAYING) {
-            showLeaveDialog = true
-        } else {
-            onLeaveRoom()
+        when {
+            selectedPlayerForAction != null -> selectedPlayerForAction = null
+            showVoiceControlSheet -> showVoiceControlSheet = false
+            showRoomDjSheet -> showRoomDjSheet = false
+            showChatSheet -> {
+                showChatSheet = false
+                pendingReplyTarget = null
+            }
+            room != null && room.game.phaseEnum == ChessRoomStatus.PLAYING -> showLeaveDialog = true
+            else -> onLeaveRoom()
         }
     }
 
@@ -331,7 +353,7 @@ fun ChessGameScreen(
             modifier = modifier
                 .fillMaxSize()
                 .background(colors.canvas)
-                .statusBarsPadding()
+                .safeCutoutTopPadding(extraTop = 10.dp)
                 .navigationBarsPadding(),
             contentAlignment = Alignment.Center
         ) {
@@ -353,7 +375,7 @@ fun ChessGameScreen(
 
     if (room.game.phaseEnum == ChessRoomStatus.CLOSED) {
         Box(
-            modifier = modifier.fillMaxSize().background(colors.canvas).statusBarsPadding().navigationBarsPadding(),
+            modifier = modifier.fillMaxSize().background(colors.canvas).safeCutoutTopPadding(extraTop = 10.dp).navigationBarsPadding(),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -852,11 +874,29 @@ fun ChessGameScreen(
         game.drawOfferByUid != currentUserId &&
         game.phaseEnum == ChessRoomStatus.PLAYING
 
+    val isRoomHost = currentUserId == room.meta.hostUid
+    val voicePlayers = remember(room.players, room.meta.hostUid, currentUserId) {
+        room.players.values.sortedBy { it.joinedAt }.map { p ->
+            GameVoicePlayer(
+                uid = p.uid,
+                name = p.bestName,
+                handle = p.username.ifBlank { p.bestName },
+                photoUrl = p.avatarUrl,
+                accentColor = if (p.sideEnum == ChessSide.WHITE) Color(0xFFE8D8C3) else Color(0xFF4AA97C),
+                isSelf = p.uid == currentUserId,
+                isHost = p.uid == room.meta.hostUid
+            )
+        }
+    }
+    LaunchedEffect(voicePlayers) {
+        VoiceCallManager.registerRoomParticipantUids(voicePlayers.map { it.uid })
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas)
-            .statusBarsPadding()
+            .safeCutoutTopPadding(extraTop = 8.dp)
             .navigationBarsPadding()
     ) {
         // Zero outer horizontal padding so the 1:1 Chessboard spans 100% edge-to-edge!
@@ -864,229 +904,52 @@ fun ChessGameScreen(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // 1. Clean 48dp Top Utility Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                IconButton(
-                    onClick = {
-                        if (game.phaseEnum == ChessRoomStatus.PLAYING) showLeaveDialog = true
-                        else onLeaveRoom()
-                    },
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("chess_back_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        tint = colors.textPrimary
+            // 1. Unified 48.dp Zero-Clutter Top Utility Bar
+            val chessTitleLabel = if (clockSnapshot.isUnlimited) "CHESS · ∞" else "CHESS · ${tc.label}"
+            val chessOverflowActions = remember(manualFlipBoard, selectedTheme) {
+                listOf(
+                    GameOverflowAction(
+                        id = "chess_flip_board",
+                        label = "Flip Board",
+                        icon = Icons.Rounded.SwapVert,
+                        onClick = { manualFlipBoard = !manualFlipBoard }
                     )
-                }
-
-                Text(
-                    text = "Chess",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = DisplayFontFamily,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 17.sp
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 1
-                )
-
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surfaceElevated,
-                    border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f))
-                ) {
-                    Text(
-                        text = if (clockSnapshot.isUnlimited) "∞ Unlimited" else tc.label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 11.sp
-                        ).withTabularDigits(),
-                        color = colors.accentGold,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.weight(1f))
-
-                GameMusicMicroPill(
-                    isInVoice = isInVoice,
-                    roomDjState = roomDjState,
-                    palette = djPalette,
-                    onOpenSheet = { showRoomDjSheet = true },
-                    testTag = "chess_music_micro_pill"
-                )
-
-                // Agora Live Voice Toggle (compact 40dp rounded button)
-                Surface(
-                    onClick = { toggleVoice() },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isInVoice) colors.secondary.copy(alpha = 0.22f) else colors.surfaceElevated,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isInVoice) colors.secondary else colors.hairline.copy(alpha = 0.65f)
-                    ),
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("chess_voice_toggle")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isInVoice && voiceState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                            contentDescription = "Toggle live voice",
-                            tint = if (isInVoice) colors.secondary else colors.textPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-
-                if (isInVoice) {
-                    DjTriggerButton(
-                        isPlaying = isChessDjPlaying,
-                        isActive = isChessDjActive,
-                        accentColor = djPalette.accent,
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            showRoomDjSheet = true
-                        },
-                        size = 40.dp,
-                        compactCircle = false,
-                        testTag = "chess_room_dj_button"
-                    )
-                }
-
-                // Crisp In-Game Chat Toggle Button (40dp with unclipped Terracotta unread count badge)
-                Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                    Surface(
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            pendingReplyTarget = null
-                            showChatSheet = true
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (unreadChatCount > 0) colors.primary.copy(alpha = 0.2f) else colors.surfaceElevated,
-                        border = BorderStroke(
-                            1.dp,
-                            if (unreadChatCount > 0) colors.primary else colors.hairline.copy(alpha = 0.65f)
-                        ),
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("chess_top_chat_toggle")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Chat,
-                                contentDescription = "Open in-game chat",
-                                tint = if (unreadChatCount > 0) colors.primary else colors.textPrimary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                    if (unreadChatCount > 0) {
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.primary,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(18.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = if (unreadChatCount > 9) "9+" else "$unreadChatCount",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Black
-                                    ),
-                                    color = Color.White
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Overflow Menu (Flip Board, Board Theme, Sound, Haptics)
-                Box {
-                    IconButton(
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            showOverflowMenu = true
-                        },
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("chess_overflow_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Chess options",
-                            tint = colors.textPrimary
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showOverflowMenu,
-                        onDismissRequest = { showOverflowMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Flip Board") },
-                            leadingIcon = { Icon(Icons.Rounded.SwapVert, contentDescription = null) },
-                            onClick = {
-                                showOverflowMenu = false
-                                manualFlipBoard = !manualFlipBoard
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Board: ${selectedTheme.label}") },
-                            leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null) },
-                            onClick = {
-                                showOverflowMenu = false
-                                val themes = ChessBoardTheme.entries
-                                val next = themes[(themes.indexOf(selectedTheme) + 1) % themes.size]
-                                ChessBoardThemePrefs.selectTheme(context, next)
-                                Toast.makeText(context, "Board: ${next.label}", Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (soundEnabled) "Sound: On" else "Sound: Off") },
-                            leadingIcon = {
-                                Icon(
-                                    if (soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                                    contentDescription = null
-                                )
-                            },
-                            onClick = {
-                                showOverflowMenu = false
-                                FeedbackManager.setSoundEnabled(!soundEnabled)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (hapticsEnabled) "Haptics: On" else "Haptics: Off") },
-                            leadingIcon = { Icon(Icons.Rounded.Vibration, contentDescription = null) },
-                            onClick = {
-                                showOverflowMenu = false
-                                FeedbackManager.setHapticsEnabled(!hapticsEnabled)
-                            }
-                        )
-                    }
-                }
-            }
-
-            if (showRoomDjSheet) {
-                RoomDjSheet(
-                    djUsername = currentUserName.ifBlank { "Player" },
-                    roomDjState = if (isInVoice) roomDjState else null,
-                    palette = djPalette,
-                    onDismiss = { showRoomDjSheet = false }
                 )
             }
+            GameTopBar(
+                titleLabel = chessTitleLabel,
+                voiceChannelId = voiceChannelId,
+                voicePlayers = voicePlayers,
+                isSoloMode = false,
+                roomDjState = roomDjState,
+                djPalette = djPalette,
+                soundEnabled = soundEnabled,
+                hapticsEnabled = hapticsEnabled,
+                unreadChatCount = unreadChatCount,
+                onBack = {
+                    if (game.phaseEnum == ChessRoomStatus.PLAYING) showLeaveDialog = true
+                    else onLeaveRoom()
+                },
+                onJoinVoice = { joinVoice() },
+                onOpenVoiceSheet = { openVoiceSheet() },
+                onOpenRoomDj = { openDjSheet() },
+                onOpenChat = { openChatSheet() },
+                onOpenTheme = {
+                    val themes = ChessBoardTheme.entries
+                    val next = themes[(themes.indexOf(selectedTheme) + 1) % themes.size]
+                    ChessBoardThemePrefs.selectTheme(context, next)
+                    Toast.makeText(context, "Board: ${next.label}", Toast.LENGTH_SHORT).show()
+                },
+                onToggleSound = { FeedbackManager.setSoundEnabled(!soundEnabled) },
+                onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
+                extraOverflowActions = chessOverflowActions,
+                onLeaveMatch = {
+                    if (game.phaseEnum == ChessRoomStatus.PLAYING) showLeaveDialog = true
+                    else onLeaveRoom()
+                },
+                applyCutoutPadding = false,
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
 
             // 2. Chess.com-Style Horizontal Move History Strip (34dp) with Step-Back / Live Jump
             Row(
@@ -1252,15 +1115,18 @@ fun ChessGameScreen(
                     side = topSide,
                     isTurn = game.phaseEnum == ChessRoomStatus.PLAYING && game.turnSideEnum == topSide,
                     isOnline = topPlayer != null && (topPlayer.uid == currentUserId || room.connected[topPlayer.uid] == true),
-                    isSpeaking = topPlayer != null && isInVoice && voiceState.speakingAgoraUids.contains(
-                        VoiceCallManager.toAgoraUid(topPlayer.uid)
-                    ),
+                    isInVoice = isInVoice,
                     capturedPieces = if (topSide == ChessSide.WHITE) materialSummary.capturedByWhite else materialSummary.capturedByBlack,
                     capturedPieceSide = topSide.opposite,
                     materialAdvantage = if (topSide == ChessSide.WHITE) materialSummary.whiteAdvantage else materialSummary.blackAdvantage,
                     timeRemainingMs = if (topSide == ChessSide.WHITE) clockSnapshot.whiteMs else clockSnapshot.blackMs,
                     isUnlimited = clockSnapshot.isUnlimited,
-                    clockTestTag = "chess_top_clock"
+                    clockTestTag = "chess_top_clock",
+                    onPlayerClick = topPlayer?.takeIf { it.uid != currentUserId }?.let { p ->
+                        {
+                            voicePlayers.firstOrNull { it.uid == p.uid }?.let { openPlayerAction(it) }
+                        }
+                    }
                 )
 
                 // 4. Full-Width Edge-to-Edge 1:1 Chessboard (0.dp horizontal padding — Chess.com Proportions!)
@@ -1678,90 +1544,113 @@ fun ChessGameScreen(
                     side = bottomSide,
                     isTurn = game.phaseEnum == ChessRoomStatus.PLAYING && game.turnSideEnum == bottomSide,
                     isOnline = bottomPlayer != null && (bottomPlayer.uid == currentUserId || room.connected[bottomPlayer.uid] == true),
-                    isSpeaking = bottomPlayer != null && isInVoice && voiceState.speakingAgoraUids.contains(
-                        VoiceCallManager.toAgoraUid(bottomPlayer.uid)
-                    ),
+                    isInVoice = isInVoice,
                     capturedPieces = if (bottomSide == ChessSide.WHITE) materialSummary.capturedByWhite else materialSummary.capturedByBlack,
                     capturedPieceSide = bottomSide.opposite,
                     materialAdvantage = if (bottomSide == ChessSide.WHITE) materialSummary.whiteAdvantage else materialSummary.blackAdvantage,
                     timeRemainingMs = if (bottomSide == ChessSide.WHITE) clockSnapshot.whiteMs else clockSnapshot.blackMs,
                     isUnlimited = clockSnapshot.isUnlimited,
-                    clockTestTag = "chess_bottom_clock"
+                    clockTestTag = "chess_bottom_clock",
+                    onPlayerClick = bottomPlayer?.takeIf { it.uid != currentUserId }?.let { p ->
+                        {
+                            voicePlayers.firstOrNull { it.uid == p.uid }?.let { openPlayerAction(it) }
+                        }
+                    }
                 )
             }
 
-            // 6. Clean 56dp Bottom Action Dock (Zero text truncation!)
+            // 6. Slim Single-Row Bottom Action Dock (Draw, Resign, Quick Emoji Tray)
             val alreadyOfferedDraw = game.drawOfferByUid == currentUserId
-            Surface(
-                color = colors.surface,
-                border = BorderStroke(0.5.dp, colors.hairline.copy(alpha = 0.65f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                AnimatedVisibility(
+                    visible = showEmojiTray,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
                 ) {
-                    ChessDockActionButton(
-                        icon = Icons.AutoMirrored.Rounded.Chat,
-                        label = "Chat",
-                        badgeCount = unreadChatCount,
-                        highlighted = unreadChatCount > 0,
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            pendingReplyTarget = null
-                            showChatSheet = true
-                        },
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("chess_open_chat_button")
-                    )
+                            .fillMaxWidth()
+                            .background(colors.surfaceElevated)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf("👏", "🔥", "😮", "😂", "🤝", "♟️").forEach { emoji ->
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        FeedbackManager.playEmojiPop()
+                                        onSendReaction(emoji)
+                                        showEmojiTray = false
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = emoji, fontSize = 20.sp)
+                            }
+                        }
+                    }
+                }
+                Surface(
+                    color = colors.surface,
+                    border = BorderStroke(0.5.dp, colors.hairline.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ChessDockActionButton(
+                            icon = Icons.Rounded.Handshake,
+                            label = when {
+                                incomingDrawOffer -> "Accept Draw"
+                                alreadyOfferedDraw -> "Draw Sent"
+                                else -> "Offer Draw"
+                            },
+                            highlighted = incomingDrawOffer || alreadyOfferedDraw,
+                            enabled = game.phaseEnum == ChessRoomStatus.PLAYING && !alreadyOfferedDraw,
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                if (incomingDrawOffer) onRespondToDraw(true) else onOfferDraw()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("chess_offer_draw_button")
+                        )
 
-                    ChessDockActionButton(
-                        icon = Icons.Rounded.Handshake,
-                        label = when {
-                            incomingDrawOffer -> "Accept"
-                            alreadyOfferedDraw -> "Sent"
-                            else -> "Draw"
-                        },
-                        highlighted = incomingDrawOffer || alreadyOfferedDraw,
-                        enabled = game.phaseEnum == ChessRoomStatus.PLAYING && !alreadyOfferedDraw,
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            if (incomingDrawOffer) onRespondToDraw(true) else onOfferDraw()
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("chess_offer_draw_button")
-                    )
+                        ChessDockActionButton(
+                            icon = Icons.Rounded.Flag,
+                            label = "Resign",
+                            danger = true,
+                            enabled = game.phaseEnum == ChessRoomStatus.PLAYING,
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                showResignDialog = true
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("chess_resign_button")
+                        )
 
-                    ChessDockActionButton(
-                        icon = Icons.Rounded.Flag,
-                        label = "Resign",
-                        danger = true,
-                        enabled = game.phaseEnum == ChessRoomStatus.PLAYING,
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            showResignDialog = true
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("chess_resign_button")
-                    )
-
-                    ChessDockActionButton(
-                        icon = if (isInVoice && voiceState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                        label = if (isInVoice) "Live" else "Voice",
-                        highlighted = isInVoice,
-                        onClick = { toggleVoice() },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("chess_dock_voice_button")
-                    )
+                        ChessDockActionButton(
+                            icon = Icons.Rounded.EmojiEmotions,
+                            label = "React",
+                            highlighted = showEmojiTray,
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                showEmojiTray = !showEmojiTray
+                            },
+                            modifier = Modifier
+                                .weight(0.85f)
+                                .testTag("chess_emoji_tray_button")
+                        )
+                    }
                 }
             }
         }
@@ -1812,9 +1701,8 @@ fun ChessGameScreen(
                 Surface(
                     onClick = {
                         FeedbackManager.playUiTap()
-                        pendingReplyTarget = pill
                         activeSpeechPill = null
-                        showChatSheet = true
+                        openChatSheet(replyTarget = pill)
                     },
                     shape = RoundedCornerShape(20.dp),
                     color = colors.surfaceElevated,
@@ -2012,6 +1900,35 @@ fun ChessGameScreen(
             )
         }
 
+        if (showRoomDjSheet) {
+            RoomDjSheet(
+                djUsername = currentUserName.ifBlank { "Player" },
+                roomDjState = if (isInVoice) roomDjState else null,
+                palette = djPalette,
+                onDismiss = { showRoomDjSheet = false }
+            )
+        }
+
+        if (showVoiceControlSheet) {
+            GameVoiceControlSheet(
+                channelId = voiceChannelId,
+                players = voicePlayers,
+                isRoomHost = isRoomHost,
+                onDismiss = { showVoiceControlSheet = false }
+            )
+        }
+
+        selectedPlayerForAction?.let { target ->
+            GamePlayerActionSheet(
+                player = target,
+                channelId = voiceChannelId,
+                isInVoice = isInVoice,
+                isRoomHost = isRoomHost,
+                onJoinVoice = { joinVoice() },
+                onDismiss = { selectedPlayerForAction = null }
+            )
+        }
+
         // Smart 10s Pre-Game Prep Countdown (clocks stay paused until board & both players are ready)
         if (isPrepActive) {
             com.example.games.GamePrepOverlay(
@@ -2087,21 +2004,31 @@ private fun ChessCompactPlayerStrip(
     side: ChessSide,
     isTurn: Boolean,
     isOnline: Boolean,
-    isSpeaking: Boolean,
+    isInVoice: Boolean,
     capturedPieces: List<ChessPieceType>,
     capturedPieceSide: ChessSide,
     materialAdvantage: Int,
     timeRemainingMs: Long,
     isUnlimited: Boolean,
-    clockTestTag: String
+    clockTestTag: String,
+    onPlayerClick: (() -> Unit)? = null
 ) {
     val colors = MorganTheme.colors
     val isLowTime = !isUnlimited && timeRemainingMs in 1L..19_999L
+    val isSpeaking = rememberIsPlayerSpeaking(player?.uid.orEmpty(), isInVoice)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(52.dp)
+            .then(
+                if (onPlayerClick != null) {
+                    Modifier.clickable {
+                        FeedbackManager.playUiTap()
+                        onPlayerClick()
+                    }
+                } else Modifier
+            )
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2126,6 +2053,12 @@ private fun ChessCompactPlayerStrip(
                 photoUrl = player?.avatarUrl.orEmpty(),
                 size = 36.dp,
                 isOnline = isOnline
+            )
+            VoiceAvatarMuteBadge(
+                uid = player?.uid.orEmpty(),
+                isInVoice = isInVoice,
+                badgeSize = 14.dp,
+                modifier = Modifier.align(Alignment.BottomEnd)
             )
         }
 

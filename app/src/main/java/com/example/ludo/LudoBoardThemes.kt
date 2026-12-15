@@ -91,7 +91,9 @@ enum class LudoBoardTheme(
     val redSeat: LudoSeatPalette,
     val greenSeat: LudoSeatPalette,
     val yellowSeat: LudoSeatPalette,
-    val blueSeat: LudoSeatPalette
+    val blueSeat: LudoSeatPalette,
+    val purpleSeat: LudoSeatPalette,
+    val orangeSeat: LudoSeatPalette
 ) {
     ROYAL_CLASSIC(
         wire = "royal_classic",
@@ -141,6 +143,20 @@ enum class LudoBoardTheme(
             highlight = Color(0xFF93C5FD),
             softTint = Color(0xFFDBEAFE),
             yardOuter = Color(0xFF1D4ED8)
+        ),
+        purpleSeat = LudoSeatPalette(
+            primary = Color(0xFF9333EA),
+            dark = Color(0xFF581C87),
+            highlight = Color(0xFFD8B4FE),
+            softTint = Color(0xFFF3E8FF),
+            yardOuter = Color(0xFF7E22CE)
+        ),
+        orangeSeat = LudoSeatPalette(
+            primary = Color(0xFFEA580C),
+            dark = Color(0xFF9A3412),
+            highlight = Color(0xFFFDBA74),
+            softTint = Color(0xFFFFEDD5),
+            yardOuter = Color(0xFFC2410C)
         )
     ),
     OBSIDIAN_NEON(
@@ -191,6 +207,20 @@ enum class LudoBoardTheme(
             highlight = Color(0xFFBAE6FD),
             softTint = Color(0xFF112A3E),
             yardOuter = Color(0xFF0284C7)
+        ),
+        purpleSeat = LudoSeatPalette(
+            primary = Color(0xFFC084FC),
+            dark = Color(0xFF6B21A8),
+            highlight = Color(0xFFE9D5FF),
+            softTint = Color(0xFF2B153E),
+            yardOuter = Color(0xFF9333EA)
+        ),
+        orangeSeat = LudoSeatPalette(
+            primary = Color(0xFFFB923C),
+            dark = Color(0xFF9A3412),
+            highlight = Color(0xFFFED7AA),
+            softTint = Color(0xFF3A1E0E),
+            yardOuter = Color(0xFFEA580C)
         )
     ),
     EMERALD_PARLOR(
@@ -241,6 +271,20 @@ enum class LudoBoardTheme(
             highlight = Color(0xFF93C5FD),
             softTint = Color(0xFFE0E7FF),
             yardOuter = Color(0xFF1D3A94)
+        ),
+        purpleSeat = LudoSeatPalette(
+            primary = Color(0xFF7E22CE),
+            dark = Color(0xFF4C1D95),
+            highlight = Color(0xFFD8B4FE),
+            softTint = Color(0xFFF3E8FF),
+            yardOuter = Color(0xFF6B21A8)
+        ),
+        orangeSeat = LudoSeatPalette(
+            primary = Color(0xFFD97706),
+            dark = Color(0xFF92400E),
+            highlight = Color(0xFFFCD34D),
+            softTint = Color(0xFFFEF3C7),
+            yardOuter = Color(0xFFB45309)
         )
     ),
     CLASSIC_ARENA(
@@ -291,6 +335,20 @@ enum class LudoBoardTheme(
             highlight = Color(0xFF8AD8FF),
             softTint = Color(0xFFEBF7FF),
             yardOuter = Color(0xFF22A7F0)
+        ),
+        purpleSeat = LudoSeatPalette(
+            primary = Color(0xFF9B59B6),
+            dark = Color(0xFF5B2C6F),
+            highlight = Color(0xFFD7BDE2),
+            softTint = Color(0xFFF5EEF8),
+            yardOuter = Color(0xFF8E44AD)
+        ),
+        orangeSeat = LudoSeatPalette(
+            primary = Color(0xFFF39C12),
+            dark = Color(0xFFB9770E),
+            highlight = Color(0xFFFAD7A0),
+            softTint = Color(0xFFFEF5E7),
+            yardOuter = Color(0xFFE67E22)
         )
     );
 
@@ -298,6 +356,9 @@ enum class LudoBoardTheme(
         0 -> redSeat
         1 -> greenSeat
         2 -> yellowSeat
+        3 -> blueSeat
+        4 -> purpleSeat
+        5 -> orangeSeat
         else -> blueSeat
     }
 

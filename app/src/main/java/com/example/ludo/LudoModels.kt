@@ -43,6 +43,22 @@ enum class LudoSeat(
         darkColor = Color(0xFF1D4ED8),
         softTint = Color(0xFFDBEAFE),
         startOffset = 39
+    ),
+    PURPLE(
+        index = 4,
+        label = "Purple",
+        color = Color(0xFFA855F7),
+        darkColor = Color(0xFF6B21A8),
+        softTint = Color(0xFFF3E8FF),
+        startOffset = 48
+    ),
+    ORANGE(
+        index = 5,
+        label = "Orange",
+        color = Color(0xFFF97316),
+        darkColor = Color(0xFFC2410C),
+        softTint = Color(0xFFFFEDD5),
+        startOffset = 60
     );
 
     companion object {
@@ -120,7 +136,10 @@ data class LudoRoomMeta(
     val mode: LudoGameMode = LudoGameMode.CLASSIC,
     val boardTheme: LudoBoardTheme = LudoBoardTheme.ROYAL_CLASSIC,
     val turnOrder: List<String> = emptyList()
-)
+) {
+    val isSixPlayerBoard: Boolean
+        get() = maxPlayers >= 5
+}
 
 @Immutable
 data class LudoAdminOverrides(
@@ -137,9 +156,17 @@ data class LudoPlayer(
     val seat: Int = 0,
     val ready: Boolean = true,
     val online: Boolean = true,
+    val isOnline: Boolean = online,
+    val lastSeen: Long = 0L,
+    val status: String = "ACTIVE",
+    val removedByHost: Boolean = false,
     val missedTurns: Int = 0
 ) {
     val seatEnum: LudoSeat get() = LudoSeat.fromIndex(seat)
+    val isLeft: Boolean
+        get() = removedByHost || status.equals("LEFT", ignoreCase = true)
+    val isEffectivelyOnline: Boolean
+        get() = !isLeft && (online || isOnline)
     val handle: String
         get() = when {
             username.isNotBlank() -> "@$username"
@@ -302,8 +329,14 @@ data class LudoRoomSnapshot(
     val orderedPlayers: List<LudoPlayer>
         get() = players.values.sortedBy { it.seat }
 
+    val isSixPlayerBoard: Boolean
+        get() = meta.isSixPlayerBoard || players.values.any { it.seat >= 4 } || players.size >= 5
+
+    val leftSeats: Set<Int>
+        get() = players.values.filter { it.isLeft }.map { it.seat }.toSet()
+
     val activeSeats: List<Int>
-        get() = orderedPlayers.map { it.seat }
+        get() = orderedPlayers.filter { !it.isLeft }.map { it.seat }
 
     fun playerBySeat(seat: Int): LudoPlayer? =
         players.values.firstOrNull { it.seat == seat }
@@ -311,7 +344,7 @@ data class LudoRoomSnapshot(
     fun playerByUid(uid: String): LudoPlayer? = players[uid]
 
     val onlineCount: Int
-        get() = players.values.count { it.online }
+        get() = players.values.count { it.isEffectivelyOnline }
 }
 
 @Immutable

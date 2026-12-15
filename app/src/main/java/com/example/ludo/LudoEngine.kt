@@ -13,6 +13,11 @@ object LudoEngine {
     const val HOME_LANE_START_STEP = 51
     const val HOME_LANE_END_STEP = 55
     const val HOME_STEP = 56
+    const val SIX_OUTER_LOOP_SIZE = 72
+    const val SIX_OUTER_LAST_STEP = 70
+    const val SIX_HOME_LANE_START_STEP = 71
+    const val SIX_HOME_LANE_END_STEP = 75
+    const val SIX_HOME_STEP = 76
     const val TOKENS_PER_SEAT = 4
     const val TURN_DURATION_MS = 60_000L
     const val TURN_DURATION_SECONDS = (TURN_DURATION_MS / 1000L).toInt()
@@ -98,6 +103,32 @@ object LudoEngine {
     val START_GLOBAL_INDICES: Set<Int> = setOf(0, 13, 26, 39)
     val SAFE_GLOBAL_INDICES: Set<Int> = STAR_GLOBAL_INDICES + START_GLOBAL_INDICES
 
+    val SIX_SEAT_START_OFFSETS: IntArray = intArrayOf(0, 12, 24, 36, 48, 60)
+    val SIX_STAR_GLOBAL_INDICES: Set<Int> = setOf(7, 19, 31, 43, 55, 67)
+    val SIX_START_GLOBAL_INDICES: Set<Int> = setOf(0, 12, 24, 36, 48, 60)
+    val SIX_SAFE_GLOBAL_INDICES: Set<Int> = SIX_STAR_GLOBAL_INDICES + SIX_START_GLOBAL_INDICES
+
+    fun outerLoopSize(isSixPlayer: Boolean = false): Int =
+        if (isSixPlayer) SIX_OUTER_LOOP_SIZE else OUTER_LOOP.size
+
+    fun outerLastStep(isSixPlayer: Boolean = false): Int =
+        if (isSixPlayer) SIX_OUTER_LAST_STEP else OUTER_LAST_STEP
+
+    fun homeLaneStartStep(isSixPlayer: Boolean = false): Int =
+        if (isSixPlayer) SIX_HOME_LANE_START_STEP else HOME_LANE_START_STEP
+
+    fun homeLaneEndStep(isSixPlayer: Boolean = false): Int =
+        if (isSixPlayer) SIX_HOME_LANE_END_STEP else HOME_LANE_END_STEP
+
+    fun homeStep(isSixPlayer: Boolean = false): Int =
+        if (isSixPlayer) SIX_HOME_STEP else HOME_STEP
+
+    fun starGlobalIndices(isSixPlayer: Boolean = false): Set<Int> =
+        if (isSixPlayer) SIX_STAR_GLOBAL_INDICES else STAR_GLOBAL_INDICES
+
+    fun safeGlobalIndices(isSixPlayer: Boolean = false): Set<Int> =
+        if (isSixPlayer) SIX_SAFE_GLOBAL_INDICES else SAFE_GLOBAL_INDICES
+
     fun generateRoomCode(random: Random = Random.Default): String =
         buildString(6) {
             repeat(6) {
@@ -116,20 +147,30 @@ object LudoEngine {
      * 2P -> diagonally opposite [0, 2] (Red vs Yellow)
      * 3P -> [0, 1, 2] (Red, Green, Yellow)
      * 4P -> [0, 1, 2, 3] (Red, Green, Yellow, Blue)
+     * 5P -> [0, 1, 2, 3, 4] (Red, Green, Yellow, Blue, Purple)
+     * 6P -> [0, 1, 2, 3, 4, 5] (Red, Green, Yellow, Blue, Purple, Orange)
      */
-    fun seatOrderForMaxPlayers(maxPlayers: Int): List<Int> = when (maxPlayers.coerceIn(2, 4)) {
+    fun seatOrderForMaxPlayers(maxPlayers: Int): List<Int> = when (maxPlayers.coerceIn(2, 6)) {
         2 -> listOf(0, 2)
         3 -> listOf(0, 1, 2)
-        else -> listOf(0, 1, 2, 3)
+        4 -> listOf(0, 1, 2, 3)
+        5 -> listOf(0, 1, 2, 3, 4)
+        else -> listOf(0, 1, 2, 3, 4, 5)
     }
 
     fun nextAvailableSeat(maxPlayers: Int, occupiedSeats: Set<Int>): Int? =
         seatOrderForMaxPlayers(maxPlayers).firstOrNull { it !in occupiedSeats }
 
-    fun toGlobalOuterIndex(seat: Int, relativeStep: Int): Int? {
-        if (relativeStep !in START_STEP..OUTER_LAST_STEP) return null
-        val offset = SEAT_START_OFFSETS[seat.coerceIn(0, 3)]
-        return (offset + relativeStep) % OUTER_LOOP.size
+    fun toGlobalOuterIndex(seat: Int, relativeStep: Int, isSixPlayer: Boolean = false): Int? {
+        val lastOuter = outerLastStep(isSixPlayer)
+        if (relativeStep !in START_STEP..lastOuter) return null
+        return if (isSixPlayer) {
+            val offset = SIX_SEAT_START_OFFSETS[seat.coerceIn(0, 5)]
+            (offset + relativeStep) % SIX_OUTER_LOOP_SIZE
+        } else {
+            val offset = SEAT_START_OFFSETS[seat.coerceIn(0, 3)]
+            (offset + relativeStep) % OUTER_LOOP.size
+        }
     }
 
     fun stepToGridCoord(seat: Int, relativeStep: Int): GridCoord? = when {
@@ -228,16 +269,19 @@ object LudoEngine {
         }
     }
 
-    fun isSafeGlobalTile(globalIndex: Int): Boolean = globalIndex in SAFE_GLOBAL_INDICES
+    fun isSafeGlobalTile(globalIndex: Int, isSixPlayer: Boolean = false): Boolean =
+        globalIndex in safeGlobalIndices(isSixPlayer)
 
     fun isSeatFinished(
         tokens: Map<Int, List<Int>>,
         seat: Int,
-        tokensToWin: Int = TOKENS_PER_SEAT
+        tokensToWin: Int = TOKENS_PER_SEAT,
+        isSixPlayer: Boolean = false
     ): Boolean {
         val seatTokens = tokens[seat] ?: return false
         val required = tokensToWin.coerceIn(1, TOKENS_PER_SEAT)
-        return seatTokens.count { it == HOME_STEP } >= required
+        val goal = homeStep(isSixPlayer)
+        return seatTokens.count { it == goal } >= required
     }
 
     fun nextActiveSeat(currentSeat: Int, activeSeats: List<Int>, finishOrder: List<Int>): Int {
@@ -246,57 +290,72 @@ object LudoEngine {
         return unfinished.firstOrNull { it > currentSeat } ?: unfinished.first()
     }
 
-    fun canTokenMove(step: Int, dice: Int): Boolean {
+    fun canTokenMove(step: Int, dice: Int, isSixPlayer: Boolean = false): Boolean {
         if (dice !in 1..6) return false
+        val laneEnd = homeLaneEndStep(isSixPlayer)
+        val goal = homeStep(isSixPlayer)
         return when {
             step == BASE_STEP -> dice == 6
-            step in START_STEP..HOME_LANE_END_STEP -> step + dice <= HOME_STEP
+            step in START_STEP..laneEnd -> step + dice <= goal
             else -> false
         }
     }
 
-    fun computeMovableTokens(tokens: List<Int>, dice: Int): List<Int> {
+    fun computeMovableTokens(tokens: List<Int>, dice: Int, isSixPlayer: Boolean = false): List<Int> {
         if (dice !in 1..6) return emptyList()
+        val laneEnd = homeLaneEndStep(isSixPlayer)
+        val goal = homeStep(isSixPlayer)
         return tokens.indices.filter { idx ->
             val pos = tokens[idx]
             when {
                 pos == BASE_STEP -> dice == 6
-                pos in START_STEP..HOME_LANE_END_STEP -> pos + dice <= HOME_STEP
+                pos in START_STEP..laneEnd -> pos + dice <= goal
                 else -> false
             }
         }
     }
 
-    fun getValidTokenIndices(game: LudoGameState, seat: Int, dice: Int): List<Int> =
-        computeMovableTokens(game.tokensForSeat(seat), dice)
+    fun getValidTokenIndices(
+        game: LudoGameState,
+        seat: Int,
+        dice: Int,
+        isSixPlayer: Boolean = false
+    ): List<Int> = computeMovableTokens(game.tokensForSeat(seat), dice, isSixPlayer)
 
     /** Equivalent tokens have the same destination. Manual selection remains available in the UI. */
-    fun findAutoMoveTokenIndex(game: LudoGameState, seat: Int, dice: Int): Int? {
-        val valid = getValidTokenIndices(game, seat, dice)
+    fun findAutoMoveTokenIndex(
+        game: LudoGameState,
+        seat: Int,
+        dice: Int,
+        isSixPlayer: Boolean = false
+    ): Int? {
+        val valid = getValidTokenIndices(game, seat, dice, isSixPlayer)
         val steps = game.tokensForSeat(seat)
         return valid.firstOrNull()?.takeIf { first -> valid.all { steps[it] == steps[first] } }
     }
 
     /**
      * Checks whether moving `seat`'s token onto `targetStep` captures an unprotected opponent token.
-     * Skips any opponent seat currently protected by `shieldedSeats`.
+     * Skips any opponent seat currently protected by `shieldedSeats` or removed via `excludedSeats`.
      * Returns Pair(capturedSeat, capturedTokenIdx) or null.
      */
     fun findCapturableOpponent(
         tokens: Map<Int, List<Int>>,
         movingSeat: Int,
         targetStep: Int,
-        shieldedSeats: Set<Int> = emptySet()
+        shieldedSeats: Set<Int> = emptySet(),
+        isSixPlayer: Boolean = false,
+        excludedSeats: Set<Int> = emptySet()
     ): Pair<Int, Int>? {
-        val targetGlobal = toGlobalOuterIndex(movingSeat, targetStep) ?: return null
-        if (isSafeGlobalTile(targetGlobal)) return null
+        val targetGlobal = toGlobalOuterIndex(movingSeat, targetStep, isSixPlayer) ?: return null
+        if (isSafeGlobalTile(targetGlobal, isSixPlayer)) return null
 
         // Group opponent tokens on targetGlobal by opponent seat
         for ((oppSeat, oppTokens) in tokens) {
             if (oppSeat == movingSeat) continue
-            if (oppSeat in shieldedSeats) continue
+            if (oppSeat in shieldedSeats || oppSeat in excludedSeats) continue
             val matchingIndices = oppTokens.indices.filter { idx ->
-                toGlobalOuterIndex(oppSeat, oppTokens[idx]) == targetGlobal
+                toGlobalOuterIndex(oppSeat, oppTokens[idx], isSixPlayer) == targetGlobal
             }
             // Protected safe block rule: 2+ tokens of same color stacked cannot be captured
             if (matchingIndices.size == 1) {
@@ -310,16 +369,23 @@ object LudoEngine {
      * Returns true if a token at `step` on the outer track is NOT on a safe square and has at
      * least one opponent token sitting 1..6 tiles behind it on the outer loop.
      */
-    fun isTokenInDanger(tokens: Map<Int, List<Int>>, seat: Int, step: Int): Boolean {
-        val myGlobal = toGlobalOuterIndex(seat, step) ?: return false
-        if (isSafeGlobalTile(myGlobal)) return false
-        val loopSize = OUTER_LOOP.size
+    fun isTokenInDanger(
+        tokens: Map<Int, List<Int>>,
+        seat: Int,
+        step: Int,
+        isSixPlayer: Boolean = false,
+        excludedSeats: Set<Int> = emptySet()
+    ): Boolean {
+        val myGlobal = toGlobalOuterIndex(seat, step, isSixPlayer) ?: return false
+        if (isSafeGlobalTile(myGlobal, isSixPlayer)) return false
+        val loopSize = outerLoopSize(isSixPlayer)
+        val lastOuter = outerLastStep(isSixPlayer)
         for ((oppSeat, oppTokens) in tokens) {
-            if (oppSeat == seat) continue
+            if (oppSeat == seat || oppSeat in excludedSeats) continue
             for (oppStep in oppTokens) {
-                val oppGlobal = toGlobalOuterIndex(oppSeat, oppStep) ?: continue
+                val oppGlobal = toGlobalOuterIndex(oppSeat, oppStep, isSixPlayer) ?: continue
                 val distanceBehind = (myGlobal - oppGlobal + loopSize) % loopSize
-                if (distanceBehind in 1..6 && oppStep + distanceBehind <= OUTER_LAST_STEP) {
+                if (distanceBehind in 1..6 && oppStep + distanceBehind <= lastOuter) {
                     return true
                 }
             }
@@ -329,46 +395,48 @@ object LudoEngine {
 
     /**
      * Auto-Lucky smart dice engine for Admin:
-     * Evaluates all legal dice values 1..6 for `seat` and picks the highest-advantage roll:
-     *   Priority 1: Lands a token exactly into Home (step + d == 56)
-     *   Priority 2: Captures an opponent's unprotected token on the outer track
-     *   Priority 3: Unlocks a token from base (d == 6 when tokens are at -1)
-     *   Priority 4: Moves a token in danger onto a Safe square/home lane or out of 1..6 range
-     *   Priority 5: Lands on a safe tile or advances the furthest movable token cleanly.
+     * Evaluates all legal dice values 1..6 for `seat` and picks the highest-advantage roll.
      */
     fun pickSmartAdminDice(
         game: LudoGameState,
         seat: Int,
-        shieldedSeats: Set<Int> = emptySet()
+        shieldedSeats: Set<Int> = emptySet(),
+        isSixPlayer: Boolean = false,
+        excludedSeats: Set<Int> = emptySet()
     ): Int {
         val seatTokens = game.tokensForSeat(seat)
+        val goal = homeStep(isSixPlayer)
+        val lastOuter = outerLastStep(isSixPlayer)
+        val laneStart = homeLaneStartStep(isSixPlayer)
         var bestDice = 6
         var bestScore = Int.MIN_VALUE
 
         for (dice in 1..6) {
-            val validIndices = getValidTokenIndices(game, seat, dice)
+            val validIndices = getValidTokenIndices(game, seat, dice, isSixPlayer)
             if (validIndices.isEmpty()) continue
 
             var diceBestScore = Int.MIN_VALUE
             for (idx in validIndices) {
                 val currentStep = seatTokens[idx]
                 val targetStep = if (currentStep == BASE_STEP) START_STEP else currentStep + dice
-                val targetGlobal = toGlobalOuterIndex(seat, targetStep)
-                val landsHome = targetStep == HOME_STEP
+                val targetGlobal = toGlobalOuterIndex(seat, targetStep, isSixPlayer)
+                val landsHome = targetStep == goal
                 val captures = findCapturableOpponent(
                     tokens = game.tokens,
                     movingSeat = seat,
                     targetStep = targetStep,
-                    shieldedSeats = shieldedSeats
+                    shieldedSeats = shieldedSeats,
+                    isSixPlayer = isSixPlayer,
+                    excludedSeats = excludedSeats
                 ) != null
                 val unlocks = currentStep == BASE_STEP && dice == 6
-                val currentlyInDanger = currentStep in START_STEP..OUTER_LAST_STEP &&
-                    isTokenInDanger(game.tokens, seat, currentStep)
-                val targetIsSafe = targetStep >= HOME_LANE_START_STEP ||
-                    (targetGlobal != null && isSafeGlobalTile(targetGlobal))
-                val targetInDanger = targetStep in START_STEP..OUTER_LAST_STEP &&
+                val currentlyInDanger = currentStep in START_STEP..lastOuter &&
+                    isTokenInDanger(game.tokens, seat, currentStep, isSixPlayer, excludedSeats)
+                val targetIsSafe = targetStep >= laneStart ||
+                    (targetGlobal != null && isSafeGlobalTile(targetGlobal, isSixPlayer))
+                val targetInDanger = targetStep in START_STEP..lastOuter &&
                     !targetIsSafe &&
-                    isTokenInDanger(game.tokens, seat, targetStep)
+                    isTokenInDanger(game.tokens, seat, targetStep, isSixPlayer, excludedSeats)
 
                 val score = when {
                     landsHome -> 100_000 + currentStep
@@ -400,12 +468,16 @@ object LudoEngine {
         game: LudoGameState,
         seat: Int,
         dice: Int,
-        shieldedSeats: Set<Int> = emptySet()
+        shieldedSeats: Set<Int> = emptySet(),
+        isSixPlayer: Boolean = false,
+        excludedSeats: Set<Int> = emptySet()
     ): Int? = LudoMathEngine.chooseBestMove(
         game = game,
         seat = seat,
         dice = dice,
-        shieldedSeats = shieldedSeats
+        shieldedSeats = shieldedSeats,
+        isSixPlayer = isSixPlayer,
+        excludedSeats = excludedSeats
     )
 
     data class RollOutcome(
@@ -420,7 +492,8 @@ object LudoEngine {
         dice: Int,
         activeSeats: List<Int>,
         nowMs: Long,
-        ignoreTripleSixPenalty: Boolean = false
+        ignoreTripleSixPenalty: Boolean = false,
+        isSixPlayer: Boolean = false
     ): RollOutcome? {
         if (game.phase != LudoGamePhase.ROLL || game.turnSeat != seat || dice !in 1..6) {
             return null
@@ -457,7 +530,7 @@ object LudoEngine {
             return RollOutcome(updated, emptyList(), wasTripleSix = true)
         }
 
-        val valid = getValidTokenIndices(game, seat, dice)
+        val valid = getValidTokenIndices(game, seat, dice, isSixPlayer)
         val updated = game.copy(
             seq = nextSeq,
             actionSeq = nextSeq,
@@ -481,11 +554,12 @@ object LudoEngine {
     fun applySkipNoMoves(
         game: LudoGameState,
         activeSeats: List<Int>,
-        nowMs: Long
+        nowMs: Long,
+        isSixPlayer: Boolean = false
     ): LudoGameState? {
         if (game.phase != LudoGamePhase.MOVE) return null
         val seat = game.turnSeat
-        if (getValidTokenIndices(game, seat, game.diceValue).isNotEmpty()) return null
+        if (getValidTokenIndices(game, seat, game.diceValue, isSixPlayer).isNotEmpty()) return null
 
         val nextSeq = maxOf(game.seq, game.actionSeq) + 1L
         val nextTurn = nextActiveSeat(seat, activeSeats, game.finishOrder)
@@ -523,7 +597,9 @@ object LudoEngine {
         nowMs: Long,
         shieldedSeats: Set<Int> = emptySet(),
         grantExtraTurnOverride: Boolean = false,
-        tokensToWin: Int = TOKENS_PER_SEAT
+        tokensToWin: Int = TOKENS_PER_SEAT,
+        isSixPlayer: Boolean = false,
+        excludedSeats: Set<Int> = emptySet()
     ): MoveOutcome? {
         if (game.phase != LudoGamePhase.MOVE || game.turnSeat != seat) return null
         val dice = game.diceValue
@@ -532,19 +608,22 @@ object LudoEngine {
 
         val fromStep = seatTokens[tokenIdx]
         if (fromStep == BASE_STEP && dice != 6) return null
-        if (!canTokenMove(fromStep, dice)) return null
+        if (!canTokenMove(fromStep, dice, isSixPlayer)) return null
 
+        val goal = homeStep(isSixPlayer)
         val toStep = if (fromStep == BASE_STEP) START_STEP else fromStep + dice
         val mutableTokens = game.tokens.mapValues { it.value.toMutableList() }.toMutableMap()
         val updatedSeatTokens = mutableTokens.getOrPut(seat) { MutableList(4) { BASE_STEP } }
         updatedSeatTokens[tokenIdx] = toStep
 
-        // Capture check on unprotected outer tile (respecting shielded Admin seats)
+        // Capture check on unprotected outer tile (respecting shielded Admin seats and removed players)
         val captureTarget = findCapturableOpponent(
             tokens = mutableTokens.mapValues { it.value.toList() },
             movingSeat = seat,
             targetStep = toStep,
-            shieldedSeats = shieldedSeats
+            shieldedSeats = shieldedSeats,
+            isSixPlayer = isSixPlayer,
+            excludedSeats = excludedSeats
         )
         var capturedSeat = -1
         var capturedTokenIdx = -1
@@ -555,11 +634,11 @@ object LudoEngine {
         }
 
         val captured = captureTarget != null
-        val reachedHome = toStep == HOME_STEP
+        val reachedHome = toStep == goal
 
         val finalTokens = mutableTokens.mapValues { it.value.toList() }
         val updatedFinishOrder = game.finishOrder.toMutableList()
-        val seatFinishedNow = isSeatFinished(finalTokens, seat, tokensToWin) && seat !in updatedFinishOrder
+        val seatFinishedNow = isSeatFinished(finalTokens, seat, tokensToWin, isSixPlayer) && seat !in updatedFinishOrder
         if (seatFinishedNow) {
             updatedFinishOrder.add(seat)
         }
@@ -670,22 +749,24 @@ object LudoEngine {
         seat: Int,
         activeSeats: List<Int>,
         nowMs: Long,
-        tokensToWin: Int = TOKENS_PER_SEAT
+        tokensToWin: Int = TOKENS_PER_SEAT,
+        isSixPlayer: Boolean = false
     ): MoveOutcome? {
         if (game.phase == LudoGamePhase.FINISHED) return null
+        val goal = homeStep(isSixPlayer)
         val seatTokens = game.tokensForSeat(seat)
         val targetIdx = seatTokens.indices
-            .filter { seatTokens[it] < HOME_STEP }
+            .filter { seatTokens[it] < goal }
             .maxByOrNull { seatTokens[it] } ?: return null
         val fromStep = seatTokens[targetIdx]
 
         val mutableTokens = game.tokens.mapValues { it.value.toMutableList() }.toMutableMap()
         val updated = mutableTokens.getOrPut(seat) { MutableList(4) { BASE_STEP } }
-        updated[targetIdx] = HOME_STEP
+        updated[targetIdx] = goal
 
         val finalTokens = mutableTokens.mapValues { it.value.toList() }
         val updatedFinishOrder = game.finishOrder.toMutableList()
-        val seatFinishedNow = isSeatFinished(finalTokens, seat, tokensToWin) && seat !in updatedFinishOrder
+        val seatFinishedNow = isSeatFinished(finalTokens, seat, tokensToWin, isSixPlayer) && seat !in updatedFinishOrder
         if (seatFinishedNow) updatedFinishOrder.add(seat)
 
         val sortedActive = activeSeats.sorted()
@@ -715,7 +796,7 @@ object LudoEngine {
                 seat = seat,
                 tokenIdx = targetIdx,
                 fromStep = fromStep,
-                toStep = HOME_STEP,
+                toStep = goal,
                 dice = 6
             ),
             finishOrder = updatedFinishOrder

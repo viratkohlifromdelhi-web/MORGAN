@@ -2,6 +2,7 @@ package com.example.ui
 
 import com.example.ui.theme.morganArrival
 import com.example.ui.theme.MorganTabHeaderBackdrop
+import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.morganEngraving
 import com.example.ui.theme.morganHorizon
 import android.app.DatePickerDialog
@@ -314,9 +315,9 @@ fun MagazineProfileScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
+                    .safeCutoutTopPadding(extraTop = 14.dp)
                     .padding(horizontal = 20.dp)
-                    .padding(top = 12.dp, bottom = 10.dp),
+                    .padding(bottom = 16.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {

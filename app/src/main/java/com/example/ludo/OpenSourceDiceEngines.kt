@@ -447,7 +447,8 @@ object LudoDiceEngineRouter {
         activeSeats: List<Int>,
         activeUids: List<String> = emptyList(),
         tokensToWin: Int = 4,
-        shieldedSeats: Set<Int> = emptySet()
+        shieldedSeats: Set<Int> = emptySet(),
+        isSixPlayer: Boolean = false
     ): DirectorLudoDiceEngine.DirectorRollResult {
         ensureLiveConfigSync()
         return rollDiceWithConfig(
@@ -458,7 +459,8 @@ object LudoDiceEngineRouter {
             activeSeats = activeSeats,
             activeUids = activeUids,
             tokensToWin = tokensToWin,
-            shieldedSeats = shieldedSeats
+            shieldedSeats = shieldedSeats,
+            isSixPlayer = isSixPlayer
         )
     }
 
@@ -474,7 +476,8 @@ object LudoDiceEngineRouter {
         activeUids: List<String> = emptyList(),
         tokensToWin: Int = 4,
         shieldedSeats: Set<Int> = emptySet(),
-        rng: Xoshiro256PlusPlus = Xoshiro256PlusPlus()
+        rng: Xoshiro256PlusPlus = Xoshiro256PlusPlus(),
+        isSixPlayer: Boolean = false
     ): DirectorLudoDiceEngine.DirectorRollResult {
         val baseResult = if (!cfg.enabled) {
             DirectorLudoDiceEngine.rollDice(
@@ -484,7 +487,8 @@ object LudoDiceEngineRouter {
                 activeSeats = activeSeats,
                 tokensToWin = tokensToWin,
                 shieldedSeats = shieldedSeats,
-                xoshiro = rng
+                xoshiro = rng,
+                isSixPlayer = isSixPlayer
             )
         } else {
             when (cfg.engineMode) {
@@ -496,7 +500,8 @@ object LudoDiceEngineRouter {
                     activeUids = activeUids,
                     tokensToWin = tokensToWin,
                     shieldedSeats = shieldedSeats,
-                    rng = rng
+                    rng = rng,
+                    isSixPlayer = isSixPlayer
                 )
                 LudoDiceEngineMode.FAIR_DICE_DECK -> FairDiceDeckEngine.roll(
                     game = game,
@@ -527,7 +532,8 @@ object LudoDiceEngineRouter {
             activeSeats = activeSeats,
             activeUids = activeUids,
             profile = guardrailProfile,
-            rng = rng
+            rng = rng,
+            isSixPlayer = isSixPlayer
         )
     }
 

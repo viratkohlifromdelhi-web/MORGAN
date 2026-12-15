@@ -1,6 +1,7 @@
 package com.example.ui
 
 import com.example.ui.theme.MorganTabHeaderBackdrop
+import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.morganEngraving
 import com.example.ui.theme.morganHorizon
 import androidx.compose.foundation.BorderStroke
@@ -187,8 +188,8 @@ fun GroupsScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)
+                .safeCutoutTopPadding(extraTop = 14.dp)
+                .padding(start = 18.dp, end = 18.dp, bottom = 16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

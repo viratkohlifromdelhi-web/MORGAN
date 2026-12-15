@@ -1,0 +1,529 @@
+package com.example.ludo
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PersonRemove
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.VoiceCallManager
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.VoiceAvatarMuteBadge
+import com.example.ui.components.rememberIsPlayerSpeaking
+
+/**
+ * Ultra-compact edge-to-edge 5–6 player hexagonal Ludo arena.
+ *
+ * - Per-device orientation: local player's arm is ALWAYS rotated to Bottom (6 o'clock).
+ * - 3 compact opponent badges sit across the top outside the hexagon (10, 12, 2 o'clock).
+ * - 3 compact badges sit across the bottom (8, 6 = local player with rollable dice, 4 o'clock).
+ * - Full width edge-to-edge (`padding(horizontal = 4.dp)`) with `Modifier.weight(1f)` for [HexLudoBoardCanvas].
+ */
+@Composable
+internal fun LudoSixPlayerArenaContent(
+    boardState: LudoBoardUiState,
+    boardTheme: LudoBoardTheme,
+    game: LudoGameState,
+    mySeat: Int?,
+    isMyRollPhase: Boolean,
+    isMyMovePhase: Boolean,
+    validTokenIndices: List<Int>,
+    isMatchFinished: Boolean,
+    isFullSandbox: Boolean,
+    isRoomHost: Boolean,
+    effectiveUid: String,
+    isInVoice: Boolean,
+    tumblingSeat: Int?,
+    tumblingDisplayFace: Int,
+    lastRolledFaceBySeat: Map<Int, Int>,
+    diceTumbleUntilElapsedMs: Long,
+    pauseIdleAnimations: Boolean,
+    maxHudWidth: Dp,
+    onMotionChanged: (Boolean) -> Unit,
+    onRollDice: () -> Unit,
+    onDirectRollDice: (Int) -> Unit,
+    onTokenTapped: (Int) -> Unit,
+    onTapPlayer: (LudoPlayer) -> Unit,
+    statusTickerContent: @Composable () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val anchorSeat = (mySeat ?: 0).mod(6)
+    val tokensToWin = boardState.meta?.mode?.tokensToWin ?: LudoEngine.TOKENS_PER_SEAT
+    val homeStep = LudoEngine.SIX_HOME_STEP
+
+    // Clockwise from Bottom (6 o'clock = anchorSeat):
+    // +0 = 6 o'clock (Bottom Center — local player)
+    // +1 = 8 o'clock (Bottom Left)
+    // +2 = 10 o'clock (Top Left)
+    // +3 = 12 o'clock (Top Center)
+    // +4 = 2 o'clock (Top Right)
+    // +5 = 4 o'clock (Bottom Right)
+    val topSeats = remember(anchorSeat) {
+        listOf((anchorSeat + 2) % 6, (anchorSeat + 3) % 6, (anchorSeat + 4) % 6)
+    }
+    val bottomLeftSeat = (anchorSeat + 1) % 6
+    val bottomCenterSeat = anchorSeat
+    val bottomRightSeat = (anchorSeat + 5) % 6
+
+    val activeDiceSeat = tumblingSeat ?: game.turnSeat
+    val displayedDiceFace = when {
+        tumblingSeat != null -> tumblingDisplayFace
+        game.diceValue in 1..6 -> game.diceValue
+        else -> lastRolledFaceBySeat[activeDiceSeat] ?: 1
+    }
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.Top),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        statusTickerContent()
+
+        if (isFullSandbox && !isMatchFinished) {
+            val activeSeatEnum = LudoSeat.fromIndex(game.turnSeat)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = maxHudWidth)
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = "${activeSeatEnum.label}:",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = activeSeatEnum.color
+                )
+                (1..6).forEach { face ->
+                    Surface(
+                        onClick = { if (game.phase == LudoGamePhase.ROLL) onDirectRollDice(face) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = activeSeatEnum.color.copy(alpha = 0.2f),
+                        border = BorderStroke(1.dp, activeSeatEnum.color.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(28.dp)
+                            .testTag("hex_sandbox_dice_$face")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = face.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top 3 compact opponent pills outside hexagon (10, 12, 2 o'clock)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = maxHudWidth)
+                .padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            topSeats.forEach { seatIdx ->
+                val player = boardState.playerBySeat(seatIdx)
+                HexPlayerCompactPill(
+                    seatIdx = seatIdx,
+                    player = player,
+                    boardTheme = boardTheme,
+                    homeCount = game.tokensForSeat(seatIdx).count { it == homeStep },
+                    tokensToWin = tokensToWin,
+                    isActiveTurn = game.turnSeat == seatIdx && !isMatchFinished,
+                    isMe = mySeat == seatIdx,
+                    isInVoice = isInVoice,
+                    canTapPlayer = player != null && !player.isLeft && player.uid != effectiveUid,
+                    onTapPlayer = { if (player != null) onTapPlayer(player) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Full-width edge-to-edge 6-Arm Hexagonal Ludo Board (pinch-to-zoom + double-tap reset)
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val boardSize = minOf(maxWidth, maxHeight).coerceAtLeast(160.dp)
+            HexLudoBoardCanvas(
+                game = game,
+                activeSeats = boardState.activeSeats,
+                leftSeats = boardState.leftSeats,
+                mySeat = mySeat,
+                isMyMovePhase = isMyMovePhase,
+                isInputLocked = boardState.isSubmitting,
+                validTokenIndices = validTokenIndices,
+                onTokenTapped = onTokenTapped,
+                boardTheme = boardTheme,
+                roomKey = "${boardState.activeRoomCode.orEmpty()}_${game.matchId}",
+                diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                onMotionChanged = onMotionChanged,
+                pauseIdleAnimations = pauseIdleAnimations,
+                modifier = Modifier.size(boardSize)
+            )
+        }
+
+        // Bottom 3 compact pills + rollable dice dock (8 o'clock, 6 o'clock local + dice, 4 o'clock)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = maxHudWidth)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val leftPlayer = boardState.playerBySeat(bottomLeftSeat)
+            HexPlayerCompactPill(
+                seatIdx = bottomLeftSeat,
+                player = leftPlayer,
+                boardTheme = boardTheme,
+                homeCount = game.tokensForSeat(bottomLeftSeat).count { it == homeStep },
+                tokensToWin = tokensToWin,
+                isActiveTurn = game.turnSeat == bottomLeftSeat && !isMatchFinished,
+                isMe = mySeat == bottomLeftSeat,
+                isInVoice = isInVoice,
+                canTapPlayer = leftPlayer != null && !leftPlayer.isLeft && leftPlayer.uid != effectiveUid,
+                onTapPlayer = { if (leftPlayer != null) onTapPlayer(leftPlayer) },
+                modifier = Modifier.weight(1f)
+            )
+
+            // Center Local Seat Pill + Dice Button
+            val centerPlayer = boardState.playerBySeat(bottomCenterSeat)
+            val centerSeat = LudoSeat.fromIndex(bottomCenterSeat)
+            val centerPal = boardTheme.seatPalette(bottomCenterSeat)
+            val isCenterTurn = game.turnSeat == bottomCenterSeat && !isMatchFinished
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (isCenterTurn) centerPal.dark.copy(alpha = 0.65f) else boardTheme.hudCardBg.copy(alpha = 0.94f),
+                border = BorderStroke(
+                    width = if (isCenterTurn) 1.8.dp else 1.dp,
+                    color = if (isCenterTurn) centerPal.primary else boardTheme.hudBorder.copy(alpha = 0.72f)
+                ),
+                modifier = Modifier
+                    .weight(1.35f)
+                    .height(50.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = centerPlayer?.handle ?: centerSeat.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val homeCount = game.tokensForSeat(bottomCenterSeat).count { it == homeStep }
+                        Text(
+                            text = when {
+                                centerPlayer?.isLeft == true -> "Left"
+                                centerPlayer != null && !centerPlayer.isEffectivelyOnline -> "Offline · AI"
+                                isMyRollPhase -> "Tap Dice"
+                                else -> "🏠 $homeCount/$tokensToWin"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            color = when {
+                                centerPlayer?.isLeft == true -> Color(0xFF94A3B8)
+                                centerPlayer != null && !centerPlayer.isEffectivelyOnline -> Color(0xFFFBBF24)
+                                isMyRollPhase -> Color(0xFFFFE57F)
+                                else -> centerPal.highlight
+                            },
+                            maxLines = 1
+                        )
+                    }
+                    Surface(
+                        onClick = { if (isMyRollPhase) onRollDice() },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isMyRollPhase) centerPal.primary else Color(0xFF1E293B),
+                        border = BorderStroke(
+                            width = if (isMyRollPhase) 1.6.dp else 1.dp,
+                            color = if (isMyRollPhase) Color(0xFFFFE57F) else Color.White.copy(alpha = 0.22f)
+                        ),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("hex_ludo_roll_dice_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = displayedDiceFace.toString(),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
+            val rightPlayer = boardState.playerBySeat(bottomRightSeat)
+            HexPlayerCompactPill(
+                seatIdx = bottomRightSeat,
+                player = rightPlayer,
+                boardTheme = boardTheme,
+                homeCount = game.tokensForSeat(bottomRightSeat).count { it == homeStep },
+                tokensToWin = tokensToWin,
+                isActiveTurn = game.turnSeat == bottomRightSeat && !isMatchFinished,
+                isMe = mySeat == bottomRightSeat,
+                isInVoice = isInVoice,
+                canTapPlayer = rightPlayer != null && !rightPlayer.isLeft && rightPlayer.uid != effectiveUid,
+                onTapPlayer = { if (rightPlayer != null) onTapPlayer(rightPlayer) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HexPlayerCompactPill(
+    seatIdx: Int,
+    player: LudoPlayer?,
+    boardTheme: LudoBoardTheme,
+    homeCount: Int,
+    tokensToWin: Int,
+    isActiveTurn: Boolean,
+    isMe: Boolean,
+    isInVoice: Boolean,
+    canTapPlayer: Boolean,
+    onTapPlayer: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (player == null) {
+        Spacer(modifier = modifier.height(44.dp))
+        return
+    }
+    val pal = boardTheme.seatPalette(seatIdx)
+    val isLeft = player.isLeft
+    val isOfflineAi = !player.isEffectivelyOnline && !isLeft
+    val isSpeaking = rememberIsPlayerSpeaking(player.uid, isInVoice && !isLeft)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = when {
+            isLeft -> Color(0xCC1E293B)
+            isActiveTurn -> pal.dark.copy(alpha = 0.65f)
+            else -> boardTheme.hudCardBg.copy(alpha = 0.90f)
+        },
+        border = BorderStroke(
+            width = if (isActiveTurn && !isLeft) 1.6.dp else 1.dp,
+            color = when {
+                isLeft -> Color(0xFF64748B).copy(alpha = 0.55f)
+                isSpeaking -> Color(0xFF22C55E)
+                isActiveTurn -> pal.primary
+                else -> boardTheme.hudBorder.copy(alpha = 0.65f)
+            }
+        ),
+        modifier = modifier
+            .height(44.dp)
+            .then(
+                if (canTapPlayer) {
+                    Modifier
+                        .clickable(onClick = onTapPlayer)
+                        .testTag("hex_player_pill_seat_$seatIdx")
+                } else Modifier
+            )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(modifier = Modifier.size(28.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .align(Alignment.Center)
+                        .clip(CircleShape)
+                        .background(pal.primary.copy(alpha = if (isLeft) 0.25f else 0.85f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    UserAvatar(
+                        name = player.displayName.ifBlank { player.username },
+                        photoUrl = player.photoUrl,
+                        size = 24.dp
+                    )
+                }
+                if (!isLeft) {
+                    VoiceAvatarMuteBadge(
+                        uid = player.uid,
+                        isInVoice = isInVoice,
+                        badgeSize = 13.dp,
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = player.handle,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp
+                    ),
+                    color = if (isLeft) Color(0xFF94A3B8) else Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = when {
+                        isLeft -> "Left"
+                        isOfflineAi -> "Offline · AI"
+                        isMe -> "You · $homeCount/$tokensToWin"
+                        else -> "🏠 $homeCount/$tokensToWin"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = when {
+                        isLeft -> Color(0xFF94A3B8)
+                        isOfflineAi -> Color(0xFFFBBF24)
+                        isActiveTurn -> pal.highlight
+                        else -> Color(0xFFCBD5E1)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Host-only Players Management Dialog for Ludo matches.
+ * Allows the room creator to inspect seat status and remove any non-left opponent.
+ */
+@Composable
+internal fun LudoHostPlayersDialog(
+    players: List<LudoPlayer>,
+    hostUid: String,
+    boardTheme: LudoBoardTheme,
+    onRequestRemove: (LudoPlayer) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Match Players",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                players.forEach { p ->
+                    val pal = boardTheme.seatPalette(p.seat)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(if (p.isLeft) Color.Gray else pal.primary)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = p.handle,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = when {
+                                        p.uid == hostUid -> "Room Host"
+                                        p.isLeft -> "Left"
+                                        !p.isEffectivelyOnline -> "Offline · AI"
+                                        else -> "${LudoSeat.fromIndex(p.seat).label} · Online"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when {
+                                        p.isLeft -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        !p.isEffectivelyOnline -> Color(0xFFD97706)
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            if (p.uid != hostUid && !p.isLeft) {
+                                Surface(
+                                    onClick = { onRequestRemove(p) },
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    modifier = Modifier.testTag("ludo_host_dialog_remove_${p.seat}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PersonRemove,
+                                            contentDescription = "Remove ${p.handle}",
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Remove",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done")
+            }
+        }
+    )
+}

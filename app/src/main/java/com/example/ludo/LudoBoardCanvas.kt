@@ -236,6 +236,7 @@ private fun evaluateNestBounceScales(p: Float): Pair<Float, Float> {
 fun LudoBoardCanvas(
     game: LudoGameState,
     activeSeats: List<Int>,
+    leftSeats: Set<Int> = emptySet(),
     mySeat: Int?,
     mySeatCorner: Int = 0,
     isMyMovePhase: Boolean,
@@ -859,8 +860,9 @@ fun LudoBoardCanvas(
     val isClassicArena = boardTheme == LudoBoardTheme.CLASSIC_ARENA
     val outerFrameShape = RoundedCornerShape(if (isClassicArena) 5.dp else 18.dp)
     val innerBoardShape = RoundedCornerShape(if (isClassicArena) 3.dp else 12.dp)
-    val seatsToRender = remember(activeSeats) {
-        if (activeSeats.isEmpty()) listOf(0, 1, 2, 3) else activeSeats.sorted()
+    val seatsToRender = remember(activeSeats, leftSeats) {
+        val base = if (activeSeats.isEmpty()) listOf(0, 1, 2, 3) else activeSeats
+        base.filter { it in 0..3 && it !in leftSeats }.sorted()
     }
     val validSet = remember(validTokenIndices) { validTokenIndices.toSet() }
     // NEVER lock taps behind local hop animation flags — ViewModel's isInputLocked is the sole input gate!
@@ -1488,6 +1490,29 @@ fun LudoBoardCanvas(
                             cap = StrokeCap.Round
                         )
                     }
+                }
+
+                // Upright muted "Left" stamp + subtle yard dim veil for any seat removed by host
+                for (leftSeat in leftSeats) {
+                    if (leftSeat !in 0..3) continue
+                    val vCorner = LudoEngine.canonicalSeatToVisualCorner(leftSeat, mySeatCorner)
+                    val (yLeft, yTop) = when (vCorner) {
+                        0 -> 0f to 9f
+                        1 -> 0f to 0f
+                        2 -> 9f to 0f
+                        else -> 9f to 9f
+                    }
+                    drawRoundRect(
+                        color = Color(0x990F172A),
+                        topLeft = Offset(yLeft * cell, yTop * cell),
+                        size = Size(6f * cell, 6f * cell),
+                        cornerRadius = CornerRadius(cell * 0.25f, cell * 0.25f)
+                    )
+                    drawUprightLeftStamp(
+                        center = Offset((yLeft + 3f) * cell, (yTop + 3f) * cell),
+                        pillWidth = cell * 3.1f,
+                        pillHeight = cell * 1.25f
+                    )
                 }
             }
 

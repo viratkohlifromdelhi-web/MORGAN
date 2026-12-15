@@ -90,6 +90,8 @@ import com.example.data.VoiceCallManager
 import com.example.data.feedback.FeedbackEventKind
 import com.example.ui.components.KineticStickerMiniPill
 import com.example.ui.components.KineticStickerPack
+import com.example.ui.components.VoiceAvatarMuteBadge
+import com.example.ui.components.rememberIsPlayerSpeaking
 import com.example.ui.components.rememberMorganGifImageLoader
 import com.example.ui.components.rememberShimmerModifier
 import com.example.ui.theme.LocalReducedMotion
@@ -174,7 +176,7 @@ internal fun LudoClassicArenaPanel(
     unreadChatCount: Int,
     reactionBubbles: Map<Int, LudoReactionBubble>,
     shieldedSeats: Set<Int>,
-    speakingAgoraUids: Set<Int>,
+    isInVoice: Boolean,
     isLocalVoiceMuted: Boolean,
     tumblingSeat: Int?,
     tumblingDisplayFace: Int,
@@ -188,6 +190,8 @@ internal fun LudoClassicArenaPanel(
     onSendBoardReaction: (String) -> Unit,
     onSendSoundboardSting: (LudoSoundboardSting) -> Unit = {},
     onBubbleTapped: (LudoReactionBubble) -> Unit = {},
+    isRoomHost: Boolean = false,
+    onTapPlayer: (LudoPlayer) -> Unit = {},
     statusTickerContent: @Composable () -> Unit,
     adminOverlayContent: @Composable () -> Unit,
     modifier: Modifier = Modifier
@@ -250,9 +254,11 @@ internal fun LudoClassicArenaPanel(
                         homeCount = game.tokensForSeat(opp.seat).count { it == LudoEngine.HOME_STEP },
                         tokensToWin = tokensToWin,
                         isActiveTurn = game.turnSeat == opp.seat && !isMatchFinished,
-                        isSpeaking = VoiceCallManager.toAgoraUid(opp.uid) in speakingAgoraUids,
+                        isInVoice = isInVoice,
                         reactionBubble = reactionBubbles[opp.seat],
                         onBubbleTapped = onBubbleTapped,
+                        canTapPlayer = !opp.isLeft && opp.uid != localPlayer?.uid,
+                        onTapPlayer = { onTapPlayer(opp) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -271,6 +277,7 @@ internal fun LudoClassicArenaPanel(
             LudoBoardCanvas(
                 game = game,
                 activeSeats = boardState.activeSeats,
+                leftSeats = boardState.leftSeats,
                 mySeat = mySeat,
                 mySeatCorner = mySeatCorner,
                 isMyMovePhase = isMyMovePhase,
@@ -414,7 +421,7 @@ internal fun LudoClassicArenaPanel(
                     player = localPlayer,
                     seat = localSeatIdx,
                     isActiveTurn = game.turnSeat == localSeatIdx && !isMatchFinished,
-                    isSpeaking = localPlayer != null && VoiceCallManager.toAgoraUid(localPlayer.uid) in speakingAgoraUids,
+                    isInVoice = isInVoice,
                     isVoiceMuted = isLocalVoiceMuted,
                     reactionBubble = reactionBubbles[localSeatIdx],
                     showSpeechPill = true,
@@ -446,12 +453,12 @@ internal fun LudoClassicArenaPanel(
                     }
                 }
 
-                // Right: Primary Opponent Square Framed Avatar + reaction bubble + quick chat icon badge
+                // Right: Primary Opponent Square Framed Avatar + reaction bubble + tap to open Voice/Player Sheet
                 ClassicArenaAvatarSlot(
                     player = primaryOpponent,
                     seat = primaryOpponentSeatIdx,
                     isActiveTurn = game.turnSeat == primaryOpponentSeatIdx && !isMatchFinished,
-                    isSpeaking = primaryOpponent != null && VoiceCallManager.toAgoraUid(primaryOpponent.uid) in speakingAgoraUids,
+                    isInVoice = isInVoice,
                     isVoiceMuted = false,
                     reactionBubble = reactionBubbles[primaryOpponentSeatIdx],
                     showSpeechPill = false,
@@ -459,6 +466,9 @@ internal fun LudoClassicArenaPanel(
                     onToggleSpeechPill = {},
                     onOpenChatLongClick = {},
                     onBubbleTapped = onBubbleTapped,
+                    onAvatarClick = if (primaryOpponent != null && !primaryOpponent.isLeft && primaryOpponent.uid != localPlayer?.uid) {
+                        { onTapPlayer(primaryOpponent) }
+                    } else null,
                     alignEnd = true
                 )
             }
@@ -556,52 +566,78 @@ private fun ClassicArenaTopMiniCard(
     homeCount: Int,
     tokensToWin: Int,
     isActiveTurn: Boolean,
-    isSpeaking: Boolean,
+    isInVoice: Boolean,
     reactionBubble: LudoReactionBubble?,
     onBubbleTapped: (LudoReactionBubble) -> Unit = {},
+    canTapPlayer: Boolean = false,
+    onTapPlayer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val pal = LudoBoardTheme.CLASSIC_ARENA.seatPalette(seat)
+    val isSpeaking = rememberIsPlayerSpeaking(player.uid, isInVoice && !player.isLeft)
     Box(modifier = modifier) {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = Color(0xDD11336E),
+            color = if (player.isLeft) Color(0xCC1E293B) else Color(0xDD11336E),
             border = BorderStroke(
-                width = if (isActiveTurn) 2.dp else 1.dp,
-                color = if (isActiveTurn) Color(0xFF39FF14) else Color(0xFFE5C158).copy(alpha = 0.7f)
+                width = if (isActiveTurn && !player.isLeft) 2.dp else 1.dp,
+                color = when {
+                    player.isLeft -> Color(0xFF64748B).copy(alpha = 0.65f)
+                    isActiveTurn -> Color(0xFF39FF14)
+                    else -> Color(0xFFE5C158).copy(alpha = 0.7f)
+                }
             ),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (canTapPlayer) {
+                        Modifier
+                            .clickable(onClick = onTapPlayer)
+                            .testTag("ludo_classic_player_seat_$seat")
+                    } else Modifier
+                )
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(pal.primary.copy(alpha = 0.35f))
-                        .border(
-                            width = if (isSpeaking) 2.dp else 1.dp,
-                            color = if (isSpeaking) Color(0xFF39FF14) else Color.White.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(6.dp)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (player.photoUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = player.photoUrl,
-                            contentDescription = player.displayName,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Person,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
+                Box(modifier = Modifier.size(30.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .align(Alignment.Center)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(pal.primary.copy(alpha = 0.35f))
+                            .border(
+                                width = if (isSpeaking) 2.dp else 1.dp,
+                                color = if (isSpeaking) Color(0xFF39FF14) else Color.White.copy(alpha = 0.6f),
+                                shape = RoundedCornerShape(6.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (player.photoUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = player.photoUrl,
+                                contentDescription = player.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    if (!player.isLeft) {
+                        VoiceAvatarMuteBadge(
+                            uid = player.uid,
+                            isInVoice = isInVoice,
+                            badgeSize = 13.dp,
+                            modifier = Modifier.align(Alignment.BottomEnd)
                         )
                     }
                 }
@@ -609,14 +645,24 @@ private fun ClassicArenaTopMiniCard(
                     Text(
                         text = player.displayName.ifBlank { player.username }.ifBlank { "Player" },
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
+                        color = if (player.isLeft) Color(0xFF94A3B8) else Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val subtitleText = when {
+                        player.isLeft -> "Left"
+                        !player.isEffectivelyOnline -> "Offline · AI"
+                        else -> "🏆 $homeCount/$tokensToWin"
+                    }
                     Text(
-                        text = "🏆 $homeCount/$tokensToWin",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = Color(0xFFFFE57F)
+                        text = subtitleText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                        color = when {
+                            player.isLeft -> Color(0xFF94A3B8)
+                            !player.isEffectivelyOnline -> Color(0xFFFBBF24)
+                            else -> Color(0xFFFFE57F)
+                        },
+                        maxLines = 1
                     )
                 }
                 ClassicTeardropPawnBadge(
@@ -795,7 +841,7 @@ private fun ClassicArenaAvatarSlot(
     player: LudoPlayer?,
     seat: Int,
     isActiveTurn: Boolean,
-    isSpeaking: Boolean,
+    isInVoice: Boolean,
     isVoiceMuted: Boolean,
     reactionBubble: LudoReactionBubble?,
     showSpeechPill: Boolean,
@@ -803,10 +849,13 @@ private fun ClassicArenaAvatarSlot(
     onToggleSpeechPill: () -> Unit,
     onOpenChatLongClick: () -> Unit,
     onBubbleTapped: (LudoReactionBubble) -> Unit = {},
+    onAvatarClick: (() -> Unit)? = null,
     alignEnd: Boolean
 ) {
     val pal = LudoBoardTheme.CLASSIC_ARENA.seatPalette(seat)
+    val isSpeaking = rememberIsPlayerSpeaking(player?.uid.orEmpty(), isInVoice && player?.isLeft != true)
     val borderColor = when {
+        player?.isLeft == true -> Color(0xFF64748B)
         isSpeaking -> Color(0xFF00FF87)
         isActiveTurn -> Color(0xFF39FF14)
         else -> Color(0xFFE5C158).copy(alpha = 0.85f)
@@ -857,6 +906,13 @@ private fun ClassicArenaAvatarSlot(
                             width = if (isActiveTurn || isSpeaking) 2.8.dp else 1.8.dp,
                             color = borderColor,
                             shape = RoundedCornerShape(10.dp)
+                        )
+                        .then(
+                            if (onAvatarClick != null) {
+                                Modifier
+                                    .clickable(onClick = onAvatarClick)
+                                    .testTag("ludo_classic_avatar_remove_$seat")
+                            } else Modifier
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -890,6 +946,16 @@ private fun ClassicArenaAvatarSlot(
                                 color = Color(0xFFFFFDF7)
                             )
                         }
+                    }
+                    if (player != null && !player.isLeft) {
+                        VoiceAvatarMuteBadge(
+                            uid = player.uid,
+                            isInVoice = isInVoice,
+                            badgeSize = 16.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(2.dp)
+                        )
                     }
 
                     if (isVoiceMuted) {
@@ -1094,21 +1160,47 @@ private fun ClassicArenaDockWing(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.EmojiEvents,
-                    contentDescription = null,
-                    tint = Color(0xFFFFD54F),
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = "$homeCount/$tokensToWin Home",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp
-                    ),
-                    color = Color(0xFFFFE57F),
-                    maxLines = 1
-                )
+                when {
+                    player?.isLeft == true -> {
+                        Text(
+                            text = "Left",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            ),
+                            color = Color(0xFF94A3B8),
+                            maxLines = 1
+                        )
+                    }
+                    player != null && !player.isEffectivelyOnline -> {
+                        Text(
+                            text = "Offline · AI",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            ),
+                            color = Color(0xFFFBBF24),
+                            maxLines = 1
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = Icons.Rounded.EmojiEvents,
+                            contentDescription = null,
+                            tint = Color(0xFFFFD54F),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "$homeCount/$tokensToWin Home",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            ),
+                            color = Color(0xFFFFE57F),
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }

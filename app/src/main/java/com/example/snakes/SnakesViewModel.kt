@@ -40,15 +40,21 @@ class SnakesViewModel(
     private var roomObserverJob: Job? = null
     private var botTurnJob: Job? = null
     private var botWatchdogJob: Job? = null
+    private var offlineAiJob: Job? = null
     private var lastCompletedRollId: String? = null
     private var lastSeenChatMessageId: String? = null
+    private var previousOnlineByUid: Map<String, Boolean> = emptyMap()
 
     fun ensureDiceEngineListening() {
         SnakesLaddersDiceEngine.ensureListening()
     }
 
     fun selectMaxPlayers(count: Int) {
-        _lobbyState.update { it.copy(selectedMaxPlayers = count.coerceIn(2, 4), errorMessage = null) }
+        _lobbyState.update { it.copy(selectedMaxPlayers = count.coerceIn(2, 6), errorMessage = null) }
+    }
+
+    fun clearToastMessage() {
+        _uiState.update { it.copy(toastMessage = null) }
     }
 
     fun selectMode(mode: SnakesMode) {
@@ -242,6 +248,25 @@ class SnakesViewModel(
         }
     }
 
+    /**
+     * Room Creator (Host) ONLY: removes a player cleanly from Snakes & Ladders.
+     */
+    fun removePlayerByHost(targetUid: String) {
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (state.isSoloMode) return
+        if (room.meta.hostUid != currentUserId || targetUid.isBlank() || targetUid == currentUserId) return
+        viewModelScope.launch {
+            repository.removePlayerByHost(room, currentUserId, targetUid)
+                .onSuccess { removedHandle ->
+                    _uiState.update { it.copy(toastMessage = "Removed $removedHandle from match") }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(toastMessage = err.localizedMessage ?: "Unable to remove player") }
+                }
+        }
+    }
+
     fun rollDice(actorUsername: String) {
         val state = _uiState.value
         val room = state.room ?: return
@@ -348,14 +373,76 @@ class SnakesViewModel(
 
         val state = _uiState.value
         val room = state.room ?: return
-        if (!state.isSoloMode ||
-            room.meta.status != SnakesRoomStatus.PLAYING ||
-            room.game.turnUid != BOT_VIPER_UID
-        ) {
+        if (room.meta.status != SnakesRoomStatus.PLAYING) return
+
+        if (state.isSoloMode) {
+            if (room.game.turnUid == BOT_VIPER_UID) {
+                scheduleBotTurnAfterBreathingGap(expectedTurnNumber = room.game.turnNumber)
+            }
+        } else {
+            maybeScheduleRapidOfflineAi(room)
+        }
+    }
+
+    private fun pickCoordinatorUid(room: SnakesRoom): String? {
+        val host = room.players[room.meta.hostUid]
+        if (host != null && !host.isLeft && host.isOnline) return host.uid
+        return room.activePlayers
+            .filter { it.isOnline && !it.isBot }
+            .minByOrNull { it.seat }
+            ?.uid
+    }
+
+    /**
+     * Rapid Offline AI Takeover for online Snakes & Ladders:
+     * - Triggers ~350ms after turn becomes active for an offline, non-left player.
+     * - Strictly NEVER rolls for removed ("LEFT") players.
+     * - Aborts instantly if the offline player reconnects before the roll commits.
+     */
+    private fun maybeScheduleRapidOfflineAi(room: SnakesRoom) {
+        if (_uiState.value.isSoloMode) return
+        if (room.meta.status != SnakesRoomStatus.PLAYING || room.game.phase != SnakesGamePhase.ROLLING) {
+            offlineAiJob?.cancel()
+            return
+        }
+        val activePlayer = room.players[room.game.turnUid]
+        if (activePlayer == null || activePlayer.isLeft || activePlayer.isOnline || activePlayer.isBot) {
+            offlineAiJob?.cancel()
+            return
+        }
+        if (pickCoordinatorUid(room) != currentUserId) {
+            offlineAiJob?.cancel()
             return
         }
 
-        scheduleBotTurnAfterBreathingGap(expectedTurnNumber = room.game.turnNumber)
+        val expectedTurnNumber = room.game.turnNumber
+        val targetUid = activePlayer.uid
+        offlineAiJob?.cancel()
+        offlineAiJob = viewModelScope.launch {
+            delay(350L)
+            val latest = _uiState.value.room ?: return@launch
+            if (_uiState.value.isSoloMode) return@launch
+            if (latest.meta.status != SnakesRoomStatus.PLAYING || latest.game.phase != SnakesGamePhase.ROLLING) return@launch
+            if (latest.game.turnNumber != expectedTurnNumber || latest.game.turnUid != targetUid) return@launch
+            val latestTarget = latest.players[targetUid] ?: return@launch
+            if (latestTarget.isLeft || latestTarget.isOnline) return@launch
+            if (pickCoordinatorUid(latest) != currentUserId) return@launch
+
+            val preset = SnakesBoardPresets.forTheme(latest.meta.boardTheme)
+            val diceValue = SnakesLaddersDiceEngine.roll(
+                roomKey = latest.meta.roomCode,
+                rollerUid = targetUid,
+                room = latest,
+                preset = preset
+            )
+            repository.commitRoll(
+                room = latest,
+                rollerUid = targetUid,
+                rollerUsername = latestTarget.username.ifBlank { latestTarget.bestName },
+                diceValue = diceValue,
+                preset = preset
+            )
+        }
     }
 
     private fun scheduleBotTurnAfterBreathingGap(expectedTurnNumber: Int) {
@@ -519,6 +606,7 @@ class SnakesViewModel(
         stopObservers()
         val normalized = roomCode.trim().uppercase()
         lastSeenChatMessageId = null
+        previousOnlineByUid = emptyMap()
         _uiState.value = SnakesUiState(
             activeRoomCode = normalized,
             isLoadingRoom = true,
@@ -536,6 +624,24 @@ class SnakesViewModel(
                             )
                         }
                     } else {
+                        val me = room.players[currentUserId]
+                        if (me != null && (me.isLeft || me.removedByHost)) {
+                            com.example.data.VoiceCallManager.leaveChannel()
+                            stopObservers()
+                            _uiState.value = SnakesUiState(toastMessage = "You were removed by the room host")
+                            return@collect
+                        }
+
+                        var rejoinToast: String? = null
+                        if (room.meta.status == SnakesRoomStatus.PLAYING && previousOnlineByUid.isNotEmpty()) {
+                            room.players.values.forEach { p ->
+                                if (!p.isLeft && !p.isBot && previousOnlineByUid[p.uid] == false && p.isOnline) {
+                                    rejoinToast = "${p.handle} is back!"
+                                }
+                            }
+                        }
+                        previousOnlineByUid = room.players.mapValues { it.value.isOnline }
+
                         val msgs = room.chatMessages
                         val prevId = lastSeenChatMessageId
                         val deltaUnread = if (!_uiState.value.isChatOpen && prevId != null && msgs.isNotEmpty()) {
@@ -555,9 +661,11 @@ class SnakesViewModel(
                                 isLoadingRoom = false,
                                 roomMissingConfirmed = false,
                                 roomError = null,
+                                toastMessage = rejoinToast ?: current.toastMessage,
                                 unreadChatCount = if (current.isChatOpen) 0 else current.unreadChatCount + deltaUnread
                             )
                         }
+                        maybeScheduleRapidOfflineAi(room)
                     }
                 }.onFailure { err ->
                     _uiState.update {
@@ -578,6 +686,9 @@ class SnakesViewModel(
         botTurnJob = null
         botWatchdogJob?.cancel()
         botWatchdogJob = null
+        offlineAiJob?.cancel()
+        offlineAiJob = null
+        previousOnlineByUid = emptyMap()
     }
 
     override fun onCleared() {

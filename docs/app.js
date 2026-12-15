@@ -38,8 +38,239 @@
     });
   }
 
+  function formatTimestampFull(raw) {
+    if (!raw || typeof raw !== 'string') return 'Latest GitHub Build';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw;
+    return d.toLocaleString(undefined, {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  function sanitizeFileName(raw, versionName, buildCode) {
+    const cleaned = typeof raw === 'string' ? raw.trim() : '';
+    if (cleaned && /^[A-Za-z0-9._-]+\.apk$/i.test(cleaned)) {
+      return cleaned;
+    }
+    const cleanVer = String(versionName || '').trim().replace(/^v/i, '');
+    if (cleanVer && buildCode) {
+      return `Morgan-v${cleanVer}-b${buildCode}.apk`;
+    }
+    if (cleanVer) {
+      return `Morgan-v${cleanVer}.apk`;
+    }
+    return 'Morgan-latest.apk';
+  }
+
+  function createDownloadSvg() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '15');
+    svg.setAttribute('height', '15');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+
+    ['M12 3v12', 'm7 10 5 5 5-5', 'M5 20h14'].forEach((d) => {
+      const p = document.createElementNS(ns, 'path');
+      p.setAttribute('d', d);
+      svg.appendChild(p);
+    });
+    return svg;
+  }
+
+  function buildTimelineSummary(summaryRaw) {
+    const wrap = document.createElement('div');
+    wrap.className = 'timeline-summary';
+
+    const lines = String(summaryRaw || 'Signed Android release build.')
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    if (!lines.length) {
+      const p = document.createElement('p');
+      p.className = 'timeline-summary-lead';
+      p.textContent = 'Signed Android release build.';
+      wrap.appendChild(p);
+      return wrap;
+    }
+
+    const lead = document.createElement('p');
+    lead.className = 'timeline-summary-lead';
+    lead.textContent = lines[0].replace(/^[-*•]\s*/, '');
+    wrap.appendChild(lead);
+
+    if (lines.length > 1) {
+      const ul = document.createElement('ul');
+      ul.className = 'timeline-summary-notes';
+      lines.slice(1).forEach((line) => {
+        const li = document.createElement('li');
+        li.textContent = line.replace(/^[-*•]\s*/, '');
+        ul.appendChild(li);
+      });
+      wrap.appendChild(ul);
+    }
+
+    return wrap;
+  }
+
+  function renderUpgradeTimeline(data) {
+    const listEl = document.getElementById('upgrade-timeline-list');
+    const countEl = document.getElementById('timeline-count');
+    if (!listEl) return;
+
+    const rawHistory = Array.isArray(data && data.history) ? data.history : [];
+    const entries = rawHistory.length > 0
+      ? rawHistory
+      : [
+          {
+            versionName: data.versionName || data.version || '',
+            versionCode: data.versionCode ?? data.build ?? '',
+            fileName: data.fileName || '',
+            downloadUrl: data.downloadUrl || data.apkUrl || '',
+            timestampIso: data.publishedAt || data.updatedAt || '',
+            timestampIst: data.publishedAtIst || '',
+            summary: data.releaseNotes || data.notes || '',
+          },
+        ];
+
+    listEl.textContent = '';
+
+    entries.forEach((entry, idx) => {
+      const isLatest = idx === 0;
+      const rawVer = String(entry.versionName || '').trim().replace(/^v/i, '');
+      const verLabel = rawVer ? `v${rawVer}` : 'Latest';
+      const buildNum = entry.versionCode ?? '';
+      const versionText = buildNum ? `${verLabel} (Build ${buildNum})` : verLabel;
+      const entryFileName = sanitizeFileName(entry.fileName, rawVer, buildNum);
+      const urlCandidate = entry.downloadUrl || entry.apkUrl || '';
+      const hasDirectApk = isSafeHttpsUrl(urlCandidate);
+      const safeHref = hasDirectApk ? urlCandidate.trim() : FALLBACK_RELEASES_URL;
+      const timeText =
+        (typeof entry.timestampIst === 'string' && entry.timestampIst.trim()) ||
+        formatTimestampFull(entry.timestampIso || '');
+
+      const li = document.createElement('li');
+      li.className = isLatest ? 'timeline-item is-latest' : 'timeline-item';
+
+      const node = document.createElement('span');
+      node.className = 'timeline-node';
+      node.setAttribute('aria-hidden', 'true');
+
+      const card = document.createElement('article');
+      card.className = 'timeline-card';
+
+      const head = document.createElement('div');
+      head.className = 'timeline-card-head';
+
+      const badges = document.createElement('div');
+      badges.className = 'timeline-badges';
+
+      const statusBadge = document.createElement('span');
+      if (isLatest) {
+        statusBadge.className = 'timeline-badge-latest';
+        statusBadge.textContent = '● LATEST';
+      } else {
+        statusBadge.className = 'timeline-badge-archive';
+        statusBadge.textContent = buildNum ? `BUILD #${buildNum}` : `RELEASE #${entries.length - idx}`;
+      }
+
+      const verPill = document.createElement('span');
+      verPill.className = 'timeline-version-pill';
+      verPill.textContent = versionText;
+
+      badges.append(statusBadge, verPill);
+
+      const timeEl = document.createElement('time');
+      timeEl.className = 'timeline-timestamp';
+      if (typeof entry.timestampIso === 'string' && entry.timestampIso.trim()) {
+        timeEl.setAttribute('datetime', entry.timestampIso.trim());
+      }
+      timeEl.textContent = timeText;
+
+      head.append(badges, timeEl);
+
+      const summaryEl = buildTimelineSummary(entry.summary || entry.releaseNotes);
+
+      const foot = document.createElement('div');
+      foot.className = 'timeline-card-foot';
+
+      const dlLink = document.createElement('a');
+      dlLink.className = 'timeline-download-btn';
+      dlLink.setAttribute('href', safeHref);
+      if (hasDirectApk) {
+        dlLink.setAttribute('download', entryFileName);
+      } else {
+        dlLink.setAttribute('target', '_blank');
+        dlLink.setAttribute('rel', 'noopener noreferrer');
+      }
+      dlLink.append(createDownloadSvg(), document.createTextNode(`Download ${entryFileName}`));
+
+      const footTag = document.createElement('span');
+      footTag.className = 'timeline-foot-tag';
+      footTag.textContent = isLatest ? 'ACTIVE LIVE BUILD · SIGNED APK' : 'ARCHIVED SIGNED APK';
+
+      foot.append(dlLink, footTag);
+      card.append(head, summaryEl, foot);
+      li.append(node, card);
+      listEl.appendChild(li);
+    });
+
+    if (countEl) {
+      const n = entries.length;
+      countEl.textContent = n === 1 ? '1 Release Logged' : `${n} Releases Logged`;
+    }
+  }
+
+  function renderTimelineFallback() {
+    const listEl = document.getElementById('upgrade-timeline-list');
+    const countEl = document.getElementById('timeline-count');
+    if (countEl) countEl.textContent = 'Live feed offline';
+    if (!listEl) return;
+
+    listEl.textContent = '';
+    const li = document.createElement('li');
+    li.className = 'timeline-item is-latest';
+
+    const node = document.createElement('span');
+    node.className = 'timeline-node';
+    node.setAttribute('aria-hidden', 'true');
+
+    const card = document.createElement('article');
+    card.className = 'timeline-card';
+
+    const summaryEl = buildTimelineSummary(
+      'Unable to fetch latest.json right now.\nAll signed Morgan builds remain available on GitHub Releases.'
+    );
+
+    const foot = document.createElement('div');
+    foot.className = 'timeline-card-foot';
+
+    const link = document.createElement('a');
+    link.className = 'timeline-download-btn';
+    link.setAttribute('href', FALLBACK_RELEASES_URL);
+    link.setAttribute('target', '_blank');
+    link.setAttribute('rel', 'noopener noreferrer');
+    link.append(createDownloadSvg(), document.createTextNode('Open GitHub Releases ↗'));
+
+    foot.appendChild(link);
+    card.append(summaryEl, foot);
+    li.append(node, card);
+    listEl.appendChild(li);
+  }
+
   /* ------------------------------------------------------------------------
-     1. Live ./latest.json APK Auto-Update Hydration
+     1. Live ./latest.json APK Auto-Update Hydration & Upgrade Timeline
      ------------------------------------------------------------------------ */
   async function hydrateLatestRelease() {
     const statusPill = document.querySelector('[data-release-status-pill]');
@@ -55,14 +286,24 @@
       const rawVersion = String(data.versionName || data.version || '').trim();
       const versionLabel = rawVersion ? (rawVersion.startsWith('v') ? rawVersion : `v${rawVersion}`) : 'Latest';
       const buildCode = data.versionCode ?? data.build ?? '';
-      const apkUrlCandidate = data.apkUrl || data.downloadUrl || '';
-      const safeApkUrl = isSafeHttpsUrl(apkUrlCandidate) ? apkUrlCandidate.trim() : FALLBACK_RELEASES_URL;
+      const apkUrlCandidate = data.downloadUrl || data.apkUrl || '';
+      const hasDirectApk = isSafeHttpsUrl(apkUrlCandidate);
+      const safeApkUrl = hasDirectApk ? apkUrlCandidate.trim() : FALLBACK_RELEASES_URL;
+      const safeFileName = sanitizeFileName(data.fileName, rawVersion, buildCode);
       const notesText = String(data.releaseNotes || data.notes || 'Fresh signed Android build ready for download.').trim();
-      const publishedRaw = data.updatedAt || data.publishedAt || '';
+      const publishedRaw = data.publishedAt || data.updatedAt || '';
+      const publishedFull =
+        (typeof data.publishedAtIst === 'string' && data.publishedAtIst.trim()) ||
+        formatTimestampFull(publishedRaw);
       const apkSizeRaw = data.apkSize || data.sizeBytes || data.fileSize || '';
 
       document.querySelectorAll('[data-apk-link]').forEach((link) => {
         link.setAttribute('href', safeApkUrl);
+        if (hasDirectApk) {
+          link.setAttribute('download', safeFileName);
+        } else {
+          link.removeAttribute('download');
+        }
       });
 
       setAllText('[data-version-short]', versionLabel);
@@ -72,9 +313,13 @@
         '[data-version-pill]',
         buildCode ? `LIVE RELEASE · ${versionLabel} (BUILD ${buildCode})` : `LIVE RELEASE · ${versionLabel}`
       );
+      setAllText('[data-apk-filename]', safeFileName);
       setAllText('[data-published-at]', formatReleaseDate(publishedRaw));
+      setAllText('[data-published-full]', publishedFull);
       setAllText('[data-apk-size]', formatBytes(apkSizeRaw));
       setAllText('[data-release-notes]', notesText);
+
+      renderUpgradeTimeline(data);
 
       if (statusPill) {
         statusPill.classList.remove('is-fallback');
@@ -82,14 +327,17 @@
     } catch (_err) {
       document.querySelectorAll('[data-apk-link]').forEach((link) => {
         link.setAttribute('href', FALLBACK_RELEASES_URL);
+        link.removeAttribute('download');
       });
       setAllText('[data-version-pill]', 'GITHUB RELEASES · LIVE FEED OFFLINE');
       setAllText('[data-published-at]', 'Check GitHub Releases');
+      setAllText('[data-published-full]', 'Check GitHub Releases');
       setAllText('[data-apk-size]', 'Direct Signed APK');
       setAllText(
         '[data-release-notes]',
         'Could not reach latest.json right now—all Download buttons point directly to the latest GitHub Release.'
       );
+      renderTimelineFallback();
       if (statusPill) {
         statusPill.classList.add('is-fallback');
       }

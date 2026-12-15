@@ -9,6 +9,7 @@ import com.example.data.FirebaseProvider
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
@@ -52,7 +53,7 @@ object SnakesRulesEngine {
     ): SnakesRollResolution {
         val roller = room.players[rollerUid]
         val rollerName = roller?.bestName ?: "Player"
-        val ordered = room.orderedPlayers
+        val ordered = room.activePlayers.ifEmpty { room.orderedPlayers }
         val currentPositions = room.positions.toMutableMap()
         val fromPos = (currentPositions[rollerUid] ?: 0).coerceIn(0, 100)
         val consecutiveOnes = room.game.consecutiveSixes.coerceAtLeast(0)
@@ -380,11 +381,12 @@ class SnakesRepository(
             val nowMs = System.currentTimeMillis()
             val safeName = displayName.trim().ifBlank { username.trim().removePrefix("@").ifBlank { "Player" } }
 
+            val clampedMax = maxPlayers.coerceIn(2, 6)
             val payload = mapOf(
                 "meta" to mapOf(
                     "roomCode" to roomCode,
                     "hostUid" to hostUid,
-                    "maxPlayers" to maxPlayers.coerceIn(2, 4),
+                    "maxPlayers" to clampedMax,
                     "mode" to mode.wire,
                     "boardTheme" to theme.wire,
                     "status" to SnakesRoomStatus.WAITING.wire,
@@ -400,7 +402,11 @@ class SnakesRepository(
                         "photoUrl" to photoUrl.trim(),
                         "seat" to 0,
                         "isBot" to false,
-                        "joinedAt" to nowMs
+                        "joinedAt" to nowMs,
+                        "isOnline" to true,
+                        "lastSeen" to ServerValue.TIMESTAMP,
+                        "status" to "ACTIVE",
+                        "removedByHost" to false
                     )
                 ),
                 "positions" to mapOf(hostUid to 0),
@@ -432,7 +438,7 @@ class SnakesRepository(
                 details = mapOf(
                     "mode" to mode.wire,
                     "boardTheme" to theme.wire,
-                    "maxPlayers" to maxPlayers.coerceIn(2, 4)
+                    "maxPlayers" to clampedMax
                 ),
                 roomCode = roomCode
             )
@@ -467,14 +473,16 @@ class SnakesRepository(
                 return Result.failure(IllegalStateException("Room #$roomCode is already closed."))
             }
             val nowMs = System.currentTimeMillis()
-            if (!parsed.players.containsKey(uid)) {
+            val existing = parsed.players[uid]
+            if (existing == null) {
                 if (parsed.meta.status != SnakesRoomStatus.WAITING) {
                     return Result.failure(IllegalStateException("Match #$roomCode has already started."))
                 }
-                if (parsed.players.size >= parsed.meta.maxPlayers) {
+                val activePlayers = parsed.activePlayers
+                if (activePlayers.size >= parsed.meta.maxPlayers) {
                     return Result.failure(IllegalStateException("Room #$roomCode is full."))
                 }
-                val takenSeats = parsed.players.values.map { it.seat }.toSet()
+                val takenSeats = activePlayers.map { it.seat }.toSet()
                 val freeSeat = (0 until parsed.meta.maxPlayers).firstOrNull { it !in takenSeats }
                     ?: return Result.failure(IllegalStateException("No seats remaining in #$roomCode."))
                 val safeName = displayName.trim().ifBlank { username.trim().removePrefix("@").ifBlank { "Player" } }
@@ -486,7 +494,11 @@ class SnakesRepository(
                         "photoUrl" to photoUrl.trim(),
                         "seat" to freeSeat,
                         "isBot" to false,
-                        "joinedAt" to nowMs
+                        "joinedAt" to nowMs,
+                        "isOnline" to true,
+                        "lastSeen" to ServerValue.TIMESTAMP,
+                        "status" to "ACTIVE",
+                        "removedByHost" to false
                     ),
                     "positions/$uid" to 0,
                     "connected/$uid" to true,
@@ -494,8 +506,13 @@ class SnakesRepository(
                 )
                 roomRef.commitSeat(snap, updates)
             } else {
+                if (existing.isLeft || existing.removedByHost) {
+                    return Result.failure(IllegalStateException("You were removed by the room host"))
+                }
                 roomRef.updateChildren(
                     mapOf(
+                        "players/$uid/isOnline" to true,
+                        "players/$uid/lastSeen" to ServerValue.TIMESTAMP,
                         "connected/$uid" to true,
                         "meta/lastActivityAt" to nowMs
                     )
@@ -512,7 +529,7 @@ class SnakesRepository(
 
     suspend fun startMatch(room: SnakesRoom, actorUid: String, actorUsername: String): Result<Unit> {
         return try {
-            val ordered = room.orderedPlayers
+            val ordered = room.activePlayers
             if (ordered.size < 2) {
                 return Result.failure(IllegalStateException("Need at least 2 players to start."))
             }
@@ -814,12 +831,107 @@ class SnakesRepository(
     fun attachDisconnectPresence(roomCode: String, uid: String) {
         val db = rtdbProvider() ?: return
         runCatching {
-            val connRef = db.getReference(NODE_SNAKES_ROOMS)
-                .child(roomCode)
-                .child("connected")
-                .child(uid)
+            val roomRef = db.getReference(NODE_SNAKES_ROOMS).child(roomCode)
+            val connRef = roomRef.child("connected").child(uid)
             connRef.onDisconnect().removeValue()
             connRef.setValue(true)
+
+            val playerRef = roomRef.child("players").child(uid)
+            playerRef.onDisconnect().updateChildren(
+                mapOf(
+                    "isOnline" to false,
+                    "lastSeen" to ServerValue.TIMESTAMP
+                )
+            )
+            playerRef.updateChildren(
+                mapOf(
+                    "isOnline" to true,
+                    "lastSeen" to ServerValue.TIMESTAMP
+                )
+            )
+        }
+    }
+
+    /**
+     * Room Creator (Host) ONLY: removes a player cleanly from Snakes & Ladders.
+     * - Sets `status = "LEFT"`, `removedByHost = true`, `isOnline = false`, clears position.
+     * - Strictly NO AI ever takes turns for them.
+     * - Auto-wins if only 1 active player remains during PLAYING, or advances turn if kicked player held it.
+     */
+    suspend fun removePlayerByHost(
+        room: SnakesRoom,
+        hostUid: String,
+        targetUid: String
+    ): Result<String> {
+        return try {
+            if (room.meta.hostUid != hostUid) {
+                return Result.failure(IllegalStateException("Only the room host can remove players."))
+            }
+            if (targetUid.isBlank() || targetUid == hostUid) {
+                return Result.failure(IllegalStateException("Cannot remove the room host."))
+            }
+            val target = room.players[targetUid]
+                ?: return Result.failure(IllegalStateException("Player not found in room."))
+            if (target.isLeft) return Result.success(target.handle)
+
+            val db = requireRtdb()
+            val roomCode = room.meta.roomCode
+            val nowMs = System.currentTimeMillis()
+            val remainingActive = room.activePlayers.filter { it.uid != targetUid }
+
+            val updates = linkedMapOf<String, Any?>(
+                "players/$targetUid/status" to "LEFT",
+                "players/$targetUid/removedByHost" to true,
+                "players/$targetUid/isOnline" to false,
+                "players/$targetUid/lastSeen" to ServerValue.TIMESTAMP,
+                "connected/$targetUid" to null,
+                "positions/$targetUid" to null,
+                "meta/lastActivityAt" to nowMs
+            )
+
+            if (room.meta.status == SnakesRoomStatus.PLAYING && room.game.phase != SnakesGamePhase.FINISHED) {
+                if (remainingActive.size <= 1) {
+                    val winner = remainingActive.firstOrNull()
+                    val winnerUid = winner?.uid.orEmpty()
+                    val winnerName = winner?.bestName ?: "Winner"
+                    updates["meta/status"] = SnakesRoomStatus.FINISHED.wire
+                    updates["game/phase"] = SnakesGamePhase.FINISHED.wire
+                    updates["game/winnerUid"] = winnerUid
+                    updates["game/finishOrder"] = if (winnerUid.isNotBlank()) listOf(winnerUid) else emptyList<String>()
+                    updates["game/statusText"] = "$winnerName wins as the last active player!"
+                    updates["game/turnStartedAt"] = nowMs
+                    updates["game/turnNumber"] = room.game.turnNumber + 1
+                } else if (room.game.turnUid == targetUid) {
+                    val orderedAll = room.orderedPlayers
+                    val targetIdx = orderedAll.indexOfFirst { it.uid == targetUid }
+                    val nextPlayer = if (targetIdx >= 0) {
+                        var found: SnakesPlayer? = null
+                        for (offset in 1..orderedAll.size) {
+                            val cand = orderedAll[(targetIdx + offset) % orderedAll.size]
+                            if (cand.uid != targetUid && !cand.isLeft) {
+                                found = cand
+                                break
+                            }
+                        }
+                        found ?: remainingActive.first()
+                    } else {
+                        remainingActive.first()
+                    }
+                    updates["game/turnUid"] = nextPlayer.uid
+                    updates["game/consecutiveSixes"] = 0
+                    updates["game/turnStartPos"] = room.positions[nextPlayer.uid] ?: 0
+                    updates["game/turnStartedAt"] = nowMs
+                    updates["game/turnNumber"] = room.game.turnNumber + 1
+                    updates["game/statusText"] = "${target.bestName} left • ${nextPlayer.bestName}'s turn"
+                }
+            }
+
+            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).updateChildren(updates).await()
+            Result.success(target.handle)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -854,7 +966,7 @@ class SnakesRepository(
         val meta = SnakesRoomMeta(
             roomCode = (metaSnap.child("roomCode").value as? String)?.trim()?.ifBlank { fallbackCode } ?: fallbackCode,
             hostUid = (metaSnap.child("hostUid").value as? String)?.trim().orEmpty(),
-            maxPlayers = ((metaSnap.child("maxPlayers").value as? Number)?.toInt() ?: 4).coerceIn(2, 4),
+            maxPlayers = ((metaSnap.child("maxPlayers").value as? Number)?.toInt() ?: 4).coerceIn(2, 6),
             mode = SnakesMode.fromWire(metaSnap.child("mode").value as? String),
             boardTheme = SnakesBoardTheme.fromWire(metaSnap.child("boardTheme").value as? String),
             status = SnakesRoomStatus.fromWire(metaSnap.child("status").value as? String),
@@ -865,18 +977,38 @@ class SnakesRepository(
             isSoloBot = metaSnap.child("isSoloBot").value as? Boolean ?: false
         )
 
+        val connected = LinkedHashSet<String>()
+        snap.child("connected").children.forEach { child ->
+            val cUid = child.key?.trim().orEmpty()
+            if (cUid.isNotBlank() && child.value == true) {
+                connected.add(cUid)
+            }
+        }
+
         val players = LinkedHashMap<String, SnakesPlayer>()
         snap.child("players").children.forEach { child ->
             val pUid = child.key?.trim().orEmpty()
             if (pUid.isBlank()) return@forEach
+            val isBot = child.child("isBot").value as? Boolean ?: false
+            val isOnlineVal = if (child.hasChild("isOnline")) {
+                child.child("isOnline").value as? Boolean ?: (pUid in connected)
+            } else {
+                isBot || (pUid in connected)
+            }
+            val statusVal = (child.child("status").value as? String)?.trim().orEmpty().ifBlank { "ACTIVE" }
+            val removedFlag = child.child("removedByHost").value as? Boolean ?: false
             players[pUid] = SnakesPlayer(
                 uid = pUid,
                 username = (child.child("username").value as? String)?.trim().orEmpty(),
                 displayName = (child.child("displayName").value as? String)?.trim().orEmpty(),
                 photoUrl = (child.child("photoUrl").value as? String)?.trim().orEmpty(),
-                seat = ((child.child("seat").value as? Number)?.toInt() ?: players.size).coerceIn(0, 3),
-                isBot = child.child("isBot").value as? Boolean ?: false,
-                joinedAt = (child.child("joinedAt").value as? Number)?.toLong() ?: 0L
+                seat = ((child.child("seat").value as? Number)?.toInt() ?: players.size).coerceIn(0, 5),
+                isBot = isBot,
+                joinedAt = (child.child("joinedAt").value as? Number)?.toLong() ?: 0L,
+                isOnline = isOnlineVal && !removedFlag && !statusVal.equals("LEFT", ignoreCase = true),
+                lastSeen = (child.child("lastSeen").value as? Number)?.toLong() ?: 0L,
+                status = statusVal,
+                removedByHost = removedFlag
             )
         }
 
@@ -887,15 +1019,7 @@ class SnakesRepository(
                 positions[pUid] = ((child.value as? Number)?.toInt() ?: 0).coerceIn(0, 100)
             }
         }
-        players.keys.forEach { uid -> positions.putIfAbsent(uid, 0) }
-
-        val connected = LinkedHashSet<String>()
-        snap.child("connected").children.forEach { child ->
-            val cUid = child.key?.trim().orEmpty()
-            if (cUid.isNotBlank() && child.value == true) {
-                connected.add(cUid)
-            }
-        }
+        players.values.filter { !it.isLeft }.forEach { p -> positions.putIfAbsent(p.uid, 0) }
 
         val gameSnap = snap.child("game")
         val lastRollSnap = gameSnap.child("lastRoll")
@@ -952,7 +1076,7 @@ class SnakesRepository(
                 id = id,
                 senderUid = (child.child("senderUid").value as? String)?.trim().orEmpty(),
                 senderName = (child.child("senderName").value as? String)?.trim().orEmpty(),
-                seat = ((child.child("seat").value as? Number)?.toInt() ?: 0).coerceIn(0, 3),
+                seat = ((child.child("seat").value as? Number)?.toInt() ?: 0).coerceIn(0, 5),
                 text = text,
                 isSticker = child.child("isSticker").value as? Boolean ?: false,
                 timestamp = (child.child("timestamp").value as? Number)?.toLong() ?: 0L

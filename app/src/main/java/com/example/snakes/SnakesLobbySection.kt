@@ -385,11 +385,10 @@ fun SnakesLobbySection(
                         }
                     }
 
-                    // Player Count Row
-                    Row(
+                    // Player Count Row (2–6 Players)
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -402,34 +401,52 @@ fun SnakesLobbySection(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Players",
+                                text = "Players (Up to 6P)",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                 color = colors.textPrimary
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(2, 3, 4).forEach { count ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(2, 3, 4, 5, 6).forEach { count ->
                                 val selected = lobbyState.selectedMaxPlayers == count
                                 Surface(
                                     onClick = {
                                         FeedbackManager.playUiTap()
                                         onSelectMaxPlayers(count)
                                     },
-                                    shape = CircleShape,
+                                    shape = RoundedCornerShape(14.dp),
                                     color = if (selected) colors.primary else colors.surfaceElevated,
                                     modifier = Modifier
-                                        .height(36.dp)
+                                        .weight(1f)
                                         .testTag("snakes_players_$count")
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Text(
                                             text = "${count}P",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = if (selected) colors.onPrimary else colors.textSecondary
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                            color = if (selected) colors.onPrimary else colors.textPrimary,
+                                            maxLines = 1
                                         )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(if (count >= 5) 2.dp else 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            repeat(count) { idx ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(if (count >= 5) 5.5.dp else 6.5.dp)
+                                                        .clip(CircleShape)
+                                                        .background(SnakesSeat.fromIndex(idx).accentColor)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

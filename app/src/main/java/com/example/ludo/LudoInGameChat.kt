@@ -20,19 +20,23 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -41,16 +45,20 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +70,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -75,8 +84,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -86,6 +97,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -104,11 +116,15 @@ import com.example.ui.components.rememberMorganGifImageLoader
 import com.example.ui.components.rememberShimmerModifier
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.safeCutoutTopPadding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 import android.os.SystemClock
 import androidx.compose.animation.core.Spring
@@ -368,14 +384,18 @@ internal fun LudoEmojiReactionButton(
 }
 
 /**
- * Full In-Game Chat Drawer rendered as a dismissible Material 3 ModalBottomSheet
- * so normal board play always remains unobstructed until the player taps the chat bar.
+ * Full In-Game Room Chat rendered as a keyboard-aware Material 3 ModalBottomSheet.
+ * Expands up to 88% of viewport height (clearing safe cutout top padding), uses `reverseLayout = true`
+ * + `Modifier.weight(1f)` for generous message room, and auto-collapses the single 36.dp Quick Bar
+ * the instant the keyboard opens (`WindowInsets.isImeVisible`).
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LudoInGameChatModalSheet(
     chatMessagesFlow: StateFlow<List<LudoChatMessage>>,
     isChatExpandedFlow: StateFlow<Boolean>,
+    roomBadgeText: String = "",
+    currentUserUid: String = "",
     replyTarget: LudoChatMessage? = null,
     onClearReplyTarget: () -> Unit = {},
     onSelectReplyTarget: (LudoChatMessage) -> Unit = {},
@@ -395,24 +415,52 @@ fun LudoInGameChatModalSheet(
     if (!isExpanded) return
 
     val chatMessages by chatMessagesFlow.collectAsStateWithLifecycle()
+    val reversedMessages = remember(chatMessages) { chatMessages.asReversed() }
     val colors = MorganTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val inputFocusRequester = remember { FocusRequester() }
     var draft by rememberSaveable { mutableStateOf("") }
     var showGifSheet by rememberSaveable { mutableStateOf(false) }
+    var isInputFocused by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    val isImeVisible = WindowInsets.isImeVisible
+    var manualQuickBarOverride by remember { mutableStateOf<Boolean?>(null) }
+
+    // Auto-collapse Quick Bar immediately whenever keyboard opens so messages keep full breathing room
+    LaunchedEffect(isImeVisible) {
+        if (isImeVisible) {
+            manualQuickBarOverride = null
+        }
+    }
+    val showQuickBar = manualQuickBarOverride ?: !isImeVisible
+
+    val isScrolledUp by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 1 }
+    }
+    var unseenWhileScrolledCount by remember { mutableIntStateOf(0) }
+    var previousMessageCount by remember { mutableIntStateOf(chatMessages.size) }
+
+    LaunchedEffect(chatMessages.size) {
+        val delta = chatMessages.size - previousMessageCount
+        previousMessageCount = chatMessages.size
+        if (delta > 0) {
+            if (isScrolledUp) {
+                unseenWhileScrolledCount += delta
+            } else if (chatMessages.isNotEmpty()) {
+                listState.animateScrollToItem(0)
+            }
+        }
+    }
+    LaunchedEffect(isScrolledUp) {
+        if (!isScrolledUp) unseenWhileScrolledCount = 0
+    }
 
     val dismissClean: () -> Unit = {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         onDismiss()
-    }
-
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        delay(80L)
-        runCatching { inputFocusRequester.requestFocus() }
-        keyboardController?.show()
     }
 
     BackHandler(enabled = true) { dismissClean() }
@@ -427,18 +475,12 @@ fun LudoInGameChatModalSheet(
     val ludoBanterStickers = remember {
         KineticStickerPack.byCategory(KineticStickerCategory.LUDO_BANTER)
     }
-    val density = LocalDensity.current
-    val imeBottom = WindowInsets.ime.getBottom(density)
 
-    LaunchedEffect(imeBottom, chatMessages.size) {
-        if (chatMessages.isNotEmpty()) {
-            listState.animateScrollToItem(chatMessages.lastIndex)
-        }
-    }
-
-    // Auto-focus reply composer when opened via tapping a floating Ludo message bubble
+    // Auto-focus reply composer only when opened directly from a reply tap
     LaunchedEffect(replyTarget?.id) {
         if (replyTarget != null) {
+            withFrameNanos { }
+            delay(60L)
             runCatching { inputFocusRequester.requestFocus() }
             keyboardController?.show()
         }
@@ -454,168 +496,309 @@ fun LudoInGameChatModalSheet(
             onSendTextMessage(clean, targetSender, preview)
             draft = ""
             onClearReplyTarget()
-            keyboardController?.hide()
-            focusManager.clearFocus(force = true)
-            onDismiss()
+            scope.launch { listState.animateScrollToItem(0) }
         }
     }
+
+    val safeTop = safeCutoutTopPadding(extraTop = 12.dp)
+    val pillSurfaceColor = if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.surfaceElevated
+    val hairlineColor = if (colors.isDark) Color.White.copy(alpha = 0.07f) else colors.hairline.copy(alpha = 0.55f)
+    val resolvedRoomBadge = roomBadgeText.ifBlank { "Live Room" }
 
     ModalBottomSheet(
         onDismissRequest = dismissClean,
         sheetState = sheetState,
-        scrimColor = Color.Black.copy(alpha = 0.68f),
+        dragHandle = null,
+        scrimColor = Color.Black.copy(alpha = 0.62f),
         containerColor = colors.surface,
-        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-        modifier = Modifier.testTag("ludo_chat_drawer")
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        modifier = Modifier
+            .padding(top = safeTop)
+            .testTag("ludo_chat_drawer")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 240.dp, max = 420.dp)
+                .fillMaxHeight(0.88f)
                 .imePadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp)
-                .padding(bottom = 12.dp)
         ) {
+            // Compact drag handle
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 8.dp, bottom = 2.dp)
+                    .size(width = 36.dp, height = 3.5.dp)
+                    .clip(CircleShape)
+                    .background(if (colors.isDark) Color.White.copy(alpha = 0.18f) else colors.hairline)
+            )
+
+            // 1. Slim Polished Header (48.dp) with tucked room status pill + 32.dp circular close button
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Icon(
+                    imageVector = Icons.Rounded.ChatBubble,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(17.dp)
+                )
+                Text(
+                    text = stringResource(R.string.ludo_chat_title),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = DisplayFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 1
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = colors.accentGold.copy(alpha = if (colors.isDark) 0.14f else 0.16f),
+                    border = BorderStroke(0.8.dp, colors.accentGold.copy(alpha = 0.42f))
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChatBubble,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.ludo_chat_title),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(colors.accentGold)
+                        )
+                        Text(
+                            text = resolvedRoomBadge,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            ),
+                            color = colors.accentGold,
+                            maxLines = 1
+                        )
+                    }
                 }
-                IconButton(
+                Spacer(modifier = Modifier.weight(1f))
+                Surface(
                     onClick = dismissClean,
+                    shape = CircleShape,
+                    color = pillSurfaceColor,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(32.dp)
                         .testTag("ludo_chat_collapse_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.ludo_chat_close_desc),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            if (chatMessages.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .fillMaxWidth()
-                        .heightIn(min = 100.dp, max = 160.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = stringResource(R.string.ludo_chat_empty),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .fillMaxWidth()
-                        .heightIn(min = 100.dp, max = 230.dp)
-                ) {
-                    items(
-                        items = chatMessages,
-                        key = { it.id },
-                        contentType = { if (it.isQuickEmoji) "ludo_emoji" else "ludo_msg" }
-                    ) { msg ->
-                        LudoChatRow(
-                            message = msg,
-                            onTapToReply = { onSelectReplyTarget(msg) }
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.ludo_chat_close_desc),
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            HorizontalDivider(thickness = 0.8.dp, color = hairlineColor)
 
-            // Compact 6-emoji quick-tap strip right above the keyboard-first input bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
+            // 2. Generous Weighted Message Feed (reverseLayout = true, 55%–70%+ height even while typing)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
             ) {
-                LUDO_EMOJI_REACTIONS.forEach { emoji ->
-                    LudoEmojiReactionButton(
-                        emoji = emoji,
-                        isDarkSurface = colors.isDark,
-                        onClick = {
-                            onSendQuickReaction(emoji)
-                            keyboardController?.hide()
-                            focusManager.clearFocus(force = true)
-                            onDismiss()
+                if (reversedMessages.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surfaceElevated
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ludo_chat_empty),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                color = colors.textSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
                         }
-                    )
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        reverseLayout = true,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(
+                            items = reversedMessages,
+                            key = { it.id },
+                            contentType = { if (it.isQuickEmoji) "ludo_emoji" else "ludo_msg" }
+                        ) { msg ->
+                            LudoChatRow(
+                                message = msg,
+                                currentUserUid = currentUserUid,
+                                onTapToReply = { onSelectReplyTarget(msg) }
+                            )
+                        }
+                    }
+                }
+
+                // Floating unread jump pill when scrolled up
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isScrolledUp,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(120)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            unseenWhileScrolledCount = 0
+                            scope.launch { listState.animateScrollToItem(0) }
+                        },
+                        shape = CircleShape,
+                        color = colors.primary,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.testTag("ludo_chat_jump_bottom_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDownward,
+                                contentDescription = "Jump to latest",
+                                tint = colors.onPrimary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (unseenWhileScrolledCount > 0) {
+                                    "$unseenWhileScrolledCount new message${if (unseenWhileScrolledCount == 1) "" else "s"}"
+                                } else {
+                                    "Latest messages"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                ),
+                                color = colors.onPrimary
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Quick banter stickers row inside the sheet
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
+            // 3. Auto-Collapsing Single 36.dp Quick Bar (Emojis + Refined Tonal Quick Taunts)
+            AnimatedVisibility(
+                visible = showQuickBar,
+                enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
             ) {
-                items(
-                    items = ludoBanterStickers,
-                    key = { it.id },
-                    contentType = { "ludo_sticker" }
-                ) { sticker ->
-                    KineticStickerMiniPill(
-                        sticker = sticker,
-                        modifier = Modifier.clickable {
-                            onSendQuickReaction(sticker.stickerUrl)
-                            keyboardController?.hide()
-                            focusManager.clearFocus(force = true)
-                            onDismiss()
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 2.dp)
+                        .height(36.dp)
+                        .testTag("ludo_chat_quick_bar")
+                ) {
+                    items(LUDO_EMOJI_REACTIONS, key = { "emoji_$it" }) { emoji ->
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playEmojiPop()
+                                onSendQuickReaction(emoji)
+                            },
+                            shape = CircleShape,
+                            color = pillSurfaceColor,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("ludo_quick_emoji_$emoji")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(text = emoji, fontSize = 16.sp)
+                            }
                         }
-                    )
+                    }
+                    items(
+                        items = ludoBanterStickers,
+                        key = { "taunt_${it.id}" }
+                    ) { sticker ->
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playEmojiPop()
+                                onSendQuickReaction(sticker.stickerUrl)
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = colors.primary.copy(alpha = if (colors.isDark) 0.14f else 0.12f),
+                            border = BorderStroke(0.9.dp, colors.primary.copy(alpha = 0.36f)),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("ludo_quick_taunt_${sticker.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(text = sticker.emoji, fontSize = 13.sp)
+                                Text(
+                                    text = sticker.headline,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp
+                                    ),
+                                    color = colors.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
             if (replyTarget != null) {
-                Spacer(modifier = Modifier.height(6.dp))
-                LudoReplyPreviewBanner(
-                    replyTarget = replyTarget,
-                    onClear = onClearReplyTarget
-                )
+                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                    LudoReplyPreviewBanner(
+                        replyTarget = replyTarget,
+                        onClear = onClearReplyTarget
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
+            // 4. Sleek Borderless Tonal Composer Bar (44.dp input + 36.dp GIF, Bolt, Send buttons)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Surface(
-                    onClick = { showGifSheet = true },
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        showGifSheet = true
+                    },
                     shape = CircleShape,
-                    color = colors.primaryContainer,
+                    color = pillSurfaceColor,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(36.dp)
                         .testTag("ludo_chat_gif_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -623,55 +806,105 @@ fun LudoInGameChatModalSheet(
                             imageVector = Icons.Rounded.GifBox,
                             contentDescription = "Open GIF and Stickers picker",
                             tint = colors.primary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { if (it.length <= 180) draft = it },
-                    placeholder = {
-                        Text(
-                            text = if (replyTarget != null) {
-                                "Reply to ${replyTarget.senderName.ifBlank { "player" }}…"
-                            } else {
-                                stringResource(R.string.ludo_chat_input_placeholder)
-                            },
-                            style = MaterialTheme.typography.bodySmall
-                        )
+
+                // Compact Quick-Taunts toggle button right beside GIF
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        manualQuickBarOverride = !showQuickBar
                     },
-                    singleLine = true,
+                    shape = CircleShape,
+                    color = if (showQuickBar) {
+                        colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
+                    } else {
+                        pillSurfaceColor
+                    },
+                    border = if (showQuickBar) {
+                        BorderStroke(0.9.dp, colors.primary.copy(alpha = 0.55f))
+                    } else null,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("ludo_chat_quick_taunts_toggle")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = "Toggle quick reactions and taunts",
+                            tint = if (showQuickBar) colors.primary else colors.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                // Slim 44.dp borderless tonal text input with Terracotta focus ring only when typing
+                Surface(
                     shape = RoundedCornerShape(22.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { sendDraft() }),
+                    color = pillSurfaceColor,
+                    border = if (isInputFocused) {
+                        BorderStroke(1.2.dp, colors.primary.copy(alpha = 0.85f))
+                    } else null,
                     modifier = Modifier
                         .weight(1f)
-                        .focusRequester(inputFocusRequester)
-                        .testTag("ludo_chat_input")
-                )
+                        .height(44.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (draft.isEmpty()) {
+                            Text(
+                                text = if (replyTarget != null) {
+                                    "Reply to ${replyTarget.senderName.ifBlank { "player" }}…"
+                                } else {
+                                    stringResource(R.string.ludo_chat_input_placeholder)
+                                },
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                color = colors.textSecondary.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = { if (it.length <= 180) draft = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                color = colors.textPrimary
+                            ),
+                            cursorBrush = SolidColor(colors.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { sendDraft() }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(inputFocusRequester)
+                                .onFocusChanged { isInputFocused = it.isFocused }
+                                .testTag("ludo_chat_input")
+                        )
+                    }
+                }
+
                 Surface(
                     onClick = sendDraft,
                     enabled = draft.isNotBlank(),
                     shape = CircleShape,
-                    color = if (draft.isNotBlank()) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
+                    color = if (draft.isNotBlank()) colors.primary else pillSurfaceColor,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(36.dp)
                         .testTag("ludo_chat_send_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Send,
                             contentDescription = stringResource(R.string.chats_send_desc),
-                            tint = if (draft.isNotBlank()) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(20.dp)
+                            tint = if (draft.isNotBlank()) colors.onPrimary else colors.textSecondary.copy(alpha = 0.65f),
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
@@ -685,12 +918,16 @@ fun LudoInGameChatModalSheet(
             onSendGifOrSticker = { payload ->
                 onSendQuickReaction(payload)
                 showGifSheet = false
-                keyboardController?.hide()
-                focusManager.clearFocus(force = true)
-                onDismiss()
             }
         )
     }
+}
+
+private fun formatRoomChatTime(ts: Long): String {
+    if (ts <= 0L) return ""
+    return runCatching {
+        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(ts))
+    }.getOrDefault("")
 }
 
 @Composable
@@ -758,9 +995,45 @@ private fun LudoReplyPreviewBanner(
 @Composable
 private fun LudoChatRow(
     message: LudoChatMessage,
+    currentUserUid: String = "",
     onTapToReply: () -> Unit = {}
 ) {
+    val colors = MorganTheme.colors
+    val isSystemMessage = message.senderUid.equals("system", ignoreCase = true) ||
+        message.senderUid.isBlank() ||
+        message.type.equals("system", ignoreCase = true) ||
+        message.senderName.equals("Solo Arena", ignoreCase = true) ||
+        message.senderName.equals("Arena", ignoreCase = true) ||
+        message.senderName.equals("System", ignoreCase = true)
+
+    if (isSystemMessage) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surfaceElevated
+            ) {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = colors.textSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+            }
+        }
+        return
+    }
+
     val seat = LudoSeat.fromIndex(message.seat)
+    val isMine = currentUserUid.isNotBlank() && message.senderUid == currentUserUid
     val context = LocalContext.current
     val mediaUrl = message.resolvedStickerOrMediaUrl
     val sticker = remember(mediaUrl, message.text) {
@@ -769,64 +1042,56 @@ private fun LudoChatRow(
     val isRemoteMedia = sticker == null &&
         (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://"))
     var retryNonce by remember(message.id) { mutableStateOf(0) }
+    val timeLabel = remember(message.ts) { formatRoomChatTime(message.ts) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onTapToReply() }
-            .padding(vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .clickable { onTapToReply() },
+        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
     ) {
-        if (message.replyToSender.isNotBlank() || message.replyToPreview.isNotBlank()) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-                modifier = Modifier.padding(start = 4.dp)
-            ) {
+        Column(
+            modifier = Modifier.widthIn(max = 280.dp),
+            horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (!isMine) {
                 Text(
-                    text = "↩ ${message.replyToSender.ifBlank { "Player" }}: ${message.replyToPreview}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = message.senderName.ifBlank { seat.label }.take(18),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    ),
+                    color = seat.color,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    modifier = Modifier.padding(horizontal = 6.dp)
                 )
             }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = seat.color.copy(alpha = 0.18f),
-                border = BorderStroke(1.dp, seat.color.copy(alpha = 0.85f))
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(seat.color)
-                    )
-                    Text(
-                        text = message.senderName.take(14),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                        color = seat.color,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+
             when {
                 sticker != null -> {
-                    KineticStickerMiniPill(sticker = sticker)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = seat.color.copy(alpha = if (colors.isDark) 0.16f else 0.14f),
+                        border = BorderStroke(0.9.dp, seat.color.copy(alpha = 0.42f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(text = sticker.emoji, fontSize = 15.sp)
+                            Text(
+                                text = sticker.headline,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.5.sp
+                                ),
+                                color = colors.textPrimary
+                            )
+                        }
+                    }
                 }
                 isRemoteMedia -> {
                     val gifLoader = rememberMorganGifImageLoader()
@@ -838,18 +1103,18 @@ private fun LudoChatRow(
                             .setParameter("retry", retryNonce, memoryCacheKey = null)
                             .build()
                     }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.Black.copy(alpha = 0.10f),
+                    Box(
                         modifier = Modifier
-                            .size(112.dp)
+                            .size(width = 164.dp, height = 126.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.Black.copy(alpha = 0.16f))
                             .testTag("ludo_gif_message_${message.id}")
                     ) {
                         SubcomposeAsyncImage(
                             model = imageRequest,
                             imageLoader = gifLoader,
-                            contentDescription = "Sticker",
-                            contentScale = ContentScale.Fit,
+                            contentDescription = "GIF",
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                             loading = {
                                 Box(
@@ -867,22 +1132,107 @@ private fun LudoChatRow(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "Sticker\nTap to retry",
+                                        text = "GIF\nTap to retry",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = colors.textSecondary,
+                                        textAlign = TextAlign.Center
                                     )
                                 }
                             }
                         )
+                        if (timeLabel.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.56f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = timeLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    color = Color.White.copy(alpha = 0.92f)
+                                )
+                            }
+                        }
                     }
                 }
                 else -> {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(
+                            topStart = 16.dp,
+                            topEnd = 16.dp,
+                            bottomStart = if (isMine) 16.dp else 5.dp,
+                            bottomEnd = if (isMine) 5.dp else 16.dp
+                        ),
+                        color = if (isMine) {
+                            colors.primary
+                        } else if (colors.isDark) {
+                            Color.White.copy(alpha = 0.08f)
+                        } else {
+                            colors.surfaceElevated
+                        }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (message.replyToSender.isNotBlank() || message.replyToPreview.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (isMine) Color.Black.copy(alpha = 0.18f)
+                                            else colors.canvas.copy(alpha = 0.55f)
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 2.5.dp, height = 18.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isMine) Color.White.copy(alpha = 0.85f) else seat.color)
+                                    )
+                                    Text(
+                                        text = "${message.replyToSender.ifBlank { "Player" }}: ${message.replyToPreview}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        color = if (isMine) Color.White.copy(alpha = 0.82f) else colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = message.text,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 14.sp,
+                                        lineHeight = 19.sp
+                                    ),
+                                    color = if (isMine) colors.onPrimary else colors.textPrimary,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (timeLabel.isNotBlank()) {
+                                    Text(
+                                        text = timeLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = if (isMine) {
+                                            colors.onPrimary.copy(alpha = 0.72f)
+                                        } else {
+                                            colors.textSecondary.copy(alpha = 0.75f)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

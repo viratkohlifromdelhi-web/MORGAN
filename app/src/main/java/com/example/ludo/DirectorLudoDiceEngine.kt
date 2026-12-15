@@ -51,7 +51,8 @@ object DirectorLudoDiceEngine {
         tokensToWin: Int = LudoEngine.TOKENS_PER_SEAT,
         shieldedSeats: Set<Int> = emptySet(),
         rng: SecureRandom = secureRandom,
-        xoshiro: Xoshiro256PlusPlus = Xoshiro256PlusPlus()
+        xoshiro: Xoshiro256PlusPlus = Xoshiro256PlusPlus(),
+        isSixPlayer: Boolean = false
     ): DirectorRollResult {
         val state = game.rngState
         val key = uid.ifBlank { "seat_$seat" }
@@ -78,11 +79,15 @@ object DirectorLudoDiceEngine {
         val updatedRollsSinceSix = if (rolled == 6) 0 else (rollsSinceSix + 1)
 
         // Track home-stretch exact-roll telemetry cleanly
+        val homeLaneStart = LudoEngine.homeLaneStartStep(isSixPlayer)
+        val homeLaneEnd = LudoEngine.homeLaneEndStep(isSixPlayer)
+        val outerLast = LudoEngine.outerLastStep(isSixPlayer)
+        val homeStep = LudoEngine.homeStep(isSixPlayer)
         val homeStretchTokens = myTokens.filter {
-            it in LudoEngine.HOME_LANE_START_STEP..LudoEngine.HOME_LANE_END_STEP
+            it in homeLaneStart..homeLaneEnd
         }
-        val otherMovableNonHomeLane = myTokens.any { it in LudoEngine.START_STEP..LudoEngine.OUTER_LAST_STEP }
-        val exactFinishFaces = homeStretchTokens.map { LudoEngine.HOME_STEP - it }.toSet()
+        val otherMovableNonHomeLane = myTokens.any { it in LudoEngine.START_STEP..outerLast }
+        val exactFinishFaces = homeStretchTokens.map { homeStep - it }.toSet()
         val prevStuck = state.stuckNeedExactTurns[key] ?: 0
         val updatedStuck = when {
             homeStretchTokens.isEmpty() -> 0

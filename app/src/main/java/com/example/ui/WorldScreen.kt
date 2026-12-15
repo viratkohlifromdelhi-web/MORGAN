@@ -92,6 +92,7 @@ import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganSpacing
 import com.example.ui.theme.MorganTabHeaderBackdrop
+import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.SlidingFilterPillItem
 import com.example.ui.theme.withTabularDigits
@@ -244,13 +245,13 @@ fun WorldScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .safeCutoutTopPadding(extraTop = 14.dp)
         ) {
         // 1. Editorial "World" Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(start = 18.dp, end = 18.dp, top = 0.dp, bottom = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {

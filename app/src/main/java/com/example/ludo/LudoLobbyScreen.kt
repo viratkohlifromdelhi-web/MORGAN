@@ -94,6 +94,7 @@ import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.withTabularDigits
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -291,7 +292,7 @@ fun LudoLobbyScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas).morganHorizon(colors)
-            .statusBarsPadding()
+            .safeCutoutTopPadding(extraTop = 10.dp)
             .navigationBarsPadding()
             .imePadding()
     ) {
@@ -720,9 +721,9 @@ fun LudoLobbyScreen(
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    listOf(2, 3, 4).forEach { count ->
+                                    listOf(2, 3, 4, 5, 6).forEach { count ->
                                         val selected = lobbyState.selectedMaxPlayers == count
                                         val seatDots = LudoEngine.seatOrderForMaxPlayers(count)
                                         Surface(
@@ -730,29 +731,33 @@ fun LudoLobbyScreen(
                                                 FeedbackManager.playUiTap()
                                                 onSelectMaxPlayers(count)
                                             },
-                                            shape = RoundedCornerShape(16.dp),
+                                            shape = RoundedCornerShape(14.dp),
                                             color = if (selected) colors.primary else colors.surfaceElevated,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .testTag("ludo_max_players_${count}p")
                                         ) {
                                             Column(
-                                                modifier = Modifier.padding(vertical = 12.dp),
+                                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 2.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
                                                 Text(
                                                     text = "${count}P",
-                                                    style = MaterialTheme.typography.titleMedium.withTabularDigits().copy(
+                                                    style = MaterialTheme.typography.titleSmall.withTabularDigits().copy(
                                                         fontWeight = FontWeight.ExtraBold
                                                     ),
-                                                    color = if (selected) colors.onPrimary else colors.textPrimary
+                                                    color = if (selected) colors.onPrimary else colors.textPrimary,
+                                                    maxLines = 1
                                                 )
-                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(if (count >= 5) 2.5.dp else 3.5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
                                                     seatDots.forEach { seatIdx ->
                                                         Box(
                                                             modifier = Modifier
-                                                                .size(9.dp)
+                                                                .size(if (count >= 5) 6.dp else 7.5.dp)
                                                                 .clip(CircleShape)
                                                                 .background(LudoSeat.fromIndex(seatIdx).color)
                                                         )
@@ -761,6 +766,13 @@ fun LudoLobbyScreen(
                                             }
                                         }
                                     }
+                                }
+                                if (lobbyState.selectedMaxPlayers >= 5) {
+                                    Text(
+                                        text = "6-Arm Hex Board · 72-tile track · Per-device seat rotation",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.primary
+                                    )
                                 }
 
                                 Text(

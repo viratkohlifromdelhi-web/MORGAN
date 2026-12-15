@@ -112,7 +112,7 @@ object SnakesBoardGeometry {
             }
             slot to 0.71f
         }
-        else -> {
+        count == 4 -> {
             val slot = when (index % 4) {
                 0 -> Offset(-cellSizePx * 0.21f, cellSizePx * 0.19f)
                 1 -> Offset(cellSizePx * 0.21f, cellSizePx * 0.19f)
@@ -120,6 +120,29 @@ object SnakesBoardGeometry {
                 else -> Offset(-cellSizePx * 0.18f, -cellSizePx * 0.15f)
             }
             slot to 0.66f
+        }
+        count == 5 -> {
+            // 2 on upper row (shifted slightly right of top-left square numeral) + 3 on lower row
+            val slot = when (index % 5) {
+                0 -> Offset(-cellSizePx * 0.04f, -cellSizePx * 0.16f)
+                1 -> Offset(cellSizePx * 0.24f, -cellSizePx * 0.16f)
+                2 -> Offset(-cellSizePx * 0.26f, cellSizePx * 0.21f)
+                3 -> Offset(0f, cellSizePx * 0.21f)
+                else -> Offset(cellSizePx * 0.26f, cellSizePx * 0.21f)
+            }
+            slot to 0.58f
+        }
+        else -> {
+            // 6 players: clean 2x3 mini-cluster so every seat color stays distinct and readable
+            val col = index % 3
+            val row = (index / 3) % 2
+            val x = when (col) {
+                0 -> -cellSizePx * 0.26f
+                1 -> 0f
+                else -> cellSizePx * 0.26f
+            }
+            val y = if (row == 0) -cellSizePx * 0.14f else cellSizePx * 0.22f
+            Offset(x, y) to 0.54f
         }
     }
 

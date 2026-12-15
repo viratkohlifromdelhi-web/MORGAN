@@ -97,7 +97,9 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -106,16 +108,19 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -209,7 +214,6 @@ import com.example.truthdare.TruthDareStatus
 import com.example.ludo.LudoInviteCodec
 import com.example.ludo.LudoTopBarEmblem
 import com.example.ui.components.AudioMessageBlock
-import com.example.ui.components.DjTriggerButton
 import com.example.ui.components.FileMessageBlock
 import com.example.ui.components.FloatingPillComposer
 import com.example.ui.components.FullScreenMediaViewer
@@ -956,6 +960,7 @@ fun ConversationPane(
     }
     val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
     var showRoomDjSheet by remember(chat.id) { mutableStateOf(false) }
+    var showGamesAndPartySheet by remember(chat.id) { mutableStateOf(false) }
     val isInThisChatVoice = canUseLiveVoice && voiceState.isInChannel(chatVoiceChannelId)
     val isChatDjPlaying = isInThisChatVoice && (
         (localDjState.activeChannelId == chatVoiceChannelId && localDjState.status == DjPlaybackStatus.PLAYING) ||
@@ -965,8 +970,14 @@ fun ConversationPane(
         (localDjState.activeChannelId == chatVoiceChannelId && localDjState.isBroadcasting) ||
             (roomDjState?.isActive == true)
         )
-    val isHeaderDjPlaying = isChatDjPlaying || (!isInThisChatVoice && soloMusicState.isPlaying)
-    val isHeaderDjActive = isChatDjActive || (!isInThisChatVoice && soloMusicState.isActive)
+    val activeDjTrackTitle: String? = remember(isInThisChatVoice, localDjState, roomDjState, chatVoiceChannelId) {
+        if (!isInThisChatVoice) null
+        else if (localDjState.activeChannelId == chatVoiceChannelId && localDjState.isBroadcasting) {
+            localDjState.activeTrack?.title?.takeIf { it.isNotBlank() }
+        } else {
+            roomDjState?.takeIf { it.isActive }?.title?.takeIf { it.isNotBlank() }
+        }
+    }
     val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = chatColors.isMidnightCarnival)
     val resolvedDjUsername = remember(currentUserDisplayName, chat.participantInfo, currentUserId) {
         chat.participantInfo[currentUserId]?.username?.ifBlank {
@@ -1290,14 +1301,16 @@ fun ConversationPane(
                         )
                     }
 
-                    // Cohesive Right Action Cluster: Uniform 36.dp RoundedCornerShape(12.dp) tonal pills
+                    // Decluttered Right Action Cluster:
+                    // Idle = max 3 uniform 36.dp pills (Voice, Games & Party, ⋮)
+                    // Active Live Voice = max 2 uniform 36.dp pills (Games & Party, ⋮) so group names never truncate!
                     Row(
                         modifier = Modifier.padding(end = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (canUseLiveVoice) {
-                            val isVoiceLiveNow = !isDmBlocked && (isInThisChatVoice || otherVoiceParticipants.isNotEmpty())
+                        if (canUseLiveVoice && !isInThisChatVoice) {
+                            val isVoiceLiveNow = !isDmBlocked && otherVoiceParticipants.isNotEmpty()
                             val voicePulseTransition = if (isVoiceLiveNow) {
                                 rememberInfiniteTransition(label = "top_bar_voice_pulse")
                             } else null
@@ -1314,9 +1327,6 @@ fun ConversationPane(
                                 onClick = {
                                     if (isDmBlocked) {
                                         onShowSnackbar("Action unavailable")
-                                    } else if (isInThisChatVoice) {
-                                        FeedbackManager.playUiTap()
-                                        VoiceCallManager.toggleMute()
                                     } else {
                                         requestJoinChatVoice()
                                     }
@@ -1342,7 +1352,7 @@ fun ConversationPane(
                                         } else {
                                             Icons.Rounded.HeadsetMic
                                         },
-                                        contentDescription = if (isInThisChatVoice) "Live voice active" else "Start or join live voice",
+                                        contentDescription = "Start or join live voice",
                                         tint = when {
                                             isDmBlocked -> MorganTheme.colors.textSecondary.copy(alpha = 0.4f)
                                             isVoiceLiveNow -> voicePulseColor
@@ -1354,75 +1364,24 @@ fun ConversationPane(
                             }
                         }
 
-                        // Group Chat Room DJ / Community Music Vault button (works solo OR live in GC voice)
-                        if (chat.isGroup && canUseLiveVoice) {
-                            DjTriggerButton(
-                                isPlaying = isHeaderDjPlaying,
-                                isActive = isHeaderDjActive,
-                                accentColor = djPalette.accent,
-                                onClick = {
-                                    FeedbackManager.playUiTap()
-                                    showRoomDjSheet = true
-                                },
-                                size = 36.dp,
-                                subtleNeutralIdle = true,
-                                neutralIconTint = MorganTheme.colors.textPrimary.copy(alpha = 0.90f),
-                                testTag = "header_pill_group_room_dj"
-                            )
-                        }
-
-                        // 1-Icon Group Chat–Only Truth & Dare Live Trigger (Hidden in 1-on-1 DMs)
-                        if (canRunTruthDare) {
-                            Surface(
-                                onClick = {
-                                    FeedbackManager.playUiTap()
-                                    val active = truthDareSession
-                                    if (active == null || active.status == com.example.truthdare.TruthDareStatus.IDLE) {
-                                        if (truthDarePlayers.size < 2) {
-                                            onShowSnackbar("Add at least 2 members to play Truth & Dare!")
-                                        } else {
-                                            isTruthDareCollapsed = false
-                                            FeedbackManager.warmUpAudioMixer()
-                                            scope.launch {
-                                                truthDareRepo.startGroupSession(
-                                                    chatId = chat.id,
-                                                    hostUid = currentUserId,
-                                                    players = truthDarePlayers
-                                                ).onFailure { err ->
-                                                    onShowSnackbar(err.localizedMessage ?: "Couldn't start Truth & Dare")
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        toggleStage()
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = actionPillBg,
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .testTag("header_pill_truth_dare")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    com.example.truthdare.TruthDareHeaderEmblem(
-                                        isActive = isTruthDareActive,
-                                        size = 19.dp
-                                    )
-                                }
-                            }
-                        }
-
-                        // Games / Ludo button in matching 36.dp tonal pill
+                        // Unified Games & Party pill (opens Games & Party sheet in GC with Truth & Dare + Arcade; direct Arcade in 1-on-1 DM)
                         Surface(
                             onClick = {
                                 if (isDmBlocked) {
                                     onShowSnackbar("Action unavailable")
+                                } else if (canRunTruthDare) {
+                                    FeedbackManager.playUiTap()
+                                    showGamesAndPartySheet = true
                                 } else {
                                     onInviteToLudo()
                                 }
                             },
                             shape = RoundedCornerShape(12.dp),
-                            color = actionPillBg,
+                            color = if (canRunTruthDare && isTruthDareActive) {
+                                MorganTheme.colors.primary.copy(alpha = 0.18f)
+                            } else {
+                                actionPillBg
+                            },
                             modifier = Modifier
                                 .size(36.dp)
                                 .alpha(if (isDmBlocked) 0.42f else 1f)
@@ -1430,13 +1389,13 @@ fun ConversationPane(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 LudoTopBarEmblem(
-                                    hasActiveRoom = false,
+                                    hasActiveRoom = canRunTruthDare && isTruthDareActive,
                                     size = 19.dp
                                 )
                             }
                         }
 
-                        // Custom Frosted Glass Overflow Popover (240.dp) in matching 36.dp tonal pill
+                        // Custom Frosted Glass Overflow Popover (248.dp) in matching 36.dp tonal pill
                         Box {
                             Surface(
                                 onClick = {
@@ -1509,6 +1468,13 @@ fun ConversationPane(
                                     FeedbackManager.playUiTap()
                                     isChatThemeDialogOpen = true
                                 },
+                                onOpenRoomDj = if (canUseLiveVoice) {
+                                    {
+                                        isOverflowMenuOpen = false
+                                        FeedbackManager.playUiTap()
+                                        showRoomDjSheet = true
+                                    }
+                                } else null,
                                 onDeleteChat = {
                                     isOverflowMenuOpen = false
                                     FeedbackManager.playUiTap()
@@ -1618,6 +1584,7 @@ fun ConversationPane(
                         currentUserId = currentUserId,
                         isDjPlaying = isChatDjPlaying,
                         isDjActive = isChatDjActive,
+                        activeDjTitle = activeDjTrackTitle,
                         djAccentColor = djPalette.accent,
                         onOpenRoomDj = {
                             FeedbackManager.playUiTap()
@@ -1642,7 +1609,7 @@ fun ConversationPane(
                     )
                 }
 
-                if (canUseLiveVoice) {
+                if (canUseLiveVoice && !isInThisChatVoice) {
                     NowPlayingPill(
                         djState = roomDjState,
                         palette = djPalette,
@@ -1675,6 +1642,46 @@ fun ConversationPane(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+
+                if (showGamesAndPartySheet && canRunTruthDare) {
+                    GroupGamesAndPartySheet(
+                        isTruthDareActive = isTruthDareActive,
+                        canUseRoomDj = canUseLiveVoice,
+                        djAccent = djPalette.accent,
+                        onLaunchTruthDare = {
+                            showGamesAndPartySheet = false
+                            val active = truthDareSession
+                            if (active == null || active.status == com.example.truthdare.TruthDareStatus.IDLE) {
+                                if (truthDarePlayers.size < 2) {
+                                    onShowSnackbar("Add at least 2 members to play Truth & Dare!")
+                                } else {
+                                    isTruthDareCollapsed = false
+                                    FeedbackManager.warmUpAudioMixer()
+                                    scope.launch {
+                                        truthDareRepo.startGroupSession(
+                                            chatId = chat.id,
+                                            hostUid = currentUserId,
+                                            players = truthDarePlayers
+                                        ).onFailure { err ->
+                                            onShowSnackbar(err.localizedMessage ?: "Couldn't start Truth & Dare")
+                                        }
+                                    }
+                                }
+                            } else {
+                                toggleStage()
+                            }
+                        },
+                        onLaunchArcadeGames = {
+                            showGamesAndPartySheet = false
+                            onInviteToLudo()
+                        },
+                        onOpenRoomDj = {
+                            showGamesAndPartySheet = false
+                            showRoomDjSheet = true
+                        },
+                        onDismiss = { showGamesAndPartySheet = false }
                     )
                 }
 
@@ -5141,6 +5148,7 @@ private fun ActiveChatVoiceBar(
     currentUserId: String,
     isDjPlaying: Boolean,
     isDjActive: Boolean,
+    activeDjTitle: String? = null,
     djAccentColor: Color,
     onOpenRoomDj: () -> Unit,
     onToggleMute: () -> Unit,
@@ -5149,6 +5157,7 @@ private fun ActiveChatVoiceBar(
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
+    val speakingAgoraUids by VoiceCallManager.speakingAgoraUidsFlow.collectAsStateWithLifecycle()
     val displayParticipants = remember(participants, currentUserId, voiceState.localAgoraUid) {
         if (participants.isNotEmpty()) {
             participants
@@ -5165,14 +5174,26 @@ private fun ActiveChatVoiceBar(
             )
         }
     }
-    val statusText = when (voiceState.connectionState) {
+    val statusTitle = when (voiceState.connectionState) {
         VoiceConnectionState.JOINING -> "Joining voice…"
-        VoiceConnectionState.RECONNECTING -> "Reconnecting voice…"
-        else -> {
-            val count = displayParticipants.size
-            if (count > 1) "Live Voice • $count" else "Live Voice"
-        }
+        VoiceConnectionState.RECONNECTING -> "Reconnecting…"
+        else -> "Live Voice"
     }
+    val subtitleText = when {
+        voiceState.connectionState == VoiceConnectionState.RECONNECTING -> "Restoring 48 kHz audio"
+        isDjPlaying && !activeDjTitle.isNullOrBlank() -> "Playing: $activeDjTitle"
+        voiceState.isMuted -> "Mic muted · ${voiceState.routeLabel}"
+        else -> "${voiceState.routeLabel} · ${displayParticipants.size} in call"
+    }
+    val subtitleColor = when {
+        voiceState.connectionState == VoiceConnectionState.RECONNECTING || voiceState.isMuted -> colors.accentGold
+        isDjPlaying && !activeDjTitle.isNullOrBlank() -> djAccentColor
+        else -> colors.secondary
+    }
+
+    val controlBg = if (colors.isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.07f)
+    val mutedCrimsonBg = Color(0xFFDC2626).copy(alpha = if (colors.isDark) 0.22f else 0.14f)
+    val mutedCrimsonFg = Color(0xFFEF4444)
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -5191,12 +5212,12 @@ private fun ActiveChatVoiceBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                displayParticipants.take(4).forEach { p ->
-                    val isSpeaking = p.agoraUid in voiceState.speakingAgoraUids
+                displayParticipants.take(3).forEach { p ->
+                    val isSpeaking = p.agoraUid in speakingAgoraUids
                     val photoUrl = chat.participantInfo[p.uid]?.photoURL
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .clip(MorganSquircleShape)
                             .border(
                                 width = if (isSpeaking) 2.dp else 1.dp,
@@ -5209,7 +5230,7 @@ private fun ActiveChatVoiceBar(
                         UserAvatar(
                             name = p.displayName,
                             photoUrl = photoUrl.orEmpty(),
-                            size = 30.dp
+                            size = 28.dp
                         )
                     }
                 }
@@ -5220,7 +5241,7 @@ private fun ActiveChatVoiceBar(
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = statusText,
+                    text = statusTitle,
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontSize = 14.sp,
                         lineHeight = 18.sp,
@@ -5231,40 +5252,52 @@ private fun ActiveChatVoiceBar(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = when {
-                        voiceState.connectionState == VoiceConnectionState.RECONNECTING -> "Restoring 48 kHz audio"
-                        voiceState.isMuted -> "Mic muted • ${voiceState.routeLabel}"
-                        else -> voiceState.routeLabel
-                    },
+                    text = subtitleText,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 11.5.sp,
-                        lineHeight = 15.sp
+                        lineHeight = 15.sp,
+                        fontWeight = if (isDjPlaying) FontWeight.SemiBold else FontWeight.Normal
                     ),
-                    color = if (voiceState.isMuted || voiceState.connectionState == VoiceConnectionState.RECONNECTING) {
-                        colors.accentGold
-                    } else {
-                        colors.secondary
-                    },
+                    color = subtitleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
+            // 4 Uniform 36.dp Circular Tonal Buttons: Music (MusicNote), Mic, Speaker, End Call
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val controlBorder = Color.White.copy(alpha = 0.10f)
-
-                DjTriggerButton(
-                    isPlaying = isDjPlaying,
-                    isActive = isDjActive,
-                    accentColor = djAccentColor,
-                    onClick = onOpenRoomDj,
-                    size = 36.dp,
-                    compactCircle = true,
-                    testTag = "chat_room_dj_button"
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isDjPlaying) djAccentColor.copy(alpha = 0.22f)
+                            else if (isDjActive) djAccentColor.copy(alpha = 0.13f)
+                            else controlBg
+                        )
+                        .then(
+                            if (isDjPlaying) {
+                                Modifier.border(1.dp, djAccentColor.copy(alpha = 0.55f), CircleShape)
+                            } else Modifier
+                        )
+                        .morganBounceClick(
+                            pressedScale = 0.90f,
+                            playSound = false,
+                            onClick = onOpenRoomDj
+                        )
+                        .testTag("chat_room_dj_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = "Open Room DJ and Music Vault",
+                        tint = if (isDjPlaying || isDjActive) djAccentColor else colors.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
 
                 Box(
                     contentAlignment = Alignment.Center,
@@ -5273,9 +5306,8 @@ private fun ActiveChatVoiceBar(
                         .clip(CircleShape)
                         .background(
                             if (voiceState.isMuted) colors.accentGold.copy(alpha = 0.22f)
-                            else colors.surfaceElevated
+                            else controlBg
                         )
-                        .border(1.dp, controlBorder, CircleShape)
                         .morganBounceClick(
                             pressedScale = 0.90f,
                             playSound = false,
@@ -5296,8 +5328,7 @@ private fun ActiveChatVoiceBar(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(colors.surfaceElevated)
-                        .border(1.dp, controlBorder, CircleShape)
+                        .background(controlBg)
                         .morganBounceClick(
                             pressedScale = 0.90f,
                             playSound = false,
@@ -5322,8 +5353,7 @@ private fun ActiveChatVoiceBar(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(colors.dangerContainer)
-                        .border(1.dp, controlBorder, CircleShape)
+                        .background(mutedCrimsonBg)
                         .morganBounceClick(
                             pressedScale = 0.90f,
                             playSound = false,
@@ -5334,9 +5364,220 @@ private fun ActiveChatVoiceBar(
                     Icon(
                         imageVector = Icons.Rounded.CallEnd,
                         contentDescription = "End live voice",
-                        tint = colors.danger,
+                        tint = mutedCrimsonFg,
                         modifier = Modifier.size(18.dp)
                     )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GroupGamesAndPartySheet(
+    isTruthDareActive: Boolean,
+    canUseRoomDj: Boolean,
+    djAccent: Color,
+    onLaunchTruthDare: () -> Unit,
+    onLaunchArcadeGames: () -> Unit,
+    onOpenRoomDj: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = MorganTheme.colors
+    val sheetBg = if (colors.isDark) Color(0xFF141C24) else Color(0xFFFBF6EE)
+    val cardBg = if (colors.isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.045f)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = sheetBg,
+        contentColor = colors.textPrimary,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        modifier = Modifier.testTag("group_games_party_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Games & Party",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp
+                ),
+                color = colors.textPrimary,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+
+            Surface(
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    onLaunchTruthDare()
+                },
+                shape = RoundedCornerShape(18.dp),
+                color = cardBg,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("party_sheet_truth_dare")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFE85D2A).copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        com.example.truthdare.TruthDareHeaderEmblem(
+                            isActive = isTruthDareActive,
+                            size = 22.dp
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isTruthDareActive) "Truth & Dare · Live Now" else "Truth & Dare",
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp
+                            ),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = if (isTruthDareActive) "Resume or collapse the live group wheel" else "Spin the bottle live with everyone in this group",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = colors.textSecondary
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Surface(
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    onLaunchArcadeGames()
+                },
+                shape = RoundedCornerShape(18.dp),
+                color = cardBg,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("party_sheet_arcade_games")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.secondary.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LudoTopBarEmblem(
+                            hasActiveRoom = false,
+                            size = 22.dp
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Arcade Games",
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp
+                            ),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "Start Ludo (up to 6P), Snakes & Ladders, Chess, or Dots",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = colors.textSecondary
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            if (canUseRoomDj) {
+                Surface(
+                    onClick = {
+                        FeedbackManager.playUiTap()
+                        onOpenRoomDj()
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = cardBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("party_sheet_room_dj")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(djAccent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = djAccent,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Room DJ & Music Vault",
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.5.sp
+                                ),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Listen solo or stream tracks live to group voice",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                color = colors.textSecondary
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }

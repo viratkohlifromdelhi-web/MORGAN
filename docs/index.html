@@ -53,6 +53,7 @@
         <a href="#party">Truth &amp; Dare</a>
         <a href="#studio">Flex &amp; Themes</a>
         <a href="#download">Download</a>
+        <a href="#timeline">Timeline</a>
       </nav>
 
       <div class="nav-actions">
@@ -74,6 +75,7 @@
         <a href="#party">Truth &amp; Dare</a>
         <a href="#studio">Flex &amp; Themes</a>
         <a href="#download">Download Hub</a>
+        <a href="#timeline">Upgrade Timeline</a>
       </div>
       <a class="btn btn-primary" style="width:100%" data-apk-link href="https://github.com/viratkohlifromdelhi-web/MORGAN/releases/latest">
         Download Latest APK
@@ -111,9 +113,22 @@
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
               Download Latest APK
             </a>
-            <a class="btn btn-secondary btn-lg" href="#games">
-              Explore All Features
+            <a class="btn btn-secondary btn-lg" href="#timeline">
+              Upgrade Timeline
             </a>
+          </div>
+
+          <div class="download-live-meta" aria-label="Latest APK file details">
+            <span class="live-meta-chip is-file">
+              <span class="live-meta-k">FILE</span>
+              <code data-apk-filename>Morgan-v2.12-b110.apk</code>
+            </span>
+            <span class="live-meta-chip is-ver">
+              <span data-version-short>v2.12</span> · <span data-version-build>Build 110</span>
+            </span>
+            <span class="live-meta-chip is-time">
+              Updated <strong data-published-full>15 Dec 2026, 04:29 AM IST</strong>
+            </span>
           </div>
 
           <div class="hero-spec-strip" aria-label="Technical highlights">
@@ -729,7 +744,7 @@
           <div class="release-card">
             <div class="release-top">
               <span class="nb-sticker" style="background:var(--lime);color:var(--ink);">● AUTO-SYNCED FROM LATEST.JSON</span>
-              <span class="mono" style="font-size:0.78rem;color:var(--yellow);" data-version-build>Build 104</span>
+              <span class="mono" style="font-size:0.78rem;color:var(--yellow);" data-version-build>Build 110</span>
             </div>
 
             <div>
@@ -751,8 +766,8 @@
                 <strong>com.aistudio.morganchat.kmpzqx</strong>
               </div>
               <div class="release-meta-cell">
-                <span>ARTIFACT</span>
-                <strong data-apk-size>Direct Signed APK</strong>
+                <span>APK FILENAME</span>
+                <strong data-apk-filename>Morgan-v2.12-b110.apk</strong>
               </div>
               <div class="release-meta-cell">
                 <span>REQUIREMENTS</span>
@@ -774,6 +789,19 @@
                 All GitHub Releases ↗
               </a>
             </div>
+
+            <div class="download-live-meta is-dark" aria-label="Live release artifact details">
+              <span class="live-meta-chip is-file">
+                <span class="live-meta-k">APK</span>
+                <code data-apk-filename>Morgan-v2.12-b110.apk</code>
+              </span>
+              <span class="live-meta-chip is-ver">
+                <span data-version-short>v2.12</span> · <span data-version-build>Build 110</span>
+              </span>
+              <span class="live-meta-chip is-time">
+                Updated <strong data-published-full>15 Dec 2026, 04:29 AM IST</strong>
+              </span>
+            </div>
           </div>
 
           <!-- 3-Step Install Guide -->
@@ -784,7 +812,7 @@
                 <span class="step-num">01</span>
                 <div>
                   <strong>Tap Download APK</strong>
-                  <p>Your browser grabs the latest signed <code>Morgan-v*.apk</code> directly from GitHub Releases.</p>
+                  <p>Your browser grabs the latest signed <code>Morgan-vX.Y-bN.apk</code> directly from GitHub Releases.</p>
                 </div>
               </li>
               <li class="install-step">
@@ -856,6 +884,48 @@
         </div>
       </div>
     </section>
+
+    <!-- ====================================================================
+         11. AUTOMATED UPGRADE TIMELINE (HYDRATED FROM ./latest.json history)
+         ==================================================================== -->
+    <section id="timeline" class="section timeline-section">
+      <div class="container">
+        <div class="timeline-header-row reveal">
+          <div class="section-header" style="margin-bottom:0;">
+            <span class="section-eyebrow is-terracotta">✦ 07 · AUTOMATED RELEASE LOG</span>
+            <h2 class="section-title">UPGRADE TIMELINE.</h2>
+            <p class="section-sub">
+              Every GitHub Actions release appends a timestamped entry to <code>latest.json</code> automatically—so you can track what shipped and grab any signed build directly.
+            </p>
+          </div>
+          <div class="timeline-status-box">
+            <span class="timeline-live-dot" aria-hidden="true"></span>
+            <div>
+              <strong id="timeline-count" class="mono">Loading releases…</strong>
+              <span class="mono">Cache-busted · Auto-logged</span>
+            </div>
+          </div>
+        </div>
+
+        <ol id="upgrade-timeline-list" class="timeline-list reveal" aria-live="polite">
+          <li class="timeline-item is-latest">
+            <span class="timeline-node" aria-hidden="true"></span>
+            <article class="timeline-card">
+              <div class="timeline-card-head">
+                <div class="timeline-badges">
+                  <span class="timeline-badge-latest">● LATEST</span>
+                  <span class="timeline-version-pill">v2.12 (Build 110)</span>
+                </div>
+                <time class="timeline-timestamp">15 Dec 2026, 04:29 AM IST</time>
+              </div>
+              <div class="timeline-summary">
+                <p class="timeline-summary-lead">Loading timestamped upgrade history from latest.json…</p>
+              </div>
+            </article>
+          </li>
+        </ol>
+      </div>
+    </section>
   </main>
 
   <!-- ======================================================================
@@ -882,6 +952,7 @@
         </div>
 
         <nav class="footer-links" aria-label="Footer links">
+          <a href="#timeline">Upgrade Timeline</a>
           <a href="https://github.com/viratkohlifromdelhi-web/MORGAN" target="_blank" rel="noopener noreferrer">GitHub Repo ↗</a>
           <a href="./privacy.html">Privacy Policy</a>
           <a href="./store-assets.html">Store Assets</a>

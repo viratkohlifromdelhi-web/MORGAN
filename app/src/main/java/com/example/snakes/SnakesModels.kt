@@ -141,11 +141,13 @@ enum class SnakesSeat(
     RUBY(0, "Red", Color(0xFFE06D44), Color(0xFF8C3216)),
     SAPPHIRE(1, "Blue", Color(0xFF2E9BF0), Color(0xFF134B8A)),
     AMBER(2, "Gold", Color(0xFFEAB308), Color(0xFF8C5E00)),
-    EMERALD(3, "Green", Color(0xFF22C55E), Color(0xFF0E6B33));
+    EMERALD(3, "Green", Color(0xFF22C55E), Color(0xFF0E6B33)),
+    AMETHYST(4, "Purple", Color(0xFF9333EA), Color(0xFF581C87)),
+    TANGERINE(5, "Orange", Color(0xFFF97316), Color(0xFF9A3412));
 
     companion object {
         fun fromIndex(index: Int): SnakesSeat =
-            entries.firstOrNull { it.index == index.coerceIn(0, 3) } ?: RUBY
+            entries.firstOrNull { it.index == index.coerceIn(0, 5) } ?: RUBY
     }
 }
 
@@ -261,12 +263,27 @@ data class SnakesPlayer(
     val photoUrl: String = "",
     val seat: Int = 0,
     val isBot: Boolean = false,
-    val joinedAt: Long = 0L
+    val joinedAt: Long = 0L,
+    val isOnline: Boolean = true,
+    val lastSeen: Long = 0L,
+    val status: String = "ACTIVE",
+    val removedByHost: Boolean = false
 ) {
     val seatEnum: SnakesSeat get() = SnakesSeat.fromIndex(seat)
+    val isLeft: Boolean
+        get() = removedByHost || status.equals("LEFT", ignoreCase = true)
     val bestName: String
         get() = displayName.trim().ifBlank {
             username.trim().removePrefix("@").ifBlank { seatEnum.label }
+        }
+    val handle: String
+        get() {
+            val u = username.trim()
+            return when {
+                u.isBlank() -> bestName
+                u.startsWith("@") -> u
+                else -> "@$u"
+            }
         }
 }
 
@@ -345,6 +362,12 @@ data class SnakesRoom(
     val orderedPlayers: List<SnakesPlayer>
         get() = players.values.sortedBy { it.seat }
 
+    val activePlayers: List<SnakesPlayer>
+        get() = orderedPlayers.filter { !it.isLeft }
+
+    val leftPlayers: List<SnakesPlayer>
+        get() = orderedPlayers.filter { it.isLeft }
+
     fun positionOf(uid: String): Int = (positions[uid] ?: 0).coerceIn(0, 100)
 
     fun isLiveNow(nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -387,7 +410,8 @@ data class SnakesUiState(
     val isSubmittingRoll: Boolean = false,
     val isChatOpen: Boolean = false,
     val unreadChatCount: Int = 0,
-    val localThemeOverride: SnakesBoardTheme? = null
+    val localThemeOverride: SnakesBoardTheme? = null,
+    val toastMessage: String? = null
 ) {
     val effectiveTheme: SnakesBoardTheme
         get() = localThemeOverride ?: room?.meta?.boardTheme ?: SnakesBoardTheme.CLASSIC_MINT

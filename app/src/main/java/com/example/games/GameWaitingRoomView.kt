@@ -101,6 +101,7 @@ import com.example.ui.components.MorganTonalCard
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.safeCutoutTopPadding
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -255,7 +256,7 @@ fun GameWaitingRoomView(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas).morganEngraving(colors)
-            .statusBarsPadding()
+            .safeCutoutTopPadding(extraTop = 10.dp)
             .navigationBarsPadding()
             .imePadding()
             .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -468,11 +469,12 @@ fun GameWaitingRoomView(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val speakingAgoraUids by VoiceCallManager.speakingAgoraUidsFlow.collectAsStateWithLifecycle()
                 val slotsCount = maxPlayers.coerceIn(2, 4)
                 for (slotIndex in 0 until slotsCount) {
                     val seat = seats.getOrNull(slotIndex)
                     if (seat != null) {
-                        val isSpeaking = isInVoice && voiceState.speakingAgoraUids.contains(
+                        val isSpeaking = isInVoice && speakingAgoraUids.contains(
                             VoiceCallManager.toAgoraUid(seat.uid)
                         )
                         Column(

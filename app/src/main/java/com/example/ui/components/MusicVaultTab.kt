@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -34,13 +35,13 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -59,8 +60,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -136,7 +141,9 @@ fun MusicVaultTab(
         } else {
             allTracks.filter { track ->
                 track.title.lowercase().contains(q) ||
+                    cleanTrackDisplayName(track.title).lowercase().contains(q) ||
                     track.artist.lowercase().contains(q) ||
+                    cleanTrackDisplayName(track.artist).lowercase().contains(q) ||
                     track.uploadedByUsername.lowercase().contains(q)
             }
         }
@@ -261,7 +268,8 @@ fun MusicVaultTab(
                 onClick = launchMp3Picker,
                 enabled = !isInspectingFile && uploadProgress == null,
                 shape = RoundedCornerShape(14.dp),
-                color = palette.accent,
+                color = palette.accent.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
                 modifier = Modifier
                     .height(42.dp)
                     .testTag("vault_add_mp3_button")
@@ -274,24 +282,24 @@ fun MusicVaultTab(
                     if (isInspectingFile) {
                         CircularProgressIndicator(
                             strokeWidth = 2.dp,
-                            color = palette.onAccent,
+                            color = palette.accent,
                             modifier = Modifier.size(15.dp)
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = "Add MP3 to Vault",
-                            tint = palette.onAccent,
+                            tint = palette.accent,
                             modifier = Modifier.size(17.dp)
                         )
                     }
                     Text(
                         text = "Add MP3",
                         style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.ExtraBold,
+                            fontWeight = FontWeight.Bold,
                             fontSize = 12.5.sp
                         ),
-                        color = palette.onAccent
+                        color = palette.accent
                     )
                 }
             }
@@ -423,17 +431,24 @@ fun MusicVaultTab(
                 }
             }
         } else {
+            val dividerColor = if (palette.isDark) {
+                Color.White.copy(alpha = 0.05f)
+            } else {
+                palette.borderSubtle.copy(alpha = 0.55f)
+            }
             LazyColumn(
                 contentPadding = PaddingValues(
-                    start = 18.dp,
-                    end = 18.dp,
+                    start = 10.dp,
+                    end = 10.dp,
                     top = 4.dp,
                     bottom = 14.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(filteredTracks, key = { it.id }) { track ->
+                itemsIndexed(
+                    items = filteredTracks,
+                    key = { _, it -> it.id }
+                ) { index, track ->
                     val isCurrentVoice = isInActiveVoice && (
                         localDj.activeTrack?.id == track.id ||
                             (roomDjState?.trackId == track.id && roomDjState.isActive)
@@ -487,6 +502,26 @@ fun MusicVaultTab(
                             trackPendingDelete = track
                         }
                     )
+
+                    if (!isCurrent && index < filteredTracks.lastIndex) {
+                        HorizontalDivider(
+                            thickness = 0.8.dp,
+                            color = dividerColor,
+                            modifier = Modifier.padding(start = 70.dp, end = 12.dp)
+                        )
+                    }
+                }
+
+                // Dashed Squad Upload Drop-Zone whenever Vault has fewer than 5 tracks
+                if (allTracks.size < 5 && searchQuery.isBlank()) {
+                    item(key = "vault_squad_upload_drop_zone") {
+                        SquadUploadDropZoneCard(
+                            palette = palette,
+                            enabled = !isInspectingFile && uploadProgress == null,
+                            onClick = launchMp3Picker,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp)
+                        )
+                    }
                 }
             }
         }
@@ -701,6 +736,105 @@ fun MusicVaultTab(
     }
 }
 
+private val WEB_RIP_BRACKETED_TAG_REGEX = Regex(
+    """(?i)[\(\[]([^)\]]*(?:\.(?:com|co|in|org|net|fm|pk|cc|me|info|xyz)|kbps|320k|128k|djpunjab|pagalworld|pagalnew|mp3song|songspk|mr[-_\s]?jatt|pendujatt|koshalworld|djjohal|wapking|downloadming|webmusic|mrjatt|sensongs|masstamilan|naasongs)[^)\]]*)[\)\]]"""
+)
+private val WEB_RIP_UNCLOSED_TAG_REGEX = Regex(
+    """(?i)[\(\[][^)\]]*(?:\.(?:com|co|in|org|net|fm|pk|cc)|kbps|djpunjab|pagalworld|pagalnew|mp3song|songspk|mr[-_\s]?jatt|pendujatt|koshalworld|djjohal|wapking|webmusic).*$"""
+)
+private val WEB_RIP_BARE_TOKEN_REGEX = Regex(
+    """(?i)\b(?:www\.)?(?:djpunjab|pagalworld|pagalnew|mp3song|songspk|mr[-_]?jatt|pendujatt|koshalworld|djjohal|wapking|downloadming|webmusic)(?:\.[a-z]{2,4})+\b|\b(?:320|256|192|128)\s*kbps\b"""
+)
+private val AUDIO_EXT_REGEX = Regex("""(?i)\.(?:mp3|m4a|wav|aac|flac|ogg)$""")
+
+/**
+ * Display-only formatter that strips common web-rip MP3 suffixes such as
+ * `(DjPunjab.CoM)`, `(Pagalworld.Com.co)`, `[320kbps]`, `(Mp3Song)`, `.mp3`,
+ * and trailing separator clutter without modifying stored Firestore records.
+ */
+internal fun cleanTrackDisplayName(raw: String): String {
+    if (raw.isBlank()) return ""
+    var cleaned = raw.trim()
+    cleaned = AUDIO_EXT_REGEX.replace(cleaned, "")
+    cleaned = WEB_RIP_BRACKETED_TAG_REGEX.replace(cleaned, " ")
+    cleaned = WEB_RIP_UNCLOSED_TAG_REGEX.replace(cleaned, " ")
+    cleaned = WEB_RIP_BARE_TOKEN_REGEX.replace(cleaned, " ")
+    cleaned = cleaned
+        .replace('_', ' ')
+        .replace(Regex("""\s{2,}"""), " ")
+        .trim()
+        .trimEnd('-', '|', '.', ',', ':', ';', '(', '[')
+        .trim()
+    return cleaned
+}
+
+@Composable
+private fun SquadUploadDropZoneCard(
+    palette: RoomDjPalette,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val dashColor = palette.accent.copy(alpha = 0.36f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.surfaceInput.copy(alpha = 0.45f))
+            .drawBehind {
+                val strokePx = 1.2.dp.toPx()
+                val radiusPx = 18.dp.toPx()
+                drawRoundRect(
+                    color = dashColor,
+                    style = Stroke(
+                        width = strokePx,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
+                    ),
+                    cornerRadius = CornerRadius(radiusPx, radiusPx)
+                )
+            }
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 18.dp)
+            .testTag("vault_squad_upload_drop_zone"),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(palette.accentSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CloudUpload,
+                    contentDescription = "Upload an MP3 for your squad",
+                    tint = palette.accent,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Text(
+                text = "Upload an MP3 for your squad",
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp
+                ),
+                color = palette.textPrimary,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = "Up to 15 MB · Shared across solo & live rooms",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                color = palette.textSecondary,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
 @Composable
 private fun VaultTrackRowCard(
     track: SharedTrack,
@@ -712,10 +846,16 @@ private fun VaultTrackRowCard(
     onPlayClick: () -> Unit,
     onAdminDeleteClick: () -> Unit
 ) {
-    val artStyle = remember(track.id, track.title) {
+    val displayTitle = remember(track.title) {
+        cleanTrackDisplayName(track.title).ifBlank { track.title.trim().ifBlank { "Untitled Track" } }
+    }
+    val displayArtist = remember(track.artist) {
+        cleanTrackDisplayName(track.artist).ifBlank { "Community Vault" }
+    }
+    val artStyle = remember(track.id, displayTitle) {
         resolveGenreArtStyle(
-            title = track.title,
-            subtitle = track.artist,
+            title = displayTitle,
+            subtitle = displayArtist,
             tags = "vault",
             sourceType = DjSourceType.VAULT,
             seedKey = track.id
@@ -725,24 +865,25 @@ private fun VaultTrackRowCard(
 
     Surface(
         onClick = onPlayClick,
-        shape = RoundedCornerShape(18.dp),
-        color = if (isCurrent) palette.cardActiveBg else palette.cardBg,
+        shape = RoundedCornerShape(14.dp),
+        color = if (isCurrent) palette.cardActiveBg else Color.Transparent,
         border = if (isCurrent) BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)) else null,
         modifier = Modifier
             .fillMaxWidth()
+            .padding(vertical = if (isCurrent) 2.dp else 0.dp)
             .testTag("vault_track_card_${track.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 46.dp Vibrant Vinyl Badge (Live Equalizer when playing)
+            // 46.dp Vibrant Vinyl Badge (Live Equalizer overlay when playing)
             Box(
                 modifier = Modifier
                     .size(46.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(artStyle.brush),
                 contentAlignment = Alignment.Center
             ) {
@@ -751,15 +892,16 @@ private fun VaultTrackRowCard(
                         CircularProgressIndicator(
                             strokeWidth = 2.dp,
                             color = Color.White,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                     isPlaying -> {
                         AnimatedEqualizerBars(
                             isPlaying = true,
                             barColor = Color.White,
-                            barWidth = 3.dp,
-                            maxHeight = 18.dp
+                            barCount = 4,
+                            barWidth = 2.8.dp,
+                            maxHeight = 16.dp
                         )
                     }
                     else -> {
@@ -767,7 +909,7 @@ private fun VaultTrackRowCard(
                             imageVector = artStyle.icon,
                             contentDescription = null,
                             tint = Color.White.copy(alpha = 0.94f),
-                            modifier = Modifier.size(23.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
@@ -784,7 +926,7 @@ private fun VaultTrackRowCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = track.title,
+                        text = displayTitle,
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp
@@ -814,7 +956,7 @@ private fun VaultTrackRowCard(
                     }
                 }
                 Text(
-                    text = track.artist.ifBlank { "Unknown Artist" },
+                    text = displayArtist,
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontWeight = FontWeight.Medium,
                         fontSize = 12.sp
@@ -845,7 +987,51 @@ private fun VaultTrackRowCard(
                 }
             }
 
+            // Active-only equalizer / buffering / paused badge (no repetitive idle Play circles!)
+            if (isBuffering || isPlaying || isCurrent) {
+                Spacer(modifier = Modifier.width(8.dp))
+                when {
+                    isBuffering -> {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .testTag("vault_track_play_pause_${track.id}")
+                        )
+                    }
+                    isPlaying -> {
+                        AnimatedEqualizerBars(
+                            isPlaying = true,
+                            barColor = palette.accent,
+                            barCount = 4,
+                            barWidth = 2.8.dp,
+                            maxHeight = 16.dp,
+                            modifier = Modifier.testTag("vault_track_play_pause_${track.id}")
+                        )
+                    }
+                    isCurrent -> {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(palette.accentSoft)
+                                .testTag("vault_track_play_pause_${track.id}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Resume $displayTitle",
+                                tint = palette.accent,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             if (showAdminDelete) {
+                Spacer(modifier = Modifier.width(2.dp))
                 IconButton(
                     onClick = onAdminDeleteClick,
                     modifier = Modifier
@@ -858,42 +1044,6 @@ private fun VaultTrackRowCard(
                         tint = Color(0xFFEF4444),
                         modifier = Modifier.size(19.dp)
                     )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(4.dp))
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(if (isCurrent || isPlaying || isBuffering) palette.accent else palette.accentSoft)
-                    .testTag("vault_track_play_pause_${track.id}"),
-                contentAlignment = Alignment.Center
-            ) {
-                when {
-                    isBuffering -> {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = palette.onAccent,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                    isPlaying -> {
-                        Icon(
-                            imageVector = Icons.Rounded.Pause,
-                            contentDescription = "Pause ${track.title}",
-                            tint = palette.onAccent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    else -> {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Play ${track.title}",
-                            tint = if (isCurrent) palette.onAccent else palette.accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
                 }
             }
         }

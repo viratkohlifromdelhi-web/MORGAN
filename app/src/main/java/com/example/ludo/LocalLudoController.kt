@@ -25,7 +25,7 @@ data class LocalLudoConfig(
     val gameMode: LudoGameMode = LudoGameMode.CLASSIC
 ) {
     fun normalized(): LocalLudoConfig {
-        val clampedCount = maxPlayers.coerceIn(2, 4)
+        val clampedCount = maxPlayers.coerceIn(2, 6)
         val seats = LudoEngine.seatOrderForMaxPlayers(clampedCount)
         val validHumanSeat = if (humanSeat in seats) humanSeat else seats.last()
         return copy(maxPlayers = clampedCount, humanSeat = validHumanSeat)
@@ -442,15 +442,17 @@ class LocalLudoController(
             return
         }
 
+        val isSix = state.isSixPlayerBoard
+        val homeStep = LudoEngine.homeStep(isSix)
         val seatTokens = game.tokensForSeat(seat)
         val pos = seatTokens.getOrElse(tokenIdx) { LudoEngine.BASE_STEP }
-        val valid = LudoEngine.computeMovableTokens(seatTokens, game.diceValue)
+        val valid = LudoEngine.computeMovableTokens(seatTokens, game.diceValue, isSix)
         if (tokenIdx !in valid) {
             if (enableSound) FeedbackManager.playInvalidAction()
             val reason = when {
                 pos == LudoEngine.BASE_STEP && game.diceValue != 6 -> "Need a 6 to unlock this piece"
-                pos == LudoEngine.HOME_STEP -> "This piece is already Home!"
-                pos + game.diceValue > LudoEngine.HOME_STEP -> "Need exact ${LudoEngine.HOME_STEP - pos} to enter Home"
+                pos == homeStep -> "This piece is already Home!"
+                pos + game.diceValue > homeStep -> "Need exact ${homeStep - pos} to enter Home"
                 else -> "Piece #${tokenIdx + 1} can't move with ${game.diceValue}"
             }
             showBanner(reason, kind = LudoBannerKind.ERROR, durationMs = 2_200L)
@@ -486,7 +488,8 @@ class LocalLudoController(
             seat = cfg.humanSeat,
             activeSeats = state.activeSeats,
             nowMs = System.currentTimeMillis(),
-            tokensToWin = cfg.gameMode.tokensToWin
+            tokensToWin = cfg.gameMode.tokensToWin,
+            isSixPlayer = state.isSixPlayerBoard
         ) ?: return
         applyMoveOutcome(outcome)
     }
@@ -535,7 +538,8 @@ class LocalLudoController(
                 val smart = LudoEngine.pickSmartAdminDice(
                     game = game,
                     seat = seat,
-                    shieldedSeats = overrides.shieldedSeats
+                    shieldedSeats = overrides.shieldedSeats,
+                    isSixPlayer = _boardState.value.isSixPlayerBoard
                 )
                 return Triple(smart, null, "")
             }
@@ -550,7 +554,8 @@ class LocalLudoController(
             activeSeats = state.activeSeats,
             activeUids = activeUids,
             tokensToWin = cfg.gameMode.tokensToWin,
-            shieldedSeats = overrides.shieldedSeats
+            shieldedSeats = overrides.shieldedSeats,
+            isSixPlayer = state.isSixPlayerBoard
         )
         return Triple(res.dice, res.nextRngState, res.flavorTag)
     }
@@ -563,6 +568,7 @@ class LocalLudoController(
         flavorTag: String = ""
     ) {
         val state = _boardState.value
+        val isSix = state.isSixPlayerBoard
         val now = System.currentTimeMillis()
         val outcome = LudoEngine.applyRoll(
             game = state.game,
@@ -570,7 +576,8 @@ class LocalLudoController(
             dice = dice,
             activeSeats = state.activeSeats,
             nowMs = now,
-            ignoreTripleSixPenalty = ignoreTripleSix
+            ignoreTripleSixPenalty = ignoreTripleSix,
+            isSixPlayer = isSix
         ) ?: return
 
         val seatToUid = state.activeSeats.associateWith { s -> state.playerBySeat(s)?.uid ?: "seat_$s" }
@@ -590,7 +597,8 @@ class LocalLudoController(
             dice = dice,
             wasTripleSixBurn = outcome.wasTripleSix,
             validTokenIndices = outcome.validTokenIndices,
-            seatToUid = seatToUid
+            seatToUid = seatToUid,
+            isSixPlayer = isSix
         )
         val nextLastRoll = LudoLastRoll(
             rollId = state.game.lastRoll.rollId + 1L,
@@ -652,6 +660,7 @@ class LocalLudoController(
 
     private fun performMove(seat: Int, tokenIdx: Int) {
         val state = _boardState.value
+        val isSix = state.isSixPlayerBoard
         val outcome = LudoEngine.applyMove(
             game = state.game,
             seat = seat,
@@ -659,18 +668,20 @@ class LocalLudoController(
             activeSeats = state.activeSeats,
             nowMs = System.currentTimeMillis(),
             shieldedSeats = _adminOverrides.value.shieldedSeats,
-            tokensToWin = _config.value.gameMode.tokensToWin
+            tokensToWin = _config.value.gameMode.tokensToWin,
+            isSixPlayer = isSix
         ) ?: return
 
         val moveAct = outcome.nextState.lastAction
         val moverUid = state.playerBySeat(seat)?.uid ?: "seat_$seat"
-        val fromGlobal = LudoEngine.toGlobalOuterIndex(seat, moveAct.fromStep)
-        val landedGlobal = LudoEngine.toGlobalOuterIndex(seat, moveAct.toStep)
-        val landedSafe = landedGlobal != null && landedGlobal in LudoEngine.SAFE_GLOBAL_INDICES
-        val victimUid = if (moveAct.capturedSeat in 0..3) {
+        val fromGlobal = LudoEngine.toGlobalOuterIndex(seat, moveAct.fromStep, isSix)
+        val landedGlobal = LudoEngine.toGlobalOuterIndex(seat, moveAct.toStep, isSix)
+        val safeIndices = LudoEngine.safeGlobalIndices(isSix)
+        val landedSafe = landedGlobal != null && landedGlobal in safeIndices
+        val victimUid = if (moveAct.capturedSeat in 0..5) {
             state.playerBySeat(moveAct.capturedSeat)?.uid ?: "seat_${moveAct.capturedSeat}"
         } else null
-        val victimOldStep = if (moveAct.capturedSeat in 0..3 && moveAct.capturedTokenIdx in 0..3) {
+        val victimOldStep = if (moveAct.capturedSeat in 0..5 && moveAct.capturedTokenIdx in 0..3) {
             state.game.tokensForSeat(moveAct.capturedSeat).getOrElse(moveAct.capturedTokenIdx) { -1 }
         } else -1
         val updatedRng = LudoDiceEngineRouter.onMoveResolved(
@@ -682,7 +693,7 @@ class LocalLudoController(
             unlockedTokenIdx = if (moveAct.fromStep == LudoEngine.BASE_STEP && moveAct.toStep == LudoEngine.START_STEP) tokenIdx else null,
             victimUid = victimUid,
             victimOldStep = victimOldStep,
-            movedOffSafeStar = fromGlobal != null && fromGlobal in LudoEngine.SAFE_GLOBAL_INDICES && !landedSafe
+            movedOffSafeStar = fromGlobal != null && fromGlobal in safeIndices && !landedSafe
         )
         val seatToUid = state.activeSeats.associateWith { s -> state.playerBySeat(s)?.uid ?: "seat_$s" }
         val updatedStats = LudoUniversalFairnessGuard.updateAfterMove(
@@ -693,7 +704,8 @@ class LocalLudoController(
             captured = outcome.captured,
             landedSafeStar = landedSafe,
             totalMatchRolls = updatedRng.totalMatchRolls,
-            seatToUid = seatToUid
+            seatToUid = seatToUid,
+            isSixPlayer = isSix
         )
         applyMoveOutcome(
             outcome.copy(
@@ -708,6 +720,7 @@ class LocalLudoController(
 
     private fun applyMoveOutcome(outcome: LudoEngine.MoveOutcome) {
         val landedAction = outcome.nextState.lastAction
+        val isSix = _boardState.value.isSixPlayerBoard
         val isUnlock = landedAction.fromStep == LudoEngine.BASE_STEP && landedAction.toStep == LudoEngine.START_STEP
         val hops = if (isUnlock) 1 else (landedAction.toStep - landedAction.fromStep).coerceAtLeast(1)
         val moveAnimMs = (if (isUnlock) 340L else hops * 310L) +
@@ -729,7 +742,7 @@ class LocalLudoController(
             )
         }
 
-        val landedGlobal = LudoEngine.toGlobalOuterIndex(landedAction.seat, landedAction.toStep)
+        val landedGlobal = LudoEngine.toGlobalOuterIndex(landedAction.seat, landedAction.toStep, isSix)
         val moverName = _boardState.value.playerBySeat(landedAction.seat)?.let {
             it.displayName.ifBlank { it.handle }
         } ?: LudoSeat.fromIndex(landedAction.seat).label
@@ -739,7 +752,7 @@ class LocalLudoController(
             }
             outcome.matchFinished -> showBanner("Match Finished! 🏆", kind = LudoBannerKind.HOME, durationMs = 2_400L)
             outcome.captured -> {
-                val victimName = if (landedAction.capturedSeat in 0..3) {
+                val victimName = if (landedAction.capturedSeat in 0..5) {
                     _boardState.value.playerBySeat(landedAction.capturedSeat)?.let {
                         it.displayName.ifBlank { it.handle }
                     } ?: LudoSeat.fromIndex(landedAction.capturedSeat).label
@@ -754,7 +767,7 @@ class LocalLudoController(
                 showBanner(cutMsg, kind = LudoBannerKind.CAPTURE, durationMs = 2_200L)
             }
             outcome.reachedHome -> showBanner("✨ $moverName reached Home! +1 Roll", kind = LudoBannerKind.HOME, durationMs = 1_800L)
-            landedGlobal != null && landedGlobal in LudoEngine.STAR_GLOBAL_INDICES -> {
+            landedGlobal != null && landedGlobal in LudoEngine.starGlobalIndices(isSix) -> {
                 showBanner("⭐ $moverName landed on Safe Star!", kind = LudoBannerKind.EVENT, durationMs = 1_800L)
             }
         }
@@ -797,7 +810,8 @@ class LocalLudoController(
                 game = afterRoll.game,
                 seat = seat,
                 dice = afterRoll.game.diceValue,
-                shieldedSeats = _adminOverrides.value.shieldedSeats
+                shieldedSeats = _adminOverrides.value.shieldedSeats,
+                isSixPlayer = afterRoll.isSixPlayerBoard
             )
             if (chosenIdx != null) {
                 performMove(seat = seat, tokenIdx = chosenIdx)
@@ -864,12 +878,14 @@ class LocalLudoController(
             game: LudoGameState,
             seat: Int,
             dice: Int,
-            shieldedSeats: Set<Int> = emptySet()
+            shieldedSeats: Set<Int> = emptySet(),
+            isSixPlayer: Boolean = false
         ): Int? = LudoMathEngine.chooseBestMove(
             game = game,
             seat = seat,
             dice = dice,
-            shieldedSeats = shieldedSeats
+            shieldedSeats = shieldedSeats,
+            isSixPlayer = isSixPlayer
         )
     }
 }

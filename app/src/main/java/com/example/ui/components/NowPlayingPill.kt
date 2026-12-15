@@ -506,10 +506,20 @@ fun GameMusicMicroPill(
     val visible = isLocalVoiceDj || isRemoteVoiceDj || isSoloActive
     if (!visible) return
 
-    val title = when {
+    val rawTitle = when {
         isLocalVoiceDj -> localDj.activeTrack?.title.orEmpty()
         isRemoteVoiceDj -> roomDjState?.title.orEmpty()
         else -> soloState.activeTrack?.title.orEmpty()
+    }
+    val activeSourceType = when {
+        isLocalVoiceDj -> localDj.activeTrack?.sourceType
+        isRemoteVoiceDj -> roomDjState?.sourceType
+        else -> soloState.activeTrack?.sourceType
+    }
+    val title = if (activeSourceType == DjSourceType.VAULT) {
+        cleanTrackDisplayName(rawTitle).ifBlank { rawTitle }
+    } else {
+        rawTitle
     }
     if (title.isBlank()) return
 
@@ -704,8 +714,13 @@ fun NowPlayingPill(
                             .fillMaxWidth()
                             .clipToBounds()
                     ) {
+                        val pillTitle = if (active.sourceType == DjSourceType.VAULT) {
+                            cleanTrackDisplayName(active.title).ifBlank { active.title }
+                        } else {
+                            active.title
+                        }
                         Text(
-                            text = active.title,
+                            text = pillTitle,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.5.sp
@@ -842,8 +857,13 @@ fun SoloMiniPlayerBar(
                             .fillMaxWidth()
                             .clipToBounds()
                     ) {
+                        val soloDisplayTitle = if (track.sourceType == DjSourceType.VAULT) {
+                            cleanTrackDisplayName(track.title).ifBlank { track.title }
+                        } else {
+                            track.title
+                        }
                         Text(
-                            text = track.title,
+                            text = soloDisplayTitle,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp

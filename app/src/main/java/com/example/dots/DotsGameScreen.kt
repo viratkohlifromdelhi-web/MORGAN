@@ -14,10 +14,12 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,17 +27,22 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,6 +54,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -55,6 +63,8 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.EmojiEvents
@@ -66,6 +76,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -78,11 +89,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -95,6 +108,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -118,7 +132,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.ChatRoom
-import com.example.data.DjPlaybackStatus
 import com.example.data.FeedbackManager
 import com.example.data.UserProfile
 import com.example.data.VoiceCallManager
@@ -129,8 +142,10 @@ import com.example.games.GameWaitingRoomView
 import com.example.games.WaitingRoomChatMessage
 import com.example.games.WaitingRoomSeat
 import com.example.games.tokenFResultReveal
-import com.example.ui.components.DjTriggerButton
-import com.example.ui.components.GameMusicMicroPill
+import com.example.ui.components.GamePlayerActionSheet
+import com.example.ui.components.GameTopBar
+import com.example.ui.components.GameVoiceControlSheet
+import com.example.ui.components.GameVoicePlayer
 import com.example.ui.components.KineticStickerCard
 import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.MorganPillButton
@@ -138,10 +153,13 @@ import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.RoomDjPalette
 import com.example.ui.components.RoomDjSheet
+import com.example.ui.components.VoiceAvatarMuteBadge
+import com.example.ui.components.rememberIsPlayerSpeaking
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.flow.flowOf
 import kotlin.math.PI
@@ -155,6 +173,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val DOTS_QUICK_EMOJIS = listOf("🙏", "🔥", "💀", "😂", "😤", "👏")
+private val DOTS_QUICK_BANTER = listOf(
+    "Nice chain! 🔥",
+    "My box! 📦",
+    "Careful! 👀",
+    "Big trap! 💀",
+    "GG! 👏"
+)
 
 private data class DotsConfettiParticle(
     var x: Float,
@@ -210,10 +235,41 @@ fun DotsGameScreen(
     var showInviteSheet by remember { mutableStateOf(false) }
     var showChatDrawer by remember { mutableStateOf(false) }
     var showRoomDjSheet by remember(room?.meta?.roomCode) { mutableStateOf(false) }
+    var showVoiceControlSheet by remember(room?.meta?.roomCode) { mutableStateOf(false) }
+    var selectedPlayerForAction by remember(room?.meta?.roomCode) { mutableStateOf<GameVoicePlayer?>(null) }
     var unreadChatCount by remember(room?.meta?.roomCode) { mutableIntStateOf(0) }
     var lastSeenChatCount by remember(room?.meta?.roomCode) { mutableIntStateOf(0) }
     var activeSpeechPill by remember(room?.meta?.roomCode) { mutableStateOf<DotsChatMessage?>(null) }
     var activeReactionBubble by remember(room?.meta?.roomCode) { mutableStateOf<Pair<String, String>?>(null) }
+
+    // Single active modal sheet hygiene
+    fun openVoiceSheet() {
+        showRoomDjSheet = false
+        showChatDrawer = false
+        selectedPlayerForAction = null
+        showVoiceControlSheet = true
+    }
+
+    fun openDjSheet() {
+        showVoiceControlSheet = false
+        showChatDrawer = false
+        selectedPlayerForAction = null
+        showRoomDjSheet = true
+    }
+
+    fun openChatSheet() {
+        showVoiceControlSheet = false
+        showRoomDjSheet = false
+        selectedPlayerForAction = null
+        showChatDrawer = true
+    }
+
+    fun openPlayerAction(target: GameVoicePlayer) {
+        showVoiceControlSheet = false
+        showRoomDjSheet = false
+        showChatDrawer = false
+        selectedPlayerForAction = target
+    }
 
     val roomCode = room?.meta?.roomCode.orEmpty()
     val voiceChannelId = remember(roomCode) {
@@ -226,14 +282,6 @@ fun DotsGameScreen(
     }
     val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
     val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
-    val isDotsDjPlaying = isInVoice && (
-        (localDjState.activeChannelId == voiceChannelId && localDjState.status == DjPlaybackStatus.PLAYING) ||
-            (roomDjState?.isPlaying == true)
-        )
-    val isDotsDjActive = isInVoice && (
-        (localDjState.activeChannelId == voiceChannelId && localDjState.isBroadcasting) ||
-            (roomDjState?.isActive == true)
-        )
 
     LaunchedEffect(localDjState.toastMessage, showRoomDjSheet) {
         if (!showRoomDjSheet) {
@@ -271,36 +319,33 @@ fun DotsGameScreen(
         }
     }
 
-    fun toggleVoice() {
+    fun joinVoice() {
         FeedbackManager.playUiTap()
-        if (isInVoice) {
-            VoiceCallManager.leaveChannel()
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            VoiceCallManager.joinChannel(
+                channelId = voiceChannelId,
+                contextLabel = "Dots & Boxes #$roomCode",
+                firebaseUid = currentUserId,
+                displayName = currentUserName.ifBlank { "Player" },
+                defaultSpeaker = true
+            )
         } else {
-            val hasMic = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasMic) {
-                VoiceCallManager.joinChannel(
-                    channelId = voiceChannelId,
-                    contextLabel = "Dots & Boxes #$roomCode",
-                    firebaseUid = currentUserId,
-                    displayName = currentUserName.ifBlank { "Player" },
-                    defaultSpeaker = true
-                )
-            } else {
-                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
     BackHandler {
-        if (showChatDrawer) {
-            showChatDrawer = false
-        } else if (room != null && room.game.phaseEnum == DotsRoomStatus.PLAYING) {
-            showLeaveDialog = true
-        } else {
-            onLeaveRoom()
+        when {
+            selectedPlayerForAction != null -> selectedPlayerForAction = null
+            showVoiceControlSheet -> showVoiceControlSheet = false
+            showRoomDjSheet -> showRoomDjSheet = false
+            showChatDrawer -> showChatDrawer = false
+            room != null && room.game.phaseEnum == DotsRoomStatus.PLAYING -> showLeaveDialog = true
+            else -> onLeaveRoom()
         }
     }
 
@@ -309,7 +354,7 @@ fun DotsGameScreen(
             modifier = modifier
                 .fillMaxSize()
                 .background(colors.canvas)
-                .statusBarsPadding()
+                .safeCutoutTopPadding(extraTop = 10.dp)
                 .navigationBarsPadding(),
             contentAlignment = Alignment.Center
         ) {
@@ -331,7 +376,7 @@ fun DotsGameScreen(
 
     if (room.game.phaseEnum == DotsRoomStatus.CLOSED) {
         Box(
-            modifier = modifier.fillMaxSize().background(colors.canvas).statusBarsPadding().navigationBarsPadding(),
+            modifier = modifier.fillMaxSize().background(colors.canvas).safeCutoutTopPadding(extraTop = 10.dp).navigationBarsPadding(),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -581,182 +626,70 @@ fun DotsGameScreen(
         }
     }
 
+    val isRoomHost = currentUserId == room.meta.hostUid
+    val voicePlayers = remember(orderedPlayers, room.meta.hostUid, currentUserId) {
+        orderedPlayers.map { p ->
+            GameVoicePlayer(
+                uid = p.uid,
+                name = p.bestName,
+                handle = p.username.ifBlank { p.bestName },
+                photoUrl = p.avatarUrl,
+                accentColor = p.color,
+                isSelf = p.uid == currentUserId,
+                isHost = p.uid == room.meta.hostUid
+            )
+        }
+    }
+    LaunchedEffect(voicePlayers) {
+        VoiceCallManager.registerRoomParticipantUids(voicePlayers.map { it.uid })
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas)
-            .statusBarsPadding()
+            .safeCutoutTopPadding(extraTop = 8.dp)
             .navigationBarsPadding()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 1. Top App Bar (52dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                IconButton(
-                    onClick = {
-                        if (game.phaseEnum == DotsRoomStatus.PLAYING) showLeaveDialog = true
-                        else onLeaveRoom()
-                    },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        tint = colors.textPrimary
-                    )
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surfaceElevated,
-                    border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "#$roomCode",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.ExtraBold
-                            ),
-                            color = colors.accentGold
-                        )
-                        Text(
-                            text = "· ${grid.shortBadge}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.textSecondary
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.weight(1f))
-
-                GameMusicMicroPill(
-                    isInVoice = isInVoice,
-                    roomDjState = roomDjState,
-                    palette = djPalette,
-                    onOpenSheet = { showRoomDjSheet = true },
-                    testTag = "dots_music_micro_pill"
-                )
-
-                Surface(
-                    onClick = { toggleVoice() },
-                    shape = CircleShape,
-                    color = if (isInVoice) colors.secondary.copy(alpha = 0.22f) else colors.surfaceElevated,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isInVoice) colors.secondary else colors.hairline.copy(alpha = 0.7f)
-                    ),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("dots_voice_toggle")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isInVoice && voiceState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                            contentDescription = "Live Voice",
-                            tint = if (isInVoice) colors.secondary else colors.textSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = when {
-                                isInVoice && voiceState.isReconnecting -> "Reconnecting voice…"
-                                isInVoice -> "Live"
-                                else -> "Voice"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = when {
-                                isInVoice && voiceState.isReconnecting -> colors.accentGold
-                                isInVoice -> colors.secondary
-                                else -> colors.textPrimary
-                            }
-                        )
-                    }
-                }
-
-                if (isInVoice) {
-                    DjTriggerButton(
-                        isPlaying = isDotsDjPlaying,
-                        isActive = isDotsDjActive,
-                        accentColor = djPalette.accent,
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            showRoomDjSheet = true
-                        },
-                        size = 36.dp,
-                        compactCircle = true,
-                        testTag = "dots_room_dj_button"
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        val themes = DotsBoardTheme.entries
-                        val next = themes[(themes.indexOf(selectedTheme) + 1) % themes.size]
-                        DotsBoardThemePrefs.selectTheme(context, next)
-                        Toast.makeText(context, "Theme: ${next.label}", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Palette,
-                        contentDescription = "Switch board theme",
-                        tint = colors.accentGold,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = { FeedbackManager.setSoundEnabled(!soundEnabled) },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = if (soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                        contentDescription = "Toggle sound",
-                        tint = if (soundEnabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.5f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Vibration,
-                        contentDescription = "Toggle haptics",
-                        tint = if (hapticsEnabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.5f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            if (showRoomDjSheet) {
-                RoomDjSheet(
-                    djUsername = currentUserName.ifBlank { "Player" },
-                    roomDjState = if (isInVoice) roomDjState else null,
-                    palette = djPalette,
-                    onDismiss = { showRoomDjSheet = false }
-                )
-            }
+            // 1. Unified 48.dp Zero-Clutter Top Utility Bar
+            GameTopBar(
+                titleLabel = "DOTS · ${grid.shortBadge}",
+                voiceChannelId = voiceChannelId,
+                voicePlayers = voicePlayers,
+                isSoloMode = false,
+                roomDjState = roomDjState,
+                djPalette = djPalette,
+                soundEnabled = soundEnabled,
+                hapticsEnabled = hapticsEnabled,
+                unreadChatCount = unreadChatCount,
+                onBack = {
+                    if (game.phaseEnum == DotsRoomStatus.PLAYING) showLeaveDialog = true
+                    else onLeaveRoom()
+                },
+                onJoinVoice = { joinVoice() },
+                onOpenVoiceSheet = { openVoiceSheet() },
+                onOpenRoomDj = { openDjSheet() },
+                onOpenChat = { openChatSheet() },
+                onOpenTheme = {
+                    val themes = DotsBoardTheme.entries
+                    val next = themes[(themes.indexOf(selectedTheme) + 1) % themes.size]
+                    DotsBoardThemePrefs.selectTheme(context, next)
+                    Toast.makeText(context, "Theme: ${next.label}", Toast.LENGTH_SHORT).show()
+                },
+                onToggleSound = { FeedbackManager.setSoundEnabled(!soundEnabled) },
+                onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
+                onLeaveMatch = {
+                    if (game.phaseEnum == DotsRoomStatus.PLAYING) showLeaveDialog = true
+                    else onLeaveRoom()
+                },
+                applyCutoutPadding = false
+            )
 
             // 2. Fixed 36dp Out-of-Board Status Ticker
             val statusMessage = remember(game.phase, isMyTurn, turnPlayer, game.lastClaimedBoxes, game.currentChainCount, game.lastMoveUid) {
@@ -809,7 +742,7 @@ fun DotsGameScreen(
                 }
             }
 
-            // 3. Live Player Scoreboard Strip (2-4 compact pods)
+            // 3. Live Player Scoreboard Strip (2-4 compact pods, leaf-isolated speaking + tap-for-voice-controls)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -817,92 +750,20 @@ fun DotsGameScreen(
                 orderedPlayers.forEach { player ->
                     val isTurn = game.phaseEnum == DotsRoomStatus.PLAYING && game.currentTurnUid == player.uid
                     val score = game.scores[player.uid] ?: 0
-                    val isSpeaking = isInVoice && voiceState.speakingAgoraUids.contains(
-                        VoiceCallManager.toAgoraUid(player.uid)
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (isTurn) colors.surfaceElevated else colors.surface,
-                        border = BorderStroke(
-                            width = if (isTurn) 1.6.dp else 1.dp,
-                            color = if (isTurn) player.color else colors.hairline.copy(alpha = 0.65f)
-                        ),
+                    DotsPlayerScorePod(
+                        player = player,
+                        isSelf = player.uid == currentUserId,
+                        isTurn = isTurn,
+                        isInVoice = isInVoice,
+                        score = score,
+                        turnProgress = turnProgress,
+                        onTapOpponent = if (player.uid != currentUserId) {
+                            {
+                                voicePlayers.firstOrNull { it.uid == player.uid }?.let { openPlayerAction(it) }
+                            }
+                        } else null,
                         modifier = Modifier.weight(1f)
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            // Top team accent bar
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .background(player.color)
-                            )
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .border(
-                                            width = if (isSpeaking) 2.dp else 1.dp,
-                                            color = if (isSpeaking) colors.secondary else player.color.copy(alpha = 0.7f),
-                                            shape = RoundedCornerShape(12.dp)
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    MorganSquircleAvatar(
-                                        name = player.bestName,
-                                        photoUrl = player.avatarUrl,
-                                        size = 28.dp
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = player.bestName,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp
-                                        ),
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = if (player.uid == currentUserId) "You" else "P${player.seatIndex + 1}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                        color = player.color
-                                    )
-                                }
-                                Text(
-                                    text = "$score",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.ExtraBold
-                                    ).withTabularDigits(),
-                                    color = player.color
-                                )
-                            }
-                            // Thin bottom turn countdown bar
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .background(colors.hairline.copy(alpha = 0.25f))
-                            ) {
-                                if (isTurn) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(turnProgress)
-                                            .height(3.dp)
-                                            .background(player.color)
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    )
                 }
             }
 
@@ -935,86 +796,68 @@ fun DotsGameScreen(
                 )
             }
 
-            // 5. Floating 54dp Reaction & Speech-Pill Chat Dock
+            // 5. Slim 48.dp Quick Emoji Dock (Chat & Voice live cleanly in unified GameTopBar)
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = colors.surfaceElevated,
-                border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.75f)),
-                shadowElevation = 6.dp,
+                border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.65f)),
+                shadowElevation = 4.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(48.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 10.dp),
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        DOTS_QUICK_EMOJIS.forEach { emoji ->
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        FeedbackManager.playEmojiPop()
-                                        onSendReaction(emoji)
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(text = emoji, fontSize = 20.sp)
-                            }
-                        }
-                    }
-
-                    Surface(
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            showChatDrawer = true
-                        },
-                        shape = CircleShape,
-                        color = colors.primaryContainer,
-                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .height(40.dp)
-                            .testTag("dots_open_chat_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    DOTS_QUICK_EMOJIS.forEach { emoji ->
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    FeedbackManager.playEmojiPop()
+                                    onSendReaction(emoji)
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Chat,
-                                    contentDescription = "In-game chat",
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                if (unreadChatCount > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.danger)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Chat",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = colors.primary
-                            )
+                            Text(text = emoji, fontSize = 20.sp)
                         }
                     }
                 }
             }
+        }
+
+        if (showRoomDjSheet) {
+            RoomDjSheet(
+                djUsername = currentUserName.ifBlank { "Player" },
+                roomDjState = if (isInVoice) roomDjState else null,
+                palette = djPalette,
+                onDismiss = { showRoomDjSheet = false }
+            )
+        }
+
+        if (showVoiceControlSheet) {
+            GameVoiceControlSheet(
+                channelId = voiceChannelId,
+                players = voicePlayers,
+                isRoomHost = isRoomHost,
+                onDismiss = { showVoiceControlSheet = false }
+            )
+        }
+
+        selectedPlayerForAction?.let { target ->
+            GamePlayerActionSheet(
+                player = target,
+                channelId = voiceChannelId,
+                isInVoice = isInVoice,
+                isRoomHost = isRoomHost,
+                onJoinVoice = { joinVoice() },
+                onDismiss = { selectedPlayerForAction = null }
+            )
         }
 
         // Reaction Floating Toast
@@ -1062,7 +905,7 @@ fun DotsGameScreen(
             val pill = activeSpeechPill
             if (pill != null) {
                 Surface(
-                    onClick = { showChatDrawer = true },
+                    onClick = { openChatSheet() },
                     shape = RoundedCornerShape(20.dp),
                     color = colors.surfaceElevated,
                     border = BorderStroke(1.2.dp, colors.primary.copy(alpha = 0.65f)),
@@ -1677,6 +1520,7 @@ private fun DotsBoardCanvas(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DotsInGameChatOverlay(
     messages: List<DotsChatMessage>,
@@ -1688,21 +1532,30 @@ private fun DotsInGameChatOverlay(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
+    val coroutineScope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
     var showStickers by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    val isImeVisible = WindowInsets.isImeVisible
+    var quickBarManualOverride by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(isImeVisible) {
+        // Collapse quick bar automatically when typing so messages get maximum height
+        quickBarManualOverride = null
+    }
+    val showQuickBar = quickBarManualOverride ?: !isImeVisible
+
+    val reversedMessages = remember(messages) { messages.asReversed() }
+    val isScrolledUp by remember(listState) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 1 || listState.firstVisibleItemScrollOffset > 80
+        }
+    }
 
     fun dismissClean() {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         onDismiss()
-    }
-
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        delay(80L)
-        runCatching { focusRequester.requestFocus() }
-        keyboardController?.show()
     }
 
     BackHandler(enabled = true) { dismissClean() }
@@ -1715,8 +1568,8 @@ private fun DotsInGameChatOverlay(
     }
 
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(messages.lastIndex) }
+        if (messages.isNotEmpty() && !isScrolledUp) {
+            runCatching { listState.animateScrollToItem(0) }
         }
     }
 
@@ -1727,111 +1580,259 @@ private fun DotsInGameChatOverlay(
         onSendMessage(clean, "")
         draft = ""
         showStickers = false
-        keyboardController?.hide()
-        focusManager.clearFocus(force = true)
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.55f))
-            .clickable { dismissClean() }
-            .imePadding()
-            .navigationBarsPadding(),
+            .background(Color.Black.copy(alpha = 0.62f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { dismissClean() }
+            )
+            .padding(top = safeCutoutTopPadding(extraTop = 12.dp)),
         contentAlignment = Alignment.BottomCenter
     ) {
         Surface(
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             color = colors.surface,
+            border = BorderStroke(0.8.dp, colors.hairline.copy(alpha = 0.35f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(370.dp)
-                .clickable(enabled = false) {}
+                .widthIn(max = 560.dp)
+                .fillMaxHeight(0.84f)
+                .imePadding()
+                .navigationBarsPadding()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+                .testTag("dots_chat_overlay")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
+                // Slim 48dp header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .height(48.dp)
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = "Room Chat",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = DisplayFontFamily,
-                            fontWeight = FontWeight.ExtraBold
-                        ),
-                        color = colors.textPrimary
-                    )
-                    IconButton(onClick = { dismissClean() }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close chat", tint = colors.textSecondary)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChatBubble,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Room Chat",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            ),
+                            color = colors.textPrimary
+                        )
+                    }
+                    Surface(
+                        onClick = { dismissClean() },
+                        shape = CircleShape,
+                        color = colors.surfaceElevated.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("dots_close_chat_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close chat",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
 
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                HorizontalDivider(
+                    thickness = 0.8.dp,
+                    color = colors.hairline.copy(alpha = 0.35f)
+                )
+
+                // Weighted Message Viewport (reverseLayout = true)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
                 ) {
-                    items(messages, key = { it.id }) { msg ->
-                        val isMine = msg.senderUid == currentUserId
-                        if (msg.isSystem || msg.senderUid == "system") {
-                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = msg.text,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary
-                                )
-                            }
-                        } else {
-                            val kinetic = remember(msg.stickerId) {
-                                if (msg.stickerId.isNotBlank()) {
-                                    KineticStickerPack.all.firstOrNull { it.id == msg.stickerId }
-                                } else null
-                            }
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
-                            ) {
-                                if (!isMine) {
-                                    Text(
-                                        text = msg.senderName,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = colors.accentGold
-                                    )
-                                }
-                                if (kinetic != null) {
-                                    Box(modifier = Modifier.size(86.dp).clip(RoundedCornerShape(14.dp))) {
-                                        KineticStickerCard(sticker = kinetic, compact = true, modifier = Modifier.fillMaxSize())
-                                    }
-                                } else if (msg.stickerId.startsWith("http", ignoreCase = true)) {
-                                    AsyncImage(
-                                        model = msg.stickerId,
-                                        contentDescription = "Sticker",
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.size(86.dp).clip(RoundedCornerShape(12.dp))
-                                    )
-                                } else {
+                    LazyColumn(
+                        state = listState,
+                        reverseLayout = true,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        if (reversedMessages.isEmpty()) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = if (isMine) colors.primary else colors.surfaceElevated
+                                        shape = RoundedCornerShape(50),
+                                        color = Color.White.copy(alpha = 0.06f)
                                     ) {
                                         Text(
-                                            text = msg.text,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (isMine) colors.onPrimary else colors.textPrimary,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                            text = "Say hello to the room!",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = colors.textSecondary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                         )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(reversedMessages, key = { it.id }) { msg ->
+                                val isMine = msg.senderUid == currentUserId
+                                if (msg.isSystem || msg.senderUid == "system" || msg.senderUid.isBlank()) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = Color.White.copy(alpha = 0.06f)
+                                        ) {
+                                            Text(
+                                                text = msg.text,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                                color = colors.textSecondary,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    val kinetic = remember(msg.stickerId) {
+                                        if (msg.stickerId.isNotBlank()) {
+                                            KineticStickerPack.all.firstOrNull { it.id == msg.stickerId }
+                                        } else null
+                                    }
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        if (!isMine && (kinetic != null || msg.stickerId.startsWith("http", ignoreCase = true))) {
+                                            Text(
+                                                text = msg.senderName,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.sp
+                                                ),
+                                                color = colors.accentGold
+                                            )
+                                        }
+                                        if (kinetic != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(86.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                            ) {
+                                                KineticStickerCard(
+                                                    sticker = kinetic,
+                                                    compact = true,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        } else if (msg.stickerId.startsWith("http", ignoreCase = true)) {
+                                            AsyncImage(
+                                                model = msg.stickerId,
+                                                contentDescription = "Sticker",
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .size(86.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                            )
+                                        } else {
+                                            Surface(
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = if (isMine) {
+                                                    colors.primary.copy(alpha = 0.22f)
+                                                } else {
+                                                    colors.surfaceElevated.copy(alpha = 0.92f)
+                                                },
+                                                modifier = Modifier.widthIn(max = 280.dp)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    if (!isMine) {
+                                                        Text(
+                                                            text = msg.senderName,
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 11.sp
+                                                            ),
+                                                            color = colors.accentGold
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = msg.text,
+                                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                                        color = colors.textPrimary
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isScrolledUp && reversedMessages.isNotEmpty(),
+                        enter = fadeIn() + scaleIn(),
+                        exit = fadeOut() + scaleOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 8.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                coroutineScope.launch {
+                                    runCatching { listState.animateScrollToItem(0) }
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = colors.primary,
+                            shadowElevation = 4.dp
+                        ) {
+                            Text(
+                                text = "↓ Latest messages",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = colors.onPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
                 }
 
-                AnimatedVisibility(visible = showStickers) {
+                AnimatedVisibility(
+                    visible = showStickers,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1847,54 +1848,182 @@ private fun DotsInGameChatOverlay(
                                         showStickers = false
                                     }
                             ) {
-                                KineticStickerCard(sticker = st, compact = true, modifier = Modifier.fillMaxSize())
+                                KineticStickerCard(
+                                    sticker = st,
+                                    compact = true,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
                         }
                     }
                 }
 
+                // Single Auto-Collapsing 36dp Quick Bar (emojis + tonal banter chips)
+                AnimatedVisibility(
+                    visible = showQuickBar && !showStickers,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(36.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(DOTS_QUICK_EMOJIS) { emoji ->
+                            Surface(
+                                onClick = {
+                                    FeedbackManager.playEmojiPop()
+                                    onSendMessage(emoji, "")
+                                },
+                                shape = CircleShape,
+                                color = colors.surfaceElevated.copy(alpha = 0.9f),
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(text = emoji, fontSize = 15.sp)
+                                }
+                            }
+                        }
+                        items(DOTS_QUICK_BANTER) { banter ->
+                            Surface(
+                                onClick = {
+                                    FeedbackManager.playEmojiPop()
+                                    onSendMessage(banter, "")
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = colors.surfaceElevated.copy(alpha = 0.9f),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 11.dp)
+                                ) {
+                                    Text(
+                                        text = banter,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp
+                                        ),
+                                        color = colors.textPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Sleek 44dp borderless tonal composer bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    IconButton(onClick = { showStickers = !showStickers }, modifier = Modifier.size(38.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.EmojiEmotions,
-                            contentDescription = "Stickers",
-                            tint = if (showStickers) colors.primary else colors.textSecondary
-                        )
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            if (!showStickers) {
+                                keyboardController?.hide()
+                                focusManager.clearFocus(force = true)
+                            }
+                            showStickers = !showStickers
+                        },
+                        shape = CircleShape,
+                        color = if (showStickers) colors.primary.copy(alpha = 0.22f) else colors.surfaceElevated,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("dots_sticker_toggle_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.EmojiEmotions,
+                                contentDescription = "Stickers",
+                                tint = if (showStickers) colors.primary else colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it.take(240) },
-                        placeholder = { Text("Message the room…", style = MaterialTheme.typography.bodySmall) },
-                        singleLine = true,
+
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            showStickers = false
+                            quickBarManualOverride = !showQuickBar
+                        },
+                        shape = CircleShape,
+                        color = if (showQuickBar) colors.primary.copy(alpha = 0.22f) else colors.surfaceElevated,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("dots_quick_bar_toggle_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = "Toggle quick reactions",
+                                tint = if (showQuickBar) colors.primary else colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
                         shape = RoundedCornerShape(22.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.primary,
-                            unfocusedBorderColor = colors.hairline.copy(alpha = 0.7f)
-                        ),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { sendNow() }),
+                        color = colors.surfaceElevated,
                         modifier = Modifier
                             .weight(1f)
-                            .focusRequester(focusRequester)
-                    )
+                            .height(44.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    text = "Message the room…",
+                                    color = colors.textSecondary,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp)
+                                )
+                            }
+                            BasicTextField(
+                                value = draft,
+                                onValueChange = { draft = it.take(240) },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = colors.textPrimary,
+                                    fontSize = 14.sp
+                                ),
+                                cursorBrush = SolidColor(colors.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { sendNow() }),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
+                                    .testTag("dots_chat_input")
+                            )
+                        }
+                    }
+
                     Surface(
                         onClick = { sendNow() },
                         shape = CircleShape,
-                        color = colors.primary,
-                        modifier = Modifier.size(44.dp)
+                        color = if (draft.isNotBlank()) colors.primary else colors.surfaceElevated,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("dots_chat_send_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.Send,
                                 contentDescription = "Send",
-                                tint = colors.onPrimary,
-                                modifier = Modifier.size(18.dp)
+                                tint = if (draft.isNotBlank()) colors.onPrimary else colors.textSecondary,
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }
@@ -2077,3 +2206,114 @@ private fun DotsConfettiOverlay(modifier: Modifier = Modifier) {
         }
     }
 }
+
+@Composable
+private fun DotsPlayerScorePod(
+    player: DotsPlayer,
+    isSelf: Boolean,
+    isTurn: Boolean,
+    isInVoice: Boolean,
+    score: Int,
+    turnProgress: Float,
+    onTapOpponent: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    val isSpeaking = rememberIsPlayerSpeaking(player.uid, isInVoice)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (isTurn) colors.surfaceElevated else colors.surface,
+        border = BorderStroke(
+            width = if (isTurn) 1.6.dp else 1.dp,
+            color = if (isTurn) player.color else colors.hairline.copy(alpha = 0.65f)
+        ),
+        modifier = modifier.then(
+            if (onTapOpponent != null) {
+                Modifier.clickable {
+                    FeedbackManager.playUiTap()
+                    onTapOpponent()
+                }
+            } else Modifier
+        )
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(player.color)
+            )
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(
+                            width = if (isSpeaking) 2.dp else 1.dp,
+                            color = if (isSpeaking) colors.secondary else player.color.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(12.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MorganSquircleAvatar(
+                        name = player.bestName,
+                        photoUrl = player.avatarUrl,
+                        size = 28.dp
+                    )
+                    VoiceAvatarMuteBadge(
+                        uid = player.uid,
+                        isInVoice = isInVoice,
+                        badgeSize = 14.dp,
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = player.bestName,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isSelf) "You" else "P${player.seatIndex + 1}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        color = player.color
+                    )
+                }
+                Text(
+                    text = "$score",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.ExtraBold
+                    ).withTabularDigits(),
+                    color = player.color
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(colors.hairline.copy(alpha = 0.25f))
+            ) {
+                if (isTurn) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(turnProgress)
+                            .height(3.dp)
+                            .background(player.color)
+                    )
+                }
+            }
+        }
+    }
+}
+

@@ -138,7 +138,7 @@ jobs:
             ./gradlew :app:assembleDebug --no-daemon
             OUTPUT=app/build/outputs/apk/debug/app-debug.apk
           fi
-          APK="Morgan-v${VERSION_NAME}.apk"
+          APK="Morgan-v${VERSION_NAME}-b${VERSION_CODE}.apk"
           cp "$OUTPUT" "$APK"
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
         id: build
@@ -182,7 +182,7 @@ jobs:
             exit 1
           fi
           gh release create "$TAG" "${{ steps.build.outputs.apk }}" \
-            --title "Morgan ${{ steps.build.outputs.version_name }}" \
+            --title "Morgan v${{ steps.build.outputs.version_name }} (Build ${{ steps.build.outputs.version_code }})" \
             --notes "$NOTES" \
             --target "$GITHUB_SHA"
           printf '%s' "$NOTES" > release-notes.txt
@@ -201,17 +201,44 @@ jobs:
           APK="${{ steps.build.outputs.apk }}"
           NOTES="$(cat release-notes.txt)"
           PUBLISHED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          PUBLISHED_IST="$(TZ='Asia/Kolkata' date '+%d %b %Y, %I:%M %p IST')"
           APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK}"
           PAGE_URL="${CUSTOM_PAGE:-https://${OWNER}.github.io/${REPO}/}"
+          EXISTING_HISTORY="$(jq -c 'if (.history | type) == "array" then .history else [] end' docs/latest.json 2>/dev/null || echo '[]')"
           jq -n \
             --argjson versionCode '${{ steps.build.outputs.version_code }}' \
             --arg versionName '${{ steps.build.outputs.version_name }}' \
+            --arg fileName "$APK" \
+            --arg downloadUrl "$APK_URL" \
             --arg apkUrl "$APK_URL" \
             --arg downloadPageUrl "$PAGE_URL" \
             --arg releaseNotes "$NOTES" \
             --arg publishedAt "$PUBLISHED_AT" \
-            '{versionCode:$versionCode,versionName:$versionName,apkUrl:$apkUrl,downloadPageUrl:$downloadPageUrl,releaseNotes:$releaseNotes,publishedAt:$publishedAt}' \
-            > docs/latest.json
+            --arg publishedAtIst "$PUBLISHED_IST" \
+            --argjson existingHistory "$EXISTING_HISTORY" \
+            '
+            {
+              versionName: $versionName,
+              versionCode: $versionCode,
+              fileName: $fileName,
+              downloadUrl: $downloadUrl,
+              timestampIso: $publishedAt,
+              timestampIst: $publishedAtIst,
+              summary: $releaseNotes
+            } as $entry |
+            {
+              versionCode: $versionCode,
+              versionName: $versionName,
+              fileName: $fileName,
+              downloadUrl: $downloadUrl,
+              apkUrl: $apkUrl,
+              downloadPageUrl: $downloadPageUrl,
+              releaseNotes: $releaseNotes,
+              publishedAt: $publishedAt,
+              publishedAtIst: $publishedAtIst,
+              history: (([$entry] + ($existingHistory | map(select((.versionCode // -1) != $versionCode)))) | .[:30])
+            }
+            ' > docs/latest.json
 
       - name: Commit manifest to main
         if: steps.signing.outputs.publish == 'true'
@@ -221,10 +248,11 @@ jobs:
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git restore gradlew releases/morgan-latest.apk version.properties
+          git restore gradlew version.properties 2>/dev/null || true
+          git restore releases/morgan-latest.apk 2>/dev/null || true
           git add docs/latest.json
           if ! git diff --cached --quiet; then
-            git commit -m 'Publish Morgan release manifest [skip ci]'
+            git commit -m "Publish Morgan v${{ steps.build.outputs.version_name }} (Build ${{ steps.build.outputs.version_code }}) release manifest"
             git pull --rebase origin main
             git push origin HEAD:main
           fi

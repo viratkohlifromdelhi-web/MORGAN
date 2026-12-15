@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -89,6 +90,7 @@ internal fun ChatOverflowGlassPopover(
     onPinnedMessages: () -> Unit,
     onToggleLock: () -> Unit,
     onOpenChatTheme: () -> Unit,
+    onOpenRoomDj: (() -> Unit)? = null,
     onDeleteChat: () -> Unit
 ) {
     val density = LocalDensity.current
@@ -222,6 +224,28 @@ internal fun ChatOverflowGlassPopover(
                         modifier = Modifier.testTag(
                             if (chat.isGroup) "header_pill_group_info" else "header_pill_view_profile"
                         )
+                    )
+                }
+
+                // Room DJ / Music Vault (Warm Orange badge + chevron ›)
+                if (onOpenRoomDj != null) {
+                    val djOrange = Color(0xFFE85D2A)
+                    OverflowControlRow(
+                        icon = Icons.Rounded.MusicNote,
+                        label = "Room DJ / Music Vault",
+                        iconTint = djOrange,
+                        badgeBg = djOrange.copy(alpha = 0.16f),
+                        textColor = textPrimary,
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = textMuted.copy(alpha = 0.78f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = onOpenRoomDj,
+                        modifier = Modifier.testTag("header_overflow_room_dj")
                     )
                 }
 

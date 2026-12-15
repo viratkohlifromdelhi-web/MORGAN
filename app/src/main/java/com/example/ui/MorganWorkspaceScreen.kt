@@ -797,6 +797,12 @@ fun MorganWorkspaceScreen(
         }
     }
 
+    LaunchedEffect(snakesUiState.toastMessage) {
+        val msg = snakesUiState.toastMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        snakesViewModel.clearToastMessage()
+    }
+
     val allChats = (chatsState as? UiState.Success)?.data.orEmpty()
 
     // Unified GPU-only parallax & dimming progress across all keep-alive slide-over overlays.
@@ -1900,6 +1906,7 @@ fun MorganWorkspaceScreen(
                         onGrantAdminExtraTurn = ludoViewModel::grantAdminExtraTurn,
                         onJumpAdminTokenHome = ludoViewModel::jumpAdminTokenHome,
                         onPanicPlayNormal = handlePanicPlayNormal,
+                        onRemovePlayer = ludoViewModel::removePlayerByHost,
                         onRematch = ludoViewModel::requestRematch,
                         onLeaveRoom = ludoViewModel::leaveRoom,
                         onRetryRoom = ludoViewModel::retryActiveRoom,
@@ -1940,6 +1947,7 @@ fun MorganWorkspaceScreen(
                         onSendChatMessage = snakesViewModel::sendChatMessage,
                         onToggleChatDrawer = snakesViewModel::toggleChatDrawer,
                         onTurnAnimationFinished = snakesViewModel::onTurnAnimationFinished,
+                        onRemovePlayer = snakesViewModel::removePlayerByHost,
                         onRematch = {
                             snakesViewModel.rematch(currentUser?.username.orEmpty())
                         },

@@ -16,13 +16,17 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -35,18 +39,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,7 +69,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -83,6 +91,7 @@ import com.example.ui.components.KineticStickerCard
 import com.example.ui.components.KineticStickerPack
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.safeCutoutTopPadding
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -99,6 +108,7 @@ private val CHESS_QUICK_CHIPS = listOf(
  * Non-blocking half-height in-game Chess Chat Sheet with full Swipe-Right & Tap Reply-to-Message,
  * quoted reply bubbles, 1-tap quick chess reactions, stickers, and proper `imePadding()`.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChessInGameChatSheet(
     messages: List<ChessChatMessage>,
@@ -114,21 +124,36 @@ fun ChessInGameChatSheet(
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
+    val reversedMessages = remember(messages) { messages.asReversed() }
 
     var draft by remember { mutableStateOf("") }
     var showStickers by remember { mutableStateOf(false) }
+    var isInputFocused by remember { mutableStateOf(false) }
     var replyingTo by remember(initialReplyTarget?.id) { mutableStateOf(initialReplyTarget) }
+    val isImeVisible = WindowInsets.isImeVisible
+    var manualQuickBarOverride by remember { mutableStateOf<Boolean?>(null) }
+
+    LaunchedEffect(isImeVisible) {
+        if (isImeVisible) {
+            manualQuickBarOverride = null
+            showStickers = false
+        }
+    }
+    val showQuickBar = manualQuickBarOverride ?: !isImeVisible
 
     LaunchedEffect(initialReplyTarget?.id) {
         if (initialReplyTarget != null) {
             replyingTo = initialReplyTarget
+            withFrameNanos { }
+            delay(60L)
             runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
         }
     }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(messages.lastIndex) }
+            runCatching { listState.animateScrollToItem(0) }
         }
     }
 
@@ -150,13 +175,6 @@ fun ChessInGameChatSheet(
         onDismiss()
     }
 
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        delay(80L)
-        runCatching { focusRequester.requestFocus() }
-        keyboardController?.show()
-    }
-
     BackHandler(enabled = true) { dismissClean() }
 
     DisposableEffect(Unit) {
@@ -166,15 +184,19 @@ fun ChessInGameChatSheet(
         }
     }
 
+    val pillSurfaceColor = if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.surfaceElevated
+    val hairlineColor = if (colors.isDark) Color.White.copy(alpha = 0.07f) else colors.hairline.copy(alpha = 0.55f)
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.52f))
+            .background(Color.Black.copy(alpha = 0.56f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = { dismissClean() }
             )
+            .safeCutoutTopPadding(extraTop = 12.dp)
             .imePadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.BottomCenter
@@ -182,11 +204,10 @@ fun ChessInGameChatSheet(
         Surface(
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             color = colors.surface,
-            border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f)),
             shadowElevation = 20.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.56f)
+                .fillMaxHeight(0.84f)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -195,80 +216,110 @@ fun ChessInGameChatSheet(
                 .testTag("chess_in_game_chat_sheet")
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding()
+                modifier = Modifier.fillMaxSize()
             ) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
-                        .padding(top = 8.dp)
-                        .width(38.dp)
-                        .height(4.dp)
+                        .padding(top = 8.dp, bottom = 2.dp)
+                        .width(36.dp)
+                        .height(3.5.dp)
                         .clip(CircleShape)
-                        .background(colors.hairline)
+                        .background(if (colors.isDark) Color.White.copy(alpha = 0.18f) else colors.hairline)
                 )
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .height(48.dp)
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column {
+                    Icon(
+                        imageVector = Icons.Rounded.ChatBubble,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Text(
+                        text = "Room Chat",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = DisplayFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.sp
+                        ),
+                        color = colors.textPrimary
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.accentGold.copy(alpha = if (colors.isDark) 0.14f else 0.16f),
+                        border = BorderStroke(0.8.dp, colors.accentGold.copy(alpha = 0.42f))
+                    ) {
                         Text(
-                            text = "Table Chat",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontFamily = DisplayFontFamily,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 16.sp
+                            text = "vs ${opponentName.ifBlank { "Opponent" }}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
                             ),
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "Swipe or tap ↩ on any message to reply to $opponentName",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = colors.textSecondary
+                            color = colors.accentGold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
-                    IconButton(
+                    Spacer(modifier = Modifier.weight(1f))
+                    Surface(
                         onClick = { dismissClean() },
+                        shape = CircleShape,
+                        color = pillSurfaceColor,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(32.dp)
                             .testTag("chess_chat_close_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close chat",
-                            tint = colors.textSecondary
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close chat",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
 
-                if (messages.isEmpty()) {
+                HorizontalDivider(thickness = 0.8.dp, color = hairlineColor)
+
+                if (reversedMessages.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "Say good luck or drop a quick chip below!",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surfaceElevated
+                        ) {
+                            Text(
+                                text = "Say good luck or drop a quick taunt below!",
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                color = colors.textSecondary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
+                        }
                     }
                 } else {
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        reverseLayout = true,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                     ) {
-                        items(messages, key = { it.id }) { msg ->
+                        items(reversedMessages, key = { it.id }) { msg ->
                             ChessChatBubbleRow(
                                 msg = msg,
                                 isMine = msg.senderUid == currentUserId,
@@ -282,28 +333,45 @@ fun ChessInGameChatSheet(
                     }
                 }
 
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
+                // Auto-collapsing single 36.dp Quick Bar
+                AnimatedVisibility(
+                    visible = showQuickBar,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
                 ) {
-                    items(CHESS_QUICK_CHIPS) { chip ->
-                        Surface(
-                            onClick = { sendNow(overrideText = chip) },
-                            shape = CircleShape,
-                            color = colors.surfaceElevated,
-                            border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.75f)),
-                            modifier = Modifier.testTag("chess_quick_chip_$chip")
-                        ) {
-                            Text(
-                                text = chip,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.5.sp
-                                ),
-                                color = colors.textPrimary,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                            )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 2.dp)
+                            .height(36.dp)
+                    ) {
+                        items(CHESS_QUICK_CHIPS) { chip ->
+                            Surface(
+                                onClick = { sendNow(overrideText = chip) },
+                                shape = RoundedCornerShape(50),
+                                color = colors.primary.copy(alpha = if (colors.isDark) 0.14f else 0.12f),
+                                border = BorderStroke(0.9.dp, colors.primary.copy(alpha = 0.36f)),
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .testTag("chess_quick_chip_$chip")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 11.dp)
+                                ) {
+                                    Text(
+                                        text = chip,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp
+                                        ),
+                                        color = colors.textPrimary
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -399,48 +467,90 @@ fun ChessInGameChatSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    IconButton(
+                    Surface(
                         onClick = { showStickers = !showStickers },
-                        modifier = Modifier.size(40.dp)
+                        shape = CircleShape,
+                        color = if (showStickers) colors.primary.copy(alpha = 0.2f) else pillSurfaceColor,
+                        modifier = Modifier.size(36.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.EmojiEmotions,
-                            contentDescription = "Stickers",
-                            tint = if (showStickers) colors.primary else colors.textSecondary
-                        )
-                    }
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it.take(240) },
-                        placeholder = {
-                            Text(
-                                text = if (replyingTo != null) "Write a reply…" else "Message $opponentName…",
-                                style = MaterialTheme.typography.bodySmall
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.EmojiEmotions,
+                                contentDescription = "Stickers",
+                                tint = if (showStickers) colors.primary else colors.textSecondary,
+                                modifier = Modifier.size(19.dp)
                             )
-                        },
-                        singleLine = true,
+                        }
+                    }
+                    Surface(
+                        onClick = { manualQuickBarOverride = !showQuickBar },
+                        shape = CircleShape,
+                        color = if (showQuickBar) colors.primary.copy(alpha = 0.2f) else pillSurfaceColor,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("chess_quick_taunts_toggle")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = "Toggle quick chips",
+                                tint = if (showQuickBar) colors.primary else colors.textSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    Surface(
                         shape = RoundedCornerShape(22.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.primary,
-                            unfocusedBorderColor = colors.hairline.copy(alpha = 0.7f)
-                        ),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { sendNow() }),
+                        color = pillSurfaceColor,
+                        border = if (isInputFocused) BorderStroke(1.2.dp, colors.primary.copy(alpha = 0.85f)) else null,
                         modifier = Modifier
                             .weight(1f)
-                            .focusRequester(focusRequester)
-                            .testTag("chess_chat_input")
-                    )
+                            .height(44.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    text = if (replyingTo != null) "Write a reply…" else "Message $opponentName…",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                    color = colors.textSecondary.copy(alpha = 0.72f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = draft,
+                                onValueChange = { draft = it.take(240) },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 14.sp,
+                                    color = colors.textPrimary
+                                ),
+                                cursorBrush = SolidColor(colors.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { sendNow() }),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
+                                    .onFocusChanged { isInputFocused = it.isFocused }
+                                    .testTag("chess_chat_input")
+                            )
+                        }
+                    }
                     Surface(
                         onClick = { sendNow() },
                         shape = CircleShape,
-                        color = if (draft.trim().isNotEmpty()) colors.primary else colors.surfaceElevated,
+                        color = if (draft.trim().isNotEmpty()) colors.primary else pillSurfaceColor,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(36.dp)
                             .testTag("chess_chat_send_btn")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -448,7 +558,7 @@ fun ChessInGameChatSheet(
                                 imageVector = Icons.AutoMirrored.Rounded.Send,
                                 contentDescription = "Send",
                                 tint = if (draft.trim().isNotEmpty()) colors.onPrimary else colors.textSecondary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }
