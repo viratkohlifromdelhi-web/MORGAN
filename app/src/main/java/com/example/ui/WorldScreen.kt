@@ -239,6 +239,7 @@ fun WorldScreen(
         MorganTabHeaderBackdrop(
             colors = colors,
             height = 160.dp,
+            moonCenterXFraction = 0.44f,
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
@@ -437,13 +438,18 @@ fun WorldScreen(
                     shape = CircleShape,
                     color = if (isSelected) {
                         colors.primary
+                    } else if (colors.isDark) {
+                        Color.White.copy(alpha = 0.08f)
                     } else {
-                        colors.surface.copy(alpha = if (colors.isDark) 0.88f else 0.94f)
+                        colors.surfaceElevated
                     },
                     border = if (isSelected) {
                         null
                     } else {
-                        BorderStroke(1.dp, colors.hairline.copy(alpha = 0.72f))
+                        BorderStroke(
+                            0.5.dp,
+                            if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+                        )
                     },
                     modifier = Modifier
                         .height(34.dp)
@@ -453,25 +459,26 @@ fun WorldScreen(
                     Row(
                         modifier = Modifier
                             .wrapContentWidth()
-                            .padding(horizontal = 14.dp),
+                            .padding(horizontal = 15.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (item.leadingDotColor != null) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(6.dp)
                                     .clip(CircleShape)
                                     .background(if (isSelected) colors.onPrimary else item.leadingDotColor)
                             )
                         }
                         Text(
                             text = item.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
+                            style = MaterialTheme.typography.labelLarge.copy(
                                 fontSize = 13.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.sp
                             ).withTabularDigits(),
-                            color = if (isSelected) colors.onPrimary else colors.textPrimary,
+                            color = if (isSelected) colors.onPrimary else colors.textSecondary,
                             maxLines = 1,
                             softWrap = false
                         )

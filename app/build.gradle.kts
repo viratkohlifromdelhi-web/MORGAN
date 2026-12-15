@@ -4,7 +4,8 @@ import java.util.Properties
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
-  alias(libs.plugins.google.devtools.ksp)
+  // Unused while Room/Moshi KSP processors are commented out; avoids double-compiling Kotlin on every build.
+  // alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
 }
@@ -242,8 +243,4 @@ val syncRepoApk = tasks.register<Copy>("syncRepoApk") {
   from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
   into(rootProject.layout.projectDirectory.dir("releases"))
   rename { "morgan-latest.apk" }
-}
-
-afterEvaluate {
-  tasks.findByName("assembleDebug")?.finalizedBy(syncRepoApk)
 }

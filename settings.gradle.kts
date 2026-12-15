@@ -19,7 +19,12 @@ dependencyResolutionManagement {
   repositories {
     google()
     mavenCentral()
-    maven { url = uri("https://download.agora.io/maven/") }
+    maven {
+      url = uri("https://download.agora.io/maven/")
+      content {
+        includeGroupByRegex("io\\.agora.*")
+      }
+    }
   }
 }
 
