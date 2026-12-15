@@ -135,10 +135,10 @@ import com.example.games.WaitingRoomSeat
 import com.example.games.resolveGameContactPrecedence
 import com.example.games.tokenFResultReveal
 import com.example.ui.components.DjTriggerButton
+import com.example.ui.components.GameMusicMicroPill
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.MorganTonalCard
-import com.example.ui.components.NowPlayingPill
 import com.example.ui.components.RoomDjPalette
 import com.example.ui.components.RoomDjSheet
 import com.example.ui.theme.DisplayFontFamily
@@ -919,6 +919,14 @@ fun ChessGameScreen(
 
                 Spacer(modifier = Modifier.weight(1f))
 
+                GameMusicMicroPill(
+                    isInVoice = isInVoice,
+                    roomDjState = roomDjState,
+                    palette = djPalette,
+                    onOpenSheet = { showRoomDjSheet = true },
+                    testTag = "chess_music_micro_pill"
+                )
+
                 // Agora Live Voice Toggle (compact 40dp rounded button)
                 Surface(
                     onClick = { toggleVoice() },
@@ -1071,26 +1079,10 @@ fun ChessGameScreen(
                 }
             }
 
-            NowPlayingPill(
-                djState = roomDjState,
-                palette = djPalette,
-                onClick = {
-                    FeedbackManager.playUiTap()
-                    if (isInVoice) {
-                        showRoomDjSheet = true
-                    } else {
-                        Toast.makeText(context, "Join Live Voice to open Room DJ.", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 3.dp)
-            )
-
-            if (showRoomDjSheet && isInVoice) {
+            if (showRoomDjSheet) {
                 RoomDjSheet(
                     djUsername = currentUserName.ifBlank { "Player" },
-                    roomDjState = roomDjState,
+                    roomDjState = if (isInVoice) roomDjState else null,
                     palette = djPalette,
                     onDismiss = { showRoomDjSheet = false }
                 )

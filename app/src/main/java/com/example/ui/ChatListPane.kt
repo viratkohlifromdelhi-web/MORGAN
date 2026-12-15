@@ -574,7 +574,12 @@ private fun FilterChatListPage(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(
+            start = 14.dp,
+            end = 14.dp,
+            top = 6.dp,
+            bottom = 120.dp + com.example.ui.components.LocalBottomMiniPlayerPadding.current
+        ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (pageFilter == ChatHubFilter.GROUPS) {

@@ -67,10 +67,10 @@ import com.example.data.UiState
 import com.example.data.VoiceCallManager
 import com.example.ui.components.AnimatedEqualizerBars
 import com.example.ui.components.ChatListSkeleton
+import com.example.ui.components.LocalBottomMiniPlayerPadding
 import com.example.ui.components.MorganSquircleAvatar
 import com.example.ui.components.RoomDjPalette
 import com.example.ui.components.RoomDjSheet
-import com.example.ui.components.SoloMiniPlayerBar
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganEmptyState
 import com.example.ui.theme.MorganTheme
@@ -418,12 +418,13 @@ fun GroupsScreen(
                 }
 
                 is UiState.Success -> {
+                    val miniPlayerClearance = LocalBottomMiniPlayerPadding.current
                     if (groupRows.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 20.dp)
-                                .padding(bottom = 120.dp),
+                                .padding(bottom = 120.dp + miniPlayerClearance),
                             contentAlignment = Alignment.Center
                         ) {
                             MorganEmptyState(
@@ -443,7 +444,7 @@ fun GroupsScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("groups_lazy_list"),
-                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 120.dp),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 120.dp + miniPlayerClearance),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(
@@ -472,29 +473,6 @@ fun GroupsScreen(
                 }
             }
         }
-        }
-
-        // Floating Solo Listening Mini-Bar above the bottom nav bar when playing outside a voice call
-        if (!voiceState.isInVoice) {
-            SoloMiniPlayerBar(
-                soloState = soloState,
-                palette = djPalette,
-                onOpenSheet = {
-                    FeedbackManager.playUiTap()
-                    showVaultSheet = true
-                },
-                onTogglePauseResume = {
-                    FeedbackManager.playUiTap()
-                    SoloMusicPlayer.togglePauseResume()
-                },
-                onStop = {
-                    FeedbackManager.playUiTap()
-                    SoloMusicPlayer.stop()
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(start = 14.dp, end = 14.dp, bottom = 92.dp)
-            )
         }
 
         if (showVaultSheet) {

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -860,21 +861,39 @@ private fun VaultTrackRowCard(
                 }
             }
 
-            if (!isPlaying && !isBuffering) {
-                Spacer(modifier = Modifier.width(4.dp))
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(if (isCurrent) palette.accent else palette.accentSoft),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Play ${track.title}",
-                        tint = if (isCurrent) palette.onAccent else palette.accent,
-                        modifier = Modifier.size(19.dp)
-                    )
+            Spacer(modifier = Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(if (isCurrent || isPlaying || isBuffering) palette.accent else palette.accentSoft)
+                    .testTag("vault_track_play_pause_${track.id}"),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    isBuffering -> {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = palette.onAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    isPlaying -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Pause,
+                            contentDescription = "Pause ${track.title}",
+                            tint = palette.onAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Play ${track.title}",
+                            tint = if (isCurrent) palette.onAccent else palette.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }

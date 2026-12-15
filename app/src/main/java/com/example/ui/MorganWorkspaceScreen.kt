@@ -59,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.DisposableEffect
@@ -123,8 +124,14 @@ import com.example.ui.components.MorganInAppNotificationBanner
 import com.example.ui.components.MorganNavigationRail
 import com.example.ui.components.WorkspaceNavTab
 import com.example.data.ChatRoom
+import com.example.data.DjSourceType
 import com.example.data.FeedbackManager
+import com.example.data.SoloMusicPlayer
+import com.example.ui.components.LocalBottomMiniPlayerPadding
 import com.example.ui.components.MorganSquircleAvatar
+import com.example.ui.components.RoomDjPalette
+import com.example.ui.components.RoomDjSheet
+import com.example.ui.components.SoloMiniPlayerBar
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.KeepAliveTabHost
 import com.example.ui.theme.LocalReducedMotion
@@ -1144,6 +1151,12 @@ fun MorganWorkspaceScreen(
                     }
                     val reducedMotion = LocalReducedMotion.current
                     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                    val rootSoloState by SoloMusicPlayer.state.collectAsStateWithLifecycle()
+                    val rootVoiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+                    var showRootVaultSheet by remember { mutableStateOf(false) }
+                    val isRootMiniPlayerVisible = !rootVoiceState.isInVoice &&
+                        rootSoloState.isActive &&
+                        rootSoloState.activeTrack != null
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1156,6 +1169,9 @@ fun MorganWorkspaceScreen(
                     ) {
                         // Keep-Alive Root Tab Engine:
                         // Mount tabs on first visit and retain scroll positions thereafter.
+                        CompositionLocalProvider(
+                            LocalBottomMiniPlayerPadding provides if (isRootMiniPlayerVisible) 70.dp else 0.dp
+                        ) {
                         KeepAliveTabHost(
                             selectedIndex = workspacePaneKey.ordinal,
                             tabCount = WorkspacePaneKey.entries.size,
@@ -1300,15 +1316,16 @@ fun MorganWorkspaceScreen(
                                 }
                             }
                         }
+                        }
 
-                        // Soft 96.dp vertical fade scrim behind the floating bottom dock (non-clickable)
+                        // Soft vertical fade scrim behind the floating bottom dock (+ mini-player when active)
                         val dockScrimBg = MorganTheme.colors.canvas
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .zIndex(2f)
                                 .fillMaxWidth()
-                                .height(96.dp)
+                                .height(if (isRootMiniPlayerVisible) 156.dp else 96.dp)
                                 .background(
                                     Brush.verticalGradient(
                                         colors = listOf(
@@ -1320,14 +1337,54 @@ fun MorganWorkspaceScreen(
                                 )
                         )
 
-                        FloatingPillNavDock(
-                            activeTab = activeTab,
-                            onSelectTab = handleSelectTab,
-                            onNewChat = viewModel::openNewChatModal,
+                        // Single bottom-anchored stack: Solo Mini-Player sits cleanly ABOVE the bottom nav dock
+                        // with zero overlap across all 4 main tabs (Chats, World, Groups, Profile).
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .zIndex(3f)
-                        )
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                        ) {
+                            if (!rootVoiceState.isInVoice) {
+                                SoloMiniPlayerBar(
+                                    soloState = rootSoloState,
+                                    palette = RoomDjPalette.forCurrentTheme(isChatMidnight = false),
+                                    onOpenSheet = {
+                                        FeedbackManager.playUiTap()
+                                        showRootVaultSheet = true
+                                    },
+                                    onTogglePauseResume = {
+                                        FeedbackManager.playUiTap()
+                                        SoloMusicPlayer.togglePauseResume()
+                                    },
+                                    onStop = {
+                                        FeedbackManager.playUiTap()
+                                        SoloMusicPlayer.stop()
+                                    },
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                )
+                            }
+
+                            FloatingPillNavDock(
+                                activeTab = activeTab,
+                                onSelectTab = handleSelectTab,
+                                onNewChat = viewModel::openNewChatModal,
+                                applyNavBarPadding = false
+                            )
+                        }
+
+                        if (showRootVaultSheet) {
+                            RoomDjSheet(
+                                djUsername = currentUser?.username?.takeIf { it.isNotBlank() } ?: "member",
+                                roomDjState = null,
+                                palette = RoomDjPalette.forCurrentTheme(isChatMidnight = false),
+                                onDismiss = { showRootVaultSheet = false },
+                                initialSource = DjSourceType.VAULT
+                            )
+                        }
                     }
 
                     // Subtle 32% dark GPU parallax scrim over Home list while Chat slides in

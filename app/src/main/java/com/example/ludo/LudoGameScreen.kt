@@ -142,6 +142,7 @@ import com.example.admin.AdminSettings
 import com.example.data.DjPlaybackStatus
 import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
+import com.example.data.RoomDjState
 import com.example.data.VoiceCallManager
 import com.example.data.VoiceCallUiState
 import com.example.data.VoiceConnectionState
@@ -151,8 +152,8 @@ import com.example.data.feedback.FeedbackOrigin
 import com.example.games.tokenFResultReveal
 import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.DjTriggerButton
+import com.example.ui.components.GameMusicMicroPill
 import com.example.ui.components.GradientActionButton
-import com.example.ui.components.NowPlayingPill
 import com.example.ui.components.RoomDjPalette
 import com.example.ui.components.RoomDjSheet
 import com.example.ui.components.UserAvatar
@@ -596,6 +597,8 @@ fun LudoGameScreen(
                         isDjPlaying = isLudoDjPlaying,
                         isDjActive = isLudoDjActive,
                         djAccentColor = djPalette.accent,
+                        roomDjState = roomDjState,
+                        djPalette = djPalette,
                         onOpenRoomDj = {
                             FeedbackManager.playUiTap()
                             showRoomDjSheet = true
@@ -620,21 +623,6 @@ fun LudoGameScreen(
                         onToggleAdminDock = onToggleAdminDock,
                         onToggleMute = onToggleMute,
                         onRequestLeave = handleRequestLeave
-                    )
-                    NowPlayingPill(
-                        djState = roomDjState,
-                        palette = djPalette,
-                        onClick = {
-                            FeedbackManager.playUiTap()
-                            if (isInThisLudoVoice) {
-                                showRoomDjSheet = true
-                            } else {
-                                Toast.makeText(context, "Join Live Voice to open Room DJ.", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 2.dp)
                     )
                     LudoArenaContent(
                         boardState = boardState,
@@ -747,6 +735,8 @@ fun LudoGameScreen(
                     isDjPlaying = isLudoDjPlaying,
                     isDjActive = isLudoDjActive,
                     djAccentColor = djPalette.accent,
+                    roomDjState = roomDjState,
+                    djPalette = djPalette,
                     onOpenRoomDj = {
                         FeedbackManager.playUiTap()
                         showRoomDjSheet = true
@@ -772,21 +762,6 @@ fun LudoGameScreen(
                     onToggleMute = onToggleMute,
                     onRequestLeave = handleRequestLeave,
                     modifier = Modifier.statusBarsPadding()
-                )
-                NowPlayingPill(
-                    djState = roomDjState,
-                    palette = djPalette,
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        if (isInThisLudoVoice) {
-                            showRoomDjSheet = true
-                        } else {
-                            Toast.makeText(context, "Join Live Voice to open Room DJ.", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 2.dp)
                 )
 
                 LudoClassicArenaPanel(
@@ -903,6 +878,8 @@ fun LudoGameScreen(
                             isDjPlaying = isLudoDjPlaying,
                             isDjActive = isLudoDjActive,
                             djAccentColor = djPalette.accent,
+                            roomDjState = roomDjState,
+                            djPalette = djPalette,
                             onOpenRoomDj = {
                                 FeedbackManager.playUiTap()
                                 showRoomDjSheet = true
@@ -928,21 +905,6 @@ fun LudoGameScreen(
                             onToggleMute = onToggleMute,
                             onRequestLeave = handleRequestLeave,
                             modifier = Modifier.statusBarsPadding()
-                        )
-                        NowPlayingPill(
-                            djState = roomDjState,
-                            palette = djPalette,
-                            onClick = {
-                                FeedbackManager.playUiTap()
-                                if (isInThisLudoVoice) {
-                                    showRoomDjSheet = true
-                                } else {
-                                    Toast.makeText(context, "Join Live Voice to open Room DJ.", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 2.dp)
                         )
                     }
                 },
@@ -1106,10 +1068,10 @@ fun LudoGameScreen(
             )
         }
 
-        if (showRoomDjSheet && isInThisLudoVoice) {
+        if (showRoomDjSheet) {
             RoomDjSheet(
                 djUsername = myPlayer?.username?.ifBlank { myPlayer.displayName } ?: "Player",
-                roomDjState = roomDjState,
+                roomDjState = if (isInThisLudoVoice) roomDjState else null,
                 palette = djPalette,
                 onDismiss = { showRoomDjSheet = false }
             )
@@ -1390,6 +1352,8 @@ private fun LudoGameTopBar(
     isDjPlaying: Boolean,
     isDjActive: Boolean,
     djAccentColor: Color,
+    roomDjState: RoomDjState?,
+    djPalette: RoomDjPalette,
     onOpenRoomDj: () -> Unit,
     onJoinVoice: () -> Unit,
     onToggleVoiceMute: () -> Unit,
@@ -1471,6 +1435,15 @@ private fun LudoGameTopBar(
         }
 
         Spacer(modifier = Modifier.weight(1f))
+
+        GameMusicMicroPill(
+            isInVoice = isInThisVoice,
+            roomDjState = roomDjState,
+            palette = djPalette,
+            onOpenSheet = onOpenRoomDj,
+            modifier = Modifier.padding(end = 4.dp),
+            testTag = "ludo_music_micro_pill"
+        )
 
         // Compact Agora Live Voice Controls
         if (showVoiceControls) {

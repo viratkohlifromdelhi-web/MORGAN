@@ -17,12 +17,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Reactive playback state for Mode B (Solo Listening) outside an active Agora voice room.
+ * Low-frequency reactive playback state for Mode B (Solo Listening) outside an active Agora voice room.
+ * Intentionally excludes high-frequency playback position ticks (isolated in [SoloPlaybackProgress])
+ * so observing screens and game boards NEVER recompose during playback.
  */
 data class SoloPlaybackState(
     val activeTrack: DjTrack? = null,
     val status: DjPlaybackStatus = DjPlaybackStatus.IDLE,
-    val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val volume: Int = 75,
     val toastMessage: String? = null
@@ -45,14 +46,22 @@ data class SoloPlaybackState(
 }
 
 /**
+ * High-frequency playback position state strictly isolated from [SoloPlaybackState].
+ * Collected ONLY inside the DJ Deck seek bar and mini-player time label so game boards,
+ * headers, and chat lists suffer zero recompositions from seek progress updates.
+ */
+data class SoloPlaybackProgress(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L
+)
+
+/**
  * Lightweight, dependency-free Solo Music Player backed by Android [MediaPlayer] on [Dispatchers.IO].
  *
- * Powers Mode B (Solo Listening) so Morgan users can listen to Community Music Vault `.mp3` tracks,
- * Live Radio stations, and Audius On-Demand tracks right from the Groups tab, Games Hub, or Group
- * Chats without needing to join an Agora voice call first.
- *
- * Automatically yields via [stop] whenever [VoiceCallManager.joinChannel] connects to Agora Voice
- * so solo playback never clashes with live room voice or Room DJ mixing.
+ * - Uses `AudioAttributes.USAGE_MEDIA` + `CONTENT_TYPE_MUSIC` WITHOUT requesting exclusive audio focus,
+ *   ensuring game `SoundPool` SFX (dice rolls, piece moves, captures) play cleanly without stuttering.
+ * - Automatically yields via [stop] whenever [VoiceCallManager.joinChannel] connects to Agora Voice
+ *   so solo playback never clashes with live room voice or Room DJ mixing.
  */
 object SoloMusicPlayer {
     private const val TAG = "SoloMusicPlayer"
@@ -72,6 +81,9 @@ object SoloMusicPlayer {
 
     private val _state = MutableStateFlow(SoloPlaybackState())
     val state: StateFlow<SoloPlaybackState> = _state.asStateFlow()
+
+    private val _progress = MutableStateFlow(SoloPlaybackProgress())
+    val progress: StateFlow<SoloPlaybackProgress> = _progress.asStateFlow()
 
     fun clearToast() {
         _state.update { it.copy(toastMessage = null) }
@@ -132,10 +144,10 @@ object SoloMusicPlayer {
             0L
         }
 
+        _progress.value = SoloPlaybackProgress(positionMs = 0L, durationMs = initialDurationMs)
         _state.value = SoloPlaybackState(
             activeTrack = track,
             status = DjPlaybackStatus.BUFFERING,
-            positionMs = 0L,
             durationMs = initialDurationMs,
             volume = currentVol,
             toastMessage = null
@@ -175,11 +187,14 @@ object SoloMusicPlayer {
                             mp.setVolume(vol, vol)
                             mp.start()
                         }.onSuccess {
+                            _progress.value = SoloPlaybackProgress(
+                                positionMs = 0L,
+                                durationMs = resolvedDuration
+                            )
                             _state.update {
                                 it.copy(
                                     status = DjPlaybackStatus.PLAYING,
                                     durationMs = resolvedDuration,
-                                    positionMs = 0L,
                                     toastMessage = null
                                 )
                             }
@@ -201,6 +216,7 @@ object SoloMusicPlayer {
                         synchronized(playerLock) {
                             releasePlayerLocked()
                         }
+                        _progress.value = SoloPlaybackProgress()
                         _state.update {
                             SoloPlaybackState(volume = it.volume)
                         }
@@ -277,13 +293,16 @@ object SoloMusicPlayer {
     fun seekTo(targetMs: Long) {
         val current = _state.value
         if (!current.isSeekable) return
-        val clamped = targetMs.coerceIn(0L, current.durationMs.coerceAtLeast(1L))
+        val maxDur = _progress.value.durationMs.takeIf { it > 0L } ?: current.durationMs
+        val clamped = targetMs.coerceIn(0L, maxDur.coerceAtLeast(1L))
         synchronized(playerLock) {
             runCatching {
                 mediaPlayer?.seekTo(clamped.toInt())
             }
         }
-        _state.update { it.copy(positionMs = clamped) }
+        _progress.update {
+            it.copy(positionMs = clamped, durationMs = maxDur)
+        }
     }
 
     fun setVolume(volumePercent: Int) {
@@ -305,6 +324,7 @@ object SoloMusicPlayer {
             playbackGeneration += 1L
             releasePlayerLocked()
         }
+        _progress.value = SoloPlaybackProgress()
         val currentVolume = _state.value.volume
         if (_state.value.activeTrack != null || _state.value.status != DjPlaybackStatus.IDLE) {
             _state.value = SoloPlaybackState(volume = currentVolume)
@@ -317,6 +337,7 @@ object SoloMusicPlayer {
             if (generation != playbackGeneration) return
             releasePlayerLocked()
         }
+        _progress.value = SoloPlaybackProgress()
         _state.update {
             SoloPlaybackState(
                 volume = it.volume,
@@ -329,7 +350,7 @@ object SoloMusicPlayer {
         stopProgressTicker()
         progressJob = scope.launch {
             while (isActive) {
-                delay(400L)
+                delay(500L)
                 val snapshot = synchronized(playerLock) {
                     if (generation != playbackGeneration) return@synchronized null
                     val mp = mediaPlayer ?: return@synchronized null
@@ -343,15 +364,11 @@ object SoloMusicPlayer {
                 } ?: continue
 
                 val (pos, dur) = snapshot
-                _state.update { state ->
-                    if (state.status != DjPlaybackStatus.PLAYING) {
-                        state
-                    } else {
-                        state.copy(
-                            positionMs = pos.coerceAtLeast(0L),
-                            durationMs = if (dur > 0L) dur else state.durationMs
-                        )
-                    }
+                _progress.update { current ->
+                    current.copy(
+                        positionMs = pos.coerceAtLeast(0L),
+                        durationMs = if (dur > 0L) dur else current.durationMs
+                    )
                 }
             }
         }

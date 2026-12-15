@@ -9,9 +9,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,8 +54,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -62,12 +63,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -920,11 +926,11 @@ private fun DjDeckBar(
         Surface(
             color = palette.deckBg,
             border = BorderStroke(1.dp, palette.borderSubtle),
-            shape = RoundedCornerShape(20.dp),
-            shadowElevation = 10.dp,
+            shape = RoundedCornerShape(18.dp),
+            shadowElevation = 8.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = 7.dp)
                 .testTag("room_dj_deck_bar")
         ) {
             if (showInteractiveDeck) {
@@ -953,8 +959,8 @@ private fun DjDeckBar(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -965,38 +971,51 @@ private fun DjDeckBar(
                             sourceType = activeTrack.sourceType,
                             isPlaying = isPlaying,
                             accentColor = palette.accent,
-                            size = 42.dp
+                            size = 38.dp
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = activeTrack.title,
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 14.sp
-                                ),
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clipToBounds()
+                            ) {
+                                Text(
+                                    text = activeTrack.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.5.sp
+                                    ),
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .padding(start = 2.dp, end = 4.dp)
+                                        .basicMarquee(
+                                            iterations = Int.MAX_VALUE,
+                                            velocity = 34.dp,
+                                            initialDelayMillis = 1200
+                                        )
+                                )
+                            }
                             Text(
                                 text = statusSubtitle,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                 color = if (isBuffering || isPlaying) palette.accent else palette.textSecondary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 2.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
 
-                        // Play / Pause button
+                        // Play / Pause button (compact 36.dp)
                         Surface(
                             onClick = onTogglePauseResume,
                             enabled = !isBuffering,
                             shape = CircleShape,
                             color = palette.accent,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(36.dp)
                                 .testTag("room_dj_play_pause_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -1004,28 +1023,28 @@ private fun DjDeckBar(
                                     CircularProgressIndicator(
                                         strokeWidth = 2.dp,
                                         color = palette.onAccent,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 } else {
                                     Icon(
                                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         contentDescription = if (isPlaying) "Pause music" else "Resume music",
                                         tint = palette.onAccent,
-                                        modifier = Modifier.size(21.dp)
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
 
-                        // Stop button
+                        // Stop button (compact 36.dp)
                         Surface(
                             onClick = onStop,
                             shape = CircleShape,
                             color = Color(0xFFFF4D6D).copy(alpha = 0.16f),
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(36.dp)
                                 .testTag("room_dj_stop_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -1033,57 +1052,22 @@ private fun DjDeckBar(
                                     imageVector = Icons.Rounded.Stop,
                                     contentDescription = "Stop music",
                                     tint = Color(0xFFFF6B7A),
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
                     }
 
-                    // Interactive Seek Progress Bar for Vault MP3 & Audius tracks in Solo Mode
+                    // Isolated Interactive Seek Bar for Vault MP3 & Audius tracks in Solo Mode
                     if (showSoloDeck && soloState.isSeekable) {
-                        val durationFloat = soloState.durationMs.coerceAtLeast(1L).toFloat()
-                        val positionFloat = soloState.positionMs.coerceIn(0L, soloState.durationMs).toFloat()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = SoloMusicPlayer.formatMillis(soloState.positionMs),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.5.sp
-                                ),
-                                color = palette.textSecondary,
-                                modifier = Modifier.width(36.dp)
-                            )
-                            Slider(
-                                value = positionFloat,
-                                onValueChange = { onSeekSolo(it.toLong()) },
-                                valueRange = 0f..durationFloat,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = palette.accent,
-                                    activeTrackColor = palette.accent,
-                                    inactiveTrackColor = palette.surfaceInput
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(24.dp)
-                                    .testTag("room_dj_seek_slider")
-                            )
-                            Text(
-                                text = SoloMusicPlayer.formatMillis(soloState.durationMs),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.5.sp
-                                ),
-                                color = palette.textSecondary,
-                                modifier = Modifier.width(36.dp)
-                            )
-                        }
+                        IsolatedSoloSeekRow(
+                            fallbackDurationMs = soloState.durationMs,
+                            palette = palette,
+                            onSeekSolo = onSeekSolo
+                        )
                     }
 
-                    // Volume Slider (0% - 100%)
+                    // Slim Volume Slider (0% - 100%)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1093,20 +1077,17 @@ private fun DjDeckBar(
                             imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
                             contentDescription = "Music volume",
                             tint = palette.textSecondary,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(15.dp)
                         )
-                        Slider(
+                        SlimDjSlider(
                             value = volumePercent.toFloat(),
-                            onValueChange = { onVolumeChange(it.roundToInt()) },
                             valueRange = 0f..100f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = palette.accent,
-                                activeTrackColor = palette.accent,
-                                inactiveTrackColor = palette.surfaceInput
-                            ),
+                            onValueChange = { onVolumeChange(it.roundToInt()) },
+                            activeColor = palette.accent,
+                            inactiveColor = palette.surfaceInput,
+                            thumbColor = palette.accent,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(26.dp)
                                 .testTag("room_dj_volume_slider")
                         )
                         Text(
@@ -1114,10 +1095,10 @@ private fun DjDeckBar(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 11.sp
+                                fontSize = 10.5.sp
                             ),
                             color = palette.accent,
-                            modifier = Modifier.width(36.dp)
+                            modifier = Modifier.width(34.dp)
                         )
                     }
 
@@ -1128,7 +1109,7 @@ private fun DjDeckBar(
                                 FeedbackManager.playUiTap()
                                 onJoinGroupVoice()
                             },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = palette.accentSoft,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1137,7 +1118,7 @@ private fun DjDeckBar(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
@@ -1145,14 +1126,14 @@ private fun DjDeckBar(
                                     imageVector = Icons.Rounded.Headphones,
                                     contentDescription = null,
                                     tint = palette.accent,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = joinVoiceLabel,
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp
+                                        fontSize = 11.5.sp
                                     ),
                                     color = palette.accent,
                                     maxLines = 1,
@@ -1166,7 +1147,7 @@ private fun DjDeckBar(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SpinningVinylDisc(
@@ -1174,23 +1155,39 @@ private fun DjDeckBar(
                         sourceType = roomDjState.sourceType,
                         isPlaying = roomDjState.isPlaying,
                         accentColor = palette.accent,
-                        size = 40.dp
+                        size = 38.dp
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = roomDjState.title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clipToBounds()
+                        ) {
+                            Text(
+                                text = roomDjState.title,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp
+                                ),
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .padding(start = 2.dp, end = 4.dp)
+                                    .basicMarquee(
+                                        iterations = Int.MAX_VALUE,
+                                        velocity = 34.dp,
+                                        initialDelayMillis = 1200
+                                    )
+                            )
+                        }
                         Text(
                             text = "DJ @${roomDjState.djUsername.ifBlank { "Friend" }} is spinning · Tap any track to take over",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                             color = palette.textSecondary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 2.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
@@ -1201,6 +1198,142 @@ private fun DjDeckBar(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * Isolated Solo seek bar that collects [SoloMusicPlayer.progress] locally so 500 ms position ticks
+ * never trigger recompositions of [RoomDjSheet] or the track list.
+ */
+@Composable
+private fun IsolatedSoloSeekRow(
+    fallbackDurationMs: Long,
+    palette: RoomDjPalette,
+    onSeekSolo: (Long) -> Unit
+) {
+    val progress by SoloMusicPlayer.progress.collectAsStateWithLifecycle()
+    val effectiveDuration = progress.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    val durationFloat = effectiveDuration.coerceAtLeast(1L).toFloat()
+    val positionFloat = progress.positionMs.coerceIn(0L, effectiveDuration.coerceAtLeast(0L)).toFloat()
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = SoloMusicPlayer.formatMillis(progress.positionMs),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp
+            ),
+            color = palette.textSecondary,
+            modifier = Modifier.width(34.dp)
+        )
+        SlimDjSlider(
+            value = positionFloat,
+            valueRange = 0f..durationFloat,
+            onValueChange = { onSeekSolo(it.toLong()) },
+            activeColor = palette.accent,
+            inactiveColor = palette.surfaceInput,
+            thumbColor = palette.accent,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("room_dj_seek_slider")
+        )
+        Text(
+            text = SoloMusicPlayer.formatMillis(effectiveDuration),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp
+            ),
+            color = palette.textSecondary,
+            modifier = Modifier.width(34.dp)
+        )
+    }
+}
+
+/**
+ * Sleek custom 4.dp track + 12.dp circular thumb slider replacing the bulky default Material 3 Slider
+ * inside [DjDeckBar]. Keeps vertical deck footprint ~30% tighter while supporting tap & drag scrubbing.
+ */
+@Composable
+private fun SlimDjSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    activeColor: Color,
+    inactiveColor: Color,
+    thumbColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val latestRange by rememberUpdatedState(valueRange)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .height(22.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val width = size.width.toFloat().coerceAtLeast(1f)
+                    val pad = 6.dp.toPx()
+                    val usable = (width - pad * 2f).coerceAtLeast(1f)
+                    val frac = ((offset.x - pad) / usable).coerceIn(0f, 1f)
+                    val target = latestRange.start + frac * (latestRange.endInclusive - latestRange.start)
+                    latestOnValueChange(target)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val width = size.width.toFloat().coerceAtLeast(1f)
+                    val pad = 6.dp.toPx()
+                    val usable = (width - pad * 2f).coerceAtLeast(1f)
+                    val frac = ((change.position.x - pad) / usable).coerceIn(0f, 1f)
+                    val target = latestRange.start + frac * (latestRange.endInclusive - latestRange.start)
+                    latestOnValueChange(target)
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val trackHeightPx = 4.dp.toPx()
+            val thumbRadiusPx = 6.dp.toPx()
+            val centerY = size.height / 2f
+            val startX = thumbRadiusPx
+            val endX = (size.width - thumbRadiusPx).coerceAtLeast(startX)
+            val thumbX = startX + (endX - startX) * fraction
+
+            // Inactive background track
+            drawLine(
+                color = inactiveColor,
+                start = Offset(startX, centerY),
+                end = Offset(endX, centerY),
+                strokeWidth = trackHeightPx,
+                cap = StrokeCap.Round
+            )
+            // Active filled track
+            drawLine(
+                color = activeColor,
+                start = Offset(startX, centerY),
+                end = Offset(thumbX, centerY),
+                strokeWidth = trackHeightPx,
+                cap = StrokeCap.Round
+            )
+            // Subtle outer halo + crisp 12.dp circular thumb
+            drawCircle(
+                color = thumbColor.copy(alpha = 0.24f),
+                radius = thumbRadiusPx + 2.5.dp.toPx(),
+                center = Offset(thumbX, centerY)
+            )
+            drawCircle(
+                color = thumbColor,
+                radius = thumbRadiusPx,
+                center = Offset(thumbX, centerY)
+            )
         }
     }
 }

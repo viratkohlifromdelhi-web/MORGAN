@@ -655,7 +655,7 @@ fun WorldScreen(
                             start = 18.dp,
                             end = 18.dp,
                             top = 4.dp,
-                            bottom = 120.dp
+                            bottom = 120.dp + com.example.ui.components.LocalBottomMiniPlayerPadding.current
                         ),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),

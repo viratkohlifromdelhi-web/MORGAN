@@ -431,7 +431,7 @@ fun MagazineProfileScreen(
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
-                    .padding(top = 4.dp, bottom = 124.dp),
+                    .padding(top = 4.dp, bottom = 124.dp + com.example.ui.components.LocalBottomMiniPlayerPadding.current),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
             // 2. Compact Social Identity Hero Card

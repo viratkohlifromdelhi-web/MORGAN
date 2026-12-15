@@ -133,6 +133,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.DjPlaybackStatus
 import com.example.data.FeedbackManager
+import com.example.data.RoomDjState
 import com.example.data.VoiceCallManager
 import com.example.data.feedback.FeedbackEvent
 import com.example.data.feedback.FeedbackEventKind
@@ -140,13 +141,13 @@ import com.example.data.feedback.FeedbackOrigin
 import com.example.games.tokenFResultReveal
 import com.example.ludo.LudoSoundboardSting
 import com.example.ui.components.DjTriggerButton
+import com.example.ui.components.GameMusicMicroPill
 import com.example.ui.components.KineticStickerCard
 import com.example.ui.components.KineticStickerCategory
 import com.example.ui.components.KineticStickerMiniPill
 import com.example.ui.components.KineticStickerPack
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
-import com.example.ui.components.NowPlayingPill
 import com.example.ui.components.RoomDjPalette
 import com.example.ui.components.RoomDjSheet
 import com.example.ui.theme.DisplayFontFamily
@@ -1107,6 +1108,8 @@ fun SnakesGameScreen(
                 isDjPlaying = isSnakesDjPlaying,
                 isDjActive = isSnakesDjActive,
                 djAccentColor = djPalette.accent,
+                roomDjState = roomDjState,
+                djPalette = djPalette,
                 onOpenRoomDj = {
                     FeedbackManager.playUiTap()
                     showRoomDjSheet = true
@@ -1146,26 +1149,10 @@ fun SnakesGameScreen(
                 onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) }
             )
 
-            NowPlayingPill(
-                djState = roomDjState,
-                palette = djPalette,
-                onClick = {
-                    FeedbackManager.playUiTap()
-                    if (isInVoice) {
-                        showRoomDjSheet = true
-                    } else {
-                        Toast.makeText(context, "Join Live Voice to open Room DJ.", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            )
-
-            if (showRoomDjSheet && isInVoice) {
+            if (showRoomDjSheet) {
                 RoomDjSheet(
                     djUsername = myPlayer?.username?.ifBlank { myPlayer.displayName } ?: "Player",
-                    roomDjState = roomDjState,
+                    roomDjState = if (isInVoice) roomDjState else null,
                     palette = djPalette,
                     onDismiss = { showRoomDjSheet = false }
                 )
@@ -1782,6 +1769,8 @@ private fun SnakesTopAppBar(
     isDjPlaying: Boolean,
     isDjActive: Boolean,
     djAccentColor: Color,
+    roomDjState: RoomDjState?,
+    djPalette: RoomDjPalette,
     onOpenRoomDj: () -> Unit,
     soundEnabled: Boolean,
     hapticsEnabled: Boolean,
@@ -1846,6 +1835,14 @@ private fun SnakesTopAppBar(
         }
 
         Spacer(modifier = Modifier.weight(1f))
+
+        GameMusicMicroPill(
+            isInVoice = isInVoice,
+            roomDjState = roomDjState,
+            palette = djPalette,
+            onOpenSheet = onOpenRoomDj,
+            testTag = "snakes_music_micro_pill"
+        )
 
         // Agora Live Voice Pill (always visible: interactive in multiplayer, subtle info hint in Solo)
         Surface(

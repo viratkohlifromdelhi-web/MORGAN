@@ -19,6 +19,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,11 +54,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -69,12 +73,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.example.data.DjPlaybackStatus
 import com.example.data.DjSourceType
+import com.example.data.FeedbackManager
 import com.example.data.RoomDjState
 import com.example.data.SoloMusicPlayer
 import com.example.data.SoloPlaybackState
+import com.example.data.VoiceCallManager
 import com.example.ui.theme.MorganTheme
+
+/**
+ * Extra bottom scroll clearance provided by [MorganWorkspaceScreen] whenever the floating
+ * [SoloMiniPlayerBar] is stacked above the bottom navigation dock, so tab lists always scroll
+ * cleanly past the mini-player.
+ */
+val LocalBottomMiniPlayerPadding = compositionLocalOf<Dp> { 0.dp }
 
 data class RoomDjPalette(
     val sheetBg: Color,
@@ -311,14 +326,15 @@ fun DjTriggerButton(
 }
 
 /**
- * Live 4-bar GPU-accelerated animated equalizer (`graphicsLayer { scaleY }`) for the
- * NowPlayingPill and active RoomDjSheet cards.
+ * Live GPU-accelerated animated equalizer (`graphicsLayer { scaleY }`) for micro-pills,
+ * NowPlayingPill, and active RoomDjSheet cards. Supports 3 or 4 bars.
  */
 @Composable
 fun AnimatedEqualizerBars(
     isPlaying: Boolean,
     barColor: Color,
     modifier: Modifier = Modifier,
+    barCount: Int = 4,
     barWidth: Dp = 3.dp,
     maxHeight: Dp = 16.dp
 ) {
@@ -360,15 +376,16 @@ fun AnimatedEqualizerBars(
         label = "eq_4"
     )
 
-    val fractions = if (isPlaying) {
+    val allFractions = if (isPlaying) {
         listOf(bar1, bar2, bar3, bar4)
     } else {
         listOf(0.28f, 0.44f, 0.34f, 0.24f)
     }
+    val fractions = allFractions.take(barCount.coerceIn(3, 4))
 
     Row(
         modifier = modifier.height(maxHeight),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (barCount == 3) 1.5.dp else 2.dp),
         verticalAlignment = Alignment.Bottom
     ) {
         fractions.forEach { frac ->
@@ -465,7 +482,153 @@ fun SpinningVinylDisc(
 }
 
 /**
- * Floating compact Now Playing capsule tucked neatly below the Chat or Game top bar
+ * Ultra-slim (`28.dp`) in-game music micro-pill tucked directly inside Ludo, Chess, Snakes & Ladders,
+ * and Dots & Boxes top bars beside the Voice/DJ button — zero extra banner row, zero board shrink,
+ * and strictly isolated state collection so progress ticks NEVER recompose the game board.
+ */
+@Composable
+fun GameMusicMicroPill(
+    isInVoice: Boolean,
+    roomDjState: RoomDjState?,
+    palette: RoomDjPalette,
+    onOpenSheet: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String = "game_music_micro_pill"
+) {
+    // Low-frequency state only — SoloMusicPlayer.progress is NEVER collected here.
+    val localDj by VoiceCallManager.djState.collectAsStateWithLifecycle()
+    val soloState by SoloMusicPlayer.state.collectAsStateWithLifecycle()
+
+    val isLocalVoiceDj = isInVoice && localDj.isBroadcasting && localDj.activeTrack != null
+    val isRemoteVoiceDj = isInVoice && !isLocalVoiceDj && roomDjState != null && roomDjState.isActive
+    val isSoloActive = !isInVoice && soloState.isActive && soloState.activeTrack != null
+
+    val visible = isLocalVoiceDj || isRemoteVoiceDj || isSoloActive
+    if (!visible) return
+
+    val title = when {
+        isLocalVoiceDj -> localDj.activeTrack?.title.orEmpty()
+        isRemoteVoiceDj -> roomDjState?.title.orEmpty()
+        else -> soloState.activeTrack?.title.orEmpty()
+    }
+    if (title.isBlank()) return
+
+    val isPlaying = when {
+        isLocalVoiceDj -> localDj.status == DjPlaybackStatus.PLAYING
+        isRemoteVoiceDj -> roomDjState?.isPlaying == true
+        else -> soloState.isPlaying
+    }
+    val isBuffering = when {
+        isLocalVoiceDj -> localDj.status == DjPlaybackStatus.BUFFERING
+        isRemoteVoiceDj -> roomDjState?.isBuffering == true
+        else -> soloState.isBuffering
+    }
+    val canTogglePlayPause = isLocalVoiceDj || isSoloActive
+
+    Surface(
+        onClick = {
+            FeedbackManager.playUiTap()
+            onOpenSheet()
+        },
+        shape = CircleShape,
+        color = palette.pillBg.copy(alpha = 0.94f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isPlaying) palette.accent.copy(alpha = 0.55f) else palette.borderSubtle
+        ),
+        modifier = modifier
+            .height(28.dp)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 7.dp, end = if (canTogglePlayPause) 3.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            when {
+                isBuffering -> {
+                    CircularProgressIndicator(
+                        strokeWidth = 1.6.dp,
+                        color = palette.accent,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+                isPlaying -> {
+                    AnimatedEqualizerBars(
+                        isPlaying = true,
+                        barColor = palette.accent,
+                        barCount = 3,
+                        barWidth = 2.2.dp,
+                        maxHeight = 12.dp
+                    )
+                }
+                else -> {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+
+            // Clipped box with start padding BEFORE basicMarquee so first character never slices off
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 28.dp, max = 96.dp)
+                    .clipToBounds(),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    ),
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .padding(start = 2.dp, end = 2.dp)
+                        .basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            velocity = 26.dp,
+                            initialDelayMillis = 1200
+                        )
+                )
+            }
+
+            if (canTogglePlayPause) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(palette.accentSoft)
+                        .clickable(enabled = !isBuffering) {
+                            FeedbackManager.playUiTap()
+                            if (isLocalVoiceDj) {
+                                VoiceCallManager.togglePauseResume()
+                            } else {
+                                SoloMusicPlayer.togglePauseResume()
+                            }
+                        }
+                        .testTag("${testTag}_toggle"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause music" else "Resume music",
+                        tint = palette.accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Floating compact Now Playing capsule tucked neatly below the Chat top bar
  * whenever a Room DJ track or radio station is active. Tapping opens [RoomDjSheet].
  */
 @Composable
@@ -536,19 +699,29 @@ fun NowPlayingPill(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    Text(
-                        text = active.title,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp
-                        ),
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        modifier = Modifier.basicMarquee(
-                            iterations = Int.MAX_VALUE,
-                            velocity = 36.dp
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clipToBounds()
+                    ) {
+                        Text(
+                            text = active.title,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp
+                            ),
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .padding(start = 2.dp, end = 4.dp)
+                                .basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    velocity = 34.dp,
+                                    initialDelayMillis = 1200
+                                )
                         )
-                    )
+                    }
                     Text(
                         text = subtitleText,
                         style = MaterialTheme.typography.labelSmall.copy(
@@ -557,7 +730,8 @@ fun NowPlayingPill(
                         ),
                         color = if (active.isBuffering) palette.accent else palette.textSecondary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 2.dp)
                     )
                 }
 
@@ -602,8 +776,9 @@ fun NowPlayingPill(
 }
 
 /**
- * Floating compact Solo Listening mini-bar shown in Groups, Games, or Group Chat when a user
- * is playing music outside an active Agora voice call. Tap to reopen [RoomDjSheet].
+ * Floating compact Solo Listening mini-bar stacked cleanly above the bottom navigation dock
+ * across Home, World, Groups, and Profile tabs (and tucked under the top bar inside chats).
+ * Progress ticks are isolated inside [SoloMiniProgressSubtitle] so the bar itself does not recompose.
  */
 @Composable
 fun SoloMiniPlayerBar(
@@ -624,24 +799,15 @@ fun SoloMiniPlayerBar(
         modifier = modifier
     ) {
         val track = soloState.activeTrack ?: return@AnimatedVisibility
-        val progressText = if (soloState.isSeekable) {
-            "${SoloMusicPlayer.formatMillis(soloState.positionMs)} / ${SoloMusicPlayer.formatMillis(soloState.durationMs)}"
-        } else if (soloState.isBuffering) {
-            "Buffering…"
-        } else if (track.isRadio) {
-            "Live Radio"
-        } else {
-            track.subtitle.ifBlank { "Music Vault" }
-        }
 
         Surface(
             onClick = onOpenSheet,
             shape = RoundedCornerShape(18.dp),
-            color = palette.deckBg.copy(alpha = 0.96f),
+            color = palette.deckBg.copy(alpha = 0.97f),
             border = BorderStroke(
                 width = 1.dp,
                 color = if (soloState.isPlaying) {
-                    palette.accent.copy(alpha = 0.45f)
+                    palette.accent.copy(alpha = 0.48f)
                 } else {
                     palette.borderSubtle
                 }
@@ -671,17 +837,31 @@ fun SoloMiniPlayerBar(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        ),
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, velocity = 34.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clipToBounds()
+                    ) {
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            ),
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .padding(start = 2.dp, end = 4.dp)
+                                .basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    velocity = 32.dp,
+                                    initialDelayMillis = 1200
+                                )
+                        )
+                    }
                     Row(
+                        modifier = Modifier.padding(start = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -701,12 +881,10 @@ fun SoloMiniPlayerBar(
                                 color = palette.accent
                             )
                         }
-                        Text(
-                            text = progressText,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = palette.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        SoloMiniProgressSubtitle(
+                            soloState = soloState,
+                            fallbackLabel = if (track.isRadio) "Live Radio" else track.subtitle.ifBlank { "Music Vault" },
+                            color = palette.textSecondary
                         )
                     }
                 }
@@ -758,4 +936,26 @@ fun SoloMiniPlayerBar(
             }
         }
     }
+}
+
+@Composable
+private fun SoloMiniProgressSubtitle(
+    soloState: SoloPlaybackState,
+    fallbackLabel: String,
+    color: Color
+) {
+    val progress by SoloMusicPlayer.progress.collectAsStateWithLifecycle()
+    val text = when {
+        soloState.isBuffering -> "Buffering…"
+        soloState.isSeekable && progress.durationMs > 0L ->
+            "${SoloMusicPlayer.formatMillis(progress.positionMs)} / ${SoloMusicPlayer.formatMillis(progress.durationMs)}"
+        else -> fallbackLabel
+    }
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
 }

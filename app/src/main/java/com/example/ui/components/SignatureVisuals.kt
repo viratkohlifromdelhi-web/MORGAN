@@ -250,7 +250,8 @@ fun FloatingPillNavDock(
     activeTab: WorkspaceNavTab,
     onSelectTab: (WorkspaceNavTab) -> Unit,
     onNewChat: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    applyNavBarPadding: Boolean = true
 ) {
     val colors = MorganTheme.colors
     val largeText = LocalDensity.current.fontScale > 1.3f
@@ -267,7 +268,7 @@ fun FloatingPillNavDock(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .then(if (applyNavBarPadding) Modifier.navigationBarsPadding() else Modifier)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
