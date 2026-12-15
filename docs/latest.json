@@ -1,14 +1,23 @@
 {
-  "versionCode": 110,
-  "versionName": "2.12",
-  "fileName": "Morgan-v2.12-b110.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.12-110/Morgan-v2.12.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.12-110/Morgan-v2.12.apk",
+  "versionCode": 115,
+  "versionName": "2.13",
+  "fileName": "Morgan-v2.13-b115.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.13-115/Morgan-v2.13-b115.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.13-115/Morgan-v2.13-b115.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(player): add SoloMusicPlayer for solo listening mode\n\nIntroduce SoloMusicPlayer to enable standalone audio playback of tracks and radio stations outside of active Agora voice rooms. Includes smart handoff logic to seamlessly stop solo playback when joining voice calls, along with related UI integrations and GIF repository preview optimizations.",
-  "publishedAt": "2026-12-14T22:59:51Z",
-  "publishedAtIst": "15 Dec 2026, 04:29 AM IST",
+  "releaseNotes": "feat(chess,voice,ci): update release workflow and improve UI components\n\n- Enhance GitHub release workflow to include build numbers and IST timestamps\n- Clean up unused imports and icons in Chess screens and optimize chat sheet layout\n- Add immutability annotations and host mute state tracking in VoiceCallManager",
+  "publishedAt": "2026-12-15T08:47:16Z",
+  "publishedAtIst": "15 Dec 2026, 02:17 PM IST",
   "history": [
+    {
+      "versionName": "2.13",
+      "versionCode": 115,
+      "fileName": "Morgan-v2.13-b115.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.13-115/Morgan-v2.13-b115.apk",
+      "timestampIso": "2026-12-15T08:47:16Z",
+      "timestampIst": "15 Dec 2026, 02:17 PM IST",
+      "summary": "feat(chess,voice,ci): update release workflow and improve UI components\n\n- Enhance GitHub release workflow to include build numbers and IST timestamps\n- Clean up unused imports and icons in Chess screens and optimize chat sheet layout\n- Add immutability annotations and host mute state tracking in VoiceCallManager"
+    },
     {
       "versionName": "2.12",
       "versionCode": 110,
