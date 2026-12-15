@@ -1,8 +1,8 @@
 {
-  "versionCode": 110,
+  "versionCode": 111,
   "versionName": "2.12",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.12-110/Morgan-v2.12.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.12-111/Morgan-v2.12.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(player): add SoloMusicPlayer for solo listening mode\n\nIntroduce SoloMusicPlayer to enable standalone audio playback of tracks and radio stations outside of active Agora voice rooms. Includes smart handoff logic to seamlessly stop solo playback when joining voice calls, along with related UI integrations and GIF repository preview optimizations.",
-  "publishedAt": "2026-12-14T22:59:51Z"
+  "releaseNotes": "refactor(ui): optimize music playback state and update game screens\n\nIsolate high-frequency playback position updates from SoloPlaybackState into SoloPlaybackProgress to prevent unnecessary recompositions. Replace NowPlayingPill with GameMusicMicroPill across game screens (Chess, Dots, Ludo, Snakes) for improved performance and consistency.",
+  "publishedAt": "2026-12-15T03:53:19Z"
 }
