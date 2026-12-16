@@ -225,14 +225,39 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         launchScreen.setOnExitAnimationListener { splash ->
-            val reduced = com.example.data.FeedbackManager.preferencesState.value.reduceMotionOverride ==
-                com.example.data.feedback.ReduceMotionPreference.REDUCE
-            if (reduced || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                splash.remove()
-            } else {
-                splash.view.animate().alpha(0f).scaleX(1.045f).scaleY(1.045f)
-                    .setDuration(180L).setInterpolator(android.view.animation.DecelerateInterpolator())
-                    .withEndAction { splash.remove() }.start()
+            var removed = false
+            val removeOnce = {
+                if (!removed) {
+                    removed = true
+                    runCatching { splash.remove() }
+                }
+            }
+            runCatching {
+                val reduced = com.example.data.FeedbackManager.preferencesState.value.reduceMotionOverride ==
+                    com.example.data.feedback.ReduceMotionPreference.REDUCE
+                if (reduced || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    removeOnce()
+                } else {
+                    splash.view.postDelayed({ removeOnce() }, 450L)
+                    splash.view.animate()
+                        .alpha(0f)
+                        .scaleX(1.045f)
+                        .scaleY(1.045f)
+                        .setDuration(180L)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator())
+                        .setListener(object : android.animation.AnimatorListenerAdapter() {
+                            override fun onAnimationEnd(animation: android.animation.Animator) {
+                                removeOnce()
+                            }
+
+                            override fun onAnimationCancel(animation: android.animation.Animator) {
+                                removeOnce()
+                            }
+                        })
+                        .start()
+                }
+            }.onFailure {
+                removeOnce()
             }
         }
 

@@ -8,30 +8,74 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PREVIEW_PORT || 3000);
 
 const APK_CANDIDATES = [
-  path.join(__dirname, 'releases', 'morgan-latest.apk'),
-  path.join(__dirname, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk'),
-  path.join(__dirname, '.build-outputs', 'app-debug.apk'),
+  {
+    variant: 'release',
+    apkPath: path.join(__dirname, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk'),
+    metadataPath: path.join(__dirname, 'app', 'build', 'outputs', 'apk', 'release', 'output-metadata.json'),
+  },
+  {
+    variant: 'debug',
+    apkPath: path.join(__dirname, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk'),
+    metadataPath: path.join(__dirname, 'app', 'build', 'outputs', 'apk', 'debug', 'output-metadata.json'),
+  },
+  {
+    variant: 'synced',
+    apkPath: path.join(__dirname, 'releases', 'morgan-latest.apk'),
+    metadataPath: path.join(__dirname, 'app', 'build', 'outputs', 'apk', 'debug', 'output-metadata.json'),
+  },
+  {
+    variant: 'cached',
+    apkPath: path.join(__dirname, '.build-outputs', 'app-debug.apk'),
+    metadataPath: path.join(__dirname, 'app', 'build', 'outputs', 'apk', 'debug', 'output-metadata.json'),
+  },
 ];
 
-const METADATA_PATH = path.join(
-  __dirname,
-  'app',
-  'build',
-  'outputs',
-  'apk',
-  'debug',
-  'output-metadata.json'
-);
+const VERSION_PROPERTIES_PATH = path.join(__dirname, 'version.properties');
+
+function readVersionProperties() {
+  const result = { versionName: '2.16', versionCode: 118 };
+  if (!fs.existsSync(VERSION_PROPERTIES_PATH)) return result;
+  try {
+    const raw = fs.readFileSync(VERSION_PROPERTIES_PATH, 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      const idx = line.indexOf('=');
+      if (idx <= 0) continue;
+      const key = line.slice(0, idx).trim();
+      const val = line.slice(idx + 1).trim();
+      if (key === 'VERSION_NAME' && val) result.versionName = val;
+      if (key === 'VERSION_CODE' && /^\d+$/.test(val)) result.versionCode = Number(val);
+    }
+  } catch {
+    // Fall back to defaults
+  }
+  return result;
+}
+
+function selectNewestApk() {
+  const available = [];
+  for (const candidate of APK_CANDIDATES) {
+    if (!fs.existsSync(candidate.apkPath)) continue;
+    const stat = fs.statSync(candidate.apkPath);
+    if (!stat.isFile() || stat.size <= 0) continue;
+    available.push({ ...candidate, stat });
+  }
+  if (!available.length) return null;
+  available.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+  return available[0];
+}
 
 function resolveApkInfo() {
-  const apkPath = APK_CANDIDATES.find((p) => fs.existsSync(p)) || null;
-  let versionName = '1.3';
-  let versionCode = 4;
+  const baseline = readVersionProperties();
+  let versionName = baseline.versionName;
+  let versionCode = baseline.versionCode;
   let applicationId = 'com.aistudio.morganchat.kmpzqx';
 
-  if (fs.existsSync(METADATA_PATH)) {
+  const selected = selectNewestApk();
+  const metadataPath = selected?.metadataPath || APK_CANDIDATES[1].metadataPath;
+
+  if (fs.existsSync(metadataPath)) {
     try {
-      const meta = JSON.parse(fs.readFileSync(METADATA_PATH, 'utf8'));
+      const meta = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
       applicationId = meta.applicationId || applicationId;
       const el = Array.isArray(meta.elements) ? meta.elements[0] : null;
       if (el) {
@@ -39,27 +83,49 @@ function resolveApkInfo() {
         if (el.versionCode != null) versionCode = Number(el.versionCode);
       }
     } catch {
-      // Fall back to defaults
+      // Fall back to version.properties
     }
   }
 
-  if (!apkPath) {
-    return { exists: false, apkPath: null, sizeMb: '0.0', updatedAt: 'Not built', shaShort: '', versionName, versionCode, applicationId };
+  const downloadFileName = `Morgan-v${versionName}-b${versionCode}.apk`;
+
+  if (!selected) {
+    return {
+      exists: false,
+      apkPath: null,
+      sizeMb: '0.0',
+      updatedAt: 'Not built',
+      shaShort: '',
+      versionName,
+      versionCode,
+      applicationId,
+      downloadFileName,
+    };
   }
 
-  const stat = fs.statSync(apkPath);
+  const stat = selected.stat;
   const sizeMb = (stat.size / (1024 * 1024)).toFixed(1);
   const updatedAt = stat.mtime.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
   let shaShort = '';
   try {
     const hash = crypto.createHash('sha256');
-    hash.update(fs.readFileSync(apkPath));
+    hash.update(fs.readFileSync(selected.apkPath));
     shaShort = hash.digest('hex').slice(0, 12);
   } catch {
     shaShort = '';
   }
 
-  return { exists: true, apkPath, sizeMb, updatedAt, shaShort, versionName, versionCode, applicationId };
+  return {
+    exists: true,
+    apkPath: selected.apkPath,
+    sizeMb,
+    updatedAt,
+    shaShort,
+    versionName,
+    versionCode,
+    applicationId,
+    downloadFileName,
+  };
 }
 
 function renderHtml(info) {
@@ -68,6 +134,9 @@ function renderHtml(info) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
   <title>Morgan — Android App</title>
   <style>
     :root {
@@ -218,39 +287,49 @@ function renderHtml(info) {
     </div>
     ${
       info.exists
-        ? `<a class="cta" href="/download/morgan-latest.apk" download="morgan-latest.apk">Download Morgan APK (v${info.versionName})</a>`
+        ? `<a class="cta" href="/download/${info.downloadFileName}" download="${info.downloadFileName}">Download Morgan APK (v${info.versionName})</a>`
         : `<div class="note">APK build not found yet. Run Gradle build to generate morgan-latest.apk.</div>`
     }
     <p class="note">
-      Install on Android directly or push to GitHub to publish a Firebase-configured APK via GitHub Actions.
+      Updated ${info.updatedAt}. Install on Android directly or push to GitHub to publish a Firebase-configured APK via GitHub Actions.
     </p>
   </main>
 </body>
 </html>`;
 }
 
+const NO_CACHE_HEADERS = {
+  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+  Pragma: 'no-cache',
+  Expires: '0',
+};
+
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
 
   if (urlPath === '/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(200, { 'Content-Type': 'application/json', ...NO_CACHE_HEADERS });
     res.end(JSON.stringify({ status: 'ok' }));
     return;
   }
 
-  if (urlPath === '/download/morgan-latest.apk' || urlPath === '/releases/morgan-latest.apk') {
+  if (
+    urlPath === '/download/morgan-latest.apk' ||
+    urlPath === '/releases/morgan-latest.apk' ||
+    /^\/download\/Morgan-[A-Za-z0-9._-]+\.apk$/.test(urlPath)
+  ) {
     const info = resolveApkInfo();
     if (!info.exists || !info.apkPath) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...NO_CACHE_HEADERS });
       res.end('APK not found');
       return;
     }
     const stat = fs.statSync(info.apkPath);
     res.writeHead(200, {
       'Content-Type': 'application/vnd.android.package-archive',
-      'Content-Disposition': 'attachment; filename="morgan-latest.apk"',
+      'Content-Disposition': `attachment; filename="${info.downloadFileName}"`,
       'Content-Length': stat.size,
-      'Cache-Control': 'no-cache',
+      ...NO_CACHE_HEADERS,
     });
     fs.createReadStream(info.apkPath).pipe(res);
     return;
@@ -259,7 +338,7 @@ const server = http.createServer((req, res) => {
   const info = resolveApkInfo();
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'no-cache',
+    ...NO_CACHE_HEADERS,
   });
   res.end(renderHtml(info));
 });

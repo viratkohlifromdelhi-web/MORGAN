@@ -21,7 +21,7 @@ data class MorganRelease(
         val uri = URI(apk)
         require(uri.scheme == "https" && uri.host == "github.com" && uri.userInfo == null &&
             uri.rawPath.matches(Regex("/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/v" +
-                Regex.escape(name) + "-" + code + "/Morgan-v" + Regex.escape(name) + "[.]apk")))
+                Regex.escape(name) + "-" + code + "/Morgan-v" + Regex.escape(name) + "(?:-b" + code + ")?[.]apk")))
         require(URI(page).scheme == "https" && !URI(page).host.isNullOrBlank())
         return this
     }

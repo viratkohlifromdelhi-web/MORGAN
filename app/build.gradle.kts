@@ -244,3 +244,7 @@ val syncRepoApk = tasks.register<Copy>("syncRepoApk") {
   into(rootProject.layout.projectDirectory.dir("releases"))
   rename { "morgan-latest.apk" }
 }
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+  finalizedBy(syncRepoApk)
+}

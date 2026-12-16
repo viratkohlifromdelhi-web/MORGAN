@@ -252,7 +252,7 @@ jobs:
           git restore releases/morgan-latest.apk 2>/dev/null || true
           git add docs/latest.json
           if ! git diff --cached --quiet; then
-            git commit -m "Publish Morgan v${{ steps.build.outputs.version_name }} (Build ${{ steps.build.outputs.version_code }}) release manifest"
+            git commit -m "Publish Morgan v${{ steps.build.outputs.version_name }} (Build ${{ steps.build.outputs.version_code }}) release manifest [skip ci]"
             git pull --rebase origin main
             git push origin HEAD:main
           fi

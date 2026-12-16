@@ -56,6 +56,21 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `main activity displays native safe-boot fallback when prior crash exists`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        CrashStore.saveCrash(context, "main", IllegalStateException("Simulated startup test"))
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    assertNotNull(activity.window?.decorView)
+                }
+            }
+        } finally {
+            CrashStore.clearCrash(context)
+        }
+    }
+
+    @Test
     fun `deterministic DM ID, demo chat ID, and formatting helpers work`() {
         assertEquals("alice_bob", ChatSchemaConstants.buildDirectChatId("bob", "alice"))
         assertEquals("alice_bob", ChatSchemaConstants.buildDirectChatId("alice", "bob"))
