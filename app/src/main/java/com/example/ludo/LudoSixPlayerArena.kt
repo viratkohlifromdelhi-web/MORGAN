@@ -272,26 +272,22 @@ internal fun LudoSixPlayerArenaContent(
                             maxLines = 1
                         )
                     }
-                    Surface(
-                        onClick = { if (isMyRollPhase) onRollDice() },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isMyRollPhase) centerPal.primary else Color(0xFF1E293B),
-                        border = BorderStroke(
-                            width = if (isMyRollPhase) 1.6.dp else 1.dp,
-                            color = if (isMyRollPhase) Color(0xFFFFE57F) else Color.White.copy(alpha = 0.22f)
-                        ),
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("hex_ludo_roll_dice_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = displayedDiceFace.toString(),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
-                                color = Color.White
-                            )
-                        }
-                    }
+                    val isCenterDiceRolling = tumblingSeat != null
+                    Ludo3DTumbleDice(
+                        diceValue = displayedDiceFace,
+                        isRolling = isCenterDiceRolling,
+                        canRoll = isMyRollPhase,
+                        accentColor = centerPal.primary,
+                        accentHighlight = centerPal.highlight,
+                        accentDark = centerPal.dark,
+                        dieSize = 38.dp,
+                        touchTargetSize = 48.dp,
+                        isProminent = isCenterTurn || isCenterDiceRolling,
+                        tintBody = false,
+                        pauseIdleAnimations = pauseIdleAnimations,
+                        testTag = "hex_ludo_roll_dice_button",
+                        onRoll = { if (isMyRollPhase) onRollDice() }
+                    )
                 }
             }
 

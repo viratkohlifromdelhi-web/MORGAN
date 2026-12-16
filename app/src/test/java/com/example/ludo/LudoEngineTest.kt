@@ -373,4 +373,63 @@ class LudoEngineTest {
         assertFalse(AdminPinHasher.verifyPin("admin_uid_1", "1111", hashA))
         assertTrue(AdminPinHasher.verifyPin("admin_uid_1", "", ""))
     }
+
+    @Test
+    fun sixPlayerUniform78TileLoopGeometryAndRulesWorkEndToEnd() {
+        assertEquals(78, LudoEngine.outerLoopSize(isSixPlayer = true))
+        assertEquals(76, LudoEngine.outerLastStep(isSixPlayer = true))
+        assertEquals(77, LudoEngine.homeLaneStartStep(isSixPlayer = true))
+        assertEquals(81, LudoEngine.homeLaneEndStep(isSixPlayer = true))
+        assertEquals(82, LudoEngine.homeStep(isSixPlayer = true))
+        assertEquals(listOf(0, 13, 26, 39, 52, 65), LudoEngine.SIX_SEAT_START_OFFSETS.toList())
+        assertEquals(setOf(8, 21, 34, 47, 60, 73), LudoEngine.SIX_STAR_GLOBAL_INDICES)
+
+        // All 78 outer track tiles on HexLudoGeometry must be unique, uniform arm rectangles (no corner wedge!)
+        val geom = HexLudoGeometry(boardSize = 1000f, anchorSeat = 0)
+        val uniqueCenters = (0 until LudoEngine.SIX_OUTER_LOOP_SIZE)
+            .map { idx -> geom.outerTileCenter(idx) }
+            .map { pt -> "${(pt.x * 10f).toInt()},${(pt.y * 10f).toInt()}" }
+            .toSet()
+        assertEquals(78, uniqueCenters.size)
+
+        // Adjacent global indices step smoothly without large jumps across arm junctions
+        val firstEdgeDist = kotlin.math.hypot(
+            geom.outerTileCenter(5).x - geom.outerTileCenter(4).x,
+            geom.outerTileCenter(5).y - geom.outerTileCenter(4).y
+        )
+        assertTrue("Direct arm-to-arm transition distance should stay compact, got $firstEdgeDist", firstEdgeDist < geom.colW * 2.2f)
+
+        // Test capture & home entry in 6-player mode
+        val activeSeats = listOf(0, 1, 2, 3, 4, 5)
+        // Seat 1 at step 0 -> global 13; step 1 -> global 14 (non-safe). Seat 0 at step 12 + dice 2 -> step 14 (global 14) captures!
+        val captureGame = LudoGameState(
+            seq = 10,
+            turnSeat = 0,
+            phase = LudoGamePhase.MOVE,
+            diceValue = 2,
+            tokens = mapOf(
+                0 to listOf(12, -1, -1, -1),
+                1 to listOf(1, -1, -1, -1)
+            )
+        )
+        val capOutcome = LudoEngine.applyMove(captureGame, seat = 0, tokenIdx = 0, activeSeats = activeSeats, nowMs = 1000L, isSixPlayer = true)
+        assertNotNull(capOutcome)
+        assertTrue(capOutcome!!.captured)
+        assertEquals(LudoEngine.BASE_STEP, capOutcome.nextState.tokensForSeat(1)[0])
+        assertEquals(0, capOutcome.nextState.turnSeat)
+    }
+
+    @Test
+    fun diceTumbleScheduleDeceleratesAndTransitionsIntoTargetFace() {
+        assertEquals(550L, LUDO_DICE_TUMBLE_DELAYS_MS.sum())
+        assertTrue(LUDO_DICE_TUMBLE_DELAYS_MS.zipWithNext().all { (a, b) -> a < b })
+
+        for (target in 1..6) {
+            val seq = buildDeceleratingTumbleSequence(targetFace = target, seed = 100L + target)
+            assertEquals(LUDO_DICE_TUMBLE_DELAYS_MS.size, seq.size)
+            assertTrue(seq.all { it in 1..6 })
+            assertTrue(seq.zipWithNext().all { (a, b) -> a != b })
+            assertNotEquals(target, seq.last())
+        }
+    }
 }

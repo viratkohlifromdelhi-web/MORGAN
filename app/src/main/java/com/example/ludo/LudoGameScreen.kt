@@ -336,15 +336,21 @@ fun LudoGameScreen(
             // Sync frame-0 visual tumble cleanly
             withFrameNanos { }
             val tumbleStartMs = SystemClock.elapsedRealtime()
-            val tumbleDurationMs = 380L
+            val tumbleDelays = LUDO_DICE_TUMBLE_DELAYS_MS
+            val tumbleDurationMs = LUDO_DICE_TUMBLE_TOTAL_MS
             tumblingSeat = rollerSeat
             diceTumbleUntilElapsedMs = tumbleStartMs + tumbleDurationMs
 
-            val tumbleFaces = buildDistinctTumbleSequence(targetFace = roll.value, seed = roll.rollId)
-            val totalFaces = tumbleFaces.size.coerceAtLeast(1)
+            val tumbleFaces = buildDeceleratingTumbleSequence(
+                targetFace = roll.value,
+                seed = roll.rollId,
+                count = tumbleDelays.size
+            )
+            var cumulativeMs = 0L
             tumbleFaces.forEachIndexed { idx, face ->
                 tumblingDisplayFace = face
-                val targetElapsedMs = tumbleStartMs + ((idx + 1) * tumbleDurationMs) / totalFaces
+                cumulativeMs += tumbleDelays.getOrElse(idx) { 120L }
+                val targetElapsedMs = tumbleStartMs + cumulativeMs
                 val remainingMs = targetElapsedMs - SystemClock.elapsedRealtime()
                 if (remainingMs > 0L) {
                     delay(remainingMs)
@@ -2325,24 +2331,7 @@ private fun LudoOutOfBoardStatusTicker(
     }
 }
 
-private fun buildDistinctTumbleSequence(targetFace: Int, seed: Long): List<Int> {
-    val result = ArrayList<Int>(7)
-    var prev = ((seed % 6L).toInt().let { if (it < 0) it + 6 else it }) + 1
-    var state = seed * 6364136223846793005L + 1442695040888963407L
-    repeat(7) { idx ->
-        state = state * 2862933555777941757L + 3037000493L
-        var candidate = (((state ushr 16) and 0x7FFF_FFFFL) % 6L).toInt() + 1
-        if (candidate == prev) {
-            candidate = (candidate % 6) + 1
-        }
-        if (idx == 6 && candidate == targetFace) {
-            candidate = (candidate % 6) + 1
-        }
-        result.add(candidate)
-        prev = candidate
-    }
-    return result
-}
+// Decelerating tumble face sequence lives in LudoDice.kt (buildDeceleratingTumbleSequence).
 
 internal fun isSingleEmojiReaction(raw: String): Boolean {
     val trimmed = raw.trim()
@@ -3026,197 +3015,21 @@ private fun TumblingDiceBox(
     isProminent: Boolean = true,
     onRoll: () -> Unit
 ) {
-    val reducedMotion = LocalReducedMotion.current
-    val readyScale = if (canRoll && !reducedMotion) {
-        val pulse = rememberInfiniteTransition(label = "dice_pulse")
-        pulse.animateFloat(
-            initialValue = 1f,
-            targetValue = 1.04f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(650, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "dice_scale"
-        ).value
-    } else {
-        1f
-    }
-    val rotX = remember { Animatable(0f) }
-    val rotY = remember { Animatable(0f) }
-    val rotZ = remember { Animatable(0f) }
-    val bounceY = remember { Animatable(0f) }
-    val squashX = remember { Animatable(1f) }
-    val squashY = remember { Animatable(1f) }
-    val sixGlowAlpha = remember { Animatable(0f) }
-
-    LaunchedEffect(isRolling, if (isRolling) null else diceValue, reducedMotion) {
-        if (isRolling && !reducedMotion) {
-            sixGlowAlpha.snapTo(0f)
-            kotlinx.coroutines.coroutineScope {
-                launch {
-                    rotZ.animateTo(
-                        targetValue = rotZ.value + 540f,
-                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
-                    )
-                }
-                launch {
-                    rotX.animateTo(
-                        targetValue = rotX.value + 360f,
-                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
-                    )
-                }
-                launch {
-                    rotY.animateTo(
-                        targetValue = rotY.value + 360f,
-                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
-                    )
-                }
-                launch {
-                    bounceY.animateTo(-18f, tween(100, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(0f, tween(95, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(-7f, tween(80, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(0f, tween(75, easing = FastOutSlowInEasing))
-                }
-            }
-        } else if (!isRolling && diceValue in 1..6 && isProminent) {
-            rotX.snapTo(0f)
-            rotY.snapTo(0f)
-            rotZ.snapTo(0f)
-            bounceY.snapTo(0f)
-            if (diceValue == 6) {
-                sixGlowAlpha.snapTo(1f)
-            } else {
-                sixGlowAlpha.snapTo(0f)
-            }
-            if (!reducedMotion) {
-                kotlinx.coroutines.coroutineScope {
-                    launch {
-                        squashX.animateTo(1.035f, tween(40))
-                        squashX.animateTo(1f, tween(90))
-                    }
-                    launch {
-                        squashY.animateTo(0.965f, tween(40))
-                        squashY.animateTo(1f, tween(90))
-                    }
-                }
-                if (diceValue == 6) {
-                    sixGlowAlpha.animateTo(
-                        targetValue = 0.45f,
-                        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
-                    )
-                }
-            } else {
-                squashX.snapTo(1f)
-                squashY.snapTo(1f)
-            }
-        } else {
-            rotX.snapTo(0f)
-            rotY.snapTo(0f)
-            rotZ.snapTo(0f)
-            bounceY.snapTo(0f)
-            squashX.snapTo(1f)
-            squashY.snapTo(1f)
-        }
-    }
-
-    val face = diceValue.coerceIn(1, 6)
-    val showQuestion = diceValue == 0 && !isRolling
-    val isGoldSix = face == 6 && !isRolling && !showQuestion && isProminent
-    val boxSize = if (isProminent || canRoll) 48.dp else 40.dp
-    val canvasSize = if (isProminent || canRoll) 43.dp else 34.dp
-    val diceAlpha = if (isProminent || canRoll) 1f else 0.72f
-
-    Box(
-        modifier = Modifier
-            .size(boxSize)
-            .graphicsLayer {
-                cameraDistance = 12f * density
-                alpha = diceAlpha
-                val baseScale = if (canRoll && !isRolling) readyScale else 1f
-                scaleX = baseScale * squashX.value
-                scaleY = baseScale * squashY.value
-                rotationX = rotX.value
-                rotationY = rotY.value
-                rotationZ = rotZ.value
-                translationY = bounceY.value
-            }
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = canRoll) {
-                FeedbackManager.dispatchUi(FeedbackEventKind.GAME_DICE_ROLL_REQUEST)
-                onRoll()
-            }
-            .testTag("ludo_dice_button_${seat.index}"),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.size(canvasSize)) {
-            val w = size.width
-            val h = size.height
-            val goldGlow = Color(0xFFFFC93C)
-
-            // Radiant gold glow aura when a 6 lands
-            if (isGoldSix && sixGlowAlpha.value > 0.02f) {
-                drawRoundRect(
-                    color = goldGlow.copy(alpha = 0.42f * sixGlowAlpha.value),
-                    topLeft = Offset(-3.dp.toPx(), -3.dp.toPx()),
-                    size = Size(w + 6.dp.toPx(), h + 6.dp.toPx()),
-                    cornerRadius = CornerRadius(w * 0.28f, w * 0.28f)
-                )
-            }
-
-            // 3D-style elevated die body
-            drawRoundRect(
-                brush = Brush.linearGradient(
-                    colors = when {
-                        isGoldSix -> listOf(Color(0xFFFFFBE8), Color(0xFFFFE599))
-                        canRoll -> listOf(Color.White, Color(0xFFF0EFEA))
-                        else -> listOf(Color(0xFFF6F6F8), Color(0xFFDDE0E8))
-                    }
-                ),
-                size = Size(w, h),
-                cornerRadius = CornerRadius(w * 0.24f, w * 0.24f)
-            )
-            drawRoundRect(
-                color = when {
-                    isGoldSix -> Color(0xFFF59E0B)
-                    canRoll -> seat.color
-                    else -> Color(0xFF8B8D9C)
-                },
-                size = Size(w, h),
-                cornerRadius = CornerRadius(w * 0.24f, w * 0.24f),
-                style = Stroke(width = if (isGoldSix || canRoll) 3.dp.toPx() else 1.8.dp.toPx())
-            )
-
-            val pipColor = if (face == 6 && !showQuestion) LudoSeat.RED.color else Color(0xFF14141A)
-            val pipR = w * 0.088f
-            val l = w * 0.27f
-            val c = w * 0.50f
-            val r = w * 0.73f
-
-            val pips = if (showQuestion) {
-                listOf(Offset(c, c))
-            } else {
-                when (face) {
-                    1 -> listOf(Offset(c, c))
-                    2 -> listOf(Offset(l, l), Offset(r, r))
-                    3 -> listOf(Offset(l, l), Offset(c, c), Offset(r, r))
-                    4 -> listOf(Offset(l, l), Offset(r, l), Offset(l, r), Offset(r, r))
-                    5 -> listOf(Offset(l, l), Offset(r, l), Offset(c, c), Offset(l, r), Offset(r, r))
-                    else -> listOf(
-                        Offset(l, l), Offset(r, l),
-                        Offset(l, c), Offset(r, c),
-                        Offset(l, r), Offset(r, r)
-                    )
-                }
-            }
-            pips.forEach { pt ->
-                drawCircle(
-                    color = if (showQuestion) seat.color else pipColor,
-                    radius = if (showQuestion) pipR * 1.45f else pipR,
-                    center = pt
-                )
-            }
-        }
-    }
+    val visualSize = if (isProminent || canRoll) 43.dp else 34.dp
+    Ludo3DTumbleDice(
+        diceValue = diceValue,
+        isRolling = isRolling,
+        canRoll = canRoll,
+        accentColor = seat.color,
+        accentHighlight = seat.color,
+        accentDark = seat.darkColor,
+        dieSize = visualSize,
+        touchTargetSize = 48.dp,
+        isProminent = isProminent,
+        tintBody = false,
+        testTag = "ludo_dice_button_${seat.index}",
+        onRoll = onRoll
+    )
 }
 
 private class ConfettiParticle(

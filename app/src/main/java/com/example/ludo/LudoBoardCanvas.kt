@@ -511,9 +511,9 @@ fun LudoBoardCanvas(
                         return@launch
                     }
 
-                    // Wait for any active 425ms remote/local dice tumble to land before hopping tile-by-tile
+                    // Wait for any active ~550ms remote/local dice tumble to land before hopping tile-by-tile
                     val waitForDiceMs = (latestDiceTumbleUntilMs - android.os.SystemClock.elapsedRealtime())
-                        .coerceIn(0L, 500L)
+                        .coerceIn(0L, 620L)
                     if (waitForDiceMs > 0L) {
                         kotlinx.coroutines.delay(waitForDiceMs)
                     }

@@ -1286,66 +1286,6 @@ private fun ClassicArenaCenterDiceTray(
     onRollDice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val rotX = remember { androidx.compose.animation.core.Animatable(0f) }
-    val rotY = remember { androidx.compose.animation.core.Animatable(0f) }
-    val rotZ = remember { androidx.compose.animation.core.Animatable(0f) }
-    val bounceY = remember { androidx.compose.animation.core.Animatable(0f) }
-    val squashX = remember { androidx.compose.animation.core.Animatable(1f) }
-    val squashY = remember { androidx.compose.animation.core.Animatable(1f) }
-
-    val reducedMotion = LocalReducedMotion.current
-    androidx.compose.runtime.LaunchedEffect(isRolling, if (isRolling) null else diceValue, reducedMotion) {
-        if (isRolling && !reducedMotion) {
-            kotlinx.coroutines.coroutineScope {
-                launch {
-                    rotZ.animateTo(
-                        targetValue = rotZ.value + 540f,
-                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
-                    )
-                }
-                launch {
-                    rotX.animateTo(
-                        targetValue = rotX.value + 360f,
-                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
-                    )
-                }
-                launch {
-                    rotY.animateTo(
-                        targetValue = rotY.value + 360f,
-                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
-                    )
-                }
-                launch {
-                    // 2-bounce parabolic tabletop throw arc
-                    bounceY.animateTo(-20f, tween(100, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(0f, tween(95, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(-8f, tween(80, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(0f, tween(75, easing = FastOutSlowInEasing))
-                }
-            }
-        } else {
-            rotX.snapTo(0f)
-            rotY.snapTo(0f)
-            rotZ.snapTo(0f)
-            bounceY.snapTo(0f)
-            if (diceValue in 1..6 && !reducedMotion) {
-                kotlinx.coroutines.coroutineScope {
-                    launch {
-                        squashX.animateTo(1.035f, tween(40))
-                        squashX.animateTo(1f, tween(90))
-                    }
-                    launch {
-                        squashY.animateTo(0.965f, tween(40))
-                        squashY.animateTo(1f, tween(90))
-                    }
-                }
-            } else {
-                squashX.snapTo(1f)
-                squashY.snapTo(1f)
-            }
-        }
-    }
-
     val glowPulse = if (canRoll && !pauseIdleAnimations) {
         val t = rememberInfiniteTransition(label = "classic_dice_ready_pulse")
         t.animateFloat(
@@ -1396,112 +1336,23 @@ private fun ClassicArenaCenterDiceTray(
                         colors = listOf(Color(0xFFFAF0EC), Color(0xFFEBDDD6))
                     )
                 )
-                .padding(11.dp),
+                .padding(8.dp),
             contentAlignment = Alignment.Center
         ) {
-            // Team-tinted 3D beveled die cube — all physics strictly inside GPU graphicsLayer
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        cameraDistance = 12f * density
-                        rotationX = rotX.value
-                        rotationY = rotY.value
-                        rotationZ = rotZ.value
-                        translationY = bounceY.value
-                        scaleX = squashX.value
-                        scaleY = squashY.value
-                    }
-            ) {
-                val w = size.width
-                val h = size.height
-                val corner = CornerRadius(w * 0.22f, h * 0.22f)
-
-                // Deeper sculpted die drop shadow inside tray
-                drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.30f),
-                    topLeft = Offset(2.5f, 4.5f),
-                    size = Size(w - 2f, h - 2f),
-                    cornerRadius = corner
-                )
-                // Sculpted 3D team-colored beveled cube face
-                drawRoundRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(activeSeatPalette.highlight, activeSeatPalette.primary, activeSeatPalette.dark),
-                        start = Offset(0f, 0f),
-                        end = Offset(w, h)
-                    ),
-                    topLeft = Offset.Zero,
-                    size = Size(w, h),
-                    cornerRadius = corner
-                )
-                // Inner recessed top-left specular bevel & bottom-right depth shading
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.34f),
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.24f)
-                        )
-                    ),
-                    topLeft = Offset(2f, 2f),
-                    size = Size(w - 4f, h - 4f),
-                    cornerRadius = CornerRadius(w * 0.20f, h * 0.20f)
-                )
-                drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.42f),
-                    topLeft = Offset.Zero,
-                    size = Size(w, h),
-                    cornerRadius = corner,
-                    style = Stroke(width = 2.2f)
-                )
-                // Crisp inner highlight rim
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.62f),
-                            Color.White.copy(alpha = 0.14f)
-                        )
-                    ),
-                    topLeft = Offset(3.5f, 3.5f),
-                    size = Size(w - 7f, h - 7f),
-                    cornerRadius = CornerRadius(w * 0.17f, h * 0.17f),
-                    style = Stroke(width = 1.6f)
-                )
-
-                // High-contrast recessed ivory pips for instant legibility
-                val pipR = w * 0.112f
-                val coords = when (diceValue.coerceIn(1, 6)) {
-                    1 -> listOf(0.50f to 0.50f)
-                    2 -> listOf(0.28f to 0.28f, 0.72f to 0.72f)
-                    3 -> listOf(0.26f to 0.26f, 0.50f to 0.50f, 0.74f to 0.74f)
-                    4 -> listOf(0.28f to 0.28f, 0.72f to 0.28f, 0.28f to 0.72f, 0.72f to 0.72f)
-                    5 -> listOf(0.27f to 0.27f, 0.73f to 0.27f, 0.50f to 0.50f, 0.27f to 0.73f, 0.73f to 0.73f)
-                    else -> listOf(
-                        0.28f to 0.24f, 0.72f to 0.24f,
-                        0.28f to 0.50f, 0.72f to 0.50f,
-                        0.28f to 0.76f, 0.72f to 0.76f
-                    )
-                }
-                coords.forEach { (fx, fy) ->
-                    val center = Offset(w * fx, h * fy)
-                    drawCircle(
-                        color = Color.Black.copy(alpha = 0.52f),
-                        radius = pipR + 1.6f,
-                        center = Offset(center.x, center.y + 0.8f)
-                    )
-                    drawCircle(
-                        color = Color(0xFFFFFDF7),
-                        radius = pipR,
-                        center = center
-                    )
-                    drawCircle(
-                        color = Color.White,
-                        radius = pipR * 0.36f,
-                        center = Offset(center.x - pipR * 0.24f, center.y - pipR * 0.24f)
-                    )
-                }
-            }
+            Ludo3DTumbleDice(
+                diceValue = diceValue.coerceIn(1, 6),
+                isRolling = isRolling,
+                canRoll = canRoll,
+                accentColor = activeSeatPalette.primary,
+                accentHighlight = activeSeatPalette.highlight,
+                accentDark = activeSeatPalette.dark,
+                dieSize = 52.dp,
+                touchTargetSize = 58.dp,
+                isProminent = true,
+                tintBody = true,
+                pauseIdleAnimations = pauseIdleAnimations,
+                onRoll = onRollDice
+            )
         }
     }
 }

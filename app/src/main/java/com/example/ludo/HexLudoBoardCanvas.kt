@@ -88,11 +88,11 @@ private data class HexActiveHop(
 /**
  * Shared 6-arm hexagonal Ludo geometry used by BOTH rendering and touch hit-testing.
  *
- * - 6 radial arms at 60° intervals around a central 6-slice Home Hexagon.
+ * - 6 radial arms at 60° intervals around a compact central 6-slice Home Hexagon.
  * - Per-device rotation: [anchorSeat] (local player's seat, 0..5) ALWAYS sits at Bottom (6 o'clock, +90°),
  *   with their Home Yard immediately beside it at Bottom-Left (7 o'clock, +120°).
- * - Exact 72-tile clockwise outer track (`0..71`), 6 colored 5-tile home lanes (`steps 71..75`),
- *   and center Home Hexagon (`step 76`), matching [LudoEngine] 6-player rules 1:1.
+ * - Exact 78-tile uniform rectangular clockwise outer track (`0..77`, 13 per arm — zero pinched corner wedges),
+ *   6 colored 5-tile home lanes (`steps 77..81`), and center Home Hexagon (`step 82`), matching [LudoEngine].
  */
 internal class HexLudoGeometry(
     val boardSize: Float,
@@ -103,10 +103,10 @@ internal class HexLudoGeometry(
     val center = Offset(cx, cy)
     private val normalizedAnchor = anchorSeat.mod(6)
 
-    // Scale board so tips reach ~96% of square canvas edge-to-edge
+    // Shrink central hexagon ~12% and balance arm tile proportions so every tile fits inside canvas with clean margin
     val maxRadius = boardSize * 0.482f
-    val colW = maxRadius / 7.55f
-    val rowH = colW * 0.875f
+    val colW = maxRadius / 8.55f
+    val rowH = colW * 0.94f
     val armHalfWidth = colW * 1.5f
     // Regular hexagon apothem where side length S = 3 * colW
     val hexApothem = (3f * colW) * (kotlin.math.sqrt(3.0).toFloat() / 2f)
@@ -159,65 +159,19 @@ internal class HexLudoGeometry(
         return HexTileQuad(p0, p1, p2, p3, armCellCenter(arm, col, row))
     }
 
-    /** Corner bridge tile joining arm [arm]'s inner CW lane and arm `(arm+1)%6`'s inner CCW lane. */
-    fun cornerBridgeQuad(arm: Int): HexTileQuad {
-        val nextArm = (arm + 1) % 6
-        val uA = armOutward(arm)
-        val cwA = armCw(arm)
-        val uB = armOutward(nextArm)
-        val cwB = armCw(nextArm)
-
-        // Vertex of central hexagon between arm and nextArm
-        val innerVertex = Offset(
-            x = cx + uA.x * hexApothem + cwA.x * armHalfWidth,
-            y = cy + uA.y * hexApothem + cwA.y * armHalfWidth
-        )
-        // Outer point along arm CW at row 1 inner boundary
-        val pArmA = Offset(
-            x = cx + uA.x * (hexApothem + rowH) + cwA.x * (colW * 0.5f),
-            y = cy + uA.y * (hexApothem + rowH) + cwA.y * (colW * 0.5f)
-        )
-        val pArmAOuter = Offset(
-            x = cx + uA.x * (hexApothem + rowH) + cwA.x * armHalfWidth,
-            y = cy + uA.y * (hexApothem + rowH) + cwA.y * armHalfWidth
-        )
-        val pArmBOuter = Offset(
-            x = cx + uB.x * (hexApothem + rowH) - cwB.x * armHalfWidth,
-            y = cy + uB.y * (hexApothem + rowH) - cwB.y * armHalfWidth
-        )
-        val bisectorRad = armAngleRad(arm) + PI / 6.0
-        val bisector = Offset(cos(bisectorRad).toFloat(), sin(bisectorRad).toFloat())
-        val outerTip = Offset(
-            x = cx + bisector.x * (hexVertexRadius + rowH * 1.18f),
-            y = cy + bisector.y * (hexVertexRadius + rowH * 1.18f)
-        )
-        val centerPt = Offset(
-            x = (innerVertex.x + pArmAOuter.x + outerTip.x + pArmBOuter.x) * 0.25f,
-            y = (innerVertex.y + pArmAOuter.y + outerTip.y + pArmBOuter.y) * 0.25f
-        )
-        // Use pArmAOuter / outerTip / pArmBOuter / innerVertex diamond
-        return HexTileQuad(
-            p0 = innerVertex,
-            p1 = pArmAOuter,
-            p2 = outerTip,
-            p3 = pArmBOuter,
-            center = centerPt
-        )
-    }
-
     /**
-     * Maps any 6-player global outer track index `0..71` to its exact board center & quad.
-     * For seat `a`:
-     * - `global = a * 12` (`step = 0`, START) -> `(arm = a, col = +1, row = 4)`
-     * - `global = (a * 12 + 70) % 72` (`step = 70`) -> `(arm = a, col = 0, row = 5)` (tip center!)
-     * - `global = a * 12 + 7` (SAFE STAR) -> `(arm = (a + 1) % 6, col = -1, row = 3)`
+     * Maps any 6-player global outer track index `0..77` directly onto uniform rectangular arm tiles:
+     * - `(arm, col = +1, row = 0)` steps cleanly across the central hexagon vertex directly to `(nextArm, col = -1, row = 0)`.
+     * - For seat `a`:
+     *   - `global = a * 13` (`step = 0`, START) -> `(arm = a, col = +1, row = 4)`
+     *   - `global = (a * 13 + 76) % 78` (`step = 76`) -> `(arm = a, col = 0, row = 5)` (tip center!)
+     *   - `global = a * 13 + 8` (SAFE STAR) -> `(arm = (a + 1) % 6, col = -1, row = 3)`
      */
     fun outerTileQuad(globalIdx: Int): HexTileQuad {
-        val g = globalIdx.mod(72)
-        // Shift by +2 so local 0 = tip center (step 70 of arm), local 2 = start tile (global = arm*12)
-        val shifted = (g + 2).mod(72)
-        val arm = shifted / 12
-        val local = shifted % 12
+        val g = globalIdx.mod(LudoEngine.SIX_OUTER_LOOP_SIZE)
+        val shifted = (g + 2).mod(LudoEngine.SIX_OUTER_LOOP_SIZE)
+        val arm = shifted / 13
+        val local = shifted % 13
         val nextArm = (arm + 1) % 6
         return when (local) {
             0 -> armCellQuad(arm, col = 0, row = 5)
@@ -226,25 +180,26 @@ internal class HexLudoGeometry(
             3 -> armCellQuad(arm, col = +1, row = 3)
             4 -> armCellQuad(arm, col = +1, row = 2)
             5 -> armCellQuad(arm, col = +1, row = 1)
-            6 -> cornerBridgeQuad(arm)
-            7 -> armCellQuad(nextArm, col = -1, row = 1)
-            8 -> armCellQuad(nextArm, col = -1, row = 2)
-            9 -> armCellQuad(nextArm, col = -1, row = 3) // SAFE STAR tile
-            10 -> armCellQuad(nextArm, col = -1, row = 4)
+            6 -> armCellQuad(arm, col = +1, row = 0)
+            7 -> armCellQuad(nextArm, col = -1, row = 0)
+            8 -> armCellQuad(nextArm, col = -1, row = 1)
+            9 -> armCellQuad(nextArm, col = -1, row = 2)
+            10 -> armCellQuad(nextArm, col = -1, row = 3) // SAFE STAR tile
+            11 -> armCellQuad(nextArm, col = -1, row = 4)
             else -> armCellQuad(nextArm, col = -1, row = 5)
         }
     }
 
     fun outerTileCenter(globalIdx: Int): Offset = outerTileQuad(globalIdx).center
 
-    /** Center of seat [seat]'s home-stretch lane tile for `step in 71..75`. */
+    /** Center of seat [seat]'s home-stretch lane tile for `step in 77..81`. */
     fun homeLaneCenter(seat: Int, step: Int): Offset {
         val idx = (step - LudoEngine.SIX_HOME_LANE_START_STEP).coerceIn(0, 4)
-        val row = 4 - idx // step 71 -> row 4, ..., step 75 -> row 0
+        val row = 4 - idx // step 77 -> row 4, ..., step 81 -> row 0
         return armCellCenter(seat.mod(6), col = 0, row = row)
     }
 
-    /** Seat [seat]'s triangular home sanctuary center inside the central hexagon (`step == 76`). */
+    /** Seat [seat]'s triangular home sanctuary center inside the central hexagon (`step == 82`). */
     fun homeTriangleCenter(seat: Int): Offset {
         val u = armOutward(seat.mod(6))
         val dist = hexApothem * 0.56f
@@ -253,11 +208,11 @@ internal class HexLudoGeometry(
 
     /**
      * Wedge Home Yard center for seat [seat] sitting cleanly in the 60° sector between arm [seat]
-     * and arm `(seat + 1) % 6`, directly beside seat [seat]'s START tile.
+     * and arm `(seat + 1) % 6`, with generous clearance from flanking arms.
      */
     fun yardCenter(seat: Int): Offset {
         val bisectorRad = armAngleRad(seat.mod(6)) + PI / 6.0
-        val dist = hexVertexRadius + rowH * 3.45f
+        val dist = hexVertexRadius + rowH * 3.72f
         return Offset(
             x = cx + cos(bisectorRad).toFloat() * dist,
             y = cy + sin(bisectorRad).toFloat() * dist
@@ -267,19 +222,19 @@ internal class HexLudoGeometry(
     /** 4 upright base token slots inside seat [seat]'s home yard (always aligned neatly in 2x2 screen grid). */
     fun yardSlotCenter(seat: Int, tokenIdx: Int): Offset {
         val yc = yardCenter(seat)
-        val gap = colW * 0.56f
+        val gap = colW * 0.60f
         val dx = if (tokenIdx % 2 == 0) -gap else gap
         val dy = if (tokenIdx < 2) -gap else gap
         return Offset(yc.x + dx, yc.y + dy)
     }
 
-    /** Canonical screen position for any token of seat `0..5` at `step` (`-1`, `0..70`, `71..75`, `76`). */
+    /** Canonical screen position for any token of seat `0..5` at `step` (`-1`, `0..76`, `77..81`, `82`). */
     fun tokenPosition(seat: Int, tokenIdx: Int, step: Int): Offset {
         val s = seat.mod(6)
         return when {
             step == LudoEngine.BASE_STEP -> yardSlotCenter(s, tokenIdx)
             step in 0..LudoEngine.SIX_OUTER_LAST_STEP -> {
-                val g = LudoEngine.toGlobalOuterIndex(s, step, isSixPlayer = true) ?: (s * 12)
+                val g = LudoEngine.toGlobalOuterIndex(s, step, isSixPlayer = true) ?: (s * 13)
                 outerTileCenter(g)
             }
             step in LudoEngine.SIX_HOME_LANE_START_STEP..LudoEngine.SIX_HOME_LANE_END_STEP -> {
@@ -302,15 +257,15 @@ internal class HexLudoGeometry(
         val cwA = armCw(s)
         val uB = armOutward(next)
         val cwB = armCw(next)
-        val innerR = hexApothem + rowH * 1.45f
-        val outerR = hexApothem + rowH * 5.65f
-        val margin = armHalfWidth + colW * 0.16f
+        val innerR = hexApothem + rowH * 1.15f
+        val outerR = hexApothem + rowH * 5.75f
+        val margin = armHalfWidth + colW * 0.24f
         val p0 = Offset(cx + uA.x * innerR + cwA.x * margin, cy + uA.y * innerR + cwA.y * margin)
         val p1 = Offset(cx + uA.x * outerR + cwA.x * margin, cy + uA.y * outerR + cwA.y * margin)
         val bisectorRad = armAngleRad(s) + PI / 6.0
         val pTip = Offset(
-            x = cx + cos(bisectorRad).toFloat() * (maxRadius * 0.99f),
-            y = cy + sin(bisectorRad).toFloat() * (maxRadius * 0.99f)
+            x = cx + cos(bisectorRad).toFloat() * (maxRadius * 0.97f),
+            y = cy + sin(bisectorRad).toFloat() * (maxRadius * 0.97f)
         )
         val p2 = Offset(cx + uB.x * outerR - cwB.x * margin, cy + uB.y * outerR - cwB.y * margin)
         val p3 = Offset(cx + uB.x * innerR - cwB.x * margin, cy + uB.y * innerR - cwB.y * margin)
@@ -435,7 +390,7 @@ fun HexLudoBoardCanvas(
                 if (isMove && !reducedMotion) {
                     lastAnimatedSeq = action.seq
                     val waitDice = (latestDiceTumbleUntilMs - android.os.SystemClock.elapsedRealtime())
-                        .coerceIn(0L, 450L)
+                        .coerceIn(0L, 620L)
                     if (waitDice > 0L) delay(waitDice)
 
                     val moveOrigin = if (mySeat != null && action.seat == mySeat) {
@@ -506,6 +461,7 @@ fun HexLudoBoardCanvas(
         base.filter { it in 0..5 && it !in leftSeats }.sorted()
     }
 
+    val latestSeatsToRender by rememberUpdatedState(seatsToRender)
     val latestCanSelect by rememberUpdatedState(canSelectToken)
     val latestMySeat by rememberUpdatedState(mySeat)
     val latestValidSet by rememberUpdatedState(validSet)
@@ -591,18 +547,28 @@ fun HexLudoBoardCanvas(
                                 x = geom.cx + (screenTap.x - geom.cx - panOffset.x) / zoomScale,
                                 y = geom.cy + (screenTap.y - geom.cy - panOffset.y) / zoomScale
                             )
-                            val seatSteps = latestDisplayedTokens[seat]
-                                ?: List(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
-                            val hitRadius = geom.colW * 1.65f
+                            // Match exact stacked visual positions with >= 28.dp invisible hitboxes
+                            val placements = computeHexTokenPlacements(
+                                geom = geom,
+                                displayedTokens = latestDisplayedTokens,
+                                seatsToRender = latestSeatsToRender,
+                                mySeat = seat,
+                                canSelectToken = true,
+                                validSet = valid,
+                                activeHop = null,
+                                hopProgress = 1f,
+                                pulse = 0f
+                            )
+                            val minHitRadiusPx = with(density) { 28.dp.toPx() }
+                            val hitRadius = maxOf(geom.colW * 1.75f, minHitRadiusPx)
                             var bestIdx: Int? = null
                             var bestDist = Float.MAX_VALUE
-                            for (idx in valid) {
-                                val step = seatSteps.getOrElse(idx) { LudoEngine.BASE_STEP }
-                                val pos = geom.tokenPosition(seat, idx, step)
-                                val d = hypot(boardTap.x - pos.x, boardTap.y - pos.y)
+                            for (tok in placements) {
+                                if (tok.seat != seat || tok.tokenIdx !in valid) continue
+                                val d = hypot(boardTap.x - tok.pos.x, boardTap.y - tok.pos.y)
                                 if (d <= hitRadius && d < bestDist) {
                                     bestDist = d
-                                    bestIdx = idx
+                                    bestIdx = tok.tokenIdx
                                 }
                             }
                             if (bestIdx != null) {
@@ -611,8 +577,10 @@ fun HexLudoBoardCanvas(
                                 return@detectTapGestures
                             }
                             // Yard fallback when tapping own home yard on a 6
+                            val seatSteps = latestDisplayedTokens[seat]
+                                ?: List(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
                             val ownYard = geom.yardCenter(seat)
-                            if (hypot(boardTap.x - ownYard.x, boardTap.y - ownYard.y) <= geom.colW * 2.2f) {
+                            if (hypot(boardTap.x - ownYard.x, boardTap.y - ownYard.y) <= maxOf(geom.colW * 2.35f, minHitRadiusPx)) {
                                 if (latestDiceValue == 6) {
                                     val firstBase = valid.firstOrNull { idx ->
                                         seatSteps.getOrElse(idx) { LudoEngine.BASE_STEP } == LudoEngine.BASE_STEP
@@ -736,7 +704,7 @@ private fun DrawScope.drawHexBoardBackground(
         )
 
         // Inner cream/dark nest card
-        val nestR = geom.colW * 1.22f
+        val nestR = geom.colW * 1.32f
         drawCircle(
             color = if (isLeft) Color(0xCC0F172A) else boardTheme.tileFill.copy(alpha = 0.94f),
             radius = nestR,
@@ -758,12 +726,12 @@ private fun DrawScope.drawHexBoardBackground(
                 val slot = geom.yardSlotCenter(seat, idx)
                 drawCircle(
                     color = pal.primary.copy(alpha = 0.22f),
-                    radius = geom.colW * 0.36f,
+                    radius = geom.colW * 0.38f,
                     center = slot
                 )
                 drawCircle(
                     color = pal.primary.copy(alpha = 0.72f),
-                    radius = geom.colW * 0.36f,
+                    radius = geom.colW * 0.38f,
                     center = slot,
                     style = Stroke(width = seamW * 0.95f)
                 )
@@ -771,8 +739,8 @@ private fun DrawScope.drawHexBoardBackground(
         }
     }
 
-    // 2. 72 Outer Perimeter Tiles
-    for (g in 0 until 72) {
+    // 2. 78 Uniform Rectangular Outer Perimeter Tiles (13 per arm, zero corner wedges)
+    for (g in 0 until LudoEngine.SIX_OUTER_LOOP_SIZE) {
         val quad = geom.outerTileQuad(g)
         val startSeat = LudoEngine.SIX_SEAT_START_OFFSETS.indexOf(g)
         val isStar = g in LudoEngine.SIX_STAR_GLOBAL_INDICES
@@ -919,7 +887,21 @@ private fun DrawScope.drawHexValidLandingGuides(
     }
 }
 
-private fun DrawScope.drawHexTokens(
+private data class PlacedHexToken(
+    val seat: Int,
+    val tokenIdx: Int,
+    val step: Int,
+    val pos: Offset,
+    val scale: Float,
+    val liftPx: Float,
+    val isSelectable: Boolean
+)
+
+/**
+ * Computes exact screen positions & fan-out offsets for all tokens on the 6-player board.
+ * Used identically by BOTH rendering and tap hit-testing so multi-token tiles tap cleanly.
+ */
+private fun computeHexTokenPlacements(
     geom: HexLudoGeometry,
     displayedTokens: Map<Int, List<Int>>,
     seatsToRender: List<Int>,
@@ -928,20 +910,8 @@ private fun DrawScope.drawHexTokens(
     validSet: Set<Int>,
     activeHop: HexActiveHop?,
     hopProgress: Float,
-    pulse: Float,
-    boardTheme: LudoBoardTheme
-) {
-    data class PlacedHexToken(
-        val seat: Int,
-        val tokenIdx: Int,
-        val step: Int,
-        val pos: Offset,
-        val scale: Float,
-        val liftPx: Float,
-        val isSelectable: Boolean
-    )
-
-    // Group stationary tokens occupying the same board tile so multi-token stacks offset neatly
+    pulse: Float
+): List<PlacedHexToken> {
     val byTileKey = linkedMapOf<String, MutableList<Pair<Int, Int>>>()
     for (seat in seatsToRender) {
         val list = displayedTokens[seat] ?: continue
@@ -951,7 +921,7 @@ private fun DrawScope.drawHexTokens(
             val key = when {
                 step == LudoEngine.BASE_STEP -> "base_${seat}_$idx"
                 step in 0..LudoEngine.SIX_OUTER_LAST_STEP -> {
-                    val g = LudoEngine.toGlobalOuterIndex(seat, step, isSixPlayer = true) ?: (seat * 12)
+                    val g = LudoEngine.toGlobalOuterIndex(seat, step, isSixPlayer = true) ?: (seat * 13)
                     "outer_$g"
                 }
                 step in LudoEngine.SIX_HOME_LANE_START_STEP..LudoEngine.SIX_HOME_LANE_END_STEP -> "lane_${seat}_$step"
@@ -967,18 +937,32 @@ private fun DrawScope.drawHexTokens(
         group.forEachIndexed { order, (seat, idx) ->
             val step = displayedTokens[seat]?.getOrElse(idx) { LudoEngine.BASE_STEP } ?: LudoEngine.BASE_STEP
             val basePos = geom.tokenPosition(seat, idx, step)
-            val offset = if (count <= 1) {
-                Offset.Zero
-            } else {
-                val angle = (2.0 * PI * order / count) - PI / 4.0
-                val spread = geom.colW * if (count <= 3) 0.22f else 0.26f
-                Offset(cos(angle).toFloat() * spread, sin(angle).toFloat() * spread)
+            val offset = when {
+                count <= 1 -> Offset.Zero
+                count == 2 -> {
+                    val sign = if (order == 0) -1f else 1f
+                    Offset(sign * geom.colW * 0.24f, sign * geom.colW * 0.14f)
+                }
+                count == 3 -> {
+                    val angle = (2.0 * PI * order / 3.0) - PI / 2.0
+                    val r = geom.colW * 0.27f
+                    Offset(cos(angle).toFloat() * r, sin(angle).toFloat() * r)
+                }
+                count == 4 -> {
+                    val dx = if (order % 2 == 0) -1f else 1f
+                    val dy = if (order < 2) -1f else 1f
+                    Offset(dx * geom.colW * 0.23f, dy * geom.colW * 0.23f)
+                }
+                else -> {
+                    val angle = (2.0 * PI * order / count) - PI / 4.0
+                    val r = geom.colW * 0.29f
+                    Offset(cos(angle).toFloat() * r, sin(angle).toFloat() * r)
+                }
             }
             val scale = when {
                 count <= 1 -> 1.0f
-                count == 2 -> 0.84f
-                count <= 4 -> 0.74f
-                else -> 0.66f
+                count <= 4 -> 0.72f
+                else -> 0.64f
             }
             val isSelectable = canSelectToken && seat == mySeat && idx in validSet
             drawList.add(
@@ -995,7 +979,6 @@ private fun DrawScope.drawHexTokens(
         }
     }
 
-    // Add actively hopping token on top
     if (activeHop != null && activeHop.seat in seatsToRender) {
         val fromPos = geom.tokenPosition(activeHop.seat, activeHop.tokenIdx, activeHop.fromStep)
         val toPos = geom.tokenPosition(activeHop.seat, activeHop.tokenIdx, activeHop.toStep)
@@ -1016,28 +999,60 @@ private fun DrawScope.drawHexTokens(
             )
         )
     }
+    return drawList
+}
+
+private fun DrawScope.drawHexTokens(
+    geom: HexLudoGeometry,
+    displayedTokens: Map<Int, List<Int>>,
+    seatsToRender: List<Int>,
+    mySeat: Int?,
+    canSelectToken: Boolean,
+    validSet: Set<Int>,
+    activeHop: HexActiveHop?,
+    hopProgress: Float,
+    pulse: Float,
+    boardTheme: LudoBoardTheme
+) {
+    val drawList = computeHexTokenPlacements(
+        geom = geom,
+        displayedTokens = displayedTokens,
+        seatsToRender = seatsToRender,
+        mySeat = mySeat,
+        canSelectToken = canSelectToken,
+        validSet = validSet,
+        activeHop = activeHop,
+        hopProgress = hopProgress,
+        pulse = pulse
+    )
 
     // Draw non-selectable first, then selectable & hopping on top
     val sorted = drawList.sortedBy { if (it.isSelectable) 1 else 0 }
-    val baseR = geom.colW * 0.38f
+    val baseR = geom.colW * 0.40f
 
     sorted.forEach { tok ->
         val pal = boardTheme.seatPalette(tok.seat)
         val r = baseR * tok.scale
         val center = Offset(tok.pos.x, tok.pos.y - tok.liftPx)
 
-        // Pulsing selection halo for movable local pieces
+        // Pulsing white + gold dual halo ring for movable local pieces
         if (tok.isSelectable) {
             drawCircle(
-                color = Color(0xFFFFE57F).copy(alpha = 0.28f + 0.22f * pulse),
-                radius = r * (1.42f + 0.16f * pulse),
+                color = Color(0xFFFFE57F).copy(alpha = 0.26f + 0.20f * pulse),
+                radius = r * (1.52f + 0.16f * pulse),
                 center = tok.pos
             )
             drawCircle(
-                color = Color(0xFFFFE57F),
-                radius = r * (1.36f + 0.12f * pulse),
+                color = Color.White.copy(alpha = 0.88f),
+                radius = r * (1.42f + 0.12f * pulse),
                 center = tok.pos,
-                style = Stroke(width = (geom.colW * 0.085f).coerceAtLeast(2f))
+                style = Stroke(width = (geom.colW * 0.065f).coerceAtLeast(1.8f))
+            )
+            drawCircle(
+                color = Color(0xFFFFD54F),
+                radius = r * (1.28f + 0.10f * pulse),
+                center = tok.pos,
+                style = Stroke(width = (geom.colW * 0.085f).coerceAtLeast(2.2f))
             )
         }
 

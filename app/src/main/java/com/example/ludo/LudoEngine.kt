@@ -13,11 +13,11 @@ object LudoEngine {
     const val HOME_LANE_START_STEP = 51
     const val HOME_LANE_END_STEP = 55
     const val HOME_STEP = 56
-    const val SIX_OUTER_LOOP_SIZE = 72
-    const val SIX_OUTER_LAST_STEP = 70
-    const val SIX_HOME_LANE_START_STEP = 71
-    const val SIX_HOME_LANE_END_STEP = 75
-    const val SIX_HOME_STEP = 76
+    const val SIX_OUTER_LOOP_SIZE = 78
+    const val SIX_OUTER_LAST_STEP = 76
+    const val SIX_HOME_LANE_START_STEP = 77
+    const val SIX_HOME_LANE_END_STEP = 81
+    const val SIX_HOME_STEP = 82
     const val TOKENS_PER_SEAT = 4
     const val TURN_DURATION_MS = 60_000L
     const val TURN_DURATION_SECONDS = (TURN_DURATION_MS / 1000L).toInt()
@@ -103,9 +103,9 @@ object LudoEngine {
     val START_GLOBAL_INDICES: Set<Int> = setOf(0, 13, 26, 39)
     val SAFE_GLOBAL_INDICES: Set<Int> = STAR_GLOBAL_INDICES + START_GLOBAL_INDICES
 
-    val SIX_SEAT_START_OFFSETS: IntArray = intArrayOf(0, 12, 24, 36, 48, 60)
-    val SIX_STAR_GLOBAL_INDICES: Set<Int> = setOf(7, 19, 31, 43, 55, 67)
-    val SIX_START_GLOBAL_INDICES: Set<Int> = setOf(0, 12, 24, 36, 48, 60)
+    val SIX_SEAT_START_OFFSETS: IntArray = intArrayOf(0, 13, 26, 39, 52, 65)
+    val SIX_STAR_GLOBAL_INDICES: Set<Int> = setOf(8, 21, 34, 47, 60, 73)
+    val SIX_START_GLOBAL_INDICES: Set<Int> = setOf(0, 13, 26, 39, 52, 65)
     val SIX_SAFE_GLOBAL_INDICES: Set<Int> = SIX_STAR_GLOBAL_INDICES + SIX_START_GLOBAL_INDICES
 
     fun outerLoopSize(isSixPlayer: Boolean = false): Int =

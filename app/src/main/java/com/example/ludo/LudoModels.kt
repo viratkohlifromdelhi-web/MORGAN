@@ -50,7 +50,7 @@ enum class LudoSeat(
         color = Color(0xFFA855F7),
         darkColor = Color(0xFF6B21A8),
         softTint = Color(0xFFF3E8FF),
-        startOffset = 48
+        startOffset = 52
     ),
     ORANGE(
         index = 5,
@@ -58,7 +58,7 @@ enum class LudoSeat(
         color = Color(0xFFF97316),
         darkColor = Color(0xFFC2410C),
         softTint = Color(0xFFFFEDD5),
-        startOffset = 60
+        startOffset = 65
     );
 
     companion object {
