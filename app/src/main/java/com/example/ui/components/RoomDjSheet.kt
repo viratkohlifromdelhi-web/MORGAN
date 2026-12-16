@@ -61,6 +61,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -382,10 +383,11 @@ fun RoomDjSheet(
                         }
                     }
                     Text(
-                        text = if (isLiveRoomMode) {
-                            "Broadcasting live to room"
-                        } else {
-                            "Solo mode · Join voice to broadcast"
+                        text = when {
+                            isLiveRoomMode && roomDjState?.isActive == true && roomDjState.djUsername.isNotBlank() ->
+                                "DJ: @${roomDjState.djUsername} · Any member can control"
+                            isLiveRoomMode -> "Broadcasting live to room"
+                            else -> "Solo mode · Join voice to broadcast"
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                         color = palette.textSecondary,
@@ -705,7 +707,8 @@ fun RoomDjSheet(
                                     val isCurrent = isCurrentVoice || isCurrentSolo
 
                                     val isBufferingThis = if (isInActiveVoice) {
-                                        localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.BUFFERING
+                                        (localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.BUFFERING) ||
+                                            (localDj.activeTrack?.id != track.id && roomDjState?.trackId == track.id && roomDjState.isBuffering)
                                     } else {
                                         isCurrentSolo && soloState.isBuffering
                                     }
@@ -725,10 +728,13 @@ fun RoomDjSheet(
                                         onClick = {
                                             FeedbackManager.playUiTap()
                                             if (isInActiveVoice) {
-                                                if (localDj.activeTrack?.id == track.id &&
+                                                val isSameLocal = localDj.activeTrack?.id == track.id &&
                                                     (localDj.status == DjPlaybackStatus.PLAYING || localDj.status == DjPlaybackStatus.PAUSED)
-                                                ) {
-                                                    VoiceCallManager.togglePauseResume()
+                                                val isSameRemote = roomDjState?.trackId == track.id &&
+                                                    roomDjState.isActive &&
+                                                    !roomDjState.isBuffering
+                                                if (isSameLocal || isSameRemote) {
+                                                    VoiceCallManager.toggleRoomDjPauseResume(roomDjState)
                                                 } else {
                                                     VoiceCallManager.playTrack(track = track, djUsername = djUsername)
                                                 }
@@ -776,7 +782,8 @@ fun RoomDjSheet(
                                     val isCurrent = isCurrentVoice || isCurrentSolo
 
                                     val isBufferingThis = if (isInActiveVoice) {
-                                        localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.BUFFERING
+                                        (localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.BUFFERING) ||
+                                            (localDj.activeTrack?.id != track.id && roomDjState?.trackId == track.id && roomDjState.isBuffering)
                                     } else {
                                         isCurrentSolo && soloState.isBuffering
                                     }
@@ -796,10 +803,13 @@ fun RoomDjSheet(
                                         onClick = {
                                             FeedbackManager.playUiTap()
                                             if (isInActiveVoice) {
-                                                if (localDj.activeTrack?.id == track.id &&
+                                                val isSameLocal = localDj.activeTrack?.id == track.id &&
                                                     (localDj.status == DjPlaybackStatus.PLAYING || localDj.status == DjPlaybackStatus.PAUSED)
-                                                ) {
-                                                    VoiceCallManager.togglePauseResume()
+                                                val isSameRemote = roomDjState?.trackId == track.id &&
+                                                    roomDjState.isActive &&
+                                                    !roomDjState.isBuffering
+                                                if (isSameLocal || isSameRemote) {
+                                                    VoiceCallManager.toggleRoomDjPauseResume(roomDjState)
                                                 } else {
                                                     VoiceCallManager.playTrack(track = track, djUsername = djUsername)
                                                 }
@@ -829,8 +839,9 @@ fun RoomDjSheet(
                 }
             }
 
-            // 6. Upgraded Frosted Floating "DJ Deck" (Supports Live Room Mode A & Solo Mode B + Seek)
+            // 6. Upgraded Frosted Floating "DJ Deck" (Collaborative Room Mode A & Solo Mode B + Seek)
             DjDeckBar(
+                djUsername = djUsername,
                 isInActiveVoice = isInActiveVoice,
                 localDj = localDj,
                 roomDjState = roomDjState,
@@ -839,7 +850,7 @@ fun RoomDjSheet(
                 onTogglePauseResume = {
                     FeedbackManager.playUiTap()
                     if (isInActiveVoice) {
-                        VoiceCallManager.togglePauseResume()
+                        VoiceCallManager.toggleRoomDjPauseResume(roomDjState)
                     } else {
                         SoloMusicPlayer.togglePauseResume()
                     }
@@ -857,6 +868,11 @@ fun RoomDjSheet(
                         VoiceCallManager.setMusicVolume(newVolume)
                     } else {
                         SoloMusicPlayer.setVolume(newVolume)
+                    }
+                },
+                onVolumeChangeFinished = { committedVolume ->
+                    if (isInActiveVoice) {
+                        VoiceCallManager.setMusicVolume(committedVolume, forceRtdbSync = true)
                     }
                 },
                 onSeekSolo = { targetMs ->
@@ -1333,6 +1349,7 @@ private fun DjTrackRowCard(
 
 @Composable
 private fun DjDeckBar(
+    djUsername: String,
     isInActiveVoice: Boolean,
     localDj: LocalDjControlState,
     roomDjState: RoomDjState?,
@@ -1341,17 +1358,18 @@ private fun DjDeckBar(
     onTogglePauseResume: () -> Unit,
     onStop: () -> Unit,
     onVolumeChange: (Int) -> Unit,
+    onVolumeChangeFinished: (Int) -> Unit,
     onSeekSolo: (Long) -> Unit,
     onJoinGroupVoice: (() -> Unit)?,
     joinVoiceLabel: String
 ) {
     val showLocalVoiceDeck = isInActiveVoice && localDj.isBroadcasting && localDj.activeTrack != null
+    val showRemoteVoiceDeck = isInActiveVoice && !showLocalVoiceDeck && roomDjState != null && roomDjState.isActive
     val showSoloDeck = !isInActiveVoice && soloState.isActive && soloState.activeTrack != null
-    val showRemoteDeck = isInActiveVoice && !showLocalVoiceDeck && roomDjState != null && roomDjState.isActive
-    val showInteractiveDeck = showLocalVoiceDeck || showSoloDeck
+    val isVoiceDeck = showLocalVoiceDeck || showRemoteVoiceDeck
 
     AnimatedVisibility(
-        visible = showInteractiveDeck || showRemoteDeck,
+        visible = isVoiceDeck || showSoloDeck,
         enter = expandVertically(tween(200)) + fadeIn(tween(180)),
         exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
     ) {
@@ -1365,237 +1383,77 @@ private fun DjDeckBar(
                 .padding(horizontal = 14.dp, vertical = 7.dp)
                 .testTag("room_dj_deck_bar")
         ) {
-            if (showInteractiveDeck) {
-                val track = if (showLocalVoiceDeck) localDj.activeTrack else soloState.activeTrack
-                val activeTrack = track ?: return@Surface
-                val isPlaying = if (showLocalVoiceDeck) {
-                    localDj.status == DjPlaybackStatus.PLAYING
-                } else {
-                    soloState.isPlaying
-                }
-                val isBuffering = if (showLocalVoiceDeck) {
-                    localDj.status == DjPlaybackStatus.BUFFERING
-                } else {
-                    soloState.isBuffering
-                }
-                val volumePercent = if (showLocalVoiceDeck) localDj.musicVolume else soloState.volume
-                val displayTitle = if (activeTrack.sourceType == DjSourceType.VAULT) {
-                    cleanTrackDisplayName(activeTrack.title).ifBlank { activeTrack.title }
-                } else {
-                    activeTrack.title
-                }
-                val displaySubtitle = if (activeTrack.sourceType == DjSourceType.VAULT) {
-                    cleanTrackDisplayName(activeTrack.subtitle).ifBlank { "Community Vault" }
-                } else {
-                    activeTrack.subtitle
-                }
-                val statusSubtitle = when {
-                    showLocalVoiceDeck && isBuffering -> "● Live in room · Buffering…"
-                    showLocalVoiceDeck && isPlaying -> "● Live in room · $displaySubtitle"
-                    showLocalVoiceDeck -> "● Live in room · Paused"
-                    isBuffering -> "Solo listen · Buffering…"
-                    isPlaying -> "Solo listen · $displaySubtitle"
-                    else -> "Solo listen · Paused"
-                }
+            val rawTitle = when {
+                showLocalVoiceDeck -> localDj.activeTrack?.title.orEmpty()
+                showRemoteVoiceDeck -> roomDjState?.title.orEmpty()
+                else -> soloState.activeTrack?.title.orEmpty()
+            }
+            val rawSubtitle = when {
+                showLocalVoiceDeck -> localDj.activeTrack?.subtitle.orEmpty()
+                showRemoteVoiceDeck -> roomDjState?.subtitle.orEmpty()
+                else -> soloState.activeTrack?.subtitle.orEmpty()
+            }
+            val artworkUrl = when {
+                showLocalVoiceDeck -> localDj.activeTrack?.artworkUrl.orEmpty()
+                showRemoteVoiceDeck -> roomDjState?.artworkUrl.orEmpty()
+                else -> soloState.activeTrack?.artworkUrl.orEmpty()
+            }
+            val sourceType = when {
+                showLocalVoiceDeck -> localDj.activeTrack?.sourceType ?: DjSourceType.RADIO
+                showRemoteVoiceDeck -> roomDjState?.sourceType ?: DjSourceType.RADIO
+                else -> soloState.activeTrack?.sourceType ?: DjSourceType.RADIO
+            }
+            if (rawTitle.isBlank()) return@Surface
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SpinningVinylDisc(
-                            artworkUrl = activeTrack.artworkUrl,
-                            sourceType = activeTrack.sourceType,
-                            isPlaying = isPlaying,
-                            accentColor = palette.accent,
-                            size = 38.dp
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clipToBounds()
-                            ) {
-                                Text(
-                                    text = displayTitle,
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 13.5.sp
-                                    ),
-                                    color = palette.textPrimary,
-                                    maxLines = 1,
-                                    modifier = Modifier
-                                        .padding(start = 2.dp, end = 4.dp)
-                                        .basicMarquee(
-                                            iterations = Int.MAX_VALUE,
-                                            velocity = 34.dp,
-                                            initialDelayMillis = 1200
-                                        )
-                                )
-                            }
-                            Text(
-                                text = statusSubtitle,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = if (isBuffering || isPlaying) palette.accent else palette.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(start = 2.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
+            val isPlaying = when {
+                showLocalVoiceDeck -> localDj.status == DjPlaybackStatus.PLAYING
+                showRemoteVoiceDeck -> roomDjState?.isPlaying == true
+                else -> soloState.isPlaying
+            }
+            val isBuffering = when {
+                showLocalVoiceDeck -> localDj.status == DjPlaybackStatus.BUFFERING
+                showRemoteVoiceDeck -> roomDjState?.isBuffering == true
+                else -> soloState.isBuffering
+            }
+            val volumePercent = if (isVoiceDeck) localDj.musicVolume else soloState.volume
+            val displayTitle = if (sourceType == DjSourceType.VAULT) {
+                cleanTrackDisplayName(rawTitle).ifBlank { rawTitle }
+            } else {
+                rawTitle
+            }
+            val displaySubtitle = if (sourceType == DjSourceType.VAULT) {
+                cleanTrackDisplayName(rawSubtitle).ifBlank { "Community Vault" }
+            } else {
+                rawSubtitle
+            }
+            val activeDjHandle = when {
+                showRemoteVoiceDeck -> roomDjState?.djUsername?.trim().orEmpty().ifBlank { "Friend" }
+                showLocalVoiceDeck -> roomDjState?.djUsername?.trim().orEmpty().ifBlank { djUsername.trim().ifBlank { "You" } }
+                else -> ""
+            }
+            val statusSubtitle = when {
+                isVoiceDeck && isBuffering -> "DJ: @$activeDjHandle · Buffering…"
+                isVoiceDeck && isPlaying -> "DJ: @$activeDjHandle · $displaySubtitle"
+                isVoiceDeck -> "DJ: @$activeDjHandle · Paused"
+                isBuffering -> "Solo listen · Buffering…"
+                isPlaying -> "Solo listen · $displaySubtitle"
+                else -> "Solo listen · Paused"
+            }
 
-                        // Play / Pause button (compact 36.dp)
-                        Surface(
-                            onClick = onTogglePauseResume,
-                            enabled = !isBuffering,
-                            shape = CircleShape,
-                            color = palette.accent,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("room_dj_play_pause_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (isBuffering) {
-                                    CircularProgressIndicator(
-                                        strokeWidth = 2.dp,
-                                        color = palette.onAccent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (isPlaying) "Pause music" else "Resume music",
-                                        tint = palette.onAccent,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        // Stop button (compact 36.dp)
-                        Surface(
-                            onClick = onStop,
-                            shape = CircleShape,
-                            color = Color(0xFFFF4D6D).copy(alpha = 0.16f),
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("room_dj_stop_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Stop,
-                                    contentDescription = "Stop music",
-                                    tint = Color(0xFFFF6B7A),
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // Isolated Interactive Seek Bar for Vault MP3 & Audius tracks in Solo Mode
-                    if (showSoloDeck && soloState.isSeekable) {
-                        IsolatedSoloSeekRow(
-                            fallbackDurationMs = soloState.durationMs,
-                            palette = palette,
-                            onSeekSolo = onSeekSolo
-                        )
-                    }
-
-                    // Slim Volume Slider (0% - 100%)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = "Music volume",
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        SlimDjSlider(
-                            value = volumePercent.toFloat(),
-                            valueRange = 0f..100f,
-                            onValueChange = { onVolumeChange(it.roundToInt()) },
-                            activeColor = palette.accent,
-                            inactiveColor = palette.surfaceInput,
-                            thumbColor = palette.accent,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("room_dj_volume_slider")
-                        )
-                        Text(
-                            text = "${volumePercent}%",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 10.5.sp
-                            ),
-                            color = palette.accent,
-                            modifier = Modifier.width(34.dp)
-                        )
-                    }
-
-                    // Optional 1-tap GC Voice Broadcast handoff chip when playing solo inside a Group Chat
-                    if (showSoloDeck && onJoinGroupVoice != null) {
-                        Surface(
-                            onClick = {
-                                FeedbackManager.playUiTap()
-                                onJoinGroupVoice()
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = palette.accentSoft,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("room_dj_join_gc_voice_chip")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Headphones,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = joinVoiceLabel,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.5.sp
-                                    ),
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            } else if (roomDjState != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SpinningVinylDisc(
-                        artworkUrl = roomDjState.artworkUrl,
-                        sourceType = roomDjState.sourceType,
-                        isPlaying = roomDjState.isPlaying,
+                        artworkUrl = artworkUrl,
+                        sourceType = sourceType,
+                        isPlaying = isPlaying,
                         accentColor = palette.accent,
                         size = 38.dp
                     )
@@ -1607,9 +1465,9 @@ private fun DjDeckBar(
                                 .clipToBounds()
                         ) {
                             Text(
-                                text = roomDjState.title,
+                                text = displayTitle,
                                 style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.ExtraBold,
                                     fontSize = 13.5.sp
                                 ),
                                 color = palette.textPrimary,
@@ -1624,20 +1482,152 @@ private fun DjDeckBar(
                             )
                         }
                         Text(
-                            text = "DJ @${roomDjState.djUsername.ifBlank { "Friend" }} is spinning · Tap any track to take over",
+                            text = statusSubtitle,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = palette.textSecondary,
+                            color = if (isBuffering || isPlaying) palette.accent else palette.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(start = 2.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    AnimatedEqualizerBars(
-                        isPlaying = roomDjState.isPlaying,
-                        barColor = palette.accent,
-                        maxHeight = 16.dp
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    // Play / Pause button (48.dp touch target with 36.dp circle visual)
+                    IconButton(
+                        onClick = onTogglePauseResume,
+                        enabled = !isBuffering,
+                        modifier = Modifier.testTag("room_dj_play_pause_button")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isBuffering) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = palette.onAccent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause music" else "Resume music",
+                                    tint = palette.onAccent,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Stop button (48.dp touch target with 36.dp circle visual)
+                    IconButton(
+                        onClick = onStop,
+                        modifier = Modifier.testTag("room_dj_stop_button")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF4D6D).copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = "Stop music",
+                                tint = Color(0xFFFF6B7A),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Isolated Interactive Seek Bar for Vault MP3 & Audius tracks in Solo Mode
+                if (showSoloDeck && soloState.isSeekable) {
+                    IsolatedSoloSeekRow(
+                        fallbackDurationMs = soloState.durationMs,
+                        palette = palette,
+                        onSeekSolo = onSeekSolo
                     )
+                }
+
+                // Slim Volume Slider (0% - 100%) — collaborative across all room members
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = "Music volume",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    SlimDjSlider(
+                        value = volumePercent.toFloat(),
+                        valueRange = 0f..100f,
+                        onValueChange = { onVolumeChange(it.roundToInt()) },
+                        onValueChangeFinished = { onVolumeChangeFinished(volumePercent) },
+                        activeColor = palette.accent,
+                        inactiveColor = palette.surfaceInput,
+                        thumbColor = palette.accent,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("room_dj_volume_slider")
+                    )
+                    Text(
+                        text = "${volumePercent}%",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 10.5.sp
+                        ),
+                        color = palette.accent,
+                        modifier = Modifier.width(34.dp)
+                    )
+                }
+
+                // Optional 1-tap GC Voice Broadcast handoff chip when playing solo inside a Group Chat
+                if (showSoloDeck && onJoinGroupVoice != null) {
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            onJoinGroupVoice()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.accentSoft,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("room_dj_join_gc_voice_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Headphones,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = joinVoiceLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp
+                                ),
+                                color = palette.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }

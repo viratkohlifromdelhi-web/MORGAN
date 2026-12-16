@@ -56,7 +56,7 @@
     "voiceDjState": {
       "$channelId": {
         ".read": "auth != null",
-        ".write": "auth != null && (!newData.exists() || newData.child('djUid').val() == auth.uid || data.child('djUid').val() == auth.uid || !data.exists())"
+        ".write": "auth != null"
       }
     },
     "voiceControls": {

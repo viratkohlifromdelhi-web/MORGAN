@@ -11,8 +11,9 @@ class RoomDjAndVoiceTest {
     @Test
     fun localDjControlState_defaultVolumeMatchesVoiceManagerDefault() {
         val state = LocalDjControlState()
-        assertEquals(55, state.musicVolume)
+        assertEquals(40, state.musicVolume)
         assertEquals(VoiceCallManager.djState.value.musicVolume, state.musicVolume)
+        assertEquals(40, RoomDjState().volume)
         assertEquals(DjPlaybackStatus.IDLE, state.status)
         assertFalse(state.isBroadcasting)
     }

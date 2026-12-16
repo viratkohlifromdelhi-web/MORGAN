@@ -121,14 +121,16 @@ object VoiceCallManager {
     private const val SPEAKING_VOLUME_THRESHOLD = 15
     private const val SPEAKING_UI_THROTTLE_MS = 180L
     private const val TOKEN_EXPIRE_SECONDS = 86_400
-    private const val DEFAULT_DJ_VOLUME = 55
+    private const val DEFAULT_DJ_VOLUME = 40
     private const val DJ_STREAM_UNAVAILABLE_MSG = "Stream unavailable — try another station or track"
+    private const val DJ_VOLUME_RTDB_THROTTLE_MS = 120L
+    private const val DJ_REMOTE_VOLUME_GUARD_MS = 650L
 
     /**
-     * Agora SDK 4.x `setAINSMode(enabled, mode)` Aggressive AI Noise Suppression mode constant:
-     * 0 = Balanced, 1 = Aggressive (`AUDIO_AINS_MODE_AGGRESSIVE`), 2 = Aggressive Low-Latency.
+     * Agora SDK 4.x `setAINSMode(enabled, mode)` AI Noise Suppression mode constants:
+     * 0 = Balanced (`AUDIO_AINS_MODE_BALANCED`), 1 = Aggressive (`AUDIO_AINS_MODE_AGGRESSIVE`).
      */
-    private const val AUDIO_AINS_MODE_AGGRESSIVE = 1
+    private const val AUDIO_AINS_MODE_BALANCED = 0
 
     private val engineLock = Any()
 
@@ -146,6 +148,21 @@ object VoiceCallManager {
 
     @Volatile
     private var activeDjStateRef: DatabaseReference? = null
+
+    @Volatile
+    private var activeDjObserverRef: DatabaseReference? = null
+
+    @Volatile
+    private var activeDjObserverListener: ValueEventListener? = null
+
+    @Volatile
+    private var lastLocalVolumeTouchMs: Long = 0L
+
+    @Volatile
+    private var lastRtdbVolumeSentMs: Long = 0L
+
+    @Volatile
+    private var lastRtdbVolumeSentValue: Int = -1
 
     @Volatile
     private var activeControlsRef: DatabaseReference? = null
@@ -625,7 +642,8 @@ object VoiceCallManager {
             djUid = djUid,
             djUsername = safeDjName,
             isPlaying = false,
-            isBuffering = true
+            isBuffering = true,
+            volume = volume
         )
 
         djBgScope.launch {
@@ -774,23 +792,61 @@ object VoiceCallManager {
         }
     }
 
+    /**
+     * Collaborative Play/Pause usable by ANY room member in the voice channel — whether this device
+     * is the active DJ or a listener toggling the active DJ's stream via RTDB.
+     */
+    fun toggleRoomDjPauseResume(roomDjState: RoomDjState? = null) {
+        val currentDj = _djState.value
+        if (currentDj.isBroadcasting && currentDj.activeTrack != null) {
+            togglePauseResume()
+            return
+        }
+        val voice = _state.value
+        val channelId = voice.activeChannelId ?: roomDjState?.channelId?.takeIf { it.isNotBlank() } ?: return
+        if (!voice.isInVoice || roomDjState == null || !roomDjState.isActive || roomDjState.isBuffering) return
+        updateRtdbDjPlaybackFlags(
+            sanitizedChannel = channelId,
+            isPlaying = !roomDjState.isPlaying,
+            isBuffering = false
+        )
+    }
+
     fun stopDj() {
         djPlaybackGeneration.incrementAndGet()
         mixStartedGeneration = 0L
         activeDjMixSource = ""
         val currentVolume = _djState.value.musicVolume
+        val activeChannel = _djState.value.activeChannelId ?: _state.value.activeChannelId
         synchronized(engineLock) {
             runCatching { rtcEngine?.stopAudioMixing() }
         }
-        clearDjStateFromRtdb()
+        clearDjStateFromRtdb(channelOverride = activeChannel)
         _djState.value = LocalDjControlState(musicVolume = currentVolume)
     }
 
-    fun setMusicVolume(volume: Int) {
+    /**
+     * Collaborative Volume control usable by ANY room member in the active voice channel.
+     */
+    fun setMusicVolume(volume: Int, forceRtdbSync: Boolean = false) {
         val clamped = volume.coerceIn(0, 100)
+        lastLocalVolumeTouchMs = SystemClock.elapsedRealtime()
         _djState.update { it.copy(musicVolume = clamped) }
         synchronized(engineLock) {
-            rtcEngine?.let { applyMixingVolumeLocked(it, clamped) }
+            if (_djState.value.isBroadcasting) {
+                rtcEngine?.let { applyMixingVolumeLocked(it, clamped) }
+            }
+        }
+        val voice = _state.value
+        val channelId = _djState.value.activeChannelId ?: voice.activeChannelId
+        if (voice.isInVoice && !channelId.isNullOrBlank()) {
+            val nowMs = SystemClock.elapsedRealtime()
+            val delta = kotlin.math.abs(clamped - lastRtdbVolumeSentValue)
+            if (forceRtdbSync || (delta >= 4 && nowMs - lastRtdbVolumeSentMs >= DJ_VOLUME_RTDB_THROTTLE_MS)) {
+                lastRtdbVolumeSentMs = nowMs
+                lastRtdbVolumeSentValue = clamped
+                updateRtdbDjVolume(channelId, clamped)
+            }
         }
     }
 
@@ -846,9 +902,119 @@ object VoiceCallManager {
                 djUsername = (snapshot.child("djUsername").value as? String)?.trim().orEmpty(),
                 isPlaying = snapshot.child("isPlaying").value as? Boolean ?: false,
                 isBuffering = snapshot.child("isBuffering").value as? Boolean ?: false,
+                volume = ((snapshot.child("volume").value as? Number)?.toInt() ?: DEFAULT_DJ_VOLUME).coerceIn(0, 100),
                 updatedAt = (snapshot.child("updatedAt").value as? Number)?.toLong() ?: 0L
             )
         }.getOrNull()
+    }
+
+    private fun attachDjStateObserver(sanitizedChannel: String) {
+        detachDjStateObserver()
+        val authUser = FirebaseProvider.getAuth().getOrNull()?.currentUser ?: return
+        val myUid = authUser.uid.trim()
+        if (myUid.isBlank()) return
+
+        runCatching {
+            val ref = FirebaseProvider.rtdb()
+                .getReference(VOICE_DJ_STATE_ROOT)
+                .child(sanitizedChannel)
+            val listener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val remoteState = parseRoomDjState(sanitizedChannel, snapshot)
+                    val currentDj = _djState.value
+                    val nowMs = SystemClock.elapsedRealtime()
+
+                    if (remoteState == null) {
+                        // Room DJ stopped by any member: abort local mixing cleanly.
+                        if (currentDj.isBroadcasting || mixStartedGeneration != 0L || activeDjStateRef != null) {
+                            stopLocalMixingOnRemoteTakeoverOrStop(preserveVolume = currentDj.musicVolume)
+                        }
+                        return
+                    }
+
+                    val remoteUid = remoteState.djUid.trim()
+                    if (remoteUid.isNotBlank() && remoteUid != myUid) {
+                        // Another room member took over DJ: yield immediately so two songs NEVER overlap.
+                        if (currentDj.isBroadcasting || mixStartedGeneration != 0L || activeDjStateRef != null) {
+                            stopLocalMixingOnRemoteTakeoverOrStop(preserveVolume = remoteState.volume)
+                        } else if (nowMs - lastLocalVolumeTouchMs > DJ_REMOTE_VOLUME_GUARD_MS &&
+                            currentDj.musicVolume != remoteState.volume
+                        ) {
+                            _djState.update { it.copy(musicVolume = remoteState.volume) }
+                        }
+                        return
+                    }
+
+                    if (remoteUid == myUid && currentDj.isBroadcasting) {
+                        // React to remote Play/Pause/Volume changes pushed by any room member.
+                        if (!remoteState.isBuffering) {
+                            if (!remoteState.isPlaying && currentDj.status == DjPlaybackStatus.PLAYING) {
+                                synchronized(engineLock) {
+                                    runCatching { rtcEngine?.pauseAudioMixing() }
+                                }
+                                _djState.update { it.copy(status = DjPlaybackStatus.PAUSED) }
+                            } else if (remoteState.isPlaying && currentDj.status == DjPlaybackStatus.PAUSED) {
+                                val targetVol = remoteState.volume
+                                synchronized(engineLock) {
+                                    rtcEngine?.let { engine ->
+                                        runCatching {
+                                            engine.resumeAudioMixing()
+                                            applyMixingVolumeLocked(engine, targetVol)
+                                        }
+                                    }
+                                }
+                                _djState.update { it.copy(status = DjPlaybackStatus.PLAYING, musicVolume = targetVol) }
+                            }
+                        }
+
+                        if (nowMs - lastLocalVolumeTouchMs > DJ_REMOTE_VOLUME_GUARD_MS &&
+                            remoteState.volume != currentDj.musicVolume
+                        ) {
+                            val clamped = remoteState.volume.coerceIn(0, 100)
+                            _djState.update { it.copy(musicVolume = clamped) }
+                            synchronized(engineLock) {
+                                rtcEngine?.let { applyMixingVolumeLocked(it, clamped) }
+                            }
+                        }
+                    }
+                }
+
+                override fun onCancelled(error: DatabaseError) {
+                    Log.w(TAG, "voiceDjState observer[$sanitizedChannel] cancelled: ${error.message}")
+                }
+            }
+            activeDjObserverRef = ref
+            activeDjObserverListener = listener
+            ref.addValueEventListener(listener)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to attach voiceDjState observer for $sanitizedChannel", err)
+        }
+    }
+
+    private fun detachDjStateObserver() {
+        val ref = activeDjObserverRef
+        val listener = activeDjObserverListener
+        activeDjObserverRef = null
+        activeDjObserverListener = null
+        if (ref != null && listener != null) {
+            runCatching { ref.removeEventListener(listener) }
+        }
+    }
+
+    private fun stopLocalMixingOnRemoteTakeoverOrStop(preserveVolume: Int) {
+        djPlaybackGeneration.incrementAndGet()
+        mixStartedGeneration = 0L
+        activeDjMixSource = ""
+        val ownedRef = activeDjStateRef
+        activeDjStateRef = null
+        if (ownedRef != null) {
+            // Cancel onDisconnect ONLY; never delete another DJ's RTDB node!
+            runCatching { ownedRef.onDisconnect().cancel() }
+        }
+        synchronized(engineLock) {
+            runCatching { rtcEngine?.stopAudioMixing() }
+        }
+        _djState.value = LocalDjControlState(musicVolume = preserveVolume.coerceIn(0, 100))
     }
 
     private fun publishDjStateToRtdb(
@@ -857,7 +1023,8 @@ object VoiceCallManager {
         djUid: String,
         djUsername: String,
         isPlaying: Boolean,
-        isBuffering: Boolean
+        isBuffering: Boolean,
+        volume: Int
     ) {
         if (activeDjStateRef != null && activeDjStateRef?.key != sanitizedChannel) {
             clearDjStateFromRtdb()
@@ -880,6 +1047,7 @@ object VoiceCallManager {
                     "djUsername" to djUsername,
                     "isPlaying" to isPlaying,
                     "isBuffering" to isBuffering,
+                    "volume" to volume.coerceIn(0, 100),
                     "updatedAt" to ServerValue.TIMESTAMP
                 )
             )
@@ -893,29 +1061,57 @@ object VoiceCallManager {
         isPlaying: Boolean,
         isBuffering: Boolean
     ) {
+        val cleanChannel = sanitizeChannelId(sanitizedChannel)
         runCatching {
-            val ref = activeDjStateRef ?: FirebaseProvider.rtdb()
+            FirebaseProvider.rtdb()
                 .getReference(VOICE_DJ_STATE_ROOT)
-                .child(sanitizedChannel)
-            ref.updateChildren(
-                mapOf(
-                    "isPlaying" to isPlaying,
-                    "isBuffering" to isBuffering,
-                    "updatedAt" to ServerValue.TIMESTAMP
+                .child(cleanChannel)
+                .updateChildren(
+                    mapOf(
+                        "isPlaying" to isPlaying,
+                        "isBuffering" to isBuffering,
+                        "updatedAt" to ServerValue.TIMESTAMP
+                    )
                 )
-            )
         }.onFailure { err ->
             Log.w(TAG, "Failed to update RTDB voiceDjState flags", err)
         }
     }
 
-    private fun clearDjStateFromRtdb() {
+    private fun updateRtdbDjVolume(
+        sanitizedChannel: String,
+        volume: Int
+    ) {
+        val cleanChannel = sanitizeChannelId(sanitizedChannel)
+        runCatching {
+            FirebaseProvider.rtdb()
+                .getReference(VOICE_DJ_STATE_ROOT)
+                .child(cleanChannel)
+                .updateChildren(
+                    mapOf(
+                        "volume" to volume.coerceIn(0, 100),
+                        "updatedAt" to ServerValue.TIMESTAMP
+                    )
+                )
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to update RTDB voiceDjState volume", err)
+        }
+    }
+
+    private fun clearDjStateFromRtdb(channelOverride: String? = null) {
         val ref = activeDjStateRef
         activeDjStateRef = null
         if (ref != null) {
             runCatching {
                 ref.onDisconnect().cancel()
                 ref.removeValue()
+            }
+        } else if (!channelOverride.isNullOrBlank()) {
+            runCatching {
+                FirebaseProvider.rtdb()
+                    .getReference(VOICE_DJ_STATE_ROOT)
+                    .child(sanitizeChannelId(channelOverride))
+                    .removeValue()
             }
         }
     }
@@ -1055,11 +1251,13 @@ object VoiceCallManager {
                     agoraUid = localAgoraUid
                 )
                 attachVoiceControlsObserver(sanitizedChannel)
+                attachDjStateObserver(sanitizedChannel)
                 publishSpeakTargetsToRtdb(sanitizedChannel, safeUid, emptySet())
             } catch (err: Throwable) {
                 Log.e(TAG, "Unexpected Agora joinChannel exception", err)
                 teardownAudioEngineLocked()
                 FeedbackManager.setVoiceDucking(false)
+                detachDjStateObserver()
                 detachVoiceControlsObserver()
                 resetGranularVoiceState()
                 clearVoicePresence()
@@ -1146,6 +1344,7 @@ object VoiceCallManager {
         djPlaybackGeneration.incrementAndGet()
         mixStartedGeneration = 0L
         activeDjMixSource = ""
+        detachDjStateObserver()
         synchronized(engineLock) {
             teardownAudioEngineLocked()
         }
@@ -1332,28 +1531,28 @@ object VoiceCallManager {
     }
 
     /**
-     * Applies Morgan's full-band 48 kHz media voice pipeline:
+     * Applies Morgan's low-latency mono media voice pipeline:
      * - `GAME_STREAMING` scenario keeps Android on Media Volume (`STREAM_MUSIC`) and media mic
      *   (NEVER `AudioManager.MODE_IN_COMMUNICATION`).
-     * - `AUDIO_PROFILE_MUSIC_HIGH_QUALITY` delivers 48 kHz full-band clarity.
-     * - `setAINSMode(true, AUDIO_AINS_MODE_AGGRESSIVE)` removes fans, traffic, and room hum.
-     * - Preserves built-in AEC/AGC, disables artificial voice beautifiers/effects, keeps unity
-     *   100/100 gain, and uses `setDefaultAudioRoutetoSpeakerphone` so Bluetooth/wired headsets
-     *   take over automatically the moment they connect.
+     * - `AUDIO_PROFILE_MUSIC_STANDARD` uses balanced mono bitrate (~48 kbps) to prevent mobile 4G/5G
+     *   voice lag and jitter while keeping voices & Room DJ music crystal clear.
+     * - `setAINSMode(true, AUDIO_AINS_MODE_BALANCED)` keeps built-in AEC/ANS active without heavy DSP stacking.
+     * - Disables artificial voice beautifiers/effects, keeps unity 100/100 gain, uses balanced 250 ms
+     *   speaking volume indication, and routes to Bluetooth/wired headsets automatically.
      */
     private fun configureStudioMediaAudioLocked(engine: RtcEngine, defaultSpeaker: Boolean) {
         engine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
         engine.setClientRole(Constants.CLIENT_ROLE_BROADCASTER)
         engine.setAudioScenario(Constants.AUDIO_SCENARIO_GAME_STREAMING)
-        engine.setAudioProfile(Constants.AUDIO_PROFILE_MUSIC_HIGH_QUALITY)
+        engine.setAudioProfile(Constants.AUDIO_PROFILE_MUSIC_STANDARD)
         engine.enableAudio()
         engine.enableLocalAudio(true)
-        engine.setAINSMode(true, AUDIO_AINS_MODE_AGGRESSIVE)
+        engine.setAINSMode(true, AUDIO_AINS_MODE_BALANCED)
         engine.setVoiceBeautifierPreset(Constants.VOICE_BEAUTIFIER_OFF)
         engine.setAudioEffectPreset(Constants.AUDIO_EFFECT_OFF)
         engine.adjustRecordingSignalVolume(100)
         engine.adjustPlaybackSignalVolume(100)
-        engine.enableAudioVolumeIndication(150, 3, true)
+        engine.enableAudioVolumeIndication(250, 3, true)
         engine.setDefaultAudioRoutetoSpeakerphone(defaultSpeaker)
     }
 
@@ -1560,6 +1759,7 @@ object VoiceCallManager {
                         djPlaybackGeneration.incrementAndGet()
                         mixStartedGeneration = 0L
                         activeDjMixSource = ""
+                        detachDjStateObserver()
                         synchronized(engineLock) {
                             teardownAudioEngineLocked()
                         }
@@ -1613,6 +1813,7 @@ object VoiceCallManager {
                 djPlaybackGeneration.incrementAndGet()
                 mixStartedGeneration = 0L
                 activeDjMixSource = ""
+                detachDjStateObserver()
                 synchronized(engineLock) {
                     teardownAudioEngineLocked()
                 }

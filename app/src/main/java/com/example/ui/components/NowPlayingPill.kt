@@ -52,6 +52,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -533,62 +534,60 @@ fun GameMusicMicroPill(
         isRemoteVoiceDj -> roomDjState?.isBuffering == true
         else -> soloState.isBuffering
     }
-    val canTogglePlayPause = isLocalVoiceDj || isSoloActive
+    val canTogglePlayPause = isLocalVoiceDj || isRemoteVoiceDj || isSoloActive
 
-    Surface(
-        onClick = {
-            FeedbackManager.playUiTap()
-            onOpenSheet()
-        },
-        shape = CircleShape,
-        color = palette.pillBg.copy(alpha = 0.94f),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isPlaying) palette.accent.copy(alpha = 0.55f) else palette.borderSubtle
-        ),
+    Box(
         modifier = modifier
-            .height(28.dp)
-            .testTag(testTag)
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 7.dp, end = if (canTogglePlayPause) 3.dp else 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            when {
-                isBuffering -> {
-                    CircularProgressIndicator(
-                        strokeWidth = 1.6.dp,
-                        color = palette.accent,
-                        modifier = Modifier.size(11.dp)
-                    )
-                }
-                isPlaying -> {
-                    AnimatedEqualizerBars(
-                        isPlaying = true,
-                        barColor = palette.accent,
-                        barCount = 3,
-                        barWidth = 2.2.dp,
-                        maxHeight = 12.dp
-                    )
-                }
-                else -> {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(12.dp)
-                    )
-                }
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .clickable {
+                FeedbackManager.playUiTap()
+                onOpenSheet()
             }
-
-            // Clipped box with start padding BEFORE basicMarquee so first character never slices off
-            Box(
-                modifier = Modifier
-                    .widthIn(min = 28.dp, max = 96.dp)
-                    .clipToBounds(),
-                contentAlignment = Alignment.CenterStart
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = palette.pillBg.copy(alpha = 0.94f),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isPlaying) palette.accent.copy(alpha = 0.55f) else palette.borderSubtle
+            ),
+            modifier = Modifier.height(28.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 7.dp, end = if (canTogglePlayPause) 3.dp else 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                when {
+                    isBuffering -> {
+                        CircularProgressIndicator(
+                            strokeWidth = 1.6.dp,
+                            color = palette.accent,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                    isPlaying -> {
+                        AnimatedEqualizerBars(
+                            isPlaying = true,
+                            barColor = palette.accent,
+                            barCount = 3,
+                            barWidth = 2.2.dp,
+                            maxHeight = 12.dp
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelSmall.copy(
@@ -597,40 +596,37 @@ fun GameMusicMicroPill(
                     ),
                     color = palette.textPrimary,
                     maxLines = 1,
-                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .padding(start = 2.dp, end = 2.dp)
-                        .basicMarquee(
-                            iterations = Int.MAX_VALUE,
-                            velocity = 26.dp,
-                            initialDelayMillis = 1200
-                        )
+                        .weight(1f, fill = false)
+                        .widthIn(max = 84.dp)
+                        .padding(horizontal = 1.dp)
                 )
-            }
 
-            if (canTogglePlayPause) {
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(palette.accentSoft)
-                        .clickable(enabled = !isBuffering) {
-                            FeedbackManager.playUiTap()
-                            if (isLocalVoiceDj) {
-                                VoiceCallManager.togglePauseResume()
-                            } else {
-                                SoloMusicPlayer.togglePauseResume()
+                if (canTogglePlayPause) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(palette.accentSoft)
+                            .clickable(enabled = !isBuffering) {
+                                FeedbackManager.playUiTap()
+                                if (isLocalVoiceDj || isRemoteVoiceDj) {
+                                    VoiceCallManager.toggleRoomDjPauseResume(roomDjState)
+                                } else {
+                                    SoloMusicPlayer.togglePauseResume()
+                                }
                             }
-                        }
-                        .testTag("${testTag}_toggle"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause music" else "Resume music",
-                        tint = palette.accent,
-                        modifier = Modifier.size(14.dp)
-                    )
+                            .testTag("${testTag}_toggle"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause music" else "Resume music",
+                            tint = palette.accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                 }
             }
         }

@@ -59,6 +59,7 @@ data class RoomDjState(
     val djUsername: String = "",
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
+    val volume: Int = 40,
     val updatedAt: Long = 0L
 ) {
     val isActive: Boolean
@@ -69,7 +70,7 @@ data class LocalDjControlState(
     val activeTrack: DjTrack? = null,
     val activeChannelId: String? = null,
     val status: DjPlaybackStatus = DjPlaybackStatus.IDLE,
-    val musicVolume: Int = 55,
+    val musicVolume: Int = 40,
     val toastMessage: String? = null
 ) {
     val isBroadcasting: Boolean

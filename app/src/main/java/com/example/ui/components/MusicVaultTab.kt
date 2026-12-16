@@ -459,7 +459,8 @@ fun MusicVaultTab(
                     val isCurrent = isCurrentVoice || isCurrentSolo
 
                     val isBufferingThis = if (isInActiveVoice) {
-                        localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.BUFFERING
+                        (localDj.activeTrack?.id == track.id && localDj.status == DjPlaybackStatus.BUFFERING) ||
+                            (localDj.activeTrack?.id != track.id && roomDjState?.trackId == track.id && roomDjState.isBuffering)
                     } else {
                         isCurrentSolo && soloState.isBuffering
                     }
@@ -480,10 +481,13 @@ fun MusicVaultTab(
                         onPlayClick = {
                             FeedbackManager.playUiTap()
                             if (isInActiveVoice) {
-                                if (localDj.activeTrack?.id == track.id &&
+                                val isSameLocal = localDj.activeTrack?.id == track.id &&
                                     (localDj.status == DjPlaybackStatus.PLAYING || localDj.status == DjPlaybackStatus.PAUSED)
-                                ) {
-                                    VoiceCallManager.togglePauseResume()
+                                val isSameRemote = roomDjState?.trackId == track.id &&
+                                    roomDjState.isActive &&
+                                    !roomDjState.isBuffering
+                                if (isSameLocal || isSameRemote) {
+                                    VoiceCallManager.toggleRoomDjPauseResume(roomDjState)
                                 } else {
                                     VoiceCallManager.playVaultTrack(track = track, djUsername = djUsername)
                                 }
@@ -701,7 +705,9 @@ fun MusicVaultTab(
                             trackPendingDelete = null
                             res.fold(
                                 onSuccess = {
-                                    if (localDj.activeTrack?.id == deleteTarget.id) {
+                                    if (localDj.activeTrack?.id == deleteTarget.id ||
+                                        (isInActiveVoice && roomDjState?.trackId == deleteTarget.id)
+                                    ) {
                                         VoiceCallManager.stopDj()
                                     }
                                     if (soloState.activeTrack?.id == deleteTarget.id) {

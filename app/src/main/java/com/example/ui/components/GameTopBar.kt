@@ -42,9 +42,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -130,24 +132,25 @@ fun GameTopBar(
             .fillMaxWidth()
             .then(if (applyCutoutPadding) Modifier.safeCutoutTopPadding(extraTop = 8.dp) else Modifier)
             .height(48.dp)
-            .padding(horizontal = 8.dp)
+            .padding(horizontal = 4.dp)
             .testTag("unified_game_top_bar"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        // 1. Back (34.dp) + Compact Game/Room label
-        Surface(
+        // 1. Back (48.dp accessible tap target, 34.dp circle visual) + Compact Game/Room label
+        IconButton(
             onClick = {
                 FeedbackManager.playUiTap()
                 onBack()
             },
-            shape = CircleShape,
-            color = surfacePill,
-            modifier = Modifier
-                .size(34.dp)
-                .testTag("game_top_bar_back")
+            modifier = Modifier.testTag("game_top_bar_back")
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(surfacePill),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back",
@@ -160,10 +163,12 @@ fun GameTopBar(
         Surface(
             shape = CircleShape,
             color = surfacePill,
-            modifier = Modifier.height(30.dp)
+            modifier = Modifier
+                .height(28.dp)
+                .widthIn(max = 96.dp)
         ) {
             Box(
-                modifier = Modifier.padding(horizontal = 10.dp),
+                modifier = Modifier.padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -171,7 +176,7 @@ fun GameTopBar(
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 11.sp,
-                        letterSpacing = 0.45.sp
+                        letterSpacing = 0.4.sp
                     ),
                     color = colors.textPrimary,
                     maxLines = 1,
@@ -180,43 +185,54 @@ fun GameTopBar(
             }
         }
 
-        Spacer(modifier = Modifier.weight(1f))
-
-        // Dynamic 28.dp DJ Micro-Pill ONLY while music is actively playing (0 footprint when idle)
-        GameTopBarMusicPillLeaf(
-            isSoloMode = isSoloMode,
-            voiceChannelId = voiceChannelId,
-            roomDjState = roomDjState,
-            djPalette = djPalette,
-            onOpenRoomDj = onOpenRoomDj
-        )
-
-        // 2. Unified Voice Pill (leaf-isolated speaking/target collector!)
-        if (!isSoloMode && voiceChannelId != null) {
-            GameUnifiedVoicePill(
-                channelId = voiceChannelId,
-                players = voicePlayers,
-                surfacePill = surfacePill,
-                onJoinVoice = onJoinVoice,
-                onOpenVoiceSheet = onOpenVoiceSheet
+        // 2. Flexible Center Cluster: DJ Micro-Pill + Compact Voice Pill (never pushes right icons off-screen)
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            GameTopBarMusicPillLeaf(
+                isSoloMode = isSoloMode,
+                voiceChannelId = voiceChannelId,
+                roomDjState = roomDjState,
+                djPalette = djPalette,
+                onOpenRoomDj = onOpenRoomDj,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .widthIn(max = 120.dp)
             )
+
+            if (!isSoloMode && voiceChannelId != null) {
+                GameUnifiedVoicePill(
+                    channelId = voiceChannelId,
+                    players = voicePlayers,
+                    compactForMusic = roomDjState?.isActive == true,
+                    surfacePill = surfacePill,
+                    onJoinVoice = onJoinVoice,
+                    onOpenVoiceSheet = onOpenVoiceSheet
+                )
+            }
         }
 
-        // 3. Chat Icon (34.dp) + unread indicator
+        // 3. Pinned Chat Icon (48.dp tap target, 34.dp circle visual) + unread indicator
         if (onOpenChat != null) {
-            Box {
-                Surface(
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        onOpenChat()
-                    },
-                    shape = CircleShape,
-                    color = surfacePill,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .testTag("game_top_bar_chat")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
+            IconButton(
+                onClick = {
+                    FeedbackManager.playUiTap()
+                    onOpenChat()
+                },
+                modifier = Modifier.testTag("game_top_bar_chat")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(surfacePill),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.ChatBubble,
                             contentDescription = "Open Room Chat",
@@ -224,33 +240,35 @@ fun GameTopBar(
                             modifier = Modifier.size(16.dp)
                         )
                     }
-                }
-                if (unreadChatCount > 0) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFE85D2A))
-                    )
+                    if (unreadChatCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFE85D2A))
+                        )
+                    }
                 }
             }
         }
 
-        // 4. Overflow Menu (`⋮`, 34.dp)
+        // 4. Pinned Overflow Menu (`⋮`, 48.dp tap target, 34.dp circle visual)
         Box {
-            Surface(
+            IconButton(
                 onClick = {
                     FeedbackManager.playUiTap()
                     overflowExpanded = true
                 },
-                shape = CircleShape,
-                color = surfacePill,
-                modifier = Modifier
-                    .size(34.dp)
-                    .testTag("game_top_bar_overflow")
+                modifier = Modifier.testTag("game_top_bar_overflow")
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(surfacePill),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
                         contentDescription = "Game menu",
@@ -456,18 +474,21 @@ fun GameTopBar(
 private fun GameUnifiedVoicePill(
     channelId: String,
     players: List<GameVoicePlayer>,
+    compactForMusic: Boolean,
     surfacePill: Color,
     onJoinVoice: () -> Unit,
     onOpenVoiceSheet: () -> Unit
 ) {
     val colors = MorganTheme.colors
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val localDj by VoiceCallManager.djState.collectAsStateWithLifecycle()
     val speakTargets by VoiceCallManager.speakTargetUids.collectAsStateWithLifecycle()
     val speakingUids by VoiceCallManager.speakingAgoraUidsFlow.collectAsStateWithLifecycle()
 
     val isInVoice = voiceState.isInChannel(channelId)
     val anyoneSpeaking = isInVoice && speakingUids.isNotEmpty()
     val hasSelectiveTarget = isInVoice && speakTargets.isNotEmpty()
+    val isMusicBesidePill = compactForMusic || (isInVoice && localDj.isBroadcasting)
 
     val emerald = Color(0xFF34D399)
     val warmAccent = Color(0xFFE85D2A)
@@ -475,7 +496,7 @@ private fun GameUnifiedVoicePill(
 
     val label = when {
         !isInVoice -> "Voice"
-        voiceState.isHostMutedMe -> "Host Muted"
+        voiceState.isHostMutedMe -> "Muted"
         voiceState.isMuted -> "Muted"
         hasSelectiveTarget && speakTargets.size == 1 -> {
             val targetUid = speakTargets.first()
@@ -483,6 +504,7 @@ private fun GameUnifiedVoicePill(
             if (!handle.isNullOrBlank()) "@$handle" else "1 player"
         }
         hasSelectiveTarget -> "To ${speakTargets.size}"
+        isMusicBesidePill -> "All"
         else -> "Everyone"
     }
 
@@ -513,75 +535,83 @@ private fun GameUnifiedVoicePill(
         null
     }
 
-    Surface(
-        onClick = {
-            FeedbackManager.playUiTap()
-            if (isInVoice) onOpenVoiceSheet() else onJoinVoice()
-        },
-        shape = CircleShape,
-        color = bgColor,
-        border = borderStroke,
+    Box(
         modifier = Modifier
-            .height(30.dp)
-            .widthIn(max = 128.dp)
-            .testTag("game_top_bar_voice_pill")
-    ) {
-        Row(
-            modifier = Modifier.padding(
-                start = 9.dp,
-                end = if (hasSelectiveTarget) 4.dp else 10.dp
-            ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            if (anyoneSpeaking && !voiceState.isMuted && !voiceState.isHostMutedMe) {
-                SpeakingPulseDot(color = accentTint)
-            } else {
-                Icon(
-                    imageVector = when {
-                        !isInVoice -> Icons.Rounded.HeadsetMic
-                        voiceState.isHostMutedMe -> Icons.Rounded.Lock
-                        voiceState.isMuted -> Icons.Rounded.MicOff
-                        hasSelectiveTarget -> Icons.Rounded.RecordVoiceOver
-                        else -> Icons.Rounded.Mic
-                    },
-                    contentDescription = if (isInVoice) "Open voice controls" else "Join live voice",
-                    tint = accentTint,
-                    modifier = Modifier.size(14.dp)
-                )
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .clickable {
+                FeedbackManager.playUiTap()
+                if (isInVoice) onOpenVoiceSheet() else onJoinVoice()
             }
-
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp
+            .testTag("game_top_bar_voice_pill"),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = bgColor,
+            border = borderStroke,
+            modifier = Modifier
+                .height(30.dp)
+                .widthIn(max = if (isMusicBesidePill) 92.dp else 118.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(
+                    start = 8.dp,
+                    end = if (hasSelectiveTarget) 4.dp else 8.dp
                 ),
-                color = accentTint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            // 1-tap reset chip back to Everyone when speaking privately
-            if (hasSelectiveTarget) {
-                Box(
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .background(warmAccent.copy(alpha = 0.28f))
-                        .clickable {
-                            FeedbackManager.playUiTap()
-                            VoiceCallManager.resetSpeakTargetsToEveryone()
-                        }
-                        .testTag("game_voice_pill_reset_everyone"),
-                    contentAlignment = Alignment.Center
-                ) {
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (anyoneSpeaking && !voiceState.isMuted && !voiceState.isHostMutedMe) {
+                    SpeakingPulseDot(color = accentTint)
+                } else {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Reset speak to Everyone",
-                        tint = Color.White,
-                        modifier = Modifier.size(12.dp)
+                        imageVector = when {
+                            !isInVoice -> Icons.Rounded.HeadsetMic
+                            voiceState.isHostMutedMe -> Icons.Rounded.Lock
+                            voiceState.isMuted -> Icons.Rounded.MicOff
+                            hasSelectiveTarget -> Icons.Rounded.RecordVoiceOver
+                            else -> Icons.Rounded.Mic
+                        },
+                        contentDescription = if (isInVoice) "Open voice controls" else "Join live voice",
+                        tint = accentTint,
+                        modifier = Modifier.size(14.dp)
                     )
+                }
+
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    ),
+                    color = accentTint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+
+                // 1-tap reset chip back to Everyone when speaking privately
+                if (hasSelectiveTarget) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(warmAccent.copy(alpha = 0.28f))
+                            .clickable {
+                                FeedbackManager.playUiTap()
+                                VoiceCallManager.resetSpeakTargetsToEveryone()
+                            }
+                            .testTag("game_voice_pill_reset_everyone"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Reset speak to Everyone",
+                            tint = Color.White,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
                 }
             }
         }
@@ -618,7 +648,8 @@ private fun GameTopBarMusicPillLeaf(
     voiceChannelId: String?,
     roomDjState: RoomDjState?,
     djPalette: RoomDjPalette,
-    onOpenRoomDj: () -> Unit
+    onOpenRoomDj: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
     val isInVoice = !isSoloMode && voiceChannelId != null && voiceState.isInChannel(voiceChannelId)
@@ -627,6 +658,7 @@ private fun GameTopBarMusicPillLeaf(
         roomDjState = roomDjState,
         palette = djPalette,
         onOpenSheet = onOpenRoomDj,
+        modifier = modifier,
         testTag = "game_top_bar_music_pill"
     )
 }
