@@ -485,43 +485,43 @@ object SnakesBoardCache {
     private fun editorialPaletteFor(theme: SnakesBoardTheme): EditorialBoardPalette = when (theme) {
         SnakesBoardTheme.ESPRESSO_ROYAL -> EditorialBoardPalette(
             isDark = true,
-            tileA = Color(0xFF34261D),
-            tileB = Color(0xFF211711),
-            tileTopSheen = Color(0x0DFFE6C4),
-            gridSeam = Color(0xFF4E3B2D),
-            numberColor = Color(0xFFF5EBD8),
+            tileA = Color(0xFF292735),
+            tileB = Color(0xFF1B1A25),
+            tileTopSheen = Color(0x10FFF8E9),
+            gridSeam = Color(0xFF454356),
+            numberColor = Color(0xFFFFF6E5),
             numberHaloColor = Color(0xB8000000),
             numberOnAccent = Color(0xFFFFEDC2),
-            chevronColor = Color(0x3DF5EBD8),
-            startPillBg = Color(0xFF264733),
-            startPillBorder = Color(0x4D9EE0B5),
-            startPillText = Color(0xFF9EE0B5),
+            chevronColor = Color(0x3DFFF6E5),
+            startPillBg = Color(0xFF9F3029),
+            startPillBorder = Color(0x66FFB09B),
+            startPillText = Color(0xFFFFF6E5),
             crownGlowBright = Color(0x44E8BA5A),
             crownGoldBright = Color(0xFFFFE184),
             crownGoldDeep = Color(0xFFC58A24),
-            frameOuterTop = Color(0xFF4C3322),
-            frameOuterBottom = Color(0xFF2A1A10),
-            frameBrassHairline = Color(0xFFDFB45F)
+            frameOuterTop = Color(0xFF373448),
+            frameOuterBottom = Color(0xFF191821),
+            frameBrassHairline = Color(0xFFE2B744)
         )
         SnakesBoardTheme.CLASSIC_HERITAGE -> EditorialBoardPalette(
             isDark = false,
-            tileA = Color(0xFFF4EBDC),
-            tileB = Color(0xFFE3D0B4),
+            tileA = Color(0xFFFFF8EA),
+            tileB = Color(0xFFEDE1CA),
             tileTopSheen = Color(0x18FFFFFF),
             gridSeam = Color(0x55755737),
             numberColor = Color(0xFF3B2A1E),
             numberHaloColor = Color(0xC0FAF3E6),
             numberOnAccent = Color(0xFF2A1C10),
             chevronColor = Color(0x3D3B2A1E),
-            startPillBg = Color(0xFF2E593D),
-            startPillBorder = Color(0x669EE0B5),
-            startPillText = Color(0xFFE9F8EE),
+            startPillBg = Color(0xFF244A88),
+            startPillBorder = Color(0x6687B8FF),
+            startPillText = Color(0xFFFFF8EA),
             crownGlowBright = Color(0x52E8BA5A),
             crownGoldBright = Color(0xFFFFD864),
             crownGoldDeep = Color(0xFFB87B16),
-            frameOuterTop = Color(0xFF5D3A21),
-            frameOuterBottom = Color(0xFF351F10),
-            frameBrassHairline = Color(0xFFDFB45F)
+            frameOuterTop = Color(0xFF34354B),
+            frameOuterBottom = Color(0xFF202130),
+            frameBrassHairline = Color(0xFFE2B744)
         )
         else -> EditorialBoardPalette(
             isDark = true,
@@ -533,15 +533,15 @@ object SnakesBoardCache {
             numberHaloColor = Color(0xC0000000),
             numberOnAccent = Color(0xFFFFEBA8),
             chevronColor = Color(0x3DA8FFE0),
-            startPillBg = Color(0xFF264733),
-            startPillBorder = Color(0x559EE0B5),
-            startPillText = Color(0xFF9EE0B5),
+            startPillBg = Color(0xFF244A88),
+            startPillBorder = Color(0x6687B8FF),
+            startPillText = Color(0xFFFFF6E5),
             crownGlowBright = Color(0x44E8BA5A),
             crownGoldBright = Color(0xFFFFE07A),
             crownGoldDeep = Color(0xFFC4861C),
             frameOuterTop = Color(0xFF1F3D31),
             frameOuterBottom = Color(0xFF0B1914),
-            frameBrassHairline = Color(0xFFDFB45F)
+            frameBrassHairline = Color(0xFF658FE0)
         )
     }
 

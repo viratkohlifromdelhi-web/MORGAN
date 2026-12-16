@@ -43,7 +43,7 @@ object ChatWallpaperCache {
                 }
                 BitmapFactory.decodeResource(
                     context.applicationContext.resources,
-                    R.drawable.bg_midnight_carnival_wallpaper,
+                    R.drawable.morgan_valley,
                     opts
                 )?.asImageBitmap()
             }.getOrNull().also { bmp ->
@@ -55,12 +55,13 @@ object ChatWallpaperCache {
 
 /**
  * Full-bleed Midnight Carnival chat wallpaper backed by the exact bundled
- * drawable artwork (`bg_midnight_carnival_wallpaper.webp`) rendered with
+ * drawable artwork (`morgan_valley.png`) rendered with
  * hardware-accelerated `ContentScale.Crop`.
  */
 @Composable
 fun MidnightCarnivalWallpaper(
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    shade: Float = .46f
 ) {
     val context = LocalContext.current
     var bitmap by remember { mutableStateOf(ChatWallpaperCache.peek()) }
@@ -86,6 +87,7 @@ fun MidnightCarnivalWallpaper(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            Box(Modifier.matchParentSize().background(CarnivalFeedBackdrop.copy(alpha = shade)))
         }
     }
 }

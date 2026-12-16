@@ -84,6 +84,8 @@ import com.example.data.ThemeSettings
 import com.example.data.UserProfile
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.accentSwatchColor
+import com.example.ui.theme.chatThemePreviewColors
+import com.example.ui.theme.morganColorsForMode
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -789,34 +791,40 @@ fun ProfileModalSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 val options = listOf(
-                    Triple(ThemeMode.ESPRESSO_DARK, "Espresso Dark", Icons.Outlined.DarkMode),
-                    Triple(ThemeMode.OAT_LIGHT, "Oat Light", Icons.Outlined.LightMode)
+                    Triple(ThemeMode.ESPRESSO_DARK, "Ran", Icons.Outlined.DarkMode),
+                    Triple(ThemeMode.OAT_LIGHT, "Rice Paper", Icons.Outlined.LightMode),
+                    Triple(ThemeMode.DOOMSDAY, ThemeMode.DOOMSDAY.fullTitle, Icons.Outlined.DarkMode),
+                    Triple(ThemeMode.NARUTO, ThemeMode.NARUTO.fullTitle, Icons.Outlined.DarkMode),
+                    Triple(ThemeMode.DUNE, ThemeMode.DUNE.fullTitle, Icons.Outlined.DarkMode),
+                    Triple(ThemeMode.LOTR, ThemeMode.LOTR.fullTitle, Icons.Outlined.DarkMode),
+                    Triple(ThemeMode.INCEPTION, ThemeMode.INCEPTION.fullTitle, Icons.Outlined.DarkMode)
                 )
-                options.forEach { (mode, label, icon) ->
+                options.forEach { (mode, label, _) ->
+                    val modePalette = morganColorsForMode(mode)
                     FilterChip(
                         selected = themeSettings.themeMode == mode,
                         onClick = { onSelectThemeMode(mode) },
-                        label = { Text(label) },
+                        label = { Text(label, maxLines = 1) },
                         leadingIcon = {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(modePalette.primary)
+                                    .border(1.dp, modePalette.canvas, CircleShape)
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                         ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("theme_mode_${mode.name.lowercase()}")
+                        modifier = Modifier.testTag("theme_mode_${mode.name.lowercase()}")
                     )
                 }
             }
@@ -831,27 +839,39 @@ fun ProfileModalSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val chatOptions = listOf(
-                    MorganChatTheme.MIDNIGHT_CARNIVAL to "Carnival",
-                    MorganChatTheme.ESPRESSO_DARK to "Espresso",
-                    MorganChatTheme.OAT_LIGHT to "Oat Light"
-                )
-                chatOptions.forEach { (chatMode, label) ->
+                MorganChatTheme.entries.forEach { chatMode ->
+                    val (chatCanvas, chatOutgoing) = chatThemePreviewColors(chatMode)
                     FilterChip(
                         selected = themeSettings.chatTheme == chatMode,
                         onClick = { onSelectChatTheme(chatMode) },
-                        label = { Text(label, maxLines = 1) },
+                        label = { Text(chatMode.displayLabel, maxLines = 1) },
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(chatCanvas)
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(5.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(chatOutgoing)
+                                )
+                            }
+                        },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                         ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("chat_theme_mode_${chatMode.name.lowercase()}")
+                        modifier = Modifier.testTag("chat_theme_mode_${chatMode.name.lowercase()}")
                     )
                 }
             }

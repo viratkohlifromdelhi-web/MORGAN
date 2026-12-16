@@ -459,7 +459,7 @@ class ChatRepository(
         return try {
             val currentUid = requireUserId()
             check(currentUid == uid) { "Refusing cross-user theme update." }
-            val normalized = if (themeName == "carnival") "carnival" else "noir"
+            val normalized = ThemeMode.fromStored(themeName).name
             db.collection("users").document(uid)
                 .update(mapOf("theme" to normalized))
                 .await()

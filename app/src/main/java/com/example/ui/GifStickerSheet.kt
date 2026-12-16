@@ -105,26 +105,42 @@ fun GifStickerSheet(
     val gifImageLoader = rememberMorganGifImageLoader()
 
     // Dynamic palette synchronized strictly with the active chat theme
-    val isLight = chatTheme == MorganChatTheme.OAT_LIGHT
+    val isLight = chatTheme.isLight
     val sheetSurface = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF0D1D27)
         MorganChatTheme.ESPRESSO_DARK -> Color(0xFF161210)
         MorganChatTheme.OAT_LIGHT -> Color(0xFFFAF6F0)
+        MorganChatTheme.SAKURA_DUSK -> Color(0xFF1D1522)
+        MorganChatTheme.MATCHA_PAPER -> Color(0xFFFAFBF8)
+        MorganChatTheme.OCEAN_ABYSS -> Color(0xFF10212B)
+        MorganChatTheme.AMBER_VINYL -> Color(0xFF201912)
     }
     val sheetElevated = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color.White.copy(alpha = 0.07f)
         MorganChatTheme.ESPRESSO_DARK -> Color.White.copy(alpha = 0.075f)
         MorganChatTheme.OAT_LIGHT -> Color.Black.copy(alpha = 0.06f)
+        MorganChatTheme.SAKURA_DUSK -> Color.White.copy(alpha = 0.07f)
+        MorganChatTheme.MATCHA_PAPER -> Color.Black.copy(alpha = 0.06f)
+        MorganChatTheme.OCEAN_ABYSS -> Color.White.copy(alpha = 0.07f)
+        MorganChatTheme.AMBER_VINYL -> Color.White.copy(alpha = 0.07f)
     }
     val sheetAccent = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF34D399)
         MorganChatTheme.ESPRESSO_DARK -> Color(0xFFE85D2A)
         MorganChatTheme.OAT_LIGHT -> Color(0xFF4F7955)
+        MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
+        MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
+        MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
+        MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
     }
     val onSheetAccent = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF062019)
         MorganChatTheme.ESPRESSO_DARK -> Color.White
         MorganChatTheme.OAT_LIGHT -> Color.White
+        MorganChatTheme.SAKURA_DUSK -> Color(0xFF2B101C)
+        MorganChatTheme.MATCHA_PAPER -> Color(0xFFFAFBF8)
+        MorganChatTheme.OCEAN_ABYSS -> Color(0xFF041820)
+        MorganChatTheme.AMBER_VINYL -> Color(0xFF211305)
     }
     val sheetTextPrimary = if (isLight) Color(0xFF1D1916) else Color(0xFFF3F7FA)
     val sheetTextMuted = if (isLight) Color(0xFF6B625A) else Color(0xFF93A7B8)

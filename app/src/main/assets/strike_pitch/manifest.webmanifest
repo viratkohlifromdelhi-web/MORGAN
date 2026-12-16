@@ -1,0 +1,27 @@
+{
+  "name": "Strike Pitch",
+  "short_name": "Strike Pitch",
+  "description": "Premium football air hockey under the floodlights: solo vs AI or online 2-player across two phones.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "portrait",
+  "background_color": "#04130c",
+  "theme_color": "#04130c",
+  "categories": ["games", "sports"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}

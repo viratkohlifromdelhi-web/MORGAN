@@ -152,7 +152,9 @@ import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.OatCanvas
 import com.example.ui.theme.OatPrimary
+import com.example.ui.theme.chatThemePreviewColors
 import com.example.ui.theme.morganBounceClick
+import com.example.ui.theme.morganColorsForMode
 import com.example.ui.theme.withTabularDigits
 import java.util.Calendar
 import java.util.Locale
@@ -418,7 +420,7 @@ fun MagazineProfileScreen(
                         buttonSize = 38.dp,
                         iconSize = 18.dp,
                         onClick = {
-                            onSelectThemeMode(if (colors.isDark) ThemeMode.OAT_LIGHT else ThemeMode.ESPRESSO_DARK)
+                            onSelectThemeMode(themeSettings.themeMode.next())
                         },
                         modifier = Modifier.testTag("profile_header_theme_toggle")
                     )
@@ -1284,8 +1286,8 @@ fun MagazineProfileScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         AppearancePillCard(
-                            title = "Espresso Dark",
-                            subtitle = "Default · Warm espresso & terracotta",
+                            title = "Ran",
+                            subtitle = "Default · Ink, vermilion and gold",
                             swatchBg = EspressoCanvas,
                             swatchAccent = EspressoPrimary,
                             selected = themeSettings.themeMode == ThemeMode.ESPRESSO_DARK,
@@ -1300,8 +1302,8 @@ fun MagazineProfileScreen(
                                 .testTag("profile_theme_noir_card")
                         )
                         AppearancePillCard(
-                            title = "Oat Paper Light",
-                            subtitle = "Warm oat paper & deep matcha",
+                            title = "Rice Paper",
+                            subtitle = "Ivory, cinnabar and cobalt",
                             swatchBg = OatCanvas,
                             swatchAccent = OatPrimary,
                             selected = themeSettings.themeMode == ThemeMode.OAT_LIGHT,
@@ -1317,6 +1319,80 @@ fun MagazineProfileScreen(
                         )
                     }
 
+                    SectionLabel("Cinematic & Anime Themes")
+                    val selectTheme: (ThemeMode) -> Unit = { picked ->
+                        if (themeSettings.themeMode != picked) {
+                            FeedbackManager.playUiSelect()
+                            onSelectThemeMode(picked)
+                        }
+                    }
+                    AppearancePillCard(
+                        title = "Avengers: Doomsday",
+                        subtitle = ThemeMode.DOOMSDAY.subtitle,
+                        swatchBg = morganColorsForMode(ThemeMode.DOOMSDAY).canvas,
+                        swatchAccent = morganColorsForMode(ThemeMode.DOOMSDAY).primary,
+                        selected = themeSettings.themeMode == ThemeMode.DOOMSDAY,
+                        onClick = { selectTheme(ThemeMode.DOOMSDAY) },
+                        modifier = Modifier.fillMaxWidth().testTag("profile_theme_doomsday_card")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val narutoPalette = morganColorsForMode(ThemeMode.NARUTO)
+                        AppearancePillCard(
+                            title = ThemeMode.NARUTO.fullTitle,
+                            subtitle = ThemeMode.NARUTO.subtitle,
+                            swatchBg = narutoPalette.canvas,
+                            swatchAccent = narutoPalette.primary,
+                            selected = themeSettings.themeMode == ThemeMode.NARUTO,
+                            onClick = { selectTheme(ThemeMode.NARUTO) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_theme_naruto_card")
+                        )
+                        val dunePalette = morganColorsForMode(ThemeMode.DUNE)
+                        AppearancePillCard(
+                            title = ThemeMode.DUNE.fullTitle,
+                            subtitle = ThemeMode.DUNE.subtitle,
+                            swatchBg = dunePalette.canvas,
+                            swatchAccent = dunePalette.primary,
+                            selected = themeSettings.themeMode == ThemeMode.DUNE,
+                            onClick = { selectTheme(ThemeMode.DUNE) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_theme_dune_card")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val lotrPalette = morganColorsForMode(ThemeMode.LOTR)
+                        AppearancePillCard(
+                            title = ThemeMode.LOTR.fullTitle,
+                            subtitle = ThemeMode.LOTR.subtitle,
+                            swatchBg = lotrPalette.canvas,
+                            swatchAccent = lotrPalette.primary,
+                            selected = themeSettings.themeMode == ThemeMode.LOTR,
+                            onClick = { selectTheme(ThemeMode.LOTR) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_theme_lotr_card")
+                        )
+                        val inceptionPalette = morganColorsForMode(ThemeMode.INCEPTION)
+                        AppearancePillCard(
+                            title = ThemeMode.INCEPTION.fullTitle,
+                            subtitle = ThemeMode.INCEPTION.subtitle,
+                            swatchBg = inceptionPalette.canvas,
+                            swatchAccent = inceptionPalette.primary,
+                            selected = themeSettings.themeMode == ThemeMode.INCEPTION,
+                            onClick = { selectTheme(ThemeMode.INCEPTION) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_theme_inception_card")
+                        )
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     SettingsDisclosureRow(
                         title = "Chat window themes",
@@ -1326,58 +1402,34 @@ fun MagazineProfileScreen(
                         tag = "profile_chat_themes_disclosure"
                     )
                     if (showChatThemes) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        AppearancePillCard(
-                            title = "Midnight Carnival",
-                            subtitle = "Default for chats · Ocean blue, neon mint & carnival art",
-                            swatchBg = CarnivalSurface,
-                            swatchAccent = CarnivalPrimary,
-                            selected = themeSettings.chatTheme == MorganChatTheme.MIDNIGHT_CARNIVAL,
-                            onClick = {
-                                if (themeSettings.chatTheme != MorganChatTheme.MIDNIGHT_CARNIVAL) {
-                                    FeedbackManager.playUiSelect()
+                        MorganChatTheme.entries.chunked(2).forEach { rowOptions ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                rowOptions.forEach { option ->
+                                    val (previewCanvas, previewOutgoing) = chatThemePreviewColors(option)
+                                    AppearancePillCard(
+                                        title = option.displayLabel,
+                                        subtitle = option.subtitle,
+                                        swatchBg = previewCanvas,
+                                        swatchAccent = previewOutgoing,
+                                        selected = themeSettings.chatTheme == option,
+                                        onClick = {
+                                            if (themeSettings.chatTheme != option) {
+                                                FeedbackManager.playUiSelect()
+                                            }
+                                            onSelectChatTheme(option)
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("chat_theme_option_${option.name.lowercase()}")
+                                    )
                                 }
-                                onSelectChatTheme(MorganChatTheme.MIDNIGHT_CARNIVAL)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("profile_chat_theme_carnival_card")
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            AppearancePillCard(
-                                title = "Espresso Dark",
-                                subtitle = "Warm charcoal & terracotta",
-                                swatchBg = EspressoCanvas,
-                                swatchAccent = EspressoPrimary,
-                                selected = themeSettings.chatTheme == MorganChatTheme.ESPRESSO_DARK,
-                                onClick = {
-                                    if (themeSettings.chatTheme != MorganChatTheme.ESPRESSO_DARK) {
-                                        FeedbackManager.playUiSelect()
-                                    }
-                                    onSelectChatTheme(MorganChatTheme.ESPRESSO_DARK)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("profile_chat_theme_espresso_card")
-                            )
-                            AppearancePillCard(
-                                title = "Oat Paper Light",
-                                subtitle = "Oat paper & deep matcha",
-                                swatchBg = OatCanvas,
-                                swatchAccent = OatPrimary,
-                                selected = themeSettings.chatTheme == MorganChatTheme.OAT_LIGHT,
-                                onClick = {
-                                    if (themeSettings.chatTheme != MorganChatTheme.OAT_LIGHT) {
-                                        FeedbackManager.playUiSelect()
-                                    }
-                                    onSelectChatTheme(MorganChatTheme.OAT_LIGHT)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("profile_chat_theme_oat_card")
-                            )
+                                if (rowOptions.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
                 }

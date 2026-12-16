@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +15,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -96,6 +99,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -109,6 +113,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.ChatMessage
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
@@ -116,6 +121,7 @@ import com.example.data.ConnectionStatus
 import com.example.data.FeedbackManager
 import com.example.data.MediaItem
 import com.example.data.MorganChatTheme
+import com.example.data.ThemeMode
 import com.example.data.UserPresenceInfo
 import com.example.data.UserProfile
 import com.example.data.feedback.FeedbackEventKind
@@ -130,7 +136,9 @@ import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.SlidingFilterPillBar
 import com.example.ui.theme.SlidingFilterPillItem
+import com.example.ui.theme.chatThemePreviewColors
 import com.example.ui.theme.morganBounceClick
+import com.example.ui.theme.profileAccentForTheme
 import com.example.ui.theme.withTabularDigits
 import java.time.Instant
 import java.time.ZoneId
@@ -151,7 +159,7 @@ private val REPORT_REASONS = listOf(
     "Fake Account"
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ContactProfileScreen(
     contact: UserProfile,
@@ -204,6 +212,8 @@ fun ContactProfileScreen(
     val displayName = contact.displayName.ifBlank {
         contact.username.ifBlank { "Morgan User" }
     }
+    val peerThemeMode = remember(contact.theme) { ThemeMode.fromStored(contact.theme) }
+    val peerSig = remember(peerThemeMode) { profileAccentForTheme(peerThemeMode) }
     val rawHandle = contact.username.trim().removePrefix("@")
     val handleLabel = if (rawHandle.isNotBlank()) "@$rawHandle" else ""
     val avatarUrl = if (isBlockedByThem) {
@@ -439,12 +449,55 @@ fun ContactProfileScreen(
                         cornerRadius = 22.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .morganEngraving(colors, compact = true).padding(18.dp).morganArrival(),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                peerSig.accentColor.copy(
+                                                    alpha = if (colors.isDark) 0.16f else 0.11f
+                                                ),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                            )
+                            peerSig.headerDrawableRes?.let { headerRes ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(178.dp)
+                                ) {
+                                    Image(
+                                        painter = painterResource(headerRes),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        alpha = 0.16f,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(
+                                                        Color.Transparent,
+                                                        colors.surface.copy(alpha = 0.58f),
+                                                        colors.surface
+                                                    )
+                                                )
+                                            )
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .morganEngraving(colors, compact = true).padding(18.dp).morganArrival(),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
                             // Top Row: 78.dp Squircle Avatar + 3-column tabular stats (Followers | Following | Matches)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -452,14 +505,14 @@ fun ContactProfileScreen(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 val rimGradient = Brush.linearGradient(
-                                    colors = listOf(colors.primary, colors.accentGold)
+                                    colors = listOf(peerSig.accentColor, peerSig.secondaryColor)
                                 )
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .size(84.dp)
                                         .clip(MorganSquircleShape)
-                                        .border(2.dp, rimGradient, MorganSquircleShape)
+                                        .border(1.75.dp, rimGradient, MorganSquircleShape)
                                         .padding(3.dp)
                                         .clickable(enabled = avatarUrl.isNotBlank()) {
                                             FeedbackManager.playUiTap()
@@ -555,9 +608,9 @@ fun ContactProfileScreen(
                                     }
                                 }
 
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     if (handleLabel.isNotBlank()) {
                                         Surface(
@@ -590,6 +643,34 @@ fun ContactProfileScreen(
                                                     modifier = Modifier.size(11.dp)
                                                 )
                                             }
+                                        }
+                                    }
+
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = peerSig.accentColor.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, peerSig.accentColor.copy(alpha = 0.40f)),
+                                        modifier = Modifier.testTag("contact_profile_theme_badge")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(peerSig.accentColor)
+                                            )
+                                            Text(
+                                                text = peerSig.label,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.SemiBold
+                                                ),
+                                                color = colors.textPrimary,
+                                                maxLines = 1
+                                            )
                                         }
                                     }
 
@@ -846,6 +927,7 @@ fun ContactProfileScreen(
                                 }
                             }
                         }
+                    }
                     }
 
                     // 2. 4-TILE QUICK-ACTION GLASS ROW (Voice, Play, Search, Mute)
@@ -1725,11 +1807,7 @@ fun ContactProfileScreen(
                 )
                 MorganChatTheme.entries.forEach { option ->
                     val selected = chatTheme == option
-                    val swatch = when (option) {
-                        MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF39D2A2)
-                        MorganChatTheme.ESPRESSO_DARK -> Color(0xFFD96B43)
-                        MorganChatTheme.OAT_LIGHT -> Color(0xFFE5C9A8)
-                    }
+                    val (previewCanvas, previewOutgoing) = chatThemePreviewColors(option)
                     Surface(
                         onClick = {
                             if (!selected) FeedbackManager.playUiSelect()
@@ -1740,7 +1818,9 @@ fun ContactProfileScreen(
                         shape = RoundedCornerShape(16.dp),
                         color = if (selected) colors.primaryContainer else colors.surfaceElevated,
                         border = if (selected) BorderStroke(1.2.dp, colors.primary) else null,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_theme_option_${option.name.lowercase()}")
                     ) {
                         Row(
                             modifier = Modifier
@@ -1751,10 +1831,19 @@ fun ContactProfileScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(swatch)
-                            )
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(previewCanvas)
+                                    .border(1.dp, colors.hairline, RoundedCornerShape(9.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(previewOutgoing)
+                                )
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = option.displayLabel,

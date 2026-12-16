@@ -2072,10 +2072,10 @@ private fun SnakesStatusTicker(
 ) {
     val colors = MorganTheme.colors
     val accent = when (eventType) {
-        SnakesEventType.LADDER -> colors.secondary
-        SnakesEventType.SNAKE, SnakesEventType.TRIPLE_ONE, SnakesEventType.TRIPLE_SIX -> colors.danger
-        SnakesEventType.BUMP, SnakesEventType.BOUNCE, SnakesEventType.LOCKED_NEED_ONE -> colors.accentGold
-        else -> colors.primary
+        SnakesEventType.LADDER -> Color(0xFF315DA8) // cobalt: upward move
+        SnakesEventType.SNAKE, SnakesEventType.TRIPLE_ONE, SnakesEventType.TRIPLE_SIX -> Color(0xFFD94836)
+        SnakesEventType.BUMP, SnakesEventType.BOUNCE, SnakesEventType.LOCKED_NEED_ONE -> Color(0xFFC28A19)
+        else -> Color(0xFF315DA8)
     }
     Surface(
         shape = RoundedCornerShape(10.dp),

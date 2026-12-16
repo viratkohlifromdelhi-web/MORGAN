@@ -580,6 +580,7 @@ class DotsRepository {
                 val list = mutableListOf<DotsOpenRoomSummary>()
                 for (child in snapshot.children) {
                     val code = child.key ?: continue
+                    if (code.startsWith("SP_")) continue
                     val room = parseRoom(child, code)
                     if (room.meta.statusEnum != DotsRoomStatus.WAITING) continue
                     if (room.players.isEmpty() || room.players.size >= room.meta.maxPlayers) continue

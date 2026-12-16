@@ -154,6 +154,17 @@ fun LudoLobbyScreen(
     onDotsCreateRoom: () -> Unit = {},
     onDotsJoinRoom: (String) -> Unit = {},
     onDotsDismissError: () -> Unit = {},
+    strikePitchLobbyState: com.example.strikepitch.StrikePitchLobbyUiState = com.example.strikepitch.StrikePitchLobbyUiState(),
+    onStrikePitchJoinCodeChanged: (String) -> Unit = {},
+    onStrikePitchCreateRoom: (
+        stadium: com.example.strikepitch.StrikePitchStadium,
+        p1Club: com.example.strikepitch.StrikePitchClub,
+        p2Club: com.example.strikepitch.StrikePitchClub,
+        powerUps: Boolean
+    ) -> Unit = { _, _, _, _ -> },
+    onStrikePitchJoinRoom: (String, com.example.strikepitch.StrikePitchClub) -> Unit = { _, _ -> },
+    onStrikePitchDismissError: () -> Unit = {},
+    onLaunchStrikePitch: (com.example.strikepitch.StrikePitchLaunchConfig) -> Unit = {},
     rivalryBadgeText: String? = null,
     modifier: Modifier = Modifier
 ) {
@@ -310,53 +321,13 @@ fun LudoLobbyScreen(
                 onClick = onBack,
                 modifier = Modifier.testTag("ludo_lobby_back_button")
             )
-            LudoTopBarEmblem(hasActiveRoom = isInWaitingRoom, size = 26.dp)
-            val activeHubHeaderIdx = if (isInWaitingRoom || hasRoomError || isLoadingActiveRoom) 0 else selectedGameHub
-            val hubHeaderTitle = when (activeHubHeaderIdx) {
-                1 -> "Snakes & Ladders"
-                2 -> "Chess Arena"
-                3 -> "Dots & Boxes"
-                else -> "Ludo Arena"
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = hubHeaderTitle,
-                    modifier = Modifier.morganArrival(),
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontFamily = com.example.ui.theme.MorganEditorial,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 25.sp
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(colors.secondary)
-                    )
-                    Text(
-                        text = stringResource(R.string.ludo_live_badge),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp
-                        ),
-                        color = colors.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
+            Text(
+                text = if (isInWaitingRoom || hasRoomError || isLoadingActiveRoom) "Ludo" else "Games",
+                modifier = Modifier.weight(1f).morganArrival(),
+                fontFamily = com.example.ui.theme.MorganEditorial,
+                fontSize = 27.sp, color = colors.textPrimary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
             // Quick-access Community Music Vault chip (browse & upload MP3s before joining a match)
             var showGamesHubVaultSheet by remember { mutableStateOf(false) }
             val hubDjPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
@@ -424,23 +395,11 @@ fun LudoLobbyScreen(
                     .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Unified 4-Way Games Hub Segmented Pill: Ludo | Snakes | Chess | Dots
                 if (!isInWaitingRoom && !hasRoomError && !isLoadingActiveRoom) {
-                    val gameTabs = androidx.compose.runtime.remember {
-                        listOf("Ludo", "Snakes", "Chess", "Dots").map { name ->
-                            val tag = "hub_tab_" + name.lowercase()
-                            com.example.ui.theme.SlidingFilterPillItem(key = tag, label = name, testTag = tag)
-                        }
+                    com.example.ui.theme.GameBanners(effectiveHub) { index ->
+                        FeedbackManager.playUiTap()
+                        onSelectGameHub(index)
                     }
-                    com.example.ui.theme.SlidingFilterPillBar(
-                        items = gameTabs,
-                        selectedIndex = effectiveHub,
-                        onSelect = onSelectGameHub,
-                        contentPadding = PaddingValues(horizontal = 2.dp),
-                        itemSpacing = 6.dp,
-                        pillHeight = 44.dp,
-                        modifier = Modifier.fillMaxWidth().testTag("games_hub_switcher")
-                    )
                 }
 
                 if (effectiveHub == 1) {
@@ -482,6 +441,15 @@ fun LudoLobbyScreen(
                         onCreateRoom = onDotsCreateRoom,
                         onJoinRoom = onDotsJoinRoom,
                         onDismissError = onDotsDismissError
+                    )
+                } else if (effectiveHub == 4) {
+                    com.example.strikepitch.StrikePitchLobbySection(
+                        onLaunch = onLaunchStrikePitch,
+                        lobbyState = strikePitchLobbyState,
+                        onJoinCodeChanged = onStrikePitchJoinCodeChanged,
+                        onCreateOnlineRoom = onStrikePitchCreateRoom,
+                        onJoinOnlineRoom = onStrikePitchJoinRoom,
+                        onDismissOnlineError = onStrikePitchDismissError
                     )
                 } else {
                 if (boardState.debugBanner != null) {

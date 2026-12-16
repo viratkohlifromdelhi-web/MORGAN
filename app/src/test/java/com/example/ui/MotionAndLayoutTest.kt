@@ -71,6 +71,128 @@ class MotionAndLayoutTest {
     val compose = createComposeRule()
 
     @Test
+    fun eclipseThemePersistsAndCyclesWithoutChangingLegacyKeys() {
+        val modes = com.example.data.ThemeMode.entries
+        for (mode in modes) {
+            assertEquals(mode, com.example.data.ThemeMode.fromStored(mode.name))
+            var walked = mode
+            repeat(modes.size) { walked = walked.next() }
+            assertEquals(mode, walked)
+        }
+        val cinematicModes = listOf(
+            com.example.data.ThemeMode.DOOMSDAY,
+            com.example.data.ThemeMode.NARUTO,
+            com.example.data.ThemeMode.DUNE,
+            com.example.data.ThemeMode.LOTR,
+            com.example.data.ThemeMode.INCEPTION
+        )
+        val distinctPrimaries = cinematicModes.map { mode ->
+            val palette = com.example.ui.theme.morganColorsForMode(mode)
+            assertTrue("${mode.name} isCinematicTheme", palette.isCinematicTheme)
+            assertTrue("${mode.name} primary contrast", contrastRatio(palette.primary, palette.onPrimary) >= 4.5)
+            assertTrue("${mode.name} textPrimary contrast", contrastRatio(palette.textPrimary, palette.canvas) >= 4.5)
+            assertTrue("${mode.name} textSecondary contrast", contrastRatio(palette.textSecondary, palette.surfaceElevated) >= 4.5)
+            palette.primary
+        }.toSet()
+        assertEquals(cinematicModes.size, distinctPrimaries.size)
+    }
+
+    @Test
+    fun eclipseFollowsAppAndRespectsPaperChat() {
+        val mode = androidx.compose.runtime.mutableStateOf(com.example.data.ThemeMode.DOOMSDAY)
+        val chat = androidx.compose.runtime.mutableStateOf(com.example.data.MorganChatTheme.MIDNIGHT_CARNIVAL)
+        compose.setContent {
+            MorganTheme(themeSettings = com.example.data.ThemeSettings(themeMode = mode.value)) {
+                com.example.ui.theme.MorganChatWindowTheme(chatTheme = chat.value) {
+                    val palette = MorganTheme.colors
+                    androidx.compose.material3.Text(when {
+                        palette.isDoomsday -> "Eclipse"
+                        palette.isDark -> "Valley"
+                        else -> "Paper"
+                    })
+                }
+            }
+        }
+        compose.onNodeWithText("Eclipse").assertIsDisplayed()
+        compose.runOnIdle { chat.value = com.example.data.MorganChatTheme.OAT_LIGHT }
+        compose.onNodeWithText("Paper").assertIsDisplayed()
+        compose.runOnIdle {
+            chat.value = com.example.data.MorganChatTheme.MIDNIGHT_CARNIVAL
+            mode.value = com.example.data.ThemeMode.ESPRESSO_DARK
+        }
+        compose.onNodeWithText("Valley").assertIsDisplayed()
+    }
+
+    @Test
+    fun gameBannersSwitchAtLargeFontScale() {
+        val selected = androidx.compose.runtime.mutableIntStateOf(0)
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true,
+                LocalDensity provides Density(LocalDensity.current.density, 1.6f)) {
+                com.example.ui.theme.GameBanners(selected.intValue) { selected.intValue = it }
+            }
+        }
+        listOf("snakes", "chess", "dots", "strike", "ludo").forEach { tag ->
+            compose.onNodeWithTag("hub_tab_$tag").assertIsDisplayed().performClick().assertIsSelected()
+        }
+    }
+
+    @Test
+    fun strikePitchLobbyLaunchesSoloAndCustomWithoutLocal2p() {
+        val launched = mutableListOf<com.example.strikepitch.StrikePitchLaunchConfig>()
+        compose.setContent {
+            MorganTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    com.example.strikepitch.StrikePitchLobbySection(onLaunch = { launched.add(it) })
+                }
+            }
+        }
+        compose.onNodeWithTag("strike_p1_club_fcb").performScrollTo().performClick()
+        compose.onNodeWithTag("strike_p2_club_rma").performScrollTo().performClick()
+        compose.onNodeWithTag("strike_stadium_neon").performScrollTo().performClick()
+        compose.onNodeWithTag("strike_diff_world").performScrollTo().performClick()
+        compose.onNodeWithTag("strike_pitch_play_1p_button").performScrollTo().performClick()
+        compose.onNodeWithTag("strike_pitch_customize_button").performScrollTo().performClick()
+        compose.onNodeWithTag("strike_pitch_play_2p_button").assertDoesNotExist()
+        compose.onNodeWithTag("strike_pitch_create_room_button").assertExists()
+        compose.waitForIdle()
+        assertEquals(2, launched.size)
+        assertEquals(com.example.strikepitch.StrikePitchMode.SOLO_AI, launched[0].mode)
+        assertEquals(com.example.strikepitch.StrikePitchClub.BARCELONA, launched[0].p1Club)
+        assertEquals(com.example.strikepitch.StrikePitchClub.REAL_MADRID, launched[0].p2Club)
+        assertEquals(com.example.strikepitch.StrikePitchStadium.NEON, launched[0].stadium)
+        assertEquals(com.example.strikepitch.StrikePitchDifficulty.WORLD_CLASS, launched[0].difficulty)
+        assertTrue(launched[0].autoStart)
+        assertTrue(launched[1].mode == com.example.strikepitch.StrikePitchMode.SOLO_AI)
+        assertEquals(false, launched[1].autoStart)
+    }
+
+    @Test
+    fun strikePitchLobbyOnlineCreateAndJoinCallbacksWork() {
+        var createdClub: com.example.strikepitch.StrikePitchClub? = null
+        var joinedPair: Pair<String, com.example.strikepitch.StrikePitchClub>? = null
+        compose.setContent {
+            MorganTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    com.example.strikepitch.StrikePitchLobbySection(
+                        onLaunch = {},
+                        lobbyState = com.example.strikepitch.StrikePitchLobbyUiState(joinCodeInput = "AB12CD"),
+                        onCreateOnlineRoom = { _, p1, _, _ -> createdClub = p1 },
+                        onJoinOnlineRoom = { code, club -> joinedPair = code to club }
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("strike_p1_club_ars").performScrollTo().performClick()
+        compose.onNodeWithTag("strike_pitch_create_room_button").performScrollTo().performClick()
+        compose.onNodeWithTag("strike_pitch_join_room_button").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(com.example.strikepitch.StrikePitchClub.ARSENAL, createdClub)
+        assertEquals("AB12CD", joinedPair?.first)
+        assertEquals(com.example.strikepitch.StrikePitchClub.ARSENAL, joinedPair?.second)
+    }
+
+    @Test
     fun launchBrandFitsSmallScreenWithMotionDisabled() {
         compose.setContent {
             CompositionLocalProvider(com.example.ui.theme.LocalReducedMotion provides true) {
