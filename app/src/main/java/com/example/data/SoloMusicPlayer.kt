@@ -223,13 +223,22 @@ object SoloMusicPlayer {
             }
             DjPlaybackStatus.PAUSED -> {
                 val generation = activeGeneration
-                _state.update { it.copy(status = DjPlaybackStatus.PLAYING) }
                 mainScope.launch {
                     val player = exoPlayer
-                    if (player == null) {
+                    if (player == null || player.playbackState == Player.STATE_IDLE) {
                         playTrack(track)
                         return@launch
                     }
+                    if (player.playbackState == Player.STATE_ENDED) {
+                        runCatching { player.seekTo(0L) }
+                        _progress.update { it.copy(positionMs = 0L) }
+                    }
+                    val nextStatus = if (player.playbackState == Player.STATE_BUFFERING) {
+                        DjPlaybackStatus.BUFFERING
+                    } else {
+                        DjPlaybackStatus.PLAYING
+                    }
+                    _state.update { it.copy(status = nextStatus, toastMessage = null) }
                     runCatching {
                         player.volume = (current.volume / 100f).coerceIn(0f, 1f)
                         player.play()
@@ -425,11 +434,15 @@ object SoloMusicPlayer {
                 error
             )
 
-            // Automatic recovery #1: For Vault MP3s, download to disk cache and play locally.
+            // Automatic recovery #1: For Vault MP3s, evict any corrupt local cache and download fresh copy.
             if (!activeRetryAttempted && track != null && ctx != null && track.sourceType == DjSourceType.VAULT && track.streamUrl.isNotBlank()) {
                 activeRetryAttempted = true
+                val failedSource = activeSourceUsed
                 ioScope.launch {
                     val cacheName = SharedMusicRepository.cacheFileName(track.id)
+                    if (!failedSource.startsWith("http", ignoreCase = true)) {
+                        MediaFileCache.evictNamedFile(ctx, cacheName)
+                    }
                     val localFile = MediaFileCache.getOrDownloadNamedFile(
                         context = ctx,
                         fileName = cacheName,
@@ -437,11 +450,13 @@ object SoloMusicPlayer {
                     )
                     if (playbackGeneration.get() != generation) return@launch
                     if (localFile != null && localFile.exists() && localFile.length() > 0L) {
+                        val fileUri = Uri.fromFile(localFile)
+                        activeSourceUsed = fileUri.toString()
                         withContext(Dispatchers.Main.immediate) {
                             if (playbackGeneration.get() != generation) return@withContext
                             startExoPlaybackOnMain(
                                 context = ctx,
-                                mediaUri = Uri.fromFile(localFile),
+                                mediaUri = fileUri,
                                 track = track,
                                 volumePercent = _state.value.volume,
                                 generation = generation

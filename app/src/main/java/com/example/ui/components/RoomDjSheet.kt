@@ -66,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -1656,7 +1657,10 @@ private fun IsolatedSoloSeekRow(
     val progress by SoloMusicPlayer.progress.collectAsStateWithLifecycle()
     val effectiveDuration = progress.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
     val durationFloat = effectiveDuration.coerceAtLeast(1L).toFloat()
-    val positionFloat = progress.positionMs.coerceIn(0L, effectiveDuration.coerceAtLeast(0L)).toFloat()
+    var isDragging by remember { mutableStateOf(false) }
+    var dragPositionMs by remember { mutableLongStateOf(0L) }
+    val shownPositionMs = if (isDragging) dragPositionMs else progress.positionMs
+    val positionFloat = shownPositionMs.coerceIn(0L, effectiveDuration.coerceAtLeast(0L)).toFloat()
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1664,7 +1668,7 @@ private fun IsolatedSoloSeekRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = SoloMusicPlayer.formatMillis(progress.positionMs),
+            text = SoloMusicPlayer.formatMillis(shownPositionMs),
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp
@@ -1675,7 +1679,15 @@ private fun IsolatedSoloSeekRow(
         SlimDjSlider(
             value = positionFloat,
             valueRange = 0f..durationFloat,
-            onValueChange = { onSeekSolo(it.toLong()) },
+            onValueChange = {
+                isDragging = true
+                dragPositionMs = it.toLong()
+            },
+            onValueChangeFinished = {
+                val commitMs = dragPositionMs
+                isDragging = false
+                onSeekSolo(commitMs)
+            },
             activeColor = palette.accent,
             inactiveColor = palette.surfaceInput,
             thumbColor = palette.accent,
@@ -1707,10 +1719,12 @@ private fun SlimDjSlider(
     activeColor: Color,
     inactiveColor: Color,
     thumbColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onValueChangeFinished: (() -> Unit)? = null
 ) {
     val latestRange by rememberUpdatedState(valueRange)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
 
@@ -1725,10 +1739,14 @@ private fun SlimDjSlider(
                     val frac = ((offset.x - pad) / usable).coerceIn(0f, 1f)
                     val target = latestRange.start + frac * (latestRange.endInclusive - latestRange.start)
                     latestOnValueChange(target)
+                    latestOnValueChangeFinished?.invoke()
                 }
             }
             .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, _ ->
+                detectHorizontalDragGestures(
+                    onDragEnd = { latestOnValueChangeFinished?.invoke() },
+                    onDragCancel = { latestOnValueChangeFinished?.invoke() }
+                ) { change, _ ->
                     change.consume()
                     val width = size.width.toFloat().coerceAtLeast(1f)
                     val pad = 6.dp.toPx()

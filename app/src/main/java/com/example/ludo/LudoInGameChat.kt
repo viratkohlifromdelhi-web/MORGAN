@@ -50,12 +50,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.GifBox
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -803,7 +803,7 @@ fun LudoInGameChatModalSheet(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Rounded.GifBox,
+                            imageVector = Icons.Outlined.GifBox,
                             contentDescription = "Open GIF and Stickers picker",
                             tint = colors.primary,
                             modifier = Modifier.size(19.dp)
@@ -1431,7 +1431,7 @@ fun LudoDockedChatPanel(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Rounded.GifBox,
+                            imageVector = Icons.Outlined.GifBox,
                             contentDescription = "Open GIF and Stickers picker",
                             tint = colors.primary,
                             modifier = Modifier.size(20.dp)

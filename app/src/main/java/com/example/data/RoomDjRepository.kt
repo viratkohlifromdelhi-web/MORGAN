@@ -69,7 +69,7 @@ data class LocalDjControlState(
     val activeTrack: DjTrack? = null,
     val activeChannelId: String? = null,
     val status: DjPlaybackStatus = DjPlaybackStatus.IDLE,
-    val musicVolume: Int = 30,
+    val musicVolume: Int = 55,
     val toastMessage: String? = null
 ) {
     val isBroadcasting: Boolean
@@ -146,10 +146,20 @@ object RoomDjRepository {
             .build()
     }
 
+    internal fun isPlaylistStreamUrl(url: String): Boolean {
+        val path = url.substringBefore('?').substringBefore('#').trim().lowercase()
+        return path.endsWith(".m3u8") ||
+            path.endsWith(".pls") ||
+            path.endsWith(".m3u") ||
+            path.endsWith(".asx") ||
+            path.endsWith(".xspf")
+    }
+
     /**
      * Resolves HTTP 301/302/307/308 redirects (such as Audius `/v1/tracks/{id}/stream` and
      * Radio Browser redirectors) to their final direct media URL without downloading the body.
-     * Falls back cleanly to [rawUrl] if resolution fails or the source is a local file path.
+     * Falls back cleanly to [rawUrl] if resolution fails, returns an error status, resolves to
+     * a playlist manifest, or the source is a local file path.
      */
     suspend fun resolvePlayableStreamUrl(rawUrl: String): String = withContext(Dispatchers.IO) {
         val clean = rawUrl.trim()
@@ -168,13 +178,30 @@ object RoomDjRepository {
                 .build()
             httpClient.newCall(req).execute().use { response ->
                 val finalUrl = response.request.url.toString().trim()
-                if (finalUrl.startsWith("http://", ignoreCase = true) ||
+                val isHttp = finalUrl.startsWith("http://", ignoreCase = true) ||
                     finalUrl.startsWith("https://", ignoreCase = true)
-                ) {
-                    finalUrl
-                } else {
-                    clean
+                if (response.isSuccessful || response.code == 206) {
+                    return@runCatching if (isHttp && !isPlaylistStreamUrl(finalUrl)) finalUrl else clean
                 }
+                if (response.code in setOf(400, 403, 405, 416, 501)) {
+                    val headReq = Request.Builder()
+                        .url(clean)
+                        .header("User-Agent", RADIO_USER_AGENT)
+                        .header("Icy-MetaData", "0")
+                        .head()
+                        .build()
+                    httpClient.newCall(headReq).execute().use { headResp ->
+                        val headFinal = headResp.request.url.toString().trim()
+                        val headIsHttp = headFinal.startsWith("http://", ignoreCase = true) ||
+                            headFinal.startsWith("https://", ignoreCase = true)
+                        return@runCatching if (headResp.isSuccessful && headIsHttp && !isPlaylistStreamUrl(headFinal)) {
+                            headFinal
+                        } else {
+                            clean
+                        }
+                    }
+                }
+                clean
             }
         }.onFailure { err ->
             Log.d(TAG, "Stream URL redirect pre-resolve fallback for $clean: ${err.message}")

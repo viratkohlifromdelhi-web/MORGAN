@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -91,6 +90,7 @@ import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.MorganTonalTextField
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
+import com.example.ui.theme.safeCutoutTopPadding
 
 private data class GroupMemberEntry(
     val uid: String,
@@ -235,7 +235,7 @@ fun GroupInfoScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.canvas)
-                    .statusBarsPadding()
+                    .safeCutoutTopPadding(extraTop = 4.dp)
             ) {
                 Row(
                     modifier = Modifier

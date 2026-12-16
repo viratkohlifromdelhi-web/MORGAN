@@ -59,6 +59,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GifBox
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Videocam
@@ -67,7 +68,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FiberManualRecord
-import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Poll
@@ -329,7 +329,7 @@ fun FloatingPillComposer(
                     }
                     item(key = "quick_gif_sticker") {
                         QuickMediaActionTile(
-                            icon = Icons.Rounded.GifBox,
+                            icon = Icons.Outlined.GifBox,
                             label = "GIF/Sticker",
                             tint = colors.accentGold,
                             onClick = {
@@ -736,7 +736,7 @@ fun FloatingPillComposer(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.GifBox,
+                                            imageVector = Icons.Outlined.GifBox,
                                             contentDescription = stringResource(R.string.chats_gif_desc),
                                             tint = trailingIconTint,
                                             modifier = Modifier.size(21.dp)

@@ -202,6 +202,9 @@ object VoiceCallManager {
     private val djPlaybackGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile
+    private var mixStartedGeneration: Long = 0L
+
+    @Volatile
     private var activeDjMixSource: String = ""
 
     @Volatile
@@ -594,6 +597,7 @@ object VoiceCallManager {
         }
 
         val generation = djPlaybackGeneration.incrementAndGet()
+        mixStartedGeneration = 0L
         activeDjRetryAttempted = false
         activeDjUsername = safeDjName
 
@@ -646,13 +650,17 @@ object VoiceCallManager {
 
             if (startCode == 0 || djPlaybackGeneration.get() != generation) return@launch
 
-            // Automatic Vault fallback: if remote URL couldn't open directly, cache to local disk and retry.
+            // Automatic Vault fallback: if remote URL or stale cached file couldn't open, refresh disk cache and retry.
             val ctx = appContext
             if (track.sourceType == DjSourceType.VAULT && ctx != null && track.streamUrl.isNotBlank()) {
                 activeDjRetryAttempted = true
+                val cacheName = SharedMusicRepository.cacheFileName(track.id)
+                if (!resolvedSource.startsWith("http", ignoreCase = true)) {
+                    MediaFileCache.evictNamedFile(ctx, cacheName)
+                }
                 val localFile = MediaFileCache.getOrDownloadNamedFile(
                     context = ctx,
-                    fileName = SharedMusicRepository.cacheFileName(track.id),
+                    fileName = cacheName,
                     rawUrl = track.streamUrl
                 )
                 if (djPlaybackGeneration.get() != generation) return@launch
@@ -668,11 +676,28 @@ object VoiceCallManager {
                 }
             }
 
+            // Automatic fallback #2: If pre-resolved URL differed from original streamUrl, retry original once.
+            if (!activeDjRetryAttempted &&
+                track.streamUrl.isNotBlank() &&
+                !resolvedSource.equals(track.streamUrl, ignoreCase = true)
+            ) {
+                activeDjRetryAttempted = true
+                activeDjMixSource = track.streamUrl
+                val retryCode = startAgoraMixIfCurrent(
+                    source = track.streamUrl,
+                    cycle = cycle,
+                    volume = _djState.value.musicVolume.coerceIn(0, 100),
+                    generation = generation
+                )
+                if (retryCode == 0 || djPlaybackGeneration.get() != generation) return@launch
+            }
+
             Log.w(TAG, "Agora startAudioMixing failed with code=$startCode for ${track.title} ($resolvedSource)")
             synchronized(engineLock) {
                 runCatching { rtcEngine?.stopAudioMixing() }
             }
             if (djPlaybackGeneration.get() == generation) {
+                mixStartedGeneration = 0L
                 clearDjStateFromRtdb()
                 _djState.value = LocalDjControlState(
                     musicVolume = _djState.value.musicVolume,
@@ -689,15 +714,19 @@ object VoiceCallManager {
         generation: Long
     ): Int {
         synchronized(engineLock) {
-            if (djPlaybackGeneration.get() != generation || !_state.value.isInVoice) return 0
+            if (djPlaybackGeneration.get() != generation || !_state.value.isInVoice) return -1
             val engine = rtcEngine ?: return -1
             return runCatching {
+                mixStartedGeneration = generation
                 val code = engine.startAudioMixing(source, false, cycle)
                 if (code == 0) {
                     applyMixingVolumeLocked(engine, volume)
+                } else {
+                    mixStartedGeneration = 0L
                 }
                 code
             }.getOrElse { err ->
+                mixStartedGeneration = 0L
                 Log.e(TAG, "Agora startAudioMixing exception for $source", err)
                 -1
             }
@@ -747,6 +776,7 @@ object VoiceCallManager {
 
     fun stopDj() {
         djPlaybackGeneration.incrementAndGet()
+        mixStartedGeneration = 0L
         activeDjMixSource = ""
         val currentVolume = _djState.value.musicVolume
         synchronized(engineLock) {
@@ -829,7 +859,9 @@ object VoiceCallManager {
         isPlaying: Boolean,
         isBuffering: Boolean
     ) {
-        clearDjStateFromRtdb()
+        if (activeDjStateRef != null && activeDjStateRef?.key != sanitizedChannel) {
+            clearDjStateFromRtdb()
+        }
         runCatching {
             val ref = FirebaseProvider.rtdb()
                 .getReference(VOICE_DJ_STATE_ROOT)
@@ -1112,6 +1144,7 @@ object VoiceCallManager {
 
     fun leaveChannel() {
         djPlaybackGeneration.incrementAndGet()
+        mixStartedGeneration = 0L
         activeDjMixSource = ""
         synchronized(engineLock) {
             teardownAudioEngineLocked()
@@ -1524,6 +1557,9 @@ object VoiceCallManager {
                 }
                 Constants.CONNECTION_STATE_FAILED -> {
                     if (isFatalConnectionFailureReason(reason)) {
+                        djPlaybackGeneration.incrementAndGet()
+                        mixStartedGeneration = 0L
+                        activeDjMixSource = ""
                         synchronized(engineLock) {
                             teardownAudioEngineLocked()
                         }
@@ -1574,6 +1610,9 @@ object VoiceCallManager {
                 err == Constants.ERR_INVALID_TOKEN ||
                 err == Constants.ERR_TOKEN_EXPIRED
             ) {
+                djPlaybackGeneration.incrementAndGet()
+                mixStartedGeneration = 0L
+                activeDjMixSource = ""
                 synchronized(engineLock) {
                     teardownAudioEngineLocked()
                 }
@@ -1594,6 +1633,7 @@ object VoiceCallManager {
             val activeTrack = currentDj.activeTrack ?: return
             val channelId = currentDj.activeChannelId ?: _state.value.activeChannelId
             val generation = djPlaybackGeneration.get()
+            if (generation == 0L || mixStartedGeneration != generation) return
             when (state) {
                 Constants.AUDIO_MIXING_STATE_PLAYING -> {
                     synchronized(engineLock) {
@@ -1619,6 +1659,7 @@ object VoiceCallManager {
                 Constants.AUDIO_MIXING_STATE_STOPPED -> {
                     // Ignore transitional STOPPED events emitted while switching immediately to a new track.
                     if (currentDj.status == DjPlaybackStatus.PLAYING || currentDj.status == DjPlaybackStatus.PAUSED) {
+                        mixStartedGeneration = 0L
                         clearDjStateFromRtdb()
                         _djState.value = LocalDjControlState(musicVolume = currentDj.musicVolume)
                     }
@@ -1626,7 +1667,7 @@ object VoiceCallManager {
                 Constants.AUDIO_MIXING_STATE_FAILED -> {
                     Log.w(TAG, "Agora audio mixing failed (reason=$reason) for ${activeTrack.title} ($activeDjMixSource)")
 
-                    // Auto-recovery #1: For Vault MP3s, download to local disk cache and mix from local file.
+                    // Auto-recovery #1: For Vault MP3s, evict stale local cache if needed and download fresh copy.
                     val ctx = appContext
                     if (!activeDjRetryAttempted &&
                         activeTrack.sourceType == DjSourceType.VAULT &&
@@ -1634,10 +1675,15 @@ object VoiceCallManager {
                         activeTrack.streamUrl.isNotBlank()
                     ) {
                         activeDjRetryAttempted = true
+                        val failedSource = activeDjMixSource
                         djBgScope.launch {
+                            val cacheName = SharedMusicRepository.cacheFileName(activeTrack.id)
+                            if (!failedSource.startsWith("http", ignoreCase = true)) {
+                                MediaFileCache.evictNamedFile(ctx, cacheName)
+                            }
                             val localFile = MediaFileCache.getOrDownloadNamedFile(
                                 context = ctx,
-                                fileName = SharedMusicRepository.cacheFileName(activeTrack.id),
+                                fileName = cacheName,
                                 rawUrl = activeTrack.streamUrl
                             )
                             if (djPlaybackGeneration.get() != generation) return@launch
@@ -1649,9 +1695,10 @@ object VoiceCallManager {
                                     volume = _djState.value.musicVolume,
                                     generation = generation
                                 )
-                                if (code == 0) return@launch
+                                if (code == 0 || djPlaybackGeneration.get() != generation) return@launch
                             }
                             if (djPlaybackGeneration.get() == generation) {
+                                mixStartedGeneration = 0L
                                 synchronized(engineLock) {
                                     runCatching { rtcEngine?.stopAudioMixing() }
                                 }
@@ -1679,17 +1726,20 @@ object VoiceCallManager {
                             volume = currentDj.musicVolume,
                             generation = generation
                         )
-                        if (retryCode == 0) return
+                        if (retryCode == 0 || djPlaybackGeneration.get() != generation) return
                     }
 
-                    synchronized(engineLock) {
-                        runCatching { rtcEngine?.stopAudioMixing() }
+                    if (djPlaybackGeneration.get() == generation) {
+                        mixStartedGeneration = 0L
+                        synchronized(engineLock) {
+                            runCatching { rtcEngine?.stopAudioMixing() }
+                        }
+                        clearDjStateFromRtdb()
+                        _djState.value = LocalDjControlState(
+                            musicVolume = currentDj.musicVolume,
+                            toastMessage = DJ_STREAM_UNAVAILABLE_MSG
+                        )
                     }
-                    clearDjStateFromRtdb()
-                    _djState.value = LocalDjControlState(
-                        musicVolume = currentDj.musicVolume,
-                        toastMessage = DJ_STREAM_UNAVAILABLE_MSG
-                    )
                 }
             }
         }

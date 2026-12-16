@@ -56,7 +56,6 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -244,6 +243,7 @@ import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
 import com.example.ui.theme.morganBounceClick
+import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.withTabularDigits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -988,6 +988,16 @@ fun ConversationPane(
         channelVoiceParticipants.filter { it.uid != currentUserId }
     }
 
+    LaunchedEffect(isInThisChatVoice, channelVoiceParticipants, chat.participantIds) {
+        if (isInThisChatVoice) {
+            val uids = buildSet {
+                addAll(chat.participantIds)
+                channelVoiceParticipants.forEach { add(it.uid) }
+            }
+            VoiceCallManager.registerRoomParticipantUids(uids)
+        }
+    }
+
     LaunchedEffect(voiceState.errorMessage) {
         val err = voiceState.errorMessage ?: return@LaunchedEffect
         onShowSnackbar(err)
@@ -1095,7 +1105,7 @@ fun ConversationPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(topBarSurfaceColor)
-                    .statusBarsPadding()
+                    .safeCutoutTopPadding(extraTop = 4.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -3377,29 +3387,12 @@ private fun SwipeableMessageBubbleRow(
         }
     }
 
-    val resolvedMedia = precomputedResolvedMedia ?: remember(message.id, message.mediaItems, message.mediaUrls, message.mediaUrl, overrideMediaItems) {
-        overrideMediaItems ?: if (message.messageType == MessageType.IMAGE || message.messageType == MessageType.VIDEO) {
-            message.resolvedMediaItems()
-        } else {
-            emptyList()
-        }
-    }
+    val resolvedMedia = precomputedResolvedMedia
     val isCompactMediaGrid = !isDeleted && resolvedMedia.isNotEmpty()
     val isCaptionlessMedia = isCompactMediaGrid && (overrideMediaItems != null || message.text.isBlank())
 
     // Bubbleless large emoji-only messages (1..5 emojis only, no reply/forward/media)
-    val emojiOnlyCount = precomputedEmojiOnlyCount ?: remember(message.id, message.text, message.type, isDeleted, message.replyTo, message.forwarded, resolvedGameInvite) {
-        if (!isDeleted &&
-            !message.forwarded &&
-            message.messageType == MessageType.TEXT &&
-            message.replyTo == null &&
-            resolvedGameInvite == null
-        ) {
-            countEmojiOnlyGraphemes(message.text)
-        } else {
-            0
-        }
-    }
+    val emojiOnlyCount = if (isDeleted) 0 else precomputedEmojiOnlyCount
     val isBubblelessEmoji = emojiOnlyCount in 1..5
 
     val isRichMediaBubble = message.messageType != MessageType.TEXT || isDeleted
@@ -3846,13 +3839,14 @@ private fun SwipeableMessageBubbleRow(
                                         }
                                     }
 
-                                    if (hasNestedReply) {
+                                    val replyTarget = message.replyTo
+                                    if (!isDeleted && replyTarget != null) {
                                         NestedQuotedReplyBlock(
-                                            reply = message.replyTo!!,
+                                            reply = replyTarget,
                                             isOwnMessage = isOwnMessage,
                                             currentUserId = currentUserId,
                                             bubbleTextColor = textColor,
-                                            onClick = { onJumpToQuotedMessage(message.replyTo.messageId) },
+                                            onClick = { onJumpToQuotedMessage(replyTarget.messageId) },
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(bottom = 5.dp)
