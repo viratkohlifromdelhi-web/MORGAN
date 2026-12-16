@@ -86,4 +86,61 @@ class RoomDjAndVoiceTest {
         assertTrue(uid1 > 0)
         assertEquals(uid1, uid2)
     }
+
+    @Test
+    fun adaptiveAudioQualityPolicy_hysteresisStepsDownAndUpWithoutFlicker() {
+        var tracker = AdaptiveQualityTrackerState(mode = AudioQualityMode.AUTO)
+        assertEquals(AppliedAudioTier.HIGH, tracker.appliedTier)
+
+        // T=1000: Poor network detected (quality = 3) -> starts timer, remains HIGH
+        tracker = AdaptiveAudioQualityPolicy.evaluate(tracker, worstValidQuality = 3, nowMs = 1_000L)
+        assertEquals(AppliedAudioTier.HIGH, tracker.appliedTier)
+        assertTrue(tracker.isWeakNetwork)
+
+        // T=4000 (3s elapsed < 4s threshold): still HIGH
+        tracker = AdaptiveAudioQualityPolicy.evaluate(tracker, worstValidQuality = 4, nowMs = 4_000L)
+        assertEquals(AppliedAudioTier.HIGH, tracker.appliedTier)
+
+        // Brief recovery at T=4500 resets degraded timer (flicker immunity)
+        tracker = AdaptiveAudioQualityPolicy.evaluate(tracker, worstValidQuality = 1, nowMs = 4_500L)
+        assertEquals(AppliedAudioTier.HIGH, tracker.appliedTier)
+        assertFalse(tracker.isWeakNetwork)
+
+        // Sustained poor network starting T=10_000 -> steps down at T=14_000 (4s)
+        tracker = AdaptiveAudioQualityPolicy.evaluate(tracker, worstValidQuality = 3, nowMs = 10_000L)
+        assertEquals(AppliedAudioTier.HIGH, tracker.appliedTier)
+        tracker = AdaptiveAudioQualityPolicy.evaluate(tracker, worstValidQuality = 3, nowMs = 14_000L)
+        assertEquals(AppliedAudioTier.STANDARD, tracker.appliedTier)
+        assertTrue(tracker.isWeakNetwork)
+
+        // Network turns GOOD at T=20_000 -> stays STANDARD until 10s (T=30_000)
+        tracker = AdaptiveAudioQualityPolicy.evaluate(tracker, worstValidQuality = 2, nowMs = 20_000L)
+        assertEquals(AppliedAudioTier.STANDARD, tracker.appliedTier)
+        assertFalse(tracker.isWeakNetwork)
+
+        tracker = AdaptiveAudioQualityPolicy.evaluate(tracker, worstValidQuality = 1, nowMs = 29_999L)
+        assertEquals(AppliedAudioTier.STANDARD, tracker.appliedTier)
+
+        tracker = AdaptiveAudioQualityPolicy.evaluate(tracker, worstValidQuality = 1, nowMs = 30_000L)
+        assertEquals(AppliedAudioTier.HIGH, tracker.appliedTier)
+    }
+
+    @Test
+    fun adaptiveAudioQualityPolicy_manualOverridesIgnoreNetworkState() {
+        val manualHigh = AdaptiveAudioQualityPolicy.evaluate(
+            AdaptiveQualityTrackerState(mode = AudioQualityMode.HIGH, appliedTier = AppliedAudioTier.HIGH),
+            worstValidQuality = 5,
+            nowMs = 60_000L
+        )
+        assertEquals(AppliedAudioTier.HIGH, manualHigh.appliedTier)
+        assertTrue(manualHigh.isWeakNetwork)
+
+        val manualStandard = AdaptiveAudioQualityPolicy.evaluate(
+            AdaptiveQualityTrackerState(mode = AudioQualityMode.STANDARD, appliedTier = AppliedAudioTier.STANDARD),
+            worstValidQuality = 1,
+            nowMs = 60_000L
+        )
+        assertEquals(AppliedAudioTier.STANDARD, manualStandard.appliedTier)
+        assertFalse(manualStandard.isWeakNetwork)
+    }
 }

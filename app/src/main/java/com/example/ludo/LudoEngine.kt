@@ -290,6 +290,24 @@ object LudoEngine {
         return unfinished.firstOrNull { it > currentSeat } ?: unfinished.first()
     }
 
+    /**
+     * Strictly skips any player where `isLeft` (`status == "LEFT"` or `removedByHost == true`)
+     * or already in [finishOrder]. Returns the next active seat, or -1 if none remain.
+     */
+    fun getNextActivePlayerIndex(
+        players: List<LudoPlayer>,
+        currentSeat: Int,
+        finishOrder: List<Int> = emptyList()
+    ): Int {
+        val eligibleSeats = players
+            .filter { !it.isLeft && !it.removedByHost && it.seat !in finishOrder }
+            .map { it.seat }
+            .distinct()
+            .sorted()
+        if (eligibleSeats.isEmpty()) return -1
+        return eligibleSeats.firstOrNull { it > currentSeat } ?: eligibleSeats.first()
+    }
+
     fun canTokenMove(step: Int, dice: Int, isSixPlayer: Boolean = false): Boolean {
         if (dice !in 1..6) return false
         val laneEnd = homeLaneEndStep(isSixPlayer)

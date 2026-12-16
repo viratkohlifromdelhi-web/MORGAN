@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -46,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -62,6 +64,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AudioQualityMode
 import com.example.data.FeedbackManager
 import com.example.data.VoiceCallManager
 import com.example.ui.theme.MorganTheme
@@ -204,6 +207,9 @@ fun GameVoiceControlSheet(
     val locallyMutedUids by VoiceCallManager.locallyMutedUids.collectAsStateWithLifecycle()
     val speakTargetUids by VoiceCallManager.speakTargetUids.collectAsStateWithLifecycle()
     val hostMutedUids by VoiceCallManager.hostMutedUids.collectAsStateWithLifecycle()
+    val audioQualityMode by VoiceCallManager.audioQualityMode.collectAsStateWithLifecycle()
+    val activeAudioTier by VoiceCallManager.activeAudioTier.collectAsStateWithLifecycle()
+    val networkQualityStatus by VoiceCallManager.networkQualityStatus.collectAsStateWithLifecycle()
 
     val isInThisVoice = voiceState.isInChannel(channelId)
     val activePlayers = remember(players) {
@@ -441,6 +447,19 @@ fun GameVoiceControlSheet(
                     }
                 }
             }
+
+            // Section 0: Adaptive Network-Aware Audio Quality (Auto / HD / Low-Lag)
+            AudioQualitySelectorSection(
+                selectedMode = audioQualityMode,
+                activeTierLabel = activeAudioTier,
+                networkStatusLabel = networkQualityStatus,
+                cardBg = cardBg,
+                accent = accent,
+                onSelectMode = { mode ->
+                    FeedbackManager.playUiTap()
+                    VoiceCallManager.setAudioQualityMode(mode)
+                }
+            )
 
             // Section 1: "Speak To" Selective Targeting Chips
             if (isInThisVoice && selectableOpponents.isNotEmpty()) {
@@ -1046,6 +1065,124 @@ private fun PlayerActionRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioQualitySelectorSection(
+    selectedMode: AudioQualityMode,
+    activeTierLabel: String,
+    networkStatusLabel: String,
+    cardBg: Color,
+    accent: Color,
+    onSelectMode: (AudioQualityMode) -> Unit
+) {
+    val colors = MorganTheme.colors
+    val isWeak = networkStatusLabel.contains("Weak", ignoreCase = true)
+    val amber = Color(0xFFF59E0B)
+    val statusColor = when {
+        isWeak -> amber
+        selectedMode == AudioQualityMode.STANDARD -> colors.textSecondary
+        else -> accent
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("voice_audio_quality_section")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = statusColor,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "AUDIO QUALITY",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.8.sp,
+                        fontSize = 10.5.sp
+                    ),
+                    color = colors.textSecondary
+                )
+            }
+            Text(
+                text = "Currently: $activeTierLabel · $networkStatusLabel",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = statusColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("voice_audio_quality_status")
+            )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, colors.textPrimary.copy(alpha = 0.08f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AudioQualityMode.entries.forEach { mode ->
+                    val selected = mode == selectedMode
+                    val modeTag = when (mode) {
+                        AudioQualityMode.AUTO -> "voice_quality_auto"
+                        AudioQualityMode.HIGH -> "voice_quality_high"
+                        AudioQualityMode.STANDARD -> "voice_quality_standard"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectMode(mode) }
+                            .testTag(modeTag),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) accent else Color.Transparent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        fontSize = 12.sp
+                                    ),
+                                    color = if (selected) Color(0xFF042218) else colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

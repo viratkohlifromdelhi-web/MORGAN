@@ -553,7 +553,7 @@ class LudoRepository(
             }
             val meta = parseMetaFromSnapshot(snap.child("meta"), fallbackCode = code)
             val players = parsePlayersFromSnapshot(snap.child("players"))
-            val activeSeats = players.values.map { it.seat }.distinct().sorted()
+            val activeSeats = players.values.filter { !it.isLeft }.map { it.seat }.distinct().sorted()
             val game = if (snap.child("game").exists()) {
                 parseGameFromSnapshot(snap.child("game"), activeSeats)
             } else {
@@ -1509,9 +1509,9 @@ class LudoRepository(
 
             val game = resolved.game
             val clearedTokensMap = game.tokens.toMutableMap().apply {
-                this[targetSeat] = List(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
+                remove(targetSeat)
             }
-            updates["game/tokens/$targetSeat"] = List(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
+            updates["game/tokens/$targetSeat"] = null
 
             if (resolved.meta.status == LudoRoomStatus.PLAYING && game.phase != LudoGamePhase.FINISHED) {
                 val finishedSeats = game.finishOrder.toSet()
@@ -1576,7 +1576,7 @@ class LudoRepository(
         if (!snap.exists() || !snap.child("meta").exists()) return null
         val meta = parseMetaFromSnapshot(snap.child("meta"), fallbackCode = roomCode)
         val players = parsePlayersFromSnapshot(snap.child("players"))
-        val activeSeats = players.values.map { it.seat }.distinct().sorted()
+        val activeSeats = players.values.filter { !it.isLeft }.map { it.seat }.distinct().sorted()
         val game = if (snap.child("game").exists()) {
             parseGameFromSnapshot(snap.child("game"), activeSeats)
         } else {
@@ -1586,7 +1586,7 @@ class LudoRepository(
     }
 
     private fun resolveSeatUid(seat: Int, players: Map<String, LudoPlayer>): String =
-        players.values.firstOrNull { it.seat == seat }?.uid.orEmpty()
+        players.values.firstOrNull { it.seat == seat && !it.isLeft }?.uid.orEmpty()
 
     private fun stepsToIndexMap(steps: List<Int>): Map<String, Int> =
         (0 until LudoEngine.TOKENS_PER_SEAT).associate { idx ->

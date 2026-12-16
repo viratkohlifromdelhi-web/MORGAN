@@ -91,7 +91,7 @@ import com.example.ui.theme.MorganFilterChip
 import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganSpacing
-import com.example.ui.theme.MorganTabHeaderBackdrop
+import com.example.ui.theme.TabHeaderArtwork
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.SlidingFilterPillItem
@@ -236,9 +236,10 @@ fun WorldScreen(
             .background(colors.canvas)
             .testTag("world_screen")
     ) {
-        MorganTabHeaderBackdrop(
+        TabHeaderArtwork(
             colors = colors,
             height = 160.dp,
+            extraFadeTail = 24.dp,
             moonCenterXFraction = 0.44f,
             modifier = Modifier.align(Alignment.TopCenter)
         )

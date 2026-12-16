@@ -42,6 +42,7 @@ class SnakesViewModel(
     private var botWatchdogJob: Job? = null
     private var offlineAiJob: Job? = null
     private var lastCompletedRollId: String? = null
+    private var pendingAnimationRollId: String? = null
     private var lastSeenChatMessageId: String? = null
     private var previousOnlineByUid: Map<String, Boolean> = emptyMap()
 
@@ -256,6 +257,7 @@ class SnakesViewModel(
         val room = state.room ?: return
         if (state.isSoloMode) return
         if (room.meta.hostUid != currentUserId || targetUid.isBlank() || targetUid == currentUserId) return
+        offlineAiJob?.cancel()
         viewModelScope.launch {
             repository.removePlayerByHost(room, currentUserId, targetUid)
                 .onSuccess { removedHandle ->
@@ -362,11 +364,20 @@ class SnakesViewModel(
         }
     }
 
+    fun onTurnAnimationStarted(rollId: String) {
+        if (rollId.isNotBlank()) {
+            pendingAnimationRollId = rollId
+        }
+    }
+
     /**
      * Called by [SnakesGameScreen] strictly AFTER Stage 4 of the current roll's animation
      * (dice tumble -> tile hops -> ladder/snake glide -> handoff hold) has finished.
      */
     fun onTurnAnimationFinished(animatedRollId: String) {
+        if (pendingAnimationRollId == animatedRollId) {
+            pendingAnimationRollId = null
+        }
         if (animatedRollId.isNotBlank() && lastCompletedRollId == animatedRollId) return
         lastCompletedRollId = animatedRollId
         botWatchdogJob?.cancel()
@@ -395,9 +406,10 @@ class SnakesViewModel(
 
     /**
      * Rapid Offline AI Takeover for online Snakes & Ladders:
-     * - Triggers ~350ms after turn becomes active for an offline, non-left player.
-     * - Strictly NEVER rolls for removed ("LEFT") players.
-     * - Aborts instantly if the offline player reconnects before the roll commits.
+     * - Waits until the previous roll's animation settles (up to a 4,500ms fallback if UI is unmounted),
+     *   then triggers 180ms after turn becomes active for an offline, non-left player.
+     * - Strictly NEVER rolls for removed ("LEFT") or active online players.
+     * - Aborts instantly if the offline player reconnects or is removed before the roll commits.
      */
     private fun maybeScheduleRapidOfflineAi(room: SnakesRoom) {
         if (_uiState.value.isSoloMode) return
@@ -406,7 +418,7 @@ class SnakesViewModel(
             return
         }
         val activePlayer = room.players[room.game.turnUid]
-        if (activePlayer == null || activePlayer.isLeft || activePlayer.isOnline || activePlayer.isBot) {
+        if (activePlayer == null || activePlayer.isLeft || activePlayer.removedByHost || activePlayer.isOnline || activePlayer.isBot) {
             offlineAiJob?.cancel()
             return
         }
@@ -417,15 +429,20 @@ class SnakesViewModel(
 
         val expectedTurnNumber = room.game.turnNumber
         val targetUid = activePlayer.uid
+        val latestRollId = room.game.lastRoll?.rollId.orEmpty()
+        val waitingForRollAnimation = latestRollId.isNotBlank() &&
+            (lastCompletedRollId != latestRollId || pendingAnimationRollId == latestRollId)
+        val initialDelayMs = if (waitingForRollAnimation) 4_500L else 180L
+
         offlineAiJob?.cancel()
         offlineAiJob = viewModelScope.launch {
-            delay(350L)
+            delay(initialDelayMs)
             val latest = _uiState.value.room ?: return@launch
             if (_uiState.value.isSoloMode) return@launch
             if (latest.meta.status != SnakesRoomStatus.PLAYING || latest.game.phase != SnakesGamePhase.ROLLING) return@launch
             if (latest.game.turnNumber != expectedTurnNumber || latest.game.turnUid != targetUid) return@launch
             val latestTarget = latest.players[targetUid] ?: return@launch
-            if (latestTarget.isLeft || latestTarget.isOnline) return@launch
+            if (latestTarget.isLeft || latestTarget.removedByHost || latestTarget.isOnline || latestTarget.isBot) return@launch
             if (pickCoordinatorUid(latest) != currentUserId) return@launch
 
             val preset = SnakesBoardPresets.forTheme(latest.meta.boardTheme)
@@ -688,6 +705,8 @@ class SnakesViewModel(
         botWatchdogJob = null
         offlineAiJob?.cancel()
         offlineAiJob = null
+        lastCompletedRollId = null
+        pendingAnimationRollId = null
         previousOnlineByUid = emptyMap()
     }
 

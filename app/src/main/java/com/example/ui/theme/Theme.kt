@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.example.data.AccentPalette
+import com.example.data.HeaderArtworkModes
 import com.example.data.MorganChatTheme
 import com.example.data.ThemeMode
 import com.example.data.ThemeSettings
@@ -485,6 +486,7 @@ private val FallbackEspressoChatColors = buildChatColors(MorganChatTheme.ESPRESS
 
 val LocalMorganColors = staticCompositionLocalOf { EspressoDarkMorganColors }
 val LocalMorganChatColors = staticCompositionLocalOf { FallbackEspressoChatColors }
+val LocalMorganHeaderArtworkMode = staticCompositionLocalOf { HeaderArtworkModes.AUTO }
 
 object MorganThemeDefaults {
     val colors: MorganColors
@@ -585,7 +587,8 @@ fun MorganTheme(
 
     CompositionLocalProvider(
         LocalMorganColors provides morganColors,
-        LocalMorganChatColors provides outerChatColors
+        LocalMorganChatColors provides outerChatColors,
+        LocalMorganHeaderArtworkMode provides themeSettings.headerArtworkMode
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

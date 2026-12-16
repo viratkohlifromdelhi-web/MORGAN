@@ -365,21 +365,37 @@ fun HexLudoBoardCanvas(
             lastAnimatedSeq = action.seq
             return@LaunchedEffect
         }
+        val isRoomReset = action.seq < lastAnimatedSeq
+        if (isRoomReset) {
+            lastAnimatedSeq = 0L
+        }
         if (target == displayedTokens && target == committedTarget) {
             if (action.seq > lastAnimatedSeq) lastAnimatedSeq = action.seq
             return@LaunchedEffect
         }
-        hopJob?.let { running ->
-            if (running.isActive) {
-                running.cancel()
-                displayedTokens = committedTarget
-                activeHop = null
-            }
+        if (target == committedTarget && hopJob?.isActive == true) {
+            if (action.seq > lastAnimatedSeq) lastAnimatedSeq = action.seq
+            return@LaunchedEffect
         }
-        val startTokens = displayedTokens
+        val previousHopJob = hopJob
+        if (isRoomReset) {
+            previousHopJob?.cancel()
+            displayedTokens = committedTarget
+            activeHop = null
+        }
+        val startTokens = if (!isRoomReset && previousHopJob?.isActive == true) {
+            committedTarget
+        } else {
+            displayedTokens
+        }
         committedTarget = target
         onMotionChanged(true)
-        hopJob = animScope.launch {
+        lateinit var launchedJob: Job
+        launchedJob = animScope.launch {
+            if (!isRoomReset && previousHopJob?.isActive == true) {
+                previousHopJob.join()
+                onMotionChanged(true)
+            }
             try {
                 val isMove = action.seq > lastAnimatedSeq &&
                     (action.type == LudoActionType.MOVE || action.type == LudoActionType.CAPTURE) &&
@@ -407,14 +423,14 @@ fun HexLudoBoardCanvas(
                         hopProgress.snapTo(0f)
                         hopProgress.animateTo(
                             targetValue = 1f,
-                            animationSpec = tween(durationMillis = 155, easing = FastOutSlowInEasing)
+                            animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
                         )
                         val seatList = working[action.seat]?.toMutableList()
                             ?: MutableList(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
                         seatList[action.tokenIdx] = sTo
                         working[action.seat] = seatList
                         displayedTokens = working.toMap()
-                        if (i < path.size - 2 && i % 2 == 0) {
+                        if (i < path.size - 2) {
                             FeedbackManager.dispatch(
                                 FeedbackEvent(
                                     id = "hex_hop_${action.seq}_$i",
@@ -446,12 +462,15 @@ fun HexLudoBoardCanvas(
                 }
             } finally {
                 if (coroutineContext.isActive) {
-                    onMotionChanged(false)
+                    if (hopJob == launchedJob) {
+                        onMotionChanged(false)
+                    }
                     displayedTokens = target
                     activeHop = null
                 }
             }
         }
+        hopJob = launchedJob
     }
 
     val validSet = remember(validTokenIndices) { validTokenIndices.toSet() }
@@ -984,6 +1003,7 @@ private fun computeHexTokenPlacements(
         val toPos = geom.tokenPosition(activeHop.seat, activeHop.tokenIdx, activeHop.toStep)
         val t = hopProgress.coerceIn(0f, 1f)
         val arc = 4f * t * (1f - t) * geom.colW * 0.45f
+        val parabolic = (4f * t * (1f - t)).coerceIn(0f, 1f)
         drawList.add(
             PlacedHexToken(
                 seat = activeHop.seat,
@@ -993,7 +1013,7 @@ private fun computeHexTokenPlacements(
                     x = fromPos.x + (toPos.x - fromPos.x) * t,
                     y = fromPos.y + (toPos.y - fromPos.y) * t
                 ),
-                scale = 1.08f,
+                scale = 1.0f + 0.15f * parabolic,
                 liftPx = arc,
                 isSelectable = false
             )

@@ -599,7 +599,6 @@ fun GameMusicMicroPill(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .widthIn(max = 84.dp)
                         .padding(horizontal = 1.dp)
                 )
 

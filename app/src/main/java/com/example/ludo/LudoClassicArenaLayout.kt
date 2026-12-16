@@ -183,6 +183,7 @@ internal fun LudoClassicArenaPanel(
     lastRolledFaceBySeat: Map<Int, Int>,
     rollCalloutBySeat: Map<Int, LudoDiceCallout>,
     diceTumbleUntilElapsedMs: Long,
+    diceTumbleDurationMs: Int = 520,
     onMotionChanged: (Boolean) -> Unit,
     onRollDice: () -> Unit,
     onTokenTapped: (Int) -> Unit,
@@ -549,6 +550,7 @@ internal fun LudoClassicArenaPanel(
                 activeSeatPalette = activeDicePalette,
                 canRoll = isMyRollPhase && !isMatchFinished && !boardState.isSubmitting,
                 isRolling = isDiceTumbling,
+                tumbleDurationMs = diceTumbleDurationMs,
                 pauseIdleAnimations = isChatExpanded,
                 onRollDice = onRollDice,
                 modifier = Modifier
@@ -1282,6 +1284,7 @@ private fun ClassicArenaCenterDiceTray(
     activeSeatPalette: LudoSeatPalette,
     canRoll: Boolean,
     isRolling: Boolean,
+    tumbleDurationMs: Int = 520,
     pauseIdleAnimations: Boolean,
     onRollDice: () -> Unit,
     modifier: Modifier = Modifier
@@ -1351,6 +1354,7 @@ private fun ClassicArenaCenterDiceTray(
                 isProminent = true,
                 tintBody = true,
                 pauseIdleAnimations = pauseIdleAnimations,
+                tumbleDurationMs = tumbleDurationMs,
                 onRoll = onRollDice
             )
         }

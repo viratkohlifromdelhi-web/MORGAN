@@ -1,7 +1,9 @@
 package com.example.ui
 
 import com.example.ui.theme.morganArrival
-import com.example.ui.theme.MorganTabHeaderBackdrop
+import com.example.ui.theme.TabHeaderArtwork
+import com.example.ui.theme.HeaderThemeSlot
+import com.example.ui.theme.discoverHeaderThemeSlots
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.morganEngraving
 import com.example.ui.theme.morganHorizon
@@ -129,6 +131,7 @@ import com.example.admin.SuperAdminIdentity
 import com.example.data.ChatRoom
 import com.example.data.ChatSchemaConstants
 import com.example.data.FeedbackManager
+import com.example.data.HeaderArtworkModes
 import com.example.data.MorganChatTheme
 import com.example.data.MorganLiveSyncService
 import com.example.data.ThemeMode
@@ -173,6 +176,7 @@ fun MagazineProfileScreen(
     onEditProfile: () -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectChatTheme: (MorganChatTheme) -> Unit = {},
+    onSelectHeaderArtwork: (String) -> Unit = {},
     onSignOut: () -> Unit,
     isAdminModeActive: Boolean = false,
     onOpenAdminPanel: () -> Unit = {},
@@ -299,9 +303,10 @@ fun MagazineProfileScreen(
             .background(colors.canvas),
         contentAlignment = Alignment.TopCenter
     ) {
-        MorganTabHeaderBackdrop(
+        TabHeaderArtwork(
             colors = colors,
             height = 160.dp,
+            extraFadeTail = 24.dp,
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
@@ -1382,6 +1387,123 @@ fun MagazineProfileScreen(
                     }
                 }
 
+            }
+
+            // 5.5 Compact Header Artwork Switcher (Auto every 3h / Animated Default / Photo 1..N)
+            val headerSlots = remember(context) { discoverHeaderThemeSlots(context) }
+            val currentHeaderMode = themeSettings.headerArtworkMode
+            val currentHeaderSubtitle = remember(headerSlots, currentHeaderMode) {
+                when {
+                    currentHeaderMode == HeaderArtworkModes.AUTO -> {
+                        val photoCount = headerSlots.count { it is HeaderThemeSlot.PhotoAsset }
+                        if (photoCount > 0) {
+                            "Auto (Every 3h) · Animated + $photoCount photos"
+                        } else {
+                            "Auto (Every 3h) · Animated Default"
+                        }
+                    }
+                    currentHeaderMode == HeaderArtworkModes.DEFAULT_ANIMATED -> "Animated Default (Sun / Moon)"
+                    currentHeaderMode.startsWith(HeaderArtworkModes.ASSET_PREFIX) -> {
+                        val fileName = currentHeaderMode.removePrefix(HeaderArtworkModes.ASSET_PREFIX)
+                        val match = headerSlots.firstOrNull {
+                            it is HeaderThemeSlot.PhotoAsset && it.fileName == fileName
+                        }
+                        match?.displayLabel ?: "Animated Default"
+                    }
+                    currentHeaderMode.startsWith(HeaderArtworkModes.PHOTO_PREFIX) -> {
+                        val idx = currentHeaderMode.removePrefix(HeaderArtworkModes.PHOTO_PREFIX).toIntOrNull()
+                        headerSlots.firstOrNull { it.slotIndex == idx }?.displayLabel ?: "Animated Default"
+                    }
+                    else -> "Auto (Every 3h)"
+                }
+            }
+            MorganTonalCard(
+                containerColor = colors.surface,
+                cornerRadius = 20.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_header_artwork_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SettingsSquircleIcon(
+                            icon = Icons.Rounded.AutoAwesome,
+                            tint = colors.accentGold
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Header Artwork",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontFamily = DisplayFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = currentHeaderSubtitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        HeaderArtworkChip(
+                            label = "Auto (Every 3h)",
+                            selected = currentHeaderMode == HeaderArtworkModes.AUTO,
+                            onClick = {
+                                FeedbackManager.playUiSelect()
+                                onSelectHeaderArtwork(HeaderArtworkModes.AUTO)
+                            },
+                            testTag = "header_artwork_chip_auto"
+                        )
+                        HeaderArtworkChip(
+                            label = "Animated Default",
+                            selected = currentHeaderMode == HeaderArtworkModes.DEFAULT_ANIMATED,
+                            onClick = {
+                                FeedbackManager.playUiSelect()
+                                onSelectHeaderArtwork(HeaderArtworkModes.DEFAULT_ANIMATED)
+                            },
+                            testTag = "header_artwork_chip_default"
+                        )
+                        headerSlots
+                            .filterIsInstance<HeaderThemeSlot.PhotoAsset>()
+                            .forEach { photo ->
+                                val key = HeaderArtworkModes.assetKey(photo.fileName)
+                                val selected = currentHeaderMode == key ||
+                                    currentHeaderMode == HeaderArtworkModes.photoKey(photo.slotIndex)
+                                HeaderArtworkChip(
+                                    label = photo.displayLabel,
+                                    selected = selected,
+                                    onClick = {
+                                        FeedbackManager.playUiSelect()
+                                        onSelectHeaderArtwork(key)
+                                    },
+                                    testTag = "header_artwork_chip_photo_${photo.slotIndex}"
+                                )
+                            }
+                    }
+                }
             }
 
             // 6. Inset Grouped Settings Block: Account & Security
@@ -2807,6 +2929,33 @@ private fun AccountSetupDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HeaderArtworkChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = MorganTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) colors.primary else colors.surfaceElevated,
+        border = if (selected) null else BorderStroke(1.dp, colors.hairline),
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = if (selected) colors.onPrimary else colors.textPrimary,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+        )
     }
 }
 

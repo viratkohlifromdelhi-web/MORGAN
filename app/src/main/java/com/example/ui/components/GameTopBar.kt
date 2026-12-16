@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -132,11 +133,11 @@ fun GameTopBar(
             .fillMaxWidth()
             .then(if (applyCutoutPadding) Modifier.safeCutoutTopPadding(extraTop = 8.dp) else Modifier)
             .height(48.dp)
-            .padding(horizontal = 4.dp)
+            .padding(horizontal = 8.dp)
             .testTag("unified_game_top_bar"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 1. Back (48.dp accessible tap target, 34.dp circle visual) + Compact Game/Room label
+        // 1. Left (Fixed Wrap): Back (48.dp tap target, 32.dp circle visual) + Compact Game/Room badge
         IconButton(
             onClick = {
                 FeedbackManager.playUiTap()
@@ -146,7 +147,7 @@ fun GameTopBar(
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .requiredSize(32.dp)
                     .clip(CircleShape)
                     .background(surfacePill),
                 contentAlignment = Alignment.Center
@@ -155,7 +156,7 @@ fun GameTopBar(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back",
                     tint = colors.textPrimary,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
         }
@@ -165,7 +166,7 @@ fun GameTopBar(
             color = surfacePill,
             modifier = Modifier
                 .height(28.dp)
-                .widthIn(max = 96.dp)
+                .widthIn(max = 88.dp)
         ) {
             Box(
                 modifier = Modifier.padding(horizontal = 8.dp),
@@ -185,12 +186,12 @@ fun GameTopBar(
             }
         }
 
-        // 2. Flexible Center Cluster: DJ Micro-Pill + Compact Voice Pill (never pushes right icons off-screen)
+        // 2. Center (weight(1f)): DJ Micro-Pill + Compact Voice Pill — gracefully ellipsizes DJ title
         Row(
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically
         ) {
             GameTopBarMusicPillLeaf(
@@ -201,7 +202,7 @@ fun GameTopBar(
                 onOpenRoomDj = onOpenRoomDj,
                 modifier = Modifier
                     .weight(1f, fill = false)
-                    .widthIn(max = 120.dp)
+                    .widthIn(max = 172.dp)
             )
 
             if (!isSoloMode && voiceChannelId != null) {
@@ -216,7 +217,7 @@ fun GameTopBar(
             }
         }
 
-        // 3. Pinned Chat Icon (48.dp tap target, 34.dp circle visual) + unread indicator
+        // 3. Right (Strictly Pinned): Chat Icon (48.dp tap target, 34.dp circle visual) + unread dot
         if (onOpenChat != null) {
             IconButton(
                 onClick = {
@@ -228,7 +229,7 @@ fun GameTopBar(
                 Box(contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .requiredSize(34.dp)
                             .clip(CircleShape)
                             .background(surfacePill),
                         contentAlignment = Alignment.Center
@@ -253,7 +254,7 @@ fun GameTopBar(
             }
         }
 
-        // 4. Pinned Overflow Menu (`⋮`, 48.dp tap target, 34.dp circle visual)
+        // 4. Right (Strictly Pinned): Overflow Menu (`⋮`, 48.dp tap target, 34.dp circle visual)
         Box {
             IconButton(
                 onClick = {
@@ -264,7 +265,7 @@ fun GameTopBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .requiredSize(34.dp)
                         .clip(CircleShape)
                         .background(surfacePill),
                     contentAlignment = Alignment.Center
@@ -551,13 +552,15 @@ private fun GameUnifiedVoicePill(
             color = bgColor,
             border = borderStroke,
             modifier = Modifier
-                .height(30.dp)
-                .widthIn(max = if (isMusicBesidePill) 92.dp else 118.dp)
+                .height(28.dp)
+                .widthIn(max = if (isMusicBesidePill) 64.dp else 118.dp)
         ) {
             Row(
                 modifier = Modifier.padding(
                     start = 8.dp,
-                    end = if (hasSelectiveTarget) 4.dp else 8.dp
+                    end = if (hasSelectiveTarget) 4.dp else 8.dp,
+                    top = 5.dp,
+                    bottom = 5.dp
                 ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)

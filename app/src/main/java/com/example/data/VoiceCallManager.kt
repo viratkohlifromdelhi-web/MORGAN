@@ -36,6 +36,90 @@ enum class VoiceConnectionState {
     RECONNECTING
 }
 
+enum class AudioQualityMode(val label: String) {
+    AUTO("Auto"),
+    HIGH("HD"),
+    STANDARD("Low-Lag")
+}
+
+internal enum class AppliedAudioTier {
+    HIGH,
+    STANDARD
+}
+
+internal data class AdaptiveQualityTrackerState(
+    val mode: AudioQualityMode = AudioQualityMode.AUTO,
+    val appliedTier: AppliedAudioTier = AppliedAudioTier.HIGH,
+    val degradedSinceMs: Long = 0L,
+    val goodSinceMs: Long = 0L,
+    val isWeakNetwork: Boolean = false
+)
+
+internal object AdaptiveAudioQualityPolicy {
+    const val STEP_DOWN_DELAY_MS = 4_000L
+    const val STEP_UP_DELAY_MS = 10_000L
+
+    fun evaluate(
+        state: AdaptiveQualityTrackerState,
+        worstValidQuality: Int?,
+        nowMs: Long
+    ): AdaptiveQualityTrackerState {
+        val isDegraded = worstValidQuality != null && worstValidQuality in 3..6
+        val isGood = worstValidQuality != null && worstValidQuality in 1..2
+        val weakFlag = if (worstValidQuality == null) state.isWeakNetwork else isDegraded
+
+        return when (state.mode) {
+            AudioQualityMode.HIGH -> state.copy(
+                appliedTier = AppliedAudioTier.HIGH,
+                degradedSinceMs = 0L,
+                goodSinceMs = 0L,
+                isWeakNetwork = weakFlag
+            )
+            AudioQualityMode.STANDARD -> state.copy(
+                appliedTier = AppliedAudioTier.STANDARD,
+                degradedSinceMs = 0L,
+                goodSinceMs = 0L,
+                isWeakNetwork = weakFlag
+            )
+            AudioQualityMode.AUTO -> {
+                if (isDegraded) {
+                    val degradedStart = if (state.degradedSinceMs == 0L) nowMs else state.degradedSinceMs
+                    val nextTier = if (state.appliedTier == AppliedAudioTier.HIGH &&
+                        nowMs - degradedStart >= STEP_DOWN_DELAY_MS
+                    ) {
+                        AppliedAudioTier.STANDARD
+                    } else {
+                        state.appliedTier
+                    }
+                    state.copy(
+                        appliedTier = nextTier,
+                        degradedSinceMs = degradedStart,
+                        goodSinceMs = 0L,
+                        isWeakNetwork = true
+                    )
+                } else if (isGood) {
+                    val goodStart = if (state.goodSinceMs == 0L) nowMs else state.goodSinceMs
+                    val nextTier = if (state.appliedTier == AppliedAudioTier.STANDARD &&
+                        nowMs - goodStart >= STEP_UP_DELAY_MS
+                    ) {
+                        AppliedAudioTier.HIGH
+                    } else {
+                        state.appliedTier
+                    }
+                    state.copy(
+                        appliedTier = nextTier,
+                        degradedSinceMs = 0L,
+                        goodSinceMs = goodStart,
+                        isWeakNetwork = false
+                    )
+                } else {
+                    state
+                }
+            }
+        }
+    }
+}
+
 @Immutable
 data class VoiceParticipant(
     val uid: String = "",
@@ -133,6 +217,9 @@ object VoiceCallManager {
     private const val AUDIO_AINS_MODE_BALANCED = 0
 
     private val engineLock = Any()
+    private val adaptiveQualityLock = Any()
+    private val memberNetworkQualities = HashMap<Int, Int>()
+    private var adaptiveTrackerState = AdaptiveQualityTrackerState()
 
     @Volatile
     private var appContext: Context? = null
@@ -190,6 +277,18 @@ object VoiceCallManager {
      */
     private val _speakingAgoraUidsFlow = MutableStateFlow<Set<Int>>(emptySet())
     val speakingAgoraUidsFlow: StateFlow<Set<Int>> = _speakingAgoraUidsFlow.asStateFlow()
+
+    /** Selected adaptive/manual voice audio quality mode (`AUTO`, `HIGH`, `STANDARD`). */
+    private val _audioQualityMode = MutableStateFlow(AudioQualityMode.AUTO)
+    val audioQualityMode: StateFlow<AudioQualityMode> = _audioQualityMode.asStateFlow()
+
+    /** Human-readable active Agora profile tier (e.g. `"HD (Auto)"`, `"Standard (Auto)"`, `"Low-Lag"`). */
+    private val _activeAudioTier = MutableStateFlow("HD (Auto)")
+    val activeAudioTier: StateFlow<String> = _activeAudioTier.asStateFlow()
+
+    /** Network quality summary across active channel participants (`"Good Network"` vs `"Weak Network"`). */
+    private val _networkQualityStatus = MutableStateFlow("Good Network")
+    val networkQualityStatus: StateFlow<String> = _networkQualityStatus.asStateFlow()
 
     /** Remote Firebase UIDs muted strictly on this local device. */
     private val _locallyMutedUids = MutableStateFlow<Set<String>>(emptySet())
@@ -473,6 +572,171 @@ object VoiceCallManager {
         _speakingAgoraUidsFlow.value = emptySet()
         synchronized(engineLock) {
             knownParticipantUids.clear()
+        }
+        resetAdaptiveNetworkTracking()
+    }
+
+    private fun formatActiveTierLabel(mode: AudioQualityMode, tier: AppliedAudioTier): String {
+        return when (mode) {
+            AudioQualityMode.AUTO -> if (tier == AppliedAudioTier.HIGH) "HD (Auto)" else "Standard (Auto)"
+            AudioQualityMode.HIGH -> "HD"
+            AudioQualityMode.STANDARD -> "Low-Lag"
+        }
+    }
+
+    private fun toAgoraAudioProfile(tier: AppliedAudioTier): Int {
+        return if (tier == AppliedAudioTier.HIGH) {
+            Constants.AUDIO_PROFILE_MUSIC_HIGH_QUALITY
+        } else {
+            Constants.AUDIO_PROFILE_MUSIC_STANDARD
+        }
+    }
+
+    private fun resetAdaptiveNetworkTracking() {
+        val mode = _audioQualityMode.value
+        val initialTier = if (mode == AudioQualityMode.STANDARD) {
+            AppliedAudioTier.STANDARD
+        } else {
+            AppliedAudioTier.HIGH
+        }
+        synchronized(adaptiveQualityLock) {
+            memberNetworkQualities.clear()
+            adaptiveTrackerState = AdaptiveQualityTrackerState(
+                mode = mode,
+                appliedTier = initialTier,
+                degradedSinceMs = 0L,
+                goodSinceMs = 0L,
+                isWeakNetwork = false
+            )
+        }
+        _activeAudioTier.value = formatActiveTierLabel(mode, initialTier)
+        _networkQualityStatus.value = "Good Network"
+    }
+
+    fun setAudioQualityMode(mode: AudioQualityMode) {
+        val targetTier: AppliedAudioTier
+        val statusText: String
+        val tierChanged: Boolean
+        synchronized(adaptiveQualityLock) {
+            val prevTier = adaptiveTrackerState.appliedTier
+            val nextTier = when (mode) {
+                AudioQualityMode.AUTO, AudioQualityMode.HIGH -> AppliedAudioTier.HIGH
+                AudioQualityMode.STANDARD -> AppliedAudioTier.STANDARD
+            }
+            adaptiveTrackerState = adaptiveTrackerState.copy(
+                mode = mode,
+                appliedTier = nextTier,
+                degradedSinceMs = 0L,
+                goodSinceMs = 0L
+            )
+            targetTier = nextTier
+            tierChanged = prevTier != targetTier
+            statusText = if (adaptiveTrackerState.isWeakNetwork) "Weak Network" else "Good Network"
+        }
+        _audioQualityMode.value = mode
+        _activeAudioTier.value = formatActiveTierLabel(mode, targetTier)
+        _networkQualityStatus.value = statusText
+
+        if (tierChanged && _state.value.isInVoice) {
+            synchronized(engineLock) {
+                rtcEngine?.let { engine ->
+                    val profile = toAgoraAudioProfile(targetTier)
+                    val code = runCatching { engine.setAudioProfile(profile) }.getOrDefault(-1)
+                    Log.i(TAG, "Audio quality switched manually ($mode -> $targetTier, code=$code)")
+                }
+            }
+        }
+    }
+
+    private fun handleNetworkQualityUpdate(
+        uid: Int,
+        txQuality: Int,
+        rxQuality: Int,
+        nowMs: Long = SystemClock.elapsedRealtime()
+    ) {
+        if (!_state.value.isInVoice) return
+        val txValid = if (txQuality in 1..6) txQuality else 0
+        val rxValid = if (rxQuality in 1..6) rxQuality else 0
+        val combined = maxOf(txValid, rxValid)
+
+        val transitionTier: AppliedAudioTier?
+        val modeSnapshot: AudioQualityMode
+        val tierSnapshot: AppliedAudioTier
+        val weakSnapshot: Boolean
+
+        synchronized(adaptiveQualityLock) {
+            if (combined > 0) {
+                memberNetworkQualities[uid] = combined
+            }
+            val worst = memberNetworkQualities.values.maxOrNull()
+            val prev = adaptiveTrackerState
+            val next = AdaptiveAudioQualityPolicy.evaluate(
+                state = prev,
+                worstValidQuality = worst,
+                nowMs = nowMs
+            )
+            adaptiveTrackerState = next
+            transitionTier = if (next.appliedTier != prev.appliedTier) next.appliedTier else null
+            modeSnapshot = next.mode
+            tierSnapshot = next.appliedTier
+            weakSnapshot = next.isWeakNetwork
+        }
+
+        _activeAudioTier.value = formatActiveTierLabel(modeSnapshot, tierSnapshot)
+        _networkQualityStatus.value = if (weakSnapshot) "Weak Network" else "Good Network"
+
+        if (transitionTier != null) {
+            synchronized(engineLock) {
+                if (_state.value.isInVoice) {
+                    rtcEngine?.let { engine ->
+                        val profile = toAgoraAudioProfile(transitionTier)
+                        val code = runCatching { engine.setAudioProfile(profile) }.getOrDefault(-1)
+                        Log.i(TAG, "Adaptive Audio stepped to $transitionTier (profile=$profile, code=$code)")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleUserOfflineNetworkCleanup(
+        uid: Int,
+        nowMs: Long = SystemClock.elapsedRealtime()
+    ) {
+        if (!_state.value.isInVoice) return
+        val transitionTier: AppliedAudioTier?
+        val modeSnapshot: AudioQualityMode
+        val tierSnapshot: AppliedAudioTier
+        val weakSnapshot: Boolean
+
+        synchronized(adaptiveQualityLock) {
+            memberNetworkQualities.remove(uid)
+            val worst = memberNetworkQualities.values.maxOrNull()
+            val prev = adaptiveTrackerState
+            val next = AdaptiveAudioQualityPolicy.evaluate(
+                state = prev,
+                worstValidQuality = worst,
+                nowMs = nowMs
+            )
+            adaptiveTrackerState = next
+            transitionTier = if (next.appliedTier != prev.appliedTier) next.appliedTier else null
+            modeSnapshot = next.mode
+            tierSnapshot = next.appliedTier
+            weakSnapshot = next.isWeakNetwork
+        }
+
+        _activeAudioTier.value = formatActiveTierLabel(modeSnapshot, tierSnapshot)
+        _networkQualityStatus.value = if (weakSnapshot) "Weak Network" else "Good Network"
+
+        if (transitionTier != null) {
+            synchronized(engineLock) {
+                if (_state.value.isInVoice) {
+                    rtcEngine?.let { engine ->
+                        val profile = toAgoraAudioProfile(transitionTier)
+                        val code = runCatching { engine.setAudioProfile(profile) }.getOrDefault(-1)
+                        Log.i(TAG, "Adaptive Audio updated after user offline -> $transitionTier (code=$code)")
+                    }
+                }
+            }
         }
     }
 
@@ -1531,20 +1795,24 @@ object VoiceCallManager {
     }
 
     /**
-     * Applies Morgan's low-latency mono media voice pipeline:
+     * Applies Morgan's adaptive studio-grade media voice pipeline:
      * - `GAME_STREAMING` scenario keeps Android on Media Volume (`STREAM_MUSIC`) and media mic
      *   (NEVER `AudioManager.MODE_IN_COMMUNICATION`).
-     * - `AUDIO_PROFILE_MUSIC_STANDARD` uses balanced mono bitrate (~48 kbps) to prevent mobile 4G/5G
-     *   voice lag and jitter while keeping voices & Room DJ music crystal clear.
-     * - `setAINSMode(true, AUDIO_AINS_MODE_BALANCED)` keeps built-in AEC/ANS active without heavy DSP stacking.
+     * - Starts in `AUDIO_PROFILE_MUSIC_HIGH_QUALITY` (for `Auto` / `HD`) and dynamically adapts to
+     *   `AUDIO_PROFILE_MUSIC_STANDARD` if any participant's network quality degrades for 4s+, then
+     *   steps back up to HD after 10s of stable `EXCELLENT`/`GOOD` readings.
+     * - `setAINSMode(true, AUDIO_AINS_MODE_BALANCED)` keeps built-in AEC/ANS active cleanly.
      * - Disables artificial voice beautifiers/effects, keeps unity 100/100 gain, uses balanced 250 ms
      *   speaking volume indication, and routes to Bluetooth/wired headsets automatically.
      */
     private fun configureStudioMediaAudioLocked(engine: RtcEngine, defaultSpeaker: Boolean) {
+        val initialProfile = synchronized(adaptiveQualityLock) {
+            toAgoraAudioProfile(adaptiveTrackerState.appliedTier)
+        }
         engine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
         engine.setClientRole(Constants.CLIENT_ROLE_BROADCASTER)
         engine.setAudioScenario(Constants.AUDIO_SCENARIO_GAME_STREAMING)
-        engine.setAudioProfile(Constants.AUDIO_PROFILE_MUSIC_STANDARD)
+        engine.setAudioProfile(initialProfile)
         engine.enableAudio()
         engine.enableLocalAudio(true)
         engine.setAINSMode(true, AUDIO_AINS_MODE_BALANCED)
@@ -1645,6 +1913,11 @@ object VoiceCallManager {
                     speakingAgoraUids = state.speakingAgoraUids - uid
                 )
             }
+            handleUserOfflineNetworkCleanup(uid)
+        }
+
+        override fun onNetworkQuality(uid: Int, txQuality: Int, rxQuality: Int) {
+            handleNetworkQualityUpdate(uid = uid, txQuality = txQuality, rxQuality = rxQuality)
         }
 
         override fun onAudioRouteChanged(routing: Int) {

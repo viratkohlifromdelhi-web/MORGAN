@@ -67,6 +67,7 @@ internal fun LudoSixPlayerArenaContent(
     tumblingDisplayFace: Int,
     lastRolledFaceBySeat: Map<Int, Int>,
     diceTumbleUntilElapsedMs: Long,
+    diceTumbleDurationMs: Int = 520,
     pauseIdleAnimations: Boolean,
     maxHudWidth: Dp,
     onMotionChanged: (Boolean) -> Unit,
@@ -285,6 +286,7 @@ internal fun LudoSixPlayerArenaContent(
                         isProminent = isCenterTurn || isCenterDiceRolling,
                         tintBody = false,
                         pauseIdleAnimations = pauseIdleAnimations,
+                        tumbleDurationMs = diceTumbleDurationMs,
                         testTag = "hex_ludo_roll_dice_button",
                         onRoll = { if (isMyRollPhase) onRollDice() }
                     )

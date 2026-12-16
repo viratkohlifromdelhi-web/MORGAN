@@ -1,10 +1,9 @@
 package com.example.ui
 
 import com.example.ui.theme.morganArrival
-import com.example.ui.theme.MorganTabHeaderBackdrop
+import com.example.ui.theme.TabHeaderArtwork
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.morganEngraving
-import com.example.ui.theme.homeSky
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
@@ -246,9 +245,10 @@ fun ChatListPane(
             .fillMaxSize()
             .background(colors.canvas)
     ) {
-        MorganTabHeaderBackdrop(
+        TabHeaderArtwork(
             colors = colors,
             height = 160.dp,
+            extraFadeTail = 24.dp,
             replayKey = replaySky,
             pagerProgress = {
                 filterPagerState.currentPage + filterPagerState.currentPageOffsetFraction

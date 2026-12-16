@@ -438,7 +438,8 @@ fun LudoBoardCanvas(
             return@LaunchedEffect
         }
 
-        if (action.seq < lastAnimatedSeq) {
+        val isRoomReset = action.seq < lastAnimatedSeq
+        if (isRoomReset) {
             FeedbackManager.resetRoomRevision(roomKey)
             lastAnimatedSeq = 0L
         }
@@ -450,25 +451,39 @@ fun LudoBoardCanvas(
             return@LaunchedEffect
         }
 
-        // Cancel any in-flight hop job and snap to its prior target before animating the new actionSeq
-        hopJob?.let { running ->
-            if (running.isActive) {
-                running.cancel()
-                displayedTokens = committedTargetTokens
-                activeHop = null
-                activeCaptureReturn = null
-                activeVictimFlash = null
-                activeAttackerStomp = null
-                activeVictimBounce = null
-                captureImpact = null
-                boardShakeProgress.snapTo(1f)
+        if (targetTokens == committedTargetTokens && hopJob?.isActive == true) {
+            if (action.seq > lastAnimatedSeq) {
+                lastAnimatedSeq = action.seq
             }
+            return@LaunchedEffect
         }
-        val startingTokens = displayedTokens
+
+        val previousHopJob = hopJob
+        if (isRoomReset) {
+            previousHopJob?.cancel()
+            displayedTokens = committedTargetTokens
+            activeHop = null
+            activeCaptureReturn = null
+            activeVictimFlash = null
+            activeAttackerStomp = null
+            activeVictimBounce = null
+            captureImpact = null
+            boardShakeProgress.snapTo(1f)
+        }
+        val startingTokens = if (!isRoomReset && previousHopJob?.isActive == true) {
+            committedTargetTokens
+        } else {
+            displayedTokens
+        }
         committedTargetTokens = targetTokens
 
         onMotionChanged(true)
-        hopJob = animScope.launch {
+        lateinit var launchedJob: Job
+        launchedJob = animScope.launch {
+            if (!isRoomReset && previousHopJob?.isActive == true) {
+                previousHopJob.join()
+                onMotionChanged(true)
+            }
             try {
                 val isCanonicalMoveAction = action.seq > lastAnimatedSeq &&
                     (action.type == LudoActionType.MOVE || action.type == LudoActionType.CAPTURE) &&
@@ -597,7 +612,7 @@ fun LudoBoardCanvas(
                             hopProgress.snapTo(0f)
                             hopProgress.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing)
+                                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
                             )
                             workingTokens = updateDisplayedTokenStep(
                                 workingTokens,
@@ -606,8 +621,8 @@ fun LudoBoardCanvas(
                                 stepTo
                             )
                             displayedTokens = workingTokens
-                            // Play intermediate GRAIN at most every other hop; skip final hop (owned by landing contact)
-                            if (!isFinalHop && hopIdx % 2 == 0) {
+                            // Soft step tick on each intermediate tile hop; final hop belongs to landing contact
+                            if (!isFinalHop) {
                                 FeedbackManager.dispatch(
                                     FeedbackEvent(
                                         id = "ludo_hop_${action.seq}_$hopIdx",
@@ -617,9 +632,6 @@ fun LudoBoardCanvas(
                                         revision = action.seq
                                     )
                                 )
-                            }
-                            if (!isFinalHop) {
-                                delay(35L)
                             }
                         }
                         activeHop = null
@@ -747,12 +759,12 @@ fun LudoBoardCanvas(
                                         hopProgress.snapTo(0f)
                                         hopProgress.animateTo(
                                             targetValue = 1f,
-                                            animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing)
+                                            animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
                                         )
                                         working = updateDisplayedTokenStep(working, seat, idx, s + 1)
                                         displayedTokens = working
                                         val isFinalFallbackHop = s == newS - 1
-                                        if (!isFinalFallbackHop && (s - oldS) % 2 == 0) {
+                                        if (!isFinalFallbackHop) {
                                             FeedbackManager.dispatch(
                                                 FeedbackEvent(
                                                     id = "ludo_fb_hop_${canonicalActionSeq}_$s",
@@ -762,9 +774,6 @@ fun LudoBoardCanvas(
                                                     revision = canonicalActionSeq
                                                 )
                                             )
-                                        }
-                                        if (!isFinalFallbackHop) {
-                                            delay(35L)
                                         }
                                     }
                                     activeHop = null
@@ -840,10 +849,11 @@ fun LudoBoardCanvas(
                     }
                 }
             } finally {
-                // A cancelled previous action must not overwrite the state owned by
-                // the replacement hop that is already animating.
+                // A superseded hop must not clear onMotionChanged while a chained hop is active.
                 if (coroutineContext.isActive) {
-                    onMotionChanged(false)
+                    if (hopJob == launchedJob) {
+                        onMotionChanged(false)
+                    }
                     displayedTokens = targetTokens
                     activeHop = null
                     activeCaptureReturn = null
@@ -855,6 +865,7 @@ fun LudoBoardCanvas(
                 }
             }
         }
+        hopJob = launchedJob
     }
 
     val isClassicArena = boardTheme == LudoBoardTheme.CLASSIC_ARENA
@@ -2770,7 +2781,7 @@ private fun computeTokenVisualPlacements(
                 seat = hop.seat,
                 tokenIdx = hop.tokenIdx,
                 center = Offset(x, y),
-                scale = 1.0f + 0.04f * parabolic,
+                scale = 1.0f + 0.15f * parabolic,
                 liftPx = parabolic * arcHeight,
                 liftFraction = parabolic,
                 hopTiltDeg = parabolic * 3f * tiltSign,

@@ -94,12 +94,23 @@ enum class ChatWallpaper(val label: String) {
     }
 }
 
+object HeaderArtworkModes {
+    const val AUTO = "AUTO"
+    const val DEFAULT_ANIMATED = "DEFAULT"
+    const val PHOTO_PREFIX = "PHOTO:"
+    const val ASSET_PREFIX = "ASSET:"
+
+    fun photoKey(index: Int): String = "$PHOTO_PREFIX$index"
+    fun assetKey(fileName: String): String = "$ASSET_PREFIX$fileName"
+}
+
 data class ThemeSettings(
     val themeMode: ThemeMode = ThemeMode.ESPRESSO_DARK,
     val chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL,
     val accentPalette: AccentPalette = AccentPalette.NOIR_GRADIENT,
     val oledPureBlack: Boolean = false,
-    val chatWallpaper: ChatWallpaper = ChatWallpaper.CLEAN_MINIMAL
+    val chatWallpaper: ChatWallpaper = ChatWallpaper.CLEAN_MINIMAL,
+    val headerArtworkMode: String = HeaderArtworkModes.AUTO
 )
 
 private val Context.themeDataStore: DataStore<Preferences> by preferencesDataStore(name = "morgan_theme_prefs")
@@ -110,6 +121,7 @@ class ThemePreferences(private val context: Context) {
     private val accentPaletteKey = stringPreferencesKey("accent_palette")
     private val oledPureBlackKey = booleanPreferencesKey("oled_pure_black")
     private val chatWallpaperKey = stringPreferencesKey("chat_wallpaper")
+    private val headerArtworkModeKey = stringPreferencesKey("header_artwork_mode_v1")
 
     val settingsFlow: Flow<ThemeSettings> = context.applicationContext.themeDataStore.data
         .catch { emit(emptyPreferences()) }
@@ -121,12 +133,14 @@ class ThemePreferences(private val context: Context) {
                 ?: AccentPalette.NOIR_GRADIENT
             val oled = prefs[oledPureBlackKey] ?: false
             val wallpaper = ChatWallpaper.CLEAN_MINIMAL
+            val headerMode = prefs[headerArtworkModeKey]?.takeIf { it.isNotBlank() } ?: HeaderArtworkModes.AUTO
             ThemeSettings(
                 themeMode = appMode,
                 chatTheme = chatMode,
                 accentPalette = accent,
                 oledPureBlack = oled,
-                chatWallpaper = wallpaper
+                chatWallpaper = wallpaper,
+                headerArtworkMode = headerMode
             )
         }
 
@@ -181,6 +195,12 @@ class ThemePreferences(private val context: Context) {
     suspend fun setChatWallpaper(wallpaper: ChatWallpaper) {
         context.applicationContext.themeDataStore.edit { prefs ->
             prefs[chatWallpaperKey] = wallpaper.name
+        }
+    }
+
+    suspend fun setHeaderArtworkMode(mode: String) {
+        context.applicationContext.themeDataStore.edit { prefs ->
+            prefs[headerArtworkModeKey] = mode.ifBlank { HeaderArtworkModes.AUTO }
         }
     }
 }

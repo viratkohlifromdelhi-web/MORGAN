@@ -50,6 +50,8 @@ import kotlinx.coroutines.launch
  */
 internal val LUDO_DICE_TUMBLE_DELAYS_MS: List<Long> = listOf(45L, 65L, 95L, 140L, 205L)
 internal const val LUDO_DICE_TUMBLE_TOTAL_MS: Long = 550L
+internal val LUDO_DICE_FAST_TUMBLE_DELAYS_MS: List<Long> = listOf(35L, 45L, 60L, 80L)
+internal const val LUDO_DICE_FAST_TUMBLE_TOTAL_MS: Long = 220L
 
 private val TERRACOTTA_SIX_PIP = Color(0xFFE4582E)
 private val GOLD_SIX_BORDER = Color(0xFFF59E0B)
@@ -102,6 +104,7 @@ fun Ludo3DTumbleDice(
     isProminent: Boolean = true,
     tintBody: Boolean = false,
     pauseIdleAnimations: Boolean = false,
+    tumbleDurationMs: Int = 520,
     testTag: String? = null,
     modifier: Modifier = Modifier,
     onRoll: () -> Unit
@@ -132,32 +135,38 @@ fun Ludo3DTumbleDice(
     val sixGlowAlpha = remember { Animatable(0f) }
     var wasRolling by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isRolling, if (isRolling) null else diceValue, reducedMotion, isProminent) {
+    LaunchedEffect(isRolling, if (isRolling) null else diceValue, reducedMotion, isProminent, tumbleDurationMs) {
         if (isRolling) {
             wasRolling = true
             if (!reducedMotion) {
                 sixGlowAlpha.snapTo(0f)
+                val totalMs = tumbleDurationMs.coerceIn(160, 800)
+                val rotZ1 = (totalMs * 0.34f).toInt().coerceAtLeast(50)
+                val rotZ2 = (totalMs * 0.36f).toInt().coerceAtLeast(50)
+                val rotZ3 = (totalMs - rotZ1 - rotZ2).coerceAtLeast(50)
+                val hopUpMs = (totalMs * 0.38f).toInt().coerceAtLeast(60)
+                val hopDownMs = (totalMs * 0.41f).toInt().coerceAtLeast(60)
                 coroutineScope {
                     launch {
                         rotX.animateTo(
                             targetValue = rotX.value + 360f,
-                            animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+                            animationSpec = tween(durationMillis = totalMs, easing = FastOutSlowInEasing)
                         )
                     }
                     launch {
                         rotY.animateTo(
                             targetValue = rotY.value + 420f,
-                            animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+                            animationSpec = tween(durationMillis = totalMs, easing = FastOutSlowInEasing)
                         )
                     }
                     launch {
-                        rotZ.animateTo(18f, tween(175, easing = FastOutSlowInEasing))
-                        rotZ.animateTo(-14f, tween(185, easing = FastOutSlowInEasing))
-                        rotZ.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
+                        rotZ.animateTo(18f, tween(rotZ1, easing = FastOutSlowInEasing))
+                        rotZ.animateTo(-14f, tween(rotZ2, easing = FastOutSlowInEasing))
+                        rotZ.animateTo(0f, tween(rotZ3, easing = FastOutSlowInEasing))
                     }
                     launch {
-                        hopScale.animateTo(1.24f, tween(195, easing = FastOutSlowInEasing))
-                        hopScale.animateTo(0.94f, tween(215, easing = FastOutSlowInEasing))
+                        hopScale.animateTo(1.24f, tween(hopUpMs, easing = FastOutSlowInEasing))
+                        hopScale.animateTo(0.94f, tween(hopDownMs, easing = FastOutSlowInEasing))
                         hopScale.animateTo(
                             targetValue = 1f,
                             animationSpec = spring(
@@ -167,8 +176,8 @@ fun Ludo3DTumbleDice(
                         )
                     }
                     launch {
-                        shadowLift.animateTo(1f, tween(195, easing = FastOutSlowInEasing))
-                        shadowLift.animateTo(0f, tween(215, easing = FastOutSlowInEasing))
+                        shadowLift.animateTo(1f, tween(hopUpMs, easing = FastOutSlowInEasing))
+                        shadowLift.animateTo(0f, tween(hopDownMs, easing = FastOutSlowInEasing))
                     }
                 }
             }

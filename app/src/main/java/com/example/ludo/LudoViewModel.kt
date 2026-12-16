@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -173,8 +174,13 @@ class LudoViewModel(
     private var lastValidRoom: LudoRoomSnapshot? = null
     private var previousOnlineByUid: Map<String, Boolean> = emptyMap()
     private var estimatedAnimEndAtMs: Long = 0L
+    private val _isUiTurnAnimating = MutableStateFlow(false)
     private var seenReactionIds: MutableSet<String> = mutableSetOf()
     private var reactionsAttachedAtMs: Long = 0L
+
+    fun setUiTurnAnimating(animating: Boolean) {
+        _isUiTurnAnimating.value = animating
+    }
 
     private fun serverNowMs(): Long = System.currentTimeMillis() + serverTimeOffsetMs
 
@@ -614,6 +620,7 @@ class LudoViewModel(
         val code = state.activeRoomCode ?: return
         val hostUid = effectiveUserId()
         if (state.meta?.hostUid != hostUid || targetUid.isBlank() || targetUid == hostUid) return
+        rapidAiJob?.cancel()
         viewModelScope.launch {
             repository.removePlayerByHost(
                 roomCode = code,
@@ -700,6 +707,9 @@ class LudoViewModel(
         lastHandledTurnActionKey = null
         lastProcessedReactionId = null
         initialGameReactionSeeded = false
+        rapidAiJob?.cancel()
+        _isUiTurnAnimating.value = false
+        estimatedAnimEndAtMs = 0L
     }
 
     fun toggleAdminDockExpanded() {
@@ -1747,8 +1757,15 @@ class LudoViewModel(
     ) {
         rapidAiJob?.cancel()
         rapidAiJob = viewModelScope.launch {
-            val stepDelay = if (phase == LudoGamePhase.ROLL) 350L else 300L
-            delay(stepDelay)
+            withTimeoutOrNull(4_500L) {
+                val animRemainingMs = (estimatedAnimEndAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                if (animRemainingMs > 0L) {
+                    delay(animRemainingMs)
+                }
+                _isUiTurnAnimating.first { !it }
+            }
+            // Strictly 180ms AI thinking cadence ONLY after dice/piece movement settles
+            delay(180L)
             val latest = _boardState.value
             val latestPlayer = latest.playerBySeat(targetSeat) ?: return@launch
             if (latest.meta?.status != LudoRoomStatus.PLAYING) return@launch
@@ -1814,13 +1831,21 @@ class LudoViewModel(
         val action = game.lastAction
         val state = _boardState.value
 
-        if ((action.type == LudoActionType.MOVE || action.type == LudoActionType.CAPTURE) &&
+        if (action.type == LudoActionType.ROLL) {
+            val roller = state.playerBySeat(action.seat)
+            val isRollerOfflineAi = roller != null && !roller.isLeft && !roller.isEffectivelyOnline
+            val rollAnimMs = if (isRollerOfflineAi) 240L else 580L
+            estimatedAnimEndAtMs = maxOf(
+                estimatedAnimEndAtMs,
+                SystemClock.elapsedRealtime() + rollAnimMs
+            )
+        } else if ((action.type == LudoActionType.MOVE || action.type == LudoActionType.CAPTURE) &&
             action.fromStep != action.toStep
         ) {
             val isUnlock = action.fromStep == LudoEngine.BASE_STEP && action.toStep == LudoEngine.START_STEP
             val hops = if (isUnlock) 1 else (action.toStep - action.fromStep).coerceAtLeast(1)
-            val animDurationMs = (if (isUnlock) 340L else hops * 310L) +
-                (if (action.type == LudoActionType.CAPTURE) 640L else 0L) + 250L
+            val animDurationMs = (if (isUnlock) 240L else hops * 125L) +
+                (if (action.type == LudoActionType.CAPTURE) 580L else 0L) + 180L
             estimatedAnimEndAtMs = maxOf(
                 estimatedAnimEndAtMs,
                 SystemClock.elapsedRealtime() + animDurationMs

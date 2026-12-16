@@ -491,6 +491,9 @@ fun MorganAppRoot(
     val setOledPureBlack: (Boolean) -> Unit = { enabled ->
         scope.launch { themePreferences.setOledPureBlack(enabled) }
     }
+    val setHeaderArtworkMode: (String) -> Unit = { mode ->
+        scope.launch { themePreferences.setHeaderArtworkMode(mode) }
+    }
 
     var showStartupPermissionsSheet by rememberSaveable { mutableStateOf(false) }
 
@@ -755,6 +758,7 @@ fun MorganAppRoot(
                                                         onCycleChatTheme = cycleChatTheme,
                                                         onSelectAccentPalette = setAccentPalette,
                                                         onToggleOledPureBlack = setOledPureBlack,
+                                                        onSelectHeaderArtwork = setHeaderArtworkMode,
                                                         pendingDeepLink = pendingDeepLink,
                                                         onDeepLinkConsumed = onDeepLinkConsumed
                                                     )

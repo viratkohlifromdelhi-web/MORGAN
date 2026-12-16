@@ -84,6 +84,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -224,6 +225,7 @@ fun LudoGameScreen(
     isLocalTestMode: Boolean = false,
     isFullSandbox: Boolean = false,
     onRestartLocalMatch: (() -> Unit)? = null,
+    onUiTurnAnimatingChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val chatColors = MorganThemeDefaults.chatColors
@@ -292,6 +294,7 @@ fun LudoGameScreen(
     var rollObserverSeeded by remember(diceRoomKey) { mutableStateOf(false) }
     var tumblingSeat by remember(diceRoomKey) { mutableStateOf<Int?>(null) }
     var tumblingDisplayFace by remember(diceRoomKey) { mutableIntStateOf(1) }
+    var tumblingIsFast by remember(diceRoomKey) { mutableStateOf(false) }
     var lastRolledFaceBySeat by remember(diceRoomKey) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     var rollCalloutBySeat by remember(diceRoomKey) { mutableStateOf<Map<Int, LudoDiceCallout>>(emptyMap()) }
     var boardMoving by remember(diceRoomKey) { mutableStateOf(false) }
@@ -303,6 +306,15 @@ fun LudoGameScreen(
     val latestTurnSeat by rememberUpdatedState(game.turnSeat)
     val latestEffectiveUid by rememberUpdatedState(effectiveUid)
     val latestMySeat by rememberUpdatedState(mySeat)
+    val latestOnUiTurnAnimatingChanged by rememberUpdatedState(onUiTurnAnimatingChanged)
+
+    val isUiTurnAnimating = boardMoving || tumblingSeat != null
+    LaunchedEffect(isUiTurnAnimating) {
+        latestOnUiTurnAnimatingChanged(isUiTurnAnimating)
+    }
+    DisposableEffect(Unit) {
+        onDispose { latestOnUiTurnAnimatingChanged(false) }
+    }
 
     val reducedMotion = LocalReducedMotion.current
     LaunchedEffect(diceRoomKey, game.lastRoll.rollId) {
@@ -324,20 +336,38 @@ fun LudoGameScreen(
         if (roll.rollId <= lastAnimatedRollId || roll.value !in 1..6) return@LaunchedEffect
         lastAnimatedRollId = roll.rollId
 
-        val rollerSeat = latestPlayers[roll.rollerUid]?.seat
-            ?: latestPlayers.values.firstOrNull { it.uid == roll.rollerUid }?.seat
+        val rollerPlayer = latestPlayers[roll.rollerUid]
+            ?: latestPlayers.values.firstOrNull { it.uid == roll.rollerUid }
+            ?: latestLastAction.seat.takeIf { it in 0..5 }?.let { s ->
+                latestPlayers.values.firstOrNull { it.seat == s }
+            }
+        val rollerSeat = rollerPlayer?.seat
             ?: latestLastAction.seat.takeIf { it in 0..5 }
             ?: latestTurnSeat
         val isLocalRoller = roll.rollerUid == latestEffectiveUid ||
             (latestMySeat != null && rollerSeat == latestMySeat && !isFullSandbox)
         val rollOrigin = if (isLocalRoller) FeedbackOrigin.LOCAL else FeedbackOrigin.REMOTE
+        // Strict per-roller scoping: fast dice ONLY when the rolling player is offline/paused AI
+        val isRollerOfflineAi = !isLocalTestMode &&
+            rollerPlayer != null &&
+            !rollerPlayer.isLeft &&
+            !rollerPlayer.isEffectivelyOnline
 
         if (!reducedMotion) {
             // Sync frame-0 visual tumble cleanly
             withFrameNanos { }
             val tumbleStartMs = SystemClock.elapsedRealtime()
-            val tumbleDelays = LUDO_DICE_TUMBLE_DELAYS_MS
-            val tumbleDurationMs = LUDO_DICE_TUMBLE_TOTAL_MS
+            val tumbleDelays = if (isRollerOfflineAi) {
+                LUDO_DICE_FAST_TUMBLE_DELAYS_MS
+            } else {
+                LUDO_DICE_TUMBLE_DELAYS_MS
+            }
+            val tumbleDurationMs = if (isRollerOfflineAi) {
+                LUDO_DICE_FAST_TUMBLE_TOTAL_MS
+            } else {
+                LUDO_DICE_TUMBLE_TOTAL_MS
+            }
+            tumblingIsFast = isRollerOfflineAi
             tumblingSeat = rollerSeat
             diceTumbleUntilElapsedMs = tumbleStartMs + tumbleDurationMs
 
@@ -361,6 +391,7 @@ fun LudoGameScreen(
         // Settle once on authoritative result: WOOD (ordinary) or HEAVY (six), remote 0.45 / H0
         lastRolledFaceBySeat = lastRolledFaceBySeat + (rollerSeat to roll.value)
         tumblingSeat = null
+        tumblingIsFast = false
         diceTumbleUntilElapsedMs = 0L
 
         val isSix = roll.value == 6 && !roll.isTripleSixBurn
@@ -756,6 +787,7 @@ fun LudoGameScreen(
                             tumblingDisplayFace = tumblingDisplayFace,
                             lastRolledFaceBySeat = lastRolledFaceBySeat,
                             diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                            diceTumbleDurationMs = if (tumblingIsFast) 210 else 520,
                             pauseIdleAnimations = isChatExpanded,
                             maxHudWidth = 660.dp,
                             onMotionChanged = { boardMoving = it },
@@ -814,6 +846,7 @@ fun LudoGameScreen(
                             lastRolledFaceBySeat = lastRolledFaceBySeat,
                             rollCalloutBySeat = rollCalloutBySeat,
                             diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                            diceTumbleDurationMs = if (tumblingIsFast) 210 else 520,
                             onMotionChanged = { boardMoving = it },
                             isNoirDark = chatColors.isNoirDark,
                             pauseIdleAnimations = isChatExpanded,
@@ -1007,6 +1040,7 @@ fun LudoGameScreen(
                     lastRolledFaceBySeat = lastRolledFaceBySeat,
                     rollCalloutBySeat = rollCalloutBySeat,
                     diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                    diceTumbleDurationMs = if (tumblingIsFast) 210 else 520,
                     onMotionChanged = { boardMoving = it },
                     onRollDice = { onRollDice(null) },
                     onTokenTapped = onTokenTapped,
@@ -1262,6 +1296,7 @@ fun LudoGameScreen(
                         tumblingDisplayFace = tumblingDisplayFace,
                         lastRolledFaceBySeat = lastRolledFaceBySeat,
                         diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                        diceTumbleDurationMs = if (tumblingIsFast) 210 else 520,
                         pauseIdleAnimations = isChatExpanded,
                         maxHudWidth = 580.dp,
                         onMotionChanged = { boardMoving = it },
@@ -1319,6 +1354,7 @@ fun LudoGameScreen(
                         lastRolledFaceBySeat = lastRolledFaceBySeat,
                         rollCalloutBySeat = rollCalloutBySeat,
                         diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                        diceTumbleDurationMs = if (tumblingIsFast) 210 else 520,
                         onMotionChanged = { boardMoving = it },
                         isNoirDark = chatColors.isNoirDark,
                         pauseIdleAnimations = isChatExpanded,
@@ -1782,6 +1818,7 @@ private fun LudoArenaContent(
     lastRolledFaceBySeat: Map<Int, Int> = emptyMap(),
     rollCalloutBySeat: Map<Int, LudoDiceCallout> = emptyMap(),
     diceTumbleUntilElapsedMs: Long = 0L,
+    diceTumbleDurationMs: Int = 520,
     onMotionChanged: (Boolean) -> Unit,
     isNoirDark: Boolean,
     pauseIdleAnimations: Boolean = false,
@@ -1915,6 +1952,7 @@ private fun LudoArenaContent(
                 canRoll = isMyRollPhase && mySeat == topLeftSeatIdx,
                 diceValue = topLeftFace,
                 isRolling = topLeftRolling,
+                diceTumbleDurationMs = diceTumbleDurationMs,
                 rollCallout = rollCalloutBySeat[topLeftSeatIdx],
                 timerFraction = boardState.turnRemainingFraction,
                 timerSeconds = boardState.turnRemainingSeconds,
@@ -1951,6 +1989,7 @@ private fun LudoArenaContent(
                 canRoll = isMyRollPhase && mySeat == topRightSeatIdx,
                 diceValue = topRightFace,
                 isRolling = topRightRolling,
+                diceTumbleDurationMs = diceTumbleDurationMs,
                 rollCallout = rollCalloutBySeat[topRightSeatIdx],
                 timerFraction = boardState.turnRemainingFraction,
                 timerSeconds = boardState.turnRemainingSeconds,
@@ -2029,6 +2068,7 @@ private fun LudoArenaContent(
                 canRoll = isMyRollPhase && mySeat == bottomLeftSeatIdx,
                 diceValue = bottomLeftFace,
                 isRolling = bottomLeftRolling,
+                diceTumbleDurationMs = diceTumbleDurationMs,
                 rollCallout = rollCalloutBySeat[bottomLeftSeatIdx],
                 timerFraction = boardState.turnRemainingFraction,
                 timerSeconds = boardState.turnRemainingSeconds,
@@ -2063,6 +2103,7 @@ private fun LudoArenaContent(
                 canRoll = isMyRollPhase && mySeat == bottomRightSeatIdx,
                 diceValue = bottomRightFace,
                 isRolling = bottomRightRolling,
+                diceTumbleDurationMs = diceTumbleDurationMs,
                 rollCallout = rollCalloutBySeat[bottomRightSeatIdx],
                 timerFraction = boardState.turnRemainingFraction,
                 timerSeconds = boardState.turnRemainingSeconds,
@@ -2359,6 +2400,7 @@ private fun PlayerCornerHudCard(
     canRoll: Boolean,
     diceValue: Int,
     isRolling: Boolean,
+    diceTumbleDurationMs: Int = 520,
     rollCallout: LudoDiceCallout? = null,
     timerFraction: Float,
     timerSeconds: Int,
@@ -2441,6 +2483,7 @@ private fun PlayerCornerHudCard(
                             isRolling = isRolling,
                             canRoll = canRoll,
                             isProminent = isDiceProminent,
+                            tumbleDurationMs = diceTumbleDurationMs,
                             onRoll = onRollDice
                         )
                         PlayerHudMetaText(
@@ -2494,6 +2537,7 @@ private fun PlayerCornerHudCard(
                             isRolling = isRolling,
                             canRoll = canRoll,
                             isProminent = isDiceProminent,
+                            tumbleDurationMs = diceTumbleDurationMs,
                             onRoll = onRollDice
                         )
                     }
@@ -3013,6 +3057,7 @@ private fun TumblingDiceBox(
     isRolling: Boolean,
     canRoll: Boolean,
     isProminent: Boolean = true,
+    tumbleDurationMs: Int = 520,
     onRoll: () -> Unit
 ) {
     val visualSize = if (isProminent || canRoll) 43.dp else 34.dp
@@ -3027,6 +3072,7 @@ private fun TumblingDiceBox(
         touchTargetSize = 48.dp,
         isProminent = isProminent,
         tintBody = false,
+        tumbleDurationMs = tumbleDurationMs,
         testTag = "ludo_dice_button_${seat.index}",
         onRoll = onRoll
     )

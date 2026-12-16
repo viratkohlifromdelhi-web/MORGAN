@@ -327,49 +327,30 @@ fun Modifier.morganHorizon(c: MorganColors): Modifier = drawWithCache {
 }
 
 /**
- * Unified atmospheric mountain & sky header backdrop shared across Home, World, Groups, and Profile.
- * Bleeds the sky gradient seamlessly behind the status bar/cutout while anchoring the crescent moon
- * cleanly to the title row (`safeTop + 34.dp`) and keeping twilight mountain ridges crisp above the fade.
+ * Unified atmospheric header backdrop shared across Home, World, Groups, and Profile.
+ * Delegates to [TabHeaderArtwork] so all 4 tabs rotate every 3 hours between the animated
+ * Sun/Moon [homeSky] default (Index 0) and any photo assets in `assets/headers/`.
  */
 @Composable
 fun MorganTabHeaderBackdrop(
     colors: MorganColors = MorganTheme.colors,
-    height: Dp = 152.dp,
+    height: Dp = 160.dp,
+    extraFadeTail: Dp = 24.dp,
     replayKey: Int = 0,
     pagerProgress: () -> Float = { 0f },
     moonCenterXFraction: Float = 0.50f,
+    selectionMode: String = LocalMorganHeaderArtworkMode.current,
     modifier: Modifier = Modifier
 ) {
-    val rawSafeTop = safeCutoutTopPadding(extraTop = 0.dp)
-    val topInsetPx = with(LocalDensity.current) { rawSafeTop.toPx() }
-    Box(
+    TabHeaderArtwork(
+        colors = colors,
+        height = height,
+        extraFadeTail = extraFadeTail,
+        replayKey = replayKey,
+        pagerProgress = pagerProgress,
+        moonCenterXFraction = moonCenterXFraction,
+        selectionMode = selectionMode,
         modifier = modifier
-            .fillMaxWidth()
-            .height(rawSafeTop + height)
-            .graphicsLayer { clip = true }
-            .homeSky(
-                c = colors,
-                replay = replayKey,
-                page = pagerProgress,
-                topInsetPx = topInsetPx,
-                moonCenterXFraction = moonCenterXFraction
-            )
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            colors.canvas.copy(alpha = 0.72f),
-                            colors.canvas
-                        )
-                    )
-                )
-        )
-    }
+    )
 }
 

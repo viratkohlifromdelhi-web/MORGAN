@@ -432,4 +432,39 @@ class LudoEngineTest {
             assertNotEquals(target, seq.last())
         }
     }
+
+    @Test
+    fun getNextActivePlayerIndexStrictlySkipsLeftAndRemovedPlayers() {
+        val players = listOf(
+            LudoPlayer(uid = "p0", seat = 0, status = "ACTIVE", removedByHost = false),
+            LudoPlayer(uid = "p1", seat = 1, status = "LEFT", removedByHost = true),
+            LudoPlayer(uid = "p2", seat = 2, status = "LEFT", removedByHost = false),
+            LudoPlayer(uid = "p3", seat = 3, status = "ACTIVE", removedByHost = false)
+        )
+        assertEquals(3, LudoEngine.getNextActivePlayerIndex(players, currentSeat = 0))
+        assertEquals(0, LudoEngine.getNextActivePlayerIndex(players, currentSeat = 3))
+        assertEquals(0, LudoEngine.getNextActivePlayerIndex(players, currentSeat = 1, finishOrder = listOf(3)))
+
+        val allRemoved = players.map { it.copy(status = "LEFT", removedByHost = true) }
+        assertEquals(-1, LudoEngine.getNextActivePlayerIndex(allRemoved, currentSeat = 0))
+    }
+
+    @Test
+    fun fastDiceTumbleScheduleAppliesStrictlyToFastScheduleWithoutMutatingNormalSchedule() {
+        assertEquals(220L, LUDO_DICE_FAST_TUMBLE_DELAYS_MS.sum())
+        assertEquals(550L, LUDO_DICE_TUMBLE_DELAYS_MS.sum())
+        assertTrue(LUDO_DICE_FAST_TUMBLE_DELAYS_MS.zipWithNext().all { (a, b) -> a < b })
+
+        for (target in 1..6) {
+            val fastSeq = buildDeceleratingTumbleSequence(
+                targetFace = target,
+                seed = 77L + target,
+                count = LUDO_DICE_FAST_TUMBLE_DELAYS_MS.size
+            )
+            assertEquals(LUDO_DICE_FAST_TUMBLE_DELAYS_MS.size, fastSeq.size)
+            assertTrue(fastSeq.all { it in 1..6 })
+            assertTrue(fastSeq.zipWithNext().all { (a, b) -> a != b })
+            assertNotEquals(target, fastSeq.last())
+        }
+    }
 }

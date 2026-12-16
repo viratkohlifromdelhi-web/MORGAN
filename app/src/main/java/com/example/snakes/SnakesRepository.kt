@@ -53,7 +53,7 @@ object SnakesRulesEngine {
     ): SnakesRollResolution {
         val roller = room.players[rollerUid]
         val rollerName = roller?.bestName ?: "Player"
-        val ordered = room.activePlayers.ifEmpty { room.orderedPlayers }
+        val ordered = room.activePlayers.ifEmpty { room.orderedPlayers.filter { !it.isLeft && !it.removedByHost } }
         val currentPositions = room.positions.toMutableMap()
         val fromPos = (currentPositions[rollerUid] ?: 0).coerceIn(0, 100)
         val consecutiveOnes = room.game.consecutiveSixes.coerceAtLeast(0)
@@ -332,11 +332,29 @@ object SnakesRulesEngine {
         )
     }
 
+    /**
+     * Returns the index inside [players] of the next non-left, non-removed player after [currentUid],
+     * or `-1` if no active players remain.
+     */
+    fun getNextActivePlayerIndex(players: List<SnakesPlayer>, currentUid: String): Int {
+        if (players.isEmpty()) return -1
+        val currentIdx = players.indexOfFirst { it.uid == currentUid }
+        if (currentIdx < 0) {
+            return players.indexOfFirst { !it.isLeft && !it.removedByHost }
+        }
+        for (offset in 1..players.size) {
+            val candidateIdx = (currentIdx + offset) % players.size
+            val candidate = players[candidateIdx]
+            if (!candidate.isLeft && !candidate.removedByHost) {
+                return candidateIdx
+            }
+        }
+        return -1
+    }
+
     private fun nextPlayerUid(ordered: List<SnakesPlayer>, currentUid: String): String {
-        if (ordered.isEmpty()) return currentUid
-        val idx = ordered.indexOfFirst { it.uid == currentUid }
-        if (idx < 0) return ordered.first().uid
-        return ordered[(idx + 1) % ordered.size].uid
+        val nextIdx = getNextActivePlayerIndex(ordered, currentUid)
+        return if (nextIdx >= 0) ordered[nextIdx].uid else currentUid
     }
 }
 
@@ -810,8 +828,8 @@ class SnakesRepository(
                 }
                 roomRef.updateChildren(updates).await()
             } else if (room?.meta?.status == SnakesRoomStatus.PLAYING && room.game.turnUid == uid) {
-                val nextActive = room.orderedPlayers.firstOrNull { it.uid != uid && it.uid in remainingConnected }
-                    ?: room.orderedPlayers.firstOrNull { it.uid != uid }
+                val nextActive = room.activePlayers.firstOrNull { it.uid != uid && it.uid in remainingConnected }
+                    ?: room.activePlayers.firstOrNull { it.uid != uid }
                 if (nextActive != null) {
                     roomRef.updateChildren(
                         mapOf(
@@ -903,17 +921,9 @@ class SnakesRepository(
                     updates["game/turnNumber"] = room.game.turnNumber + 1
                 } else if (room.game.turnUid == targetUid) {
                     val orderedAll = room.orderedPlayers
-                    val targetIdx = orderedAll.indexOfFirst { it.uid == targetUid }
-                    val nextPlayer = if (targetIdx >= 0) {
-                        var found: SnakesPlayer? = null
-                        for (offset in 1..orderedAll.size) {
-                            val cand = orderedAll[(targetIdx + offset) % orderedAll.size]
-                            if (cand.uid != targetUid && !cand.isLeft) {
-                                found = cand
-                                break
-                            }
-                        }
-                        found ?: remainingActive.first()
+                    val nextIdx = SnakesRulesEngine.getNextActivePlayerIndex(orderedAll, targetUid)
+                    val nextPlayer = if (nextIdx >= 0 && orderedAll[nextIdx].uid != targetUid) {
+                        orderedAll[nextIdx]
                     } else {
                         remainingActive.first()
                     }

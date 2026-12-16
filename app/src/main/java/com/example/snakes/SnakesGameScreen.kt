@@ -247,6 +247,7 @@ fun SnakesGameScreen(
     onSendReaction: (String) -> Unit,
     onSendChatMessage: (String, Boolean) -> Unit,
     onToggleChatDrawer: (Boolean) -> Unit,
+    onTurnAnimationStarted: (String) -> Unit = {},
     onTurnAnimationFinished: (String) -> Unit = {},
     onRemovePlayer: (String) -> Unit = {},
     onRematch: () -> Unit,
@@ -380,6 +381,7 @@ fun SnakesGameScreen(
 
     // Keep latest references available inside roll animation without restarting LaunchedEffect
     val latestRoom by rememberUpdatedState(room)
+    val latestOnTurnAnimStarted by rememberUpdatedState(onTurnAnimationStarted)
     val latestOnTurnAnimFinished by rememberUpdatedState(onTurnAnimationFinished)
     val latestIsAnimatingTurn by rememberUpdatedState(isAnimatingTurn)
 
@@ -595,6 +597,7 @@ fun SnakesGameScreen(
     // 4-STAGE STRICT SEQUENTIAL TURN CHOREOGRAPHY (keyed strictly on `game.lastRoll?.rollId`)
     // ============================================================================================
     var isDiceRolling by remember(meta.roomCode) { mutableStateOf(false) }
+    var isDiceRollingFast by remember(meta.roomCode) { mutableStateOf(false) }
     val currentRollId = game.lastRoll?.rollId.orEmpty()
     LaunchedEffect(currentRollId) {
         val roll = latestRoom.game.lastRoll ?: return@LaunchedEffect
@@ -611,6 +614,7 @@ fun SnakesGameScreen(
 
         lastAnimatedRollId = roll.rollId
         isAnimatingTurn = true
+        latestOnTurnAnimStarted(roll.rollId)
 
         val rollerName = latestRoom.players[roll.rollerUid]?.bestName ?: "Player"
         val isMyRoll = roll.rollerUid == currentUserId
@@ -620,6 +624,7 @@ fun SnakesGameScreen(
         if (reducedMotion) {
             displayedDiceValue = roll.value.coerceIn(1, 6)
             isDiceRolling = false
+            isDiceRollingFast = false
             displayedPositions[roll.rollerUid] = roll.finalPos
             if (roll.bumpedVictimUid.isNotBlank() && roll.bumpedToPos > 0) {
                 displayedPositions[roll.bumpedVictimUid] = roll.bumpedToPos
@@ -646,6 +651,7 @@ fun SnakesGameScreen(
             )
             lastAnimatedRollId = roll.rollId
             isAnimatingTurn = false
+            latestOnTurnAnimFinished(roll.rollId)
             return@LaunchedEffect
         }
 
@@ -671,20 +677,37 @@ fun SnakesGameScreen(
 
         try {
             // ------------------------------------------------------------------------------------
-            // STAGE 1: Frame-Synced 3D Dice Tumble (380ms, GPU graphicsLayer inside dice pod)
+            // STAGE 1: Per-turn Frame-Synced 3D Dice Tumble (fast ONLY for offline/paused AI turns)
             // ------------------------------------------------------------------------------------
+            val rollerPlayer = latestRoom.players[roll.rollerUid]
+            val isRollerOfflineAi = !uiState.isSoloMode &&
+                rollerPlayer != null &&
+                !rollerPlayer.isLeft &&
+                !rollerPlayer.isBot &&
+                !rollerPlayer.isOnline
+            val tumbleDelays = if (isRollerOfflineAi) {
+                com.example.ludo.LUDO_DICE_FAST_TUMBLE_DELAYS_MS
+            } else {
+                com.example.ludo.LUDO_DICE_TUMBLE_DELAYS_MS
+            }
+            val tumbleFaces = com.example.ludo.buildDeceleratingTumbleSequence(
+                targetFace = roll.value.coerceIn(1, 6),
+                seed = roll.rollId.hashCode().toLong(),
+                count = tumbleDelays.size
+            )
             displayedTickerText = "$rollerName is rolling..."
             displayedEventType = SnakesEventType.NORMAL
+            isDiceRollingFast = isRollerOfflineAi
             isDiceRolling = true
             withFrameNanos { }
 
-            val tumbleStepMs = 52L
-            repeat(7) { step ->
-                displayedDiceValue = ((step * 2 + roll.value) % 6) + 1
-                delay(tumbleStepMs)
+            tumbleDelays.forEachIndexed { stepIdx, stepDelayMs ->
+                displayedDiceValue = tumbleFaces.getOrElse(stepIdx) { ((stepIdx * 2 + roll.value) % 6) + 1 }
+                delay(stepDelayMs)
             }
             displayedDiceValue = roll.value.coerceIn(1, 6)
             isDiceRolling = false
+            isDiceRollingFast = false
             FeedbackManager.dispatch(
                 FeedbackEvent(
                     id = "snakes_dice_${roll.rollId}",
@@ -752,7 +775,7 @@ fun SnakesGameScreen(
                     hopProgress.snapTo(0f)
                     hopProgress.animateTo(
                         targetValue = 1f,
-                        animationSpec = tween(durationMillis = 195, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
                     ) {
                         val t = value
                         val x = startPt.x + (endPt.x - startPt.x) * t
@@ -760,6 +783,7 @@ fun SnakesGameScreen(
                         val parabolic = (4f * t * (1f - t)).coerceIn(0f, 1f)
                         val lift = parabolic * fourDpPx
                         val baseScale = startScale + (endScale - startScale) * t
+                        val bounceScale = 1f + 0.15f * parabolic
                         val (stretchX, stretchY) = if (t > 0.85f) {
                             val u = (t - 0.85f) / 0.15f
                             (1f + 0.035f * (1f - u)) to (1f - 0.035f * (1f - u))
@@ -771,8 +795,8 @@ fun SnakesGameScreen(
                             xPx = x,
                             yPx = y,
                             liftPx = lift,
-                            scaleX = baseScale * stretchX,
-                            scaleY = baseScale * stretchY,
+                            scaleX = baseScale * bounceScale * stretchX,
+                            scaleY = baseScale * bounceScale * stretchY,
                             showSharedHalo = isFinalWalkStep && !hasFollowUpSlideOrClimb && endScale < 0.95f && t > 0.72f
                         )
                     }
@@ -791,7 +815,7 @@ fun SnakesGameScreen(
                                 roomId = meta.roomCode
                             )
                         )
-                    } else if (!isFinalWalkStep && stepIdx % 2 == 0) {
+                    } else if (!isFinalWalkStep) {
                         FeedbackManager.dispatch(
                             FeedbackEvent(
                                 id = "snakes_hop_${roll.rollId}_$stepIdx",
@@ -1096,6 +1120,8 @@ fun SnakesGameScreen(
             }
             displayedEventType = SnakesEventType.NORMAL
         } finally {
+            isDiceRolling = false
+            isDiceRollingFast = false
             activeMotion = null
             activeBurst = null
             activeSparkles = null
@@ -1714,6 +1740,7 @@ fun SnakesGameScreen(
                         value = displayedDiceValue,
                         canRoll = canTapDice,
                         isRolling = isDiceRolling,
+                        tumbleDurationMs = if (isDiceRollingFast) 210 else 520,
                         accentColor = myPlayer?.seatEnum?.accentColor ?: colors.primary,
                         onClick = {
                             if (canTapDice) {
@@ -2375,6 +2402,7 @@ private fun Snakes3DDiceButton(
     value: Int,
     canRoll: Boolean,
     isRolling: Boolean = false,
+    tumbleDurationMs: Int = 520,
     accentColor: Color,
     onClick: () -> Unit
 ) {
@@ -2401,23 +2429,28 @@ private fun Snakes3DDiceButton(
     val squashX = remember { Animatable(1f) }
     val squashY = remember { Animatable(1f) }
 
-    LaunchedEffect(isRolling, if (isRolling) null else value, reducedMotion) {
+    LaunchedEffect(isRolling, if (isRolling) null else value, reducedMotion, tumbleDurationMs) {
         if (isRolling && !reducedMotion) {
+            val totalMs = tumbleDurationMs.coerceIn(160, 700)
+            val hop1 = (totalMs * 0.27f).toInt().coerceAtLeast(45)
+            val hop2 = (totalMs * 0.25f).toInt().coerceAtLeast(40)
+            val hop3 = (totalMs * 0.21f).toInt().coerceAtLeast(35)
+            val hop4 = (totalMs - hop1 - hop2 - hop3).coerceAtLeast(35)
             kotlinx.coroutines.coroutineScope {
                 launch {
-                    rotZ.animateTo(rotZ.value + 540f, tween(380, easing = FastOutSlowInEasing))
+                    rotZ.animateTo(rotZ.value + 540f, tween(totalMs, easing = FastOutSlowInEasing))
                 }
                 launch {
-                    rotX.animateTo(rotX.value + 360f, tween(380, easing = FastOutSlowInEasing))
+                    rotX.animateTo(rotX.value + 360f, tween(totalMs, easing = FastOutSlowInEasing))
                 }
                 launch {
-                    rotY.animateTo(rotY.value + 360f, tween(380, easing = FastOutSlowInEasing))
+                    rotY.animateTo(rotY.value + 360f, tween(totalMs, easing = FastOutSlowInEasing))
                 }
                 launch {
-                    bounceY.animateTo(-14f, tween(100, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(0f, tween(95, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(-6f, tween(80, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(0f, tween(75, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(-14f, tween(hop1, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(0f, tween(hop2, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(-6f, tween(hop3, easing = FastOutSlowInEasing))
+                    bounceY.animateTo(0f, tween(hop4, easing = FastOutSlowInEasing))
                 }
             }
         } else {
