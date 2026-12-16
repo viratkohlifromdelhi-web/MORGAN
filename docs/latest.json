@@ -1,14 +1,23 @@
 {
-  "versionCode": 122,
+  "versionCode": 123,
   "versionName": "2.16",
-  "fileName": "Morgan-v2.16-b122.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-122/Morgan-v2.16-b122.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-122/Morgan-v2.16-b122.apk",
+  "fileName": "Morgan-v2.16-b123.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-123/Morgan-v2.16-b123.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-123/Morgan-v2.16-b123.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(audio): adjust default DJ volume and improve sync controls",
-  "publishedAt": "2026-12-16T12:04:38Z",
-  "publishedAtIst": "16 Dec 2026, 05:34 PM IST",
+  "releaseNotes": "chore(assets): remove unused font image resources and build artifact",
+  "publishedAt": "2026-12-16T16:38:48Z",
+  "publishedAtIst": "16 Dec 2026, 10:08 PM IST",
   "history": [
+    {
+      "versionName": "2.16",
+      "versionCode": 123,
+      "fileName": "Morgan-v2.16-b123.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-123/Morgan-v2.16-b123.apk",
+      "timestampIso": "2026-12-16T16:38:48Z",
+      "timestampIst": "16 Dec 2026, 10:08 PM IST",
+      "summary": "chore(assets): remove unused font image resources and build artifact"
+    },
     {
       "versionName": "2.16",
       "versionCode": 122,
