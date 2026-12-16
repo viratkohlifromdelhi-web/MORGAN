@@ -469,12 +469,12 @@ private fun RailNavItem(
     val colors = MorganTheme.colors
     val reduced = com.example.ui.theme.LocalReducedMotion.current
     val pillBg by animateColorAsState(
-        targetValue = if (selected) colors.primary.copy(alpha = .14f) else Color.Transparent,
+        targetValue = if (selected) colors.primary else Color.Transparent,
         animationSpec = if (reduced) tween(0) else spring(stiffness = Spring.StiffnessMediumLow),
         label = "rail_bg"
     )
     val iconFg by animateColorAsState(
-        targetValue = if (selected) colors.primary else colors.textSecondary,
+        targetValue = if (selected) colors.onPrimary else colors.textSecondary,
         animationSpec = if (reduced) tween(0) else spring(stiffness = Spring.StiffnessMediumLow),
         label = "rail_fg"
     )

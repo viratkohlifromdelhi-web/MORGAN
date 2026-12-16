@@ -260,11 +260,12 @@ fun CompleteProfileScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvas).morganEngraving(colors)
+            .background(colors.canvas)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .imePadding()
             .testTag("complete_profile_gate_screen")
     ) {
+        com.example.ui.theme.MorganTabHeaderBackdrop(height = 180.dp)
         Column(
             modifier = Modifier
                 .fillMaxSize()

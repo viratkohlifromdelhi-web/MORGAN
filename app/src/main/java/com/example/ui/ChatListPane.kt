@@ -4,6 +4,7 @@ import com.example.ui.theme.morganArrival
 import com.example.ui.theme.TabHeaderArtwork
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.morganEngraving
+import com.example.ui.theme.BannerSeal
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
@@ -247,7 +248,7 @@ fun ChatListPane(
     ) {
         TabHeaderArtwork(
             colors = colors,
-            height = 160.dp,
+            height = 172.dp,
             extraFadeTail = 24.dp,
             replayKey = replaySky,
             pagerProgress = {
@@ -276,8 +277,10 @@ fun ChatListPane(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        Text(
-                            text = "MORGAN",
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            BannerSeal(13.dp)
+                            Text(text = "MORGAN",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = DisplayFontFamily,
                                 fontSize = 9.sp,
@@ -286,12 +289,13 @@ fun ChatListPane(
                             ),
                             color = colors.primary
                         )
+                        }
                         Text(
                             text = stringResource(R.string.nav_tab_chats),
                             style = MaterialTheme.typography.headlineLarge.copy(
-                                fontFamily = com.example.ui.theme.MorganEditorial,
-                                fontSize = 32.sp,
-                                lineHeight = 36.sp,
+                                fontFamily = if (colors.isCinematicTheme) androidx.compose.ui.text.font.FontFamily.SansSerif else com.example.ui.theme.MorganEditorial,
+                                fontSize = if (colors.isCinematicTheme) 34.sp else 42.sp,
+                                lineHeight = if (colors.isCinematicTheme) 38.sp else 46.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = (-0.8).sp
                             ),
@@ -333,7 +337,7 @@ fun ChatListPane(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(if (colors.isCinematicTheme) 12.dp else 24.dp))
 
                 // GPU-only drawBehind GentleDeckSpring sliding pill bar: All | Unread | Voice Live
                 val unreadChatsCount = homeLists.unreadCount
@@ -965,13 +969,13 @@ private fun MorganChatThreadRow(
     val tileBg = when {
         isSelected -> androidx.compose.ui.graphics.lerp(colors.surface, colors.primary, .14f)
         hasUnread -> androidx.compose.ui.graphics.lerp(colors.surface, colors.primary, .075f)
-        else -> colors.surface
+        else -> Color.Transparent
     }
     val tileBorder = when {
         isVoiceLive -> colors.success.copy(alpha = .46f)
-        hasUnread -> colors.primary.copy(alpha = .36f)
+        hasUnread -> colors.primary.copy(alpha = .18f)
         isSelected -> colors.primary.copy(alpha = .46f)
-        else -> colors.hairline
+        else -> Color.Transparent
     }
 
     Row(

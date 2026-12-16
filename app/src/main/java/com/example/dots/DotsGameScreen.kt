@@ -708,10 +708,10 @@ fun DotsGameScreen(
 
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = if (isMyTurn) colors.primary.copy(alpha = 0.15f) else colors.surfaceElevated,
+                color = if (isMyTurn) Color(0xFFFFEBD8) else colors.surfaceElevated,
                 border = BorderStroke(
                     1.dp,
-                    if (isMyTurn) colors.primary.copy(alpha = 0.55f) else colors.hairline.copy(alpha = 0.65f)
+                    if (isMyTurn) Color(0xFFD94836).copy(alpha = 0.72f) else colors.hairline.copy(alpha = 0.65f)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -727,7 +727,7 @@ fun DotsGameScreen(
                     Text(
                         text = statusMessage,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (isMyTurn) colors.primary else colors.textPrimary,
+                        color = if (isMyTurn) Color(0xFF9F2E25) else colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -737,7 +737,7 @@ fun DotsGameScreen(
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.ExtraBold
                         ).withTabularDigits(),
-                        color = colors.accentGold
+                        color = Color(0xFF9A6812)
                     )
                 }
             }

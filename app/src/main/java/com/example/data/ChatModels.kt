@@ -134,7 +134,7 @@ data class UserProfile(
     val locationUpdatedAt: Long? = null,
     val interests: List<String> = emptyList(),
     val searchKeywords: List<String> = emptyList(),
-    val theme: String = "noir",
+    val theme: String = "DOOMSDAY",
     @ServerTimestamp val lastSeen: Timestamp? = null,
     @ServerTimestamp val lastActiveAt: Timestamp? = null,
     val lastScreen: String = "",
@@ -855,6 +855,7 @@ data class ResolvedGameInvite(
             GameInviteCodec.TYPE_CHESS -> "chessRooms"
             GameInviteCodec.TYPE_SNAKES -> "snakesRooms"
             GameInviteCodec.TYPE_DOTS -> "dotsRooms"
+            GameInviteCodec.TYPE_STRIKE -> "dotsRooms"
             else -> "ludoRooms"
         }
 
@@ -865,6 +866,7 @@ data class ResolvedGameInvite(
                 GameInviteCodec.TYPE_CHESS -> if (cleanMeta.isNotBlank()) "CHESS · $cleanMeta" else "CHESS ROOM"
                 GameInviteCodec.TYPE_SNAKES -> if (cleanMeta.isNotBlank()) "SNAKES & LADDERS · $cleanMeta" else "SNAKES & LADDERS"
                 GameInviteCodec.TYPE_DOTS -> if (cleanMeta.isNotBlank()) "DOTS & BOXES · $cleanMeta" else "DOTS & BOXES"
+                GameInviteCodec.TYPE_STRIKE -> if (cleanMeta.isNotBlank()) "STRIKE PITCH · $cleanMeta" else "STRIKE PITCH · 2P"
                 else -> if (cleanMeta.isNotBlank()) "LUDO · $cleanMeta" else "LUDO ROOM"
             }
         }
@@ -875,16 +877,19 @@ object GameInviteCodec {
     const val TYPE_CHESS = "CHESS"
     const val TYPE_SNAKES = "SNAKES"
     const val TYPE_DOTS = "DOTS"
+    const val TYPE_STRIKE = "STRIKE"
 
     private val LEGACY_LUDO_REGEX = Regex("""Join my Ludo Room:\s*\[?#?([A-Z0-9]{4,10})\]?""", RegexOption.IGNORE_CASE)
     private val LEGACY_SNAKES_REGEX = Regex("""Join my Snakes\s*&\s*Ladders room:\s*#?([A-Z0-9]{4,10})""", RegexOption.IGNORE_CASE)
     private val LEGACY_CHESS_REGEX = Regex("""Join my Chess match:\s*#?([A-Z0-9]{4,10})""", RegexOption.IGNORE_CASE)
     private val LEGACY_DOTS_REGEX = Regex("""Join my Dots\s*&\s*Boxes room:\s*#?([A-Z0-9]{4,10})""", RegexOption.IGNORE_CASE)
+    private val LEGACY_STRIKE_REGEX = Regex("""Join my Strike Pitch match:\s*#?([A-Z0-9]{4,10})""", RegexOption.IGNORE_CASE)
 
     fun normalizeGameType(raw: String?): String = when (raw?.trim()?.uppercase()) {
         "CHESS" -> TYPE_CHESS
         "SNAKES", "SNAKES_AND_LADDERS" -> TYPE_SNAKES
         "DOTS", "DOTS_AND_BOXES" -> TYPE_DOTS
+        "STRIKE", "STRIKE_PITCH" -> TYPE_STRIKE
         else -> TYPE_LUDO
     }
 
@@ -892,6 +897,7 @@ object GameInviteCodec {
         TYPE_CHESS -> "Chess"
         TYPE_SNAKES -> "Snakes & Ladders"
         TYPE_DOTS -> "Dots & Boxes"
+        TYPE_STRIKE -> "Strike Pitch"
         else -> "Ludo"
     }
 
@@ -919,6 +925,9 @@ object GameInviteCodec {
         }
         LEGACY_DOTS_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.uppercase()?.let { code ->
             return ResolvedGameInvite(TYPE_DOTS, code, code, senderId)
+        }
+        LEGACY_STRIKE_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.uppercase()?.let { code ->
+            return ResolvedGameInvite(TYPE_STRIKE, code, "SP_$code", senderId)
         }
         return null
     }

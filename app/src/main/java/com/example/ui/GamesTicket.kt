@@ -38,17 +38,20 @@ import com.example.ui.theme.morganBounceCombinedClick
 /** A single entry to the arcade. The die settles once, with no idle draw loop. */
 @Composable
 internal fun GamesTicket(active: Boolean, onOpen: () -> Unit, onAdmin: (() -> Unit)?) {
-    val dark = MorganTheme.colors.isDark
+    val c = MorganTheme.colors
+    val dark = c.isDark
+    val cinematic = c.isCinematicTheme
     val quiet = LocalReducedMotion.current
     val turn = remember { Animatable(0f) }
     LaunchedEffect(quiet) {
         if (quiet) turn.snapTo(1f) else turn.animateTo(1f, tween(440, easing = FastOutSlowInEasing))
     }
-    val ink = if (dark) Color(0xFF302015) else Color(0xFFFFF6DB)
-    val finish = remember(dark, active) {
+    val ink = if (cinematic) c.canvas else if (dark) Color(0xFF302015) else Color(0xFFFFF6DB)
+    val finish = remember(dark, active, cinematic, c.primary, c.secondary) {
         Brush.linearGradient(when {
             active && dark -> listOf(Color(0xFFDEF6D9), Color(0xFF88D5B2))
             active -> listOf(Color(0xFF225D50), Color(0xFF113B35))
+            cinematic -> listOf(c.secondary, c.primary)
             dark -> listOf(Color(0xFFFFEBC0), Color(0xFFE6AD73))
             else -> listOf(Color(0xFF58382B), Color(0xFF271B1A))
         })
@@ -88,7 +91,7 @@ internal fun GamesTicket(active: Boolean, onOpen: () -> Unit, onAdmin: (() -> Un
                 rotationZ = -12f - 96f * (1f - turn.value)
             }) {
                 drawRoundRect(ink, cornerRadius = CornerRadius(size.width * .24f))
-                val pip = if (dark) Color(0xFFFFE1A6) else Color(0xFF442D23)
+                val pip = if (cinematic) c.primary else if (dark) Color(0xFFFFE1A6) else Color(0xFF442D23)
                 for (i in 0..4) {
                     val x = if (i == 4) .5f else if (i % 2 == 0) .27f else .73f
                     val y = if (i == 4) .5f else if (i < 2) .27f else .73f

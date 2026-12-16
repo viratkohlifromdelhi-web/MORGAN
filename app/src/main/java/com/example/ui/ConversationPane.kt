@@ -147,7 +147,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -242,6 +244,7 @@ import com.example.ui.theme.FloatingHeartBurst
 import com.example.ui.theme.MorganMotion
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.MorganThemeDefaults
+import com.example.ui.theme.chatThemePreviewColors
 import com.example.ui.theme.morganBounceClick
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.withTabularDigits
@@ -1075,32 +1078,47 @@ fun ConversationPane(
                 )
         ) {
             // 1. Elevated Single-Row Opaque Top Header (#0D1E29 Midnight Carnival + 0.8.dp hairline)
-            val topBarSurfaceColor = if (chatColors.isMidnightCarnival) Color(0xFF0D1E29) else chatColors.opaqueBarBg
-            val topBarHairlineColor = when (chatTheme) {
-                MorganChatTheme.MIDNIGHT_CARNIVAL -> Color.White.copy(alpha = 0.07f)
-                MorganChatTheme.ESPRESSO_DARK -> Color.White.copy(alpha = 0.07f)
-                MorganChatTheme.OAT_LIGHT -> Color.Black.copy(alpha = 0.08f)
+            val topBarSurfaceColor = chatColors.opaqueBarBg
+            val topBarHairlineColor = if (chatTheme.isLight) {
+                Color.Black.copy(alpha = 0.08f)
+            } else {
+                Color.White.copy(alpha = 0.07f)
             }
-            val actionPillBg = if (chatTheme == MorganChatTheme.OAT_LIGHT) {
+            val actionPillBg = if (chatTheme.isLight) {
                 Color.Black.copy(alpha = 0.06f)
             } else {
                 Color.White.copy(alpha = 0.07f)
             }
-            val headerOnlineMint = if (chatTheme == MorganChatTheme.OAT_LIGHT) {
-                Color(0xFF1F8A5B)
-            } else {
-                Color(0xFF34D399)
+            val chatThemeAccentTint = when (chatTheme) {
+                MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF34D399)
+                MorganChatTheme.ESPRESSO_DARK -> Color(0xFFE85D2A)
+                MorganChatTheme.OAT_LIGHT -> Color(0xFF4F7955)
+                MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
+                MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
+                MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
+                MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
             }
-            val headerSecondaryTextColor = if (chatTheme == MorganChatTheme.OAT_LIGHT) {
+            val headerOnlineMint = when (chatTheme) {
+                MorganChatTheme.OAT_LIGHT -> Color(0xFF1F8A5B)
+                MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
+                MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
+                MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
+                MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
+                else -> Color(0xFF34D399)
+            }
+            val onlineDotColor = when (chatTheme) {
+                MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
+                MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
+                MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
+                MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
+                else -> Color(0xFF34D399)
+            }
+            val headerSecondaryTextColor = if (chatTheme.isLight) {
                 MaterialTheme.colorScheme.onSurfaceVariant
             } else {
                 Color.White.copy(alpha = 0.65f)
             }
-            val voicePulseColor = when (chatTheme) {
-                MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF34D399)
-                MorganChatTheme.ESPRESSO_DARK -> Color(0xFFE85D2A)
-                MorganChatTheme.OAT_LIGHT -> Color(0xFF4F7955)
-            }
+            val voicePulseColor = chatThemeAccentTint
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1160,8 +1178,8 @@ fun ConversationPane(
                         val isPeerOnline = !chat.isGroup && !isDmBlocked && (dmPresence.isOnline || chat.isDemoChat)
                         val isHeaderVoiceActive = !isDmBlocked && (isInThisChatVoice || otherVoiceParticipants.isNotEmpty())
                         val avatarRingColor = when {
-                            isPeerOnline -> Color(0xFF34D399)
-                            chatTheme == MorganChatTheme.OAT_LIGHT -> Color.Black.copy(alpha = 0.14f)
+                            isPeerOnline -> onlineDotColor
+                            chatTheme.isLight -> Color.Black.copy(alpha = 0.14f)
                             else -> Color.White.copy(alpha = 0.14f)
                         }
                         Box(
@@ -1193,7 +1211,7 @@ fun ConversationPane(
                                         .background(topBarSurfaceColor)
                                         .padding(1.5.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xFF34D399))
+                                        .background(onlineDotColor)
                                 )
                             }
                         }
@@ -1506,6 +1524,7 @@ fun ConversationPane(
                                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         MorganChatTheme.entries.forEach { option ->
                                             val isSelected = chatTheme == option
+                                            val (previewCanvas, previewOutgoing) = chatThemePreviewColors(option)
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 modifier = Modifier
@@ -1529,7 +1548,27 @@ fun ConversationPane(
                                                         onShowSnackbar("Chat theme: ${option.displayLabel}")
                                                     }
                                                 )
-                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(26.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(previewCanvas)
+                                                        .border(
+                                                            1.dp,
+                                                            MaterialTheme.colorScheme.outlineVariant,
+                                                            RoundedCornerShape(8.dp)
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(12.dp)
+                                                            .clip(CircleShape)
+                                                            .background(previewOutgoing)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(10.dp))
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
                                                         text = if (option == MorganChatTheme.MIDNIGHT_CARNIVAL) {
@@ -1996,14 +2035,56 @@ fun ConversationPane(
             }
 
             // 2. Clipped Message Feed sitting cleanly between Opaque TopBar and Opaque Composer
+            val ambientChatGradient = when (chatTheme) {
+                MorganChatTheme.SAKURA_DUSK -> listOf(Color(0xFF140F17), Color(0xFF1E1424))
+                MorganChatTheme.MATCHA_PAPER -> listOf(Color(0xFFF2F4EE), Color(0xFFE8EDE2))
+                MorganChatTheme.OCEAN_ABYSS -> listOf(Color(0xFF09151C), Color(0xFF0F2430))
+                MorganChatTheme.AMBER_VINYL -> listOf(Color(0xFF16120E), Color(0xFF221A12))
+                else -> null
+            }
+            val ambientGlowColor = when (chatTheme) {
+                MorganChatTheme.SAKURA_DUSK -> Color(0xFFE384A4)
+                MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
+                MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
+                MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
+                else -> null
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(chatColors.chatFeedCanvas)
+                    .then(
+                        if (ambientChatGradient != null) {
+                            Modifier.background(Brush.verticalGradient(ambientChatGradient))
+                        } else {
+                            Modifier.background(chatColors.chatFeedCanvas)
+                        }
+                    )
                     .clipToBounds()
             ) {
-                if (chatColors.isMidnightCarnival) {
+                if (ambientGlowColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawBehind {
+                                drawRect(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            ambientGlowColor.copy(
+                                                alpha = if (chatColors.isNoirDark) 0.16f else 0.10f
+                                            ),
+                                            Color.Transparent
+                                        ),
+                                        center = Offset(size.width, 0f),
+                                        radius = size.minDimension * 1.05f
+                                    )
+                                )
+                            }
+                    )
+                }
+                if (MorganTheme.colors.isCinematicTheme) {
+                    com.example.ui.theme.GraphiteBackdrop(MorganTheme.colors)
+                } else if (chatColors.isMidnightCarnival) {
                     MidnightCarnivalWallpaper(
                         modifier = Modifier
                             .fillMaxSize()
@@ -3702,8 +3783,8 @@ private fun SwipeableMessageBubbleRow(
                             .background(Color(0xFF132538).copy(alpha = 0.92f), shape = bubbleShape)
                             .border(1.dp, Color.White.copy(alpha = 0.13f), bubbleShape)
                         chatColors.isNoirDark -> Modifier
-                            .background(chatColors.incomingBubble.copy(alpha = 0.92f), shape = bubbleShape)
-                            .border(1.dp, Color.White.copy(alpha = 0.10f), bubbleShape)
+                            .background(chatColors.incomingBubble.copy(alpha = 0.94f), shape = bubbleShape)
+                            .border(1.dp, chatColors.hairlineBorder, bubbleShape)
                         else -> Modifier
                             .background(chatColors.incomingBubble, shape = bubbleShape)
                             .border(0.75.dp, chatColors.hairlineBorder.copy(alpha = 0.45f), bubbleShape)
@@ -4269,12 +4350,12 @@ private fun MessageMetaStamp(
                             val sentTickColor = when {
                                 isStandalone -> colors.textSecondary.copy(alpha = 0.72f)
                                 chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.78f)
-                                else -> colors.onPrimary.copy(alpha = 0.68f)
+                                else -> chatColors.onOutgoingBubble.copy(alpha = 0.74f)
                             }
                             val deliveredTickColor = when {
                                 isStandalone -> colors.textSecondary.copy(alpha = 0.84f)
                                 chatColors.isMidnightCarnival -> chatColors.outgoingTimestamp.copy(alpha = 0.90f)
-                                else -> colors.onPrimary.copy(alpha = 0.78f)
+                                else -> chatColors.onOutgoingBubble.copy(alpha = 0.82f)
                             }
                             val seenTickColor = if (isStandalone) {
                                 colors.accentGold
@@ -4592,6 +4673,8 @@ private fun StandaloneGameInviteCard(
             if (colors.isDark) Color(0x2E4ADE80) else Color(0x2216A34A)
         normalizedType == com.example.data.GameInviteCodec.TYPE_DOTS ->
             if (colors.isDark) Color(0x2E60A5FA) else Color(0x222563EB)
+        normalizedType == com.example.data.GameInviteCodec.TYPE_STRIKE ->
+            if (colors.isDark) Color(0x2E4ADE80) else Color(0x2216A34A)
         else -> colors.primaryContainer
     }
     val badgeIconTint = when {
@@ -4602,6 +4685,8 @@ private fun StandaloneGameInviteCard(
             if (colors.isDark) Color(0xFF86EFAC) else Color(0xFF15803D)
         normalizedType == com.example.data.GameInviteCodec.TYPE_DOTS ->
             if (colors.isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+        normalizedType == com.example.data.GameInviteCodec.TYPE_STRIKE ->
+            if (colors.isDark) Color(0xFF6EE7B7) else Color(0xFF15803D)
         else -> colors.primary
     }
 

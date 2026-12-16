@@ -105,16 +105,24 @@ internal fun ChatOverflowGlassPopover(
         )
     }
 
-    val isLight = chatTheme == MorganChatTheme.OAT_LIGHT
+    val isLight = chatTheme.isLight
     val containerBg = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF0F212C)
         MorganChatTheme.ESPRESSO_DARK -> Color(0xFF1D1714)
         MorganChatTheme.OAT_LIGHT -> Color(0xFFFCF9F4)
+        MorganChatTheme.SAKURA_DUSK -> Color(0xFF1D1522)
+        MorganChatTheme.MATCHA_PAPER -> Color(0xFFFAFBF8)
+        MorganChatTheme.OCEAN_ABYSS -> Color(0xFF10212B)
+        MorganChatTheme.AMBER_VINYL -> Color(0xFF201912)
     }
     val tileSurfaceBg = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF162C3A)
         MorganChatTheme.ESPRESSO_DARK -> Color(0xFF28201C)
         MorganChatTheme.OAT_LIGHT -> Color(0xFFF1EAE0)
+        MorganChatTheme.SAKURA_DUSK -> Color(0xFF2B2033)
+        MorganChatTheme.MATCHA_PAPER -> Color(0xFFEEF2E8)
+        MorganChatTheme.OCEAN_ABYSS -> Color(0xFF17303F)
+        MorganChatTheme.AMBER_VINYL -> Color(0xFF2C2218)
     }
     val textPrimary = if (isLight) Color(0xFF1D1916) else Color(0xFFF3F7FA)
     val textMuted = if (isLight) Color(0xFF6B625A) else Color(0xFF93A7B8)
@@ -130,14 +138,22 @@ internal fun ChatOverflowGlassPopover(
     }
 
     val themeShortName = when (chatTheme) {
-        MorganChatTheme.MIDNIGHT_CARNIVAL -> "Carnival"
-        MorganChatTheme.ESPRESSO_DARK -> "Espresso"
-        MorganChatTheme.OAT_LIGHT -> "Oat"
+        MorganChatTheme.MIDNIGHT_CARNIVAL -> "Valley"
+        MorganChatTheme.ESPRESSO_DARK -> "Storm Ink"
+        MorganChatTheme.OAT_LIGHT -> "Paper"
+        MorganChatTheme.SAKURA_DUSK -> "Sakura"
+        MorganChatTheme.MATCHA_PAPER -> "Matcha"
+        MorganChatTheme.OCEAN_ABYSS -> "Abyss"
+        MorganChatTheme.AMBER_VINYL -> "Amber"
     }
     val themeSwatchColor = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> PopoverMint
         MorganChatTheme.ESPRESSO_DARK -> Color(0xFFE85D2A)
         MorganChatTheme.OAT_LIGHT -> Color(0xFF6B8E6E)
+        MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
+        MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
+        MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
+        MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
     }
 
     Popup(

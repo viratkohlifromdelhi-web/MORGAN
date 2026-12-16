@@ -123,7 +123,7 @@ fun MessageContextOverlay(
     onDelete: (ChatMessage) -> Unit,
     chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL
 ) {
-    val isLight = chatTheme == MorganChatTheme.OAT_LIGHT
+    val isLight = chatTheme.isLight
     val scrimColor = if (isLight) {
         Color(0xFF071118).copy(alpha = 0.54f)
     } else {
@@ -133,26 +133,46 @@ fun MessageContextOverlay(
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF132633)
         MorganChatTheme.ESPRESSO_DARK -> Color(0xFF211A17)
         MorganChatTheme.OAT_LIGHT -> Color(0xFFFCF9F4)
+        MorganChatTheme.SAKURA_DUSK -> Color(0xFF251C2C)
+        MorganChatTheme.MATCHA_PAPER -> Color(0xFFFAFBF8)
+        MorganChatTheme.OCEAN_ABYSS -> Color(0xFF10212B)
+        MorganChatTheme.AMBER_VINYL -> Color(0xFF201912)
     }
     val plusButtonBg = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF1E3A4C)
         MorganChatTheme.ESPRESSO_DARK -> Color(0xFF332924)
         MorganChatTheme.OAT_LIGHT -> Color(0xFFEBE4D8)
+        MorganChatTheme.SAKURA_DUSK -> Color(0xFF2B2033)
+        MorganChatTheme.MATCHA_PAPER -> Color(0xFFEEF2E8)
+        MorganChatTheme.OCEAN_ABYSS -> Color(0xFF17303F)
+        MorganChatTheme.AMBER_VINYL -> Color(0xFF2C2218)
     }
     val detailCardBg = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF10202B)
         MorganChatTheme.ESPRESSO_DARK -> Color(0xFF1C1714)
         MorganChatTheme.OAT_LIGHT -> Color(0xFFFCF9F4)
+        MorganChatTheme.SAKURA_DUSK -> Color(0xFF1D1522)
+        MorganChatTheme.MATCHA_PAPER -> Color(0xFFFAFBF8)
+        MorganChatTheme.OCEAN_ABYSS -> Color(0xFF10212B)
+        MorganChatTheme.AMBER_VINYL -> Color(0xFF201912)
     }
     val tileBaseBg = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> Color(0xFF0E1D27)
         MorganChatTheme.ESPRESSO_DARK -> Color(0xFF1B1512)
         MorganChatTheme.OAT_LIGHT -> Color(0xFFFAF6F0)
+        MorganChatTheme.SAKURA_DUSK -> Color(0xFF140F17)
+        MorganChatTheme.MATCHA_PAPER -> Color(0xFFF2F4EE)
+        MorganChatTheme.OCEAN_ABYSS -> Color(0xFF09151C)
+        MorganChatTheme.AMBER_VINYL -> Color(0xFF16120E)
     }
     val accentColor = when (chatTheme) {
         MorganChatTheme.MIDNIGHT_CARNIVAL -> MintAccent
         MorganChatTheme.ESPRESSO_DARK -> Color(0xFFE85D2A)
         MorganChatTheme.OAT_LIGHT -> Color(0xFF4F7955)
+        MorganChatTheme.SAKURA_DUSK -> Color(0xFFF49AC1)
+        MorganChatTheme.MATCHA_PAPER -> Color(0xFF2E5A44)
+        MorganChatTheme.OCEAN_ABYSS -> Color(0xFF4CC9F0)
+        MorganChatTheme.AMBER_VINYL -> Color(0xFFE3A857)
     }
     val textPrimary = if (isLight) Color(0xFF1D1916) else Color(0xFFF3F7FA)
     val textSecondary = if (isLight) Color(0xFF6B625A) else Color(0xFF93A7B8)

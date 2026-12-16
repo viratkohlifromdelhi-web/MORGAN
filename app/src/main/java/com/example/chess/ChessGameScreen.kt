@@ -1256,15 +1256,20 @@ fun ChessGameScreen(
                             val cell = size.width / 8f
 
                             if (!isReviewingHistory) {
-                                // Last Move Highlight (#F6F669 / #BACA44 Chess.com style)
+                                // Warm gold wash keeps the board readable while making the latest move easy to trace.
                                 listOfNotNull(game.lastMoveFrom, game.lastMoveTo).forEach { sq ->
                                     if (sq == selectedSquare) return@forEach
                                     val (r, c) = ChessBoardGeometry.squareToVisualCell(sq, isFlipped) ?: return@forEach
-                                    val isLight = ((r + c) % 2) == 0
                                     drawRect(
-                                        color = if (isLight) Color(0xCCF6F669) else Color(0xCCBACA44),
+                                        color = Color(0x66D9A441),
                                         topLeft = Offset(c * cell, r * cell),
                                         size = Size(cell, cell)
+                                    )
+                                    drawRect(
+                                        color = Color(0xBFE4B95F),
+                                        topLeft = Offset(c * cell + cell * 0.035f, r * cell + cell * 0.035f),
+                                        size = Size(cell * 0.93f, cell * 0.93f),
+                                        style = Stroke(width = cell * 0.025f)
                                     )
                                 }
 
@@ -1272,9 +1277,16 @@ fun ChessGameScreen(
                                 selectedSquare?.let { sq ->
                                     val (r, c) = ChessBoardGeometry.squareToVisualCell(sq, isFlipped) ?: return@let
                                     drawRect(
-                                        color = Color(0xD9F6F669),
+                                        color = Color(0x70E5B84B),
                                         topLeft = Offset(c * cell, r * cell),
                                         size = Size(cell, cell)
+                                    )
+                                    // Double edge separates the selected square from both board tones.
+                                    drawRect(
+                                        color = Color(0xFFF2C66D),
+                                        topLeft = Offset(c * cell + cell * 0.045f, r * cell + cell * 0.045f),
+                                        size = Size(cell * 0.91f, cell * 0.91f),
+                                        style = Stroke(width = cell * 0.045f)
                                     )
                                 }
 
@@ -1299,22 +1311,33 @@ fun ChessGameScreen(
 
                                 // Legal Move Dots & Capture Rings
                                 val dotPop = legalDotsPop.value.coerceAtLeast(0.05f)
-                                val cueColor = Color.Black.copy(alpha = 0.18f)
+                                val cueColor = Color(0xCC17191D)
                                 legalTargets.forEachIndexed { idx, target ->
                                     val (r, c) = ChessBoardGeometry.squareToVisualCell(target.toSquare, isFlipped) ?: return@forEachIndexed
                                     val center = Offset((c + 0.5f) * cell, (r + 0.5f) * cell)
                                     val stagger = (dotPop - idx * 0.03f).coerceIn(0f, 1.2f)
                                     if (target.isCapture) {
                                         drawCircle(
+                                            color = Color(0xD9F4DDAF),
+                                            radius = cell * 0.43f * stagger.coerceAtMost(1.08f),
+                                            center = center,
+                                            style = Stroke(width = cell * 0.105f)
+                                        )
+                                        drawCircle(
                                             color = cueColor,
                                             radius = cell * 0.43f * stagger.coerceAtMost(1.08f),
                                             center = center,
-                                            style = Stroke(width = cell * 0.088f)
+                                            style = Stroke(width = cell * 0.035f)
                                         )
                                     } else {
                                         drawCircle(
                                             color = cueColor,
-                                            radius = cell * 0.165f * stagger,
+                                            radius = cell * 0.17f * stagger,
+                                            center = center
+                                        )
+                                        drawCircle(
+                                            color = Color(0xFFEBD5A5),
+                                            radius = cell * 0.095f * stagger,
                                             center = center
                                         )
                                     }
@@ -2015,6 +2038,18 @@ private fun ChessCompactPlayerStrip(
 ) {
     val colors = MorganTheme.colors
     val isLowTime = !isUnlimited && timeRemainingMs in 1L..19_999L
+    val reduceMotion = LocalReducedMotion.current
+    val clockPulse = if (isLowTime && isTurn && !reduceMotion) {
+        rememberInfiniteTransition(label = "chess_clock_pulse").animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(700, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "chess_clock_pulse_value"
+            ).value
+    } else 1f
     val isSpeaking = rememberIsPlayerSpeaking(player?.uid.orEmpty(), isInVoice)
 
     Row(
@@ -2123,7 +2158,7 @@ private fun ChessCompactPlayerStrip(
         }
         val clockBg = when {
             isUnlimited -> if (isTurn) colors.primary.copy(alpha = 0.22f) else colors.surfaceElevated
-            isLowTime && isTurn -> colors.danger
+            isLowTime && isTurn -> colors.danger.copy(alpha = if (reduceMotion) 1f else 0.84f + 0.16f * clockPulse)
             isTurn -> colors.primary
             else -> colors.surfaceElevated
         }
@@ -2142,6 +2177,11 @@ private fun ChessCompactPlayerStrip(
             modifier = Modifier
                 .widthIn(min = 88.dp)
                 .height(36.dp)
+                .graphicsLayer {
+                    val pulseScale = if (isLowTime && isTurn && !reduceMotion) 1f + 0.035f * clockPulse else 1f
+                    scaleX = pulseScale
+                    scaleY = pulseScale
+                }
                 .testTag(clockTestTag)
         ) {
             Box(

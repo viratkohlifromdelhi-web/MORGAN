@@ -20,18 +20,27 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+// Do not start background sync before the activity initializes Firebase.
+@Config(sdk = [36], application = android.app.Application::class, qualifiers = "w360dp-h800dp-xhdpi")
 class ExampleRobolectricTest {
 
     @get:Rule
     val composeTestRule = createEmptyComposeRule()
 
     @Test
-    fun `main activity cold launch initializes firebase safely and renders auth screen`() {
+    // Robolectric includes the method name in the Windows SQLite database path.
+    fun coldStartFirebaseAndAuth() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         FirebaseApp.getApps(context).forEach { it.delete() }
 
-        ActivityScenario.launch(MainActivity::class.java).use {
+        // Robolectric API 36 reports an infinite lightZ to ThreadedRenderer on Windows.
+        // Use software rendering for this auth semantics test only.
+        val pm = context.packageManager
+        val component = android.content.ComponentName(context, MainActivity::class.java)
+        val info = pm.getActivityInfo(component, 0)
+        info.flags = info.flags and android.content.pm.ActivityInfo.FLAG_HARDWARE_ACCELERATED.inv()
+        org.robolectric.Shadows.shadowOf(pm).addOrUpdateActivity(info)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             composeTestRule.waitForIdle()
             assertTrue(FirebaseApp.getApps(context).isNotEmpty())
             val continueBtn = composeTestRule.onAllNodes(
@@ -40,6 +49,18 @@ class ExampleRobolectricTest {
             if (continueBtn.fetchSemanticsNodes().isNotEmpty()) {
                 composeTestRule.onNodeWithTag("startup_permissions_continue_button").performClick()
                 composeTestRule.waitForIdle()
+            }
+            // Robolectric can complete the splash transition before measuring the window.
+            scenario.onActivity { activity ->
+                val root = activity.window.decorView
+                if (root.width == 0 || root.height == 0) {
+                    val display = activity.resources.displayMetrics
+                    fun exact(px: Int) = android.view.View.MeasureSpec.makeMeasureSpec(
+                        px, android.view.View.MeasureSpec.EXACTLY)
+                    root.requestLayout()
+                    root.measure(exact(display.widthPixels), exact(display.heightPixels))
+                    root.layout(0, 0, display.widthPixels, display.heightPixels)
+                }
             }
             composeTestRule.onNodeWithTag("auth_tab_sign_in").assertIsDisplayed()
             composeTestRule.onNodeWithTag("auth_tab_create_account").assertIsDisplayed()
@@ -56,7 +77,8 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `main activity displays native safe-boot fallback when prior crash exists`() {
+    // Robolectric includes the method name in the Windows SQLite database path.
+    fun safeBootFallback() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         CrashStore.saveCrash(context, "main", IllegalStateException("Simulated startup test"))
         try {

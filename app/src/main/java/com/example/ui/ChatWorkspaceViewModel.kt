@@ -2628,6 +2628,17 @@ class ChatWorkspaceViewModel(
         )
     }
 
+    fun sendStrikePitchInviteToChat(chatId: String, roomCode: String, metaLabel: String = "") {
+        val cleanCode = com.example.strikepitch.StrikePitchRepository.normalizeCode(roomCode)
+        sendGameInviteToChat(
+            chatId = chatId,
+            gameType = GameInviteCodec.TYPE_STRIKE,
+            roomCode = cleanCode,
+            roomId = com.example.strikepitch.StrikePitchRepository.roomKey(cleanCode),
+            metaLabel = metaLabel
+        )
+    }
+
     fun sendPhotoUri(context: Context, uri: Uri) {
         sendPhotoUris(context, listOf(uri))
     }

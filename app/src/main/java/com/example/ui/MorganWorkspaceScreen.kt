@@ -233,6 +233,7 @@ fun MorganWorkspaceScreen(
     var activeVideoUrl by remember { mutableStateOf<String?>(null) }
     var isLudoOverlayOpen by remember { mutableStateOf(false) }
     var selectedGameHub by remember { mutableIntStateOf(0) }
+    var strikePitchLaunchConfig by remember { mutableStateOf<com.example.strikepitch.StrikePitchLaunchConfig?>(null) }
     var isAdminPanelOpen by remember { mutableStateOf(false) }
     var isCreateGroupOpen by remember { mutableStateOf(false) }
     var isGroupInfoOpen by remember { mutableStateOf(false) }
@@ -396,6 +397,10 @@ fun MorganWorkspaceScreen(
     val dotsLobbyState by dotsViewModel.lobbyState.collectAsStateWithLifecycle()
     val dotsUiState by dotsViewModel.uiState.collectAsStateWithLifecycle()
 
+    val strikePitchViewModel: com.example.strikepitch.StrikePitchViewModel = viewModel()
+    val strikePitchLobbyState by strikePitchViewModel.lobbyState.collectAsStateWithLifecycle()
+    val strikePitchUiState by strikePitchViewModel.uiState.collectAsStateWithLifecycle()
+
     LaunchedEffect(isLudoOverlayOpen, snakesUiState.activeRoomCode) {
         com.example.data.AppNotificationManager.setCurrentlyOpenSnakesRoom(
             if (isLudoOverlayOpen) snakesUiState.activeRoomCode else null
@@ -536,6 +541,7 @@ fun MorganWorkspaceScreen(
             ludoViewModel.ensureRealtimeConnected()
             chessViewModel.ensureRealtimeConnected()
             dotsViewModel.ensureRealtimeConnected()
+            strikePitchViewModel.ensureRealtimeConnected()
         }
     }
 
@@ -648,6 +654,13 @@ fun MorganWorkspaceScreen(
                         onResult = { res -> handleJoinResult(3, res) }
                     )
                 }
+                com.example.data.GameInviteCodec.TYPE_STRIKE -> {
+                    strikePitchViewModel.joinRoom(
+                        rawCode = roomId,
+                        user = profile,
+                        onResult = { res -> handleJoinResult(4, res) }
+                    )
+                }
                 else -> {
                     ludoViewModel.joinRoom(
                         rawCode = roomId,
@@ -666,6 +679,7 @@ fun MorganWorkspaceScreen(
         val activeDotsCode = dotsUiState.activeRoomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val activeSnakesCode = snakesUiState.room?.meta?.roomCode?.trim()?.uppercase()
             ?.takeIf { it.isNotBlank() && snakesUiState.room?.meta?.isSoloBot != true }
+        val activeStrikeCode = strikePitchUiState.activeRoomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val activeLudoCode = ludoBoardState.activeRoomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val chat = activeChat
         val dmOtherUid = if (chat != null && !chat.isGroup && !chat.isDemoChat) {
@@ -704,6 +718,9 @@ fun MorganWorkspaceScreen(
                 targetUids = chat.participantIds,
                 fromName = currentUserDisplayName.ifBlank { "Friend" }
             )
+        } else if (chat != null && activeStrikeCode != null) {
+            val strikeMeta = strikePitchUiState.room?.meta?.stadiumEnum?.label ?: "2P Online"
+            viewModel.sendStrikePitchInviteToChat(chat.id, activeStrikeCode, metaLabel = strikeMeta)
         } else if (chat != null && activeLudoCode != null) {
             val ludoMeta = ludoBoardState.meta?.let { "${it.maxPlayers}P" }.orEmpty()
             viewModel.sendLudoInviteToChat(chat.id, activeLudoCode, metaLabel = ludoMeta)
@@ -719,11 +736,7 @@ fun MorganWorkspaceScreen(
 
     val handleSelectThemeMode: (ThemeMode) -> Unit = { mode ->
         onSelectThemeMode(mode)
-        val wireTheme = when (mode) {
-            ThemeMode.ESPRESSO_DARK -> "noir"
-            ThemeMode.OAT_LIGHT -> "light"
-        }
-        viewModel.syncThemePreference(wireTheme)
+        viewModel.syncThemePreference(mode.name)
     }
     val handleCycleTheme: () -> Unit = {
         val next = themeSettings.themeMode.next()
@@ -781,6 +794,7 @@ fun MorganWorkspaceScreen(
                 snakesViewModel.leaveRoomAndAwait(currentUser?.username.orEmpty().ifBlank { safeActor })
                 chessViewModel.leaveRoomAndAwait(safeActor)
                 dotsViewModel.leaveRoomAndAwait(safeActor)
+                strikePitchViewModel.leaveRoomAndAwait(safeActor)
                 viewModel.prepareForSignOut()
             }
         )
@@ -1557,6 +1571,8 @@ fun MorganWorkspaceScreen(
             (ludoBoardState.isMatchEntered || activeLudoStatus == LudoRoomStatus.PLAYING || activeLudoStatus == LudoRoomStatus.FINISHED)
         val hasActiveOnlineGame = chessUiState.activeRoomCode != null ||
             dotsUiState.activeRoomCode != null ||
+            strikePitchUiState.activeRoomCode != null ||
+            strikePitchLaunchConfig != null ||
             inActiveLudoMatch ||
             isSnakesBoardActive
 
@@ -1663,6 +1679,26 @@ fun MorganWorkspaceScreen(
                 onDotsCreateRoom = { dotsViewModel.createRoom(currentUser) },
                 onDotsJoinRoom = { code -> dotsViewModel.joinRoom(code, currentUser) },
                 onDotsDismissError = dotsViewModel::clearError,
+                strikePitchLobbyState = strikePitchLobbyState,
+                onStrikePitchJoinCodeChanged = strikePitchViewModel::onJoinCodeChanged,
+                onStrikePitchCreateRoom = { stadium, p1Club, p2Club, powerUps ->
+                    strikePitchViewModel.createRoom(
+                        user = currentUser,
+                        stadium = stadium,
+                        p1Club = p1Club,
+                        p2Club = p2Club,
+                        powerUpsEnabled = powerUps
+                    )
+                },
+                onStrikePitchJoinRoom = { code, preferredClub ->
+                    strikePitchViewModel.joinRoom(
+                        rawCode = code,
+                        user = currentUser,
+                        preferredClub = preferredClub
+                    )
+                },
+                onStrikePitchDismissError = strikePitchViewModel::clearError,
+                onLaunchStrikePitch = { cfg -> strikePitchLaunchConfig = cfg },
                 onBack = { isLudoOverlayOpen = false },
                 onSelectMaxPlayers = ludoViewModel::selectMaxPlayers,
                 onSelectGameMode = ludoViewModel::selectGameMode,
@@ -1720,15 +1756,54 @@ fun MorganWorkspaceScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             BackHandler(enabled = LocalWarmOverlayActive.current) {
-                isLudoOverlayOpen = false
+                if (strikePitchLaunchConfig != null) {
+                    strikePitchLaunchConfig = null
+                } else {
+                    isLudoOverlayOpen = false
+                }
             }
+            val shownStrikePitchConfig = retainDuringExit(strikePitchLaunchConfig)
+            val shownStrikePitchUiState = retainDuringExit(strikePitchUiState)
             val shownChessUiState = retainDuringExit(chessUiState)
             val shownDotsUiState = retainDuringExit(dotsUiState)
             val shownLudoBoardState = retainDuringExit(ludoBoardState)
             val shownSnakesUiState = retainDuringExit(snakesUiState)
             val shownInActiveLudoMatch = retainDuringExit(inActiveLudoMatch)
             val shownIsSnakesBoardActive = retainDuringExit(isSnakesBoardActive)
-            if (shownChessUiState.activeRoomCode != null) {
+            if (shownStrikePitchConfig != null) {
+                com.example.strikepitch.StrikePitchGameScreen(
+                    launchConfig = shownStrikePitchConfig,
+                    onExit = { strikePitchLaunchConfig = null },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (shownStrikePitchUiState.activeRoomCode != null) {
+                val safeActorName = currentUserDisplayName.ifBlank { "Player" }
+                com.example.strikepitch.StrikePitchOnlineOverlay(
+                    uiState = shownStrikePitchUiState,
+                    repository = strikePitchViewModel.repository,
+                    currentUserId = viewModel.currentUserId,
+                    currentUserName = safeActorName,
+                    availableChats = allChats,
+                    directoryUsers = directoryUsers,
+                    onStartMatch = strikePitchViewModel::startMatch,
+                    onSendChatMessage = { text, stickerId ->
+                        strikePitchViewModel.sendChatMessage(
+                            text = text,
+                            senderName = safeActorName,
+                            stickerId = stickerId
+                        )
+                    },
+                    onSendInviteToChat = { chatId, roomCode ->
+                        val cleanCode = com.example.strikepitch.StrikePitchRepository.normalizeCode(roomCode)
+                        val strikeMeta = strikePitchUiState.room?.meta?.stadiumEnum?.label ?: "2P Online"
+                        viewModel.sendStrikePitchInviteToChat(chatId, cleanCode, metaLabel = strikeMeta)
+                    },
+                    onMinimizeToChat = { isLudoOverlayOpen = false },
+                    onLeaveRoom = { strikePitchViewModel.leaveRoom(safeActorName) },
+                    onCopyCodeFeedback = { viewModel.emitSnackbar("Room code copied!") },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (shownChessUiState.activeRoomCode != null) {
                 com.example.chess.ChessGameScreen(
                     uiState = shownChessUiState,
                     currentUserId = viewModel.currentUserId,
@@ -2599,6 +2674,8 @@ fun MorganWorkspaceScreen(
     }
 
     val isAnyGameActive = isLudoOverlayOpen ||
+        strikePitchLaunchConfig != null ||
+        strikePitchUiState.activeRoomCode != null ||
         isLocalLudoActive ||
         isSnakesBoardActive ||
         chessUiState.activeRoomCode != null ||

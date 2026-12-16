@@ -3,7 +3,9 @@ package com.example.ui
 import com.example.ui.theme.morganEngraving
 import com.example.ui.theme.morganHorizon
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,8 +67,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,10 +83,12 @@ import com.example.data.ChatSchemaConstants
 import com.example.data.ConnectionRepository
 import com.example.data.ConnectionStatus
 import com.example.data.FeedbackManager
+import com.example.data.ThemeMode
 import com.example.data.UserProfile
 import com.example.data.feedback.FeedbackEventKind
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganSquircleAvatar
+import com.example.ui.components.MorganSquircleShape
 import com.example.ui.components.MorganTonalCard
 import com.example.ui.components.MorganTonalTextField
 import com.example.ui.components.WorldDirectorySkeleton
@@ -95,6 +102,7 @@ import com.example.ui.theme.TabHeaderArtwork
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.SlidingFilterPillItem
+import com.example.ui.theme.profileAccentForTheme
 import com.example.ui.theme.withTabularDigits
 
 enum class WorldFilter {
@@ -1109,6 +1117,8 @@ internal fun WorldUserProfileSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val colors = MorganTheme.colors
     val displayName = user.displayName.ifBlank { user.username.ifBlank { "Morgan Member" } }
+    val peerThemeMode = remember(user.theme) { ThemeMode.fromStored(user.theme) }
+    val peerSig = remember(peerThemeMode) { profileAccentForTheme(peerThemeMode) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1124,75 +1134,176 @@ internal fun WorldUserProfileSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            MorganTonalCard(
+                containerColor = colors.surface,
+                cornerRadius = 22.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                MorganSquircleAvatar(
-                    name = displayName,
-                    photoUrl = user.photoURL,
-                    seed = user.uid.ifBlank { user.username },
-                    size = 72.dp,
-                    isOnline = isOnline
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = displayName,
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontFamily = DisplayFontFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (user.isAdmin) {
-                            Icon(
-                                imageVector = Icons.Rounded.Verified,
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        peerSig.accentColor.copy(
+                                            alpha = if (colors.isDark) 0.16f else 0.11f
+                                        ),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
+                    peerSig.headerDrawableRes?.let { headerRes ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(178.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(headerRes),
                                 contentDescription = null,
-                                tint = colors.accentGold,
-                                modifier = Modifier.size(18.dp)
+                                contentScale = ContentScale.Crop,
+                                alpha = 0.16f,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color.Transparent,
+                                                colors.surface.copy(alpha = 0.58f),
+                                                colors.surface
+                                            )
+                                        )
+                                    )
                             )
                         }
                     }
-                    Text(
-                        text = user.handleLabel,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Text(
-                            text = ChatSchemaConstants.formatJoinedRelative(user.createdAt),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textSecondary
-                        )
-                        if (user.city.isNotBlank()) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(80.dp)
+                                .clip(MorganSquircleShape)
+                                .border(
+                                    1.75.dp,
+                                    Brush.linearGradient(listOf(peerSig.accentColor, peerSig.secondaryColor)),
+                                    MorganSquircleShape
+                                )
+                                .padding(3.dp)
+                        ) {
+                            MorganSquircleAvatar(
+                                name = displayName,
+                                photoUrl = user.photoURL,
+                                seed = user.uid.ifBlank { user.username },
+                                size = 74.dp,
+                                isOnline = isOnline
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.LocationOn,
-                                    contentDescription = null,
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(13.dp)
-                                )
                                 Text(
-                                    text = user.city,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary,
+                                    text = displayName,
+                                    style = MaterialTheme.typography.headlineSmall.copy(
+                                        fontFamily = DisplayFontFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = colors.textPrimary,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
+                                if (user.isAdmin) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Verified,
+                                        contentDescription = null,
+                                        tint = colors.accentGold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (user.handleLabel.isNotBlank()) {
+                                    Text(
+                                        text = user.handleLabel,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = peerSig.accentColor.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, peerSig.accentColor.copy(alpha = 0.40f)),
+                                    modifier = Modifier.testTag("contact_profile_theme_badge")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(peerSig.accentColor)
+                                        )
+                                        Text(
+                                            text = peerSig.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = colors.textPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = ChatSchemaConstants.formatJoinedRelative(user.createdAt),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                                if (user.city.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LocationOn,
+                                            contentDescription = null,
+                                            tint = colors.textSecondary,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = user.city,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

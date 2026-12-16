@@ -14,25 +14,74 @@ import kotlinx.coroutines.flow.map
 
 /**
  * Global App Theme (Home, World, Groups, Profile, Games Hub, Waiting Rooms, All 4 Games,
- * Modals, and Super Admin Console). Strictly limited to Espresso Dark (default) and Oat Paper Light.
+ * Modals, and Super Admin Console). The stored dark key is retained for existing installs.
  * Midnight Carnival is intentionally excluded from global App Theme.
  */
-enum class ThemeMode(val displayLabel: String) {
-    ESPRESSO_DARK("Espresso Dark"),
-    OAT_LIGHT("Oat Paper Light");
+enum class ThemeMode(
+    val displayLabel: String,
+    val fullTitle: String = displayLabel,
+    val subtitle: String = "",
+    val isCinematic: Boolean = false
+) {
+    ESPRESSO_DARK(
+        displayLabel = "Ran",
+        fullTitle = "Ran",
+        subtitle = "Ink, vermilion and gold"
+    ),
+    DOOMSDAY(
+        displayLabel = "Doomsday",
+        fullTitle = "Avengers: Doomsday",
+        subtitle = "Latverian emerald, graphite & silver",
+        isCinematic = true
+    ),
+    NARUTO(
+        displayLabel = "Naruto",
+        fullTitle = "Naruto",
+        subtitle = "Konoha flame orange & chakra cyan",
+        isCinematic = true
+    ),
+    DUNE(
+        displayLabel = "Dune",
+        fullTitle = "Dune",
+        subtitle = "Arrakis dunes, amber sun & Fremen blue",
+        isCinematic = true
+    ),
+    LOTR(
+        displayLabel = "LOTR",
+        fullTitle = "Lord of the Rings",
+        subtitle = "One Ring gold & Rivendell pine",
+        isCinematic = true
+    ),
+    INCEPTION(
+        displayLabel = "Inception",
+        fullTitle = "Inception",
+        subtitle = "Limbo slate blue & totem brass",
+        isCinematic = true
+    ),
+    OAT_LIGHT(
+        displayLabel = "Rice Paper",
+        fullTitle = "Rice Paper",
+        subtitle = "Ivory, cinnabar and cobalt"
+    );
 
-    fun next(): ThemeMode = when (this) {
-        ESPRESSO_DARK -> OAT_LIGHT
-        OAT_LIGHT -> ESPRESSO_DARK
+    fun next(): ThemeMode {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
     }
 
     fun isCandyLight(systemDark: Boolean): Boolean = this == OAT_LIGHT
 
     companion object {
         fun fromStored(raw: String?): ThemeMode = when (raw?.trim()?.uppercase()) {
+            "ESPRESSO_DARK", "NOIR", "DARK" -> ESPRESSO_DARK
+            "DOOMSDAY" -> DOOMSDAY
+            "NARUTO" -> NARUTO
+            "DUNE" -> DUNE
+            "LOTR" -> LOTR
+            "INCEPTION" -> INCEPTION
             "OAT_LIGHT", "LIGHT" -> OAT_LIGHT
-            // Automatically snaps stale "MIDNIGHT_CARNIVAL" or legacy "DARK" back to ESPRESSO_DARK
-            else -> ESPRESSO_DARK
+            // Unknown or stale stored values safely resolve to the default Doomsday theme.
+            else -> DOOMSDAY
         }
     }
 }
@@ -46,28 +95,48 @@ enum class MorganChatTheme(
     val subtitle: String
 ) {
     MIDNIGHT_CARNIVAL(
-        displayLabel = "Midnight Carnival",
-        subtitle = "Ocean blue, neon mint & carnival art"
+        displayLabel = "Golden Valley",
+        subtitle = "Indigo mountains and golden light"
     ),
     ESPRESSO_DARK(
-        displayLabel = "Espresso Dark",
-        subtitle = "Warm charcoal & terracotta"
+        displayLabel = "Storm Ink",
+        subtitle = "Ink and vermilion"
     ),
     OAT_LIGHT(
-        displayLabel = "Oat Paper Light",
-        subtitle = "Warm oat paper & deep matcha"
+        displayLabel = "Rice Paper",
+        subtitle = "Ivory and cinnabar"
+    ),
+    SAKURA_DUSK(
+        displayLabel = "Sakura Dusk",
+        subtitle = "Twilight plum and soft blossom rose"
+    ),
+    MATCHA_PAPER(
+        displayLabel = "Matcha Studio",
+        subtitle = "Warm sage paper and forest ink"
+    ),
+    OCEAN_ABYSS(
+        displayLabel = "Ocean Abyss",
+        subtitle = "Deep sea glass and midnight teal"
+    ),
+    AMBER_VINYL(
+        displayLabel = "Amber Vinyl",
+        subtitle = "Warm espresso walnut and honey gold"
     );
 
-    fun next(): MorganChatTheme = when (this) {
-        MIDNIGHT_CARNIVAL -> ESPRESSO_DARK
-        ESPRESSO_DARK -> OAT_LIGHT
-        OAT_LIGHT -> MIDNIGHT_CARNIVAL
-    }
+    val isLight: Boolean
+        get() = this == OAT_LIGHT || this == MATCHA_PAPER
+
+    fun next(): MorganChatTheme = entries[(ordinal + 1) % entries.size]
 
     companion object {
         fun fromStored(raw: String?): MorganChatTheme = when (raw?.trim()?.uppercase()) {
+            "MIDNIGHT_CARNIVAL" -> MIDNIGHT_CARNIVAL
             "ESPRESSO_DARK", "DARK" -> ESPRESSO_DARK
             "OAT_LIGHT", "LIGHT" -> OAT_LIGHT
+            "SAKURA_DUSK" -> SAKURA_DUSK
+            "MATCHA_PAPER" -> MATCHA_PAPER
+            "OCEAN_ABYSS" -> OCEAN_ABYSS
+            "AMBER_VINYL" -> AMBER_VINYL
             else -> MIDNIGHT_CARNIVAL
         }
     }
@@ -105,7 +174,7 @@ object HeaderArtworkModes {
 }
 
 data class ThemeSettings(
-    val themeMode: ThemeMode = ThemeMode.ESPRESSO_DARK,
+    val themeMode: ThemeMode = ThemeMode.DOOMSDAY,
     val chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL,
     val accentPalette: AccentPalette = AccentPalette.NOIR_GRADIENT,
     val oledPureBlack: Boolean = false,

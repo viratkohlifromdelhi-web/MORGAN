@@ -2163,6 +2163,7 @@ private fun LudoOutOfBoardStatusTicker(
     onQuickUnlock: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = LocalReducedMotion.current
     val activeSeatColor = boardTheme.seatPalette(game.turnSeat).primary
     val activePlayerName = boardState.playerBySeat(game.turnSeat)?.let {
         it.displayName.ifBlank { it.handle }
@@ -2262,9 +2263,11 @@ private fun LudoOutOfBoardStatusTicker(
         )
         isMyRollPhase -> LudoTickerDisplayState(
             text = "Your Turn • Tap Dice",
-            bgColor = activeSeatColor.copy(alpha = 0.22f),
-            borderColor = activeSeatColor.copy(alpha = 0.88f),
-            textColor = Color.White,
+            // Keep the acting team's color as the turn marker, with the ink-and-gold
+            // treatment used by the board's high priority game feedback.
+            bgColor = Color(0xFF17130D),
+            borderColor = Color(0xFFFFD54F),
+            textColor = Color(0xFFFFF3CC),
             dotColor = activeSeatColor
         )
         isMyMovePhase && validTokenIndices.isEmpty() -> LudoTickerDisplayState(
@@ -2285,9 +2288,9 @@ private fun LudoOutOfBoardStatusTicker(
             }
             LudoTickerDisplayState(
                 text = promptText,
-                bgColor = activeSeatColor.copy(alpha = 0.22f),
-                borderColor = activeSeatColor.copy(alpha = 0.90f),
-                textColor = Color.White,
+                bgColor = Color(0xFF17130D),
+                borderColor = Color(0xFFFFD54F),
+                textColor = Color(0xFFFFF3CC),
                 dotColor = activeSeatColor,
                 unlockTokenIdx = firstBaseUnlockIdx,
                 unlockAccent = activeSeatColor
@@ -2312,8 +2315,12 @@ private fun LudoOutOfBoardStatusTicker(
         AnimatedContent(
             targetState = ticker,
             transitionSpec = {
-                (fadeIn(tween(150)) + slideInVertically(tween(160)) { it / 4 }) togetherWith
-                    (fadeOut(tween(110)) + slideOutVertically(tween(120)) { -it / 4 })
+                if (reducedMotion) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    (fadeIn(tween(150)) + slideInVertically(tween(160)) { it / 4 }) togetherWith
+                        (fadeOut(tween(110)) + slideOutVertically(tween(120)) { -it / 4 })
+                }
             },
             contentKey = { "${it.text}_${it.bgColor.value}_${it.unlockTokenIdx}" },
             label = "ludo_out_of_board_ticker"

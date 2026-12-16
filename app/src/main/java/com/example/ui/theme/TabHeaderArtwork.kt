@@ -198,32 +198,41 @@ fun TabHeaderArtwork(
             .height(totalHeight)
     ) { slot ->
         when (slot) {
-            HeaderThemeSlot.DefaultAnimatedSky -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { clip = true }
-                        .homeSky(
-                            c = colors,
-                            replay = replayKey,
-                            page = pagerProgress,
-                            topInsetPx = topInsetPx,
-                            moonCenterXFraction = moonCenterXFraction
-                        )
-                ) {
+                HeaderThemeSlot.DefaultAnimatedSky -> {
+                if (colors.isCinematicTheme) {
+                    CinematicTabHeaderBackdrop(
+                        colors = colors,
+                        replayKey = replayKey,
+                        pagerProgress = pagerProgress,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .align(Alignment.BottomCenter)
-                            .background(
-                                Brush.verticalGradient(
-                                    0.0f to Color.Transparent,
-                                    0.55f to fadeBase.copy(alpha = 0.72f),
-                                    1.0f to fadeBase
-                                )
+                            .fillMaxSize()
+                            .graphicsLayer { clip = true }
+                            .homeSky(
+                                c = colors,
+                                replay = replayKey,
+                                page = pagerProgress,
+                                topInsetPx = topInsetPx,
+                                moonCenterXFraction = moonCenterXFraction
                             )
-                    )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color.Transparent,
+                                        0.55f to fadeBase.copy(alpha = 0.72f),
+                                        1.0f to fadeBase
+                                    )
+                                )
+                        )
+                    }
                 }
             }
 

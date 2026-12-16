@@ -176,11 +176,12 @@ fun AuthScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvas).morganHorizon(colors)
+            .background(colors.canvas)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .testTag("auth_screen"),
         contentAlignment = Alignment.TopCenter
     ) {
+        com.example.ui.theme.MorganTabHeaderBackdrop(height = 230.dp)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -218,7 +219,7 @@ fun AuthScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = if (colors.isDark) "Espresso" else "Oat Paper",
+                            text = themeMode.displayLabel,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary
                         )

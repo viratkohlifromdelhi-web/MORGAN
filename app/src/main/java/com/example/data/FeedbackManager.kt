@@ -499,6 +499,26 @@ object FeedbackManager {
         )
     }
 
+    /**
+     * Dispatches policy-resolved haptics only (skipping SoundPool audio) for embedded WebViews
+     * that synthesize their own spatial sound engine.
+     */
+    fun dispatchHapticOnly(kind: FeedbackEventKind, id: String = nextLocalId()) {
+        val nowMs = SystemClock.elapsedRealtimeNanos() / 1_000_000L
+        val decision = synchronized(policyLock) {
+            policyEngine.resolve(
+                event = FeedbackEvent(id = id, kind = kind, origin = FeedbackOrigin.LOCAL),
+                prefs = _preferencesState.value,
+                env = currentEnvironment(),
+                caps = currentCapabilities(),
+                nowMs = nowMs
+            )
+        }
+        if (decision.haptic.allow) {
+            performHapticDecision(decision.haptic)
+        }
+    }
+
     fun preview(kind: FeedbackEventKind) {
         dispatch(
             FeedbackEvent(
