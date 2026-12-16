@@ -80,8 +80,8 @@ enum class ThemeMode(
             "LOTR" -> LOTR
             "INCEPTION" -> INCEPTION
             "OAT_LIGHT", "LIGHT" -> OAT_LIGHT
-            // Unknown or stale stored values safely resolve to the default Ran theme.
-            else -> ESPRESSO_DARK
+            // Unknown or stale stored values safely resolve to the default Doomsday theme.
+            else -> DOOMSDAY
         }
     }
 }
@@ -164,7 +164,7 @@ enum class ChatWallpaper(val label: String) {
 }
 
 data class ThemeSettings(
-    val themeMode: ThemeMode = ThemeMode.ESPRESSO_DARK,
+    val themeMode: ThemeMode = ThemeMode.DOOMSDAY,
     val chatTheme: MorganChatTheme = MorganChatTheme.MIDNIGHT_CARNIVAL,
     val accentPalette: AccentPalette = AccentPalette.NOIR_GRADIENT,
     val oledPureBlack: Boolean = false,

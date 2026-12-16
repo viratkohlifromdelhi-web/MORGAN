@@ -45,8 +45,9 @@ class ThemeAndProfileSignatureTest {
         assertEquals(ThemeMode.ESPRESSO_DARK, ThemeMode.fromStored("ESPRESSO_DARK"))
         assertEquals(ThemeMode.ESPRESSO_DARK, ThemeMode.fromStored("dark"))
         assertEquals(ThemeMode.OAT_LIGHT, ThemeMode.fromStored("light"))
-        assertEquals(ThemeMode.ESPRESSO_DARK, ThemeMode.fromStored("stale_unknown_value"))
-        assertEquals(ThemeMode.ESPRESSO_DARK, ThemeMode.fromStored(null))
+        assertEquals(ThemeMode.DOOMSDAY, ThemeMode.fromStored("stale_unknown_value"))
+        assertEquals(ThemeMode.DOOMSDAY, ThemeMode.fromStored(null))
+        assertEquals(ThemeMode.DOOMSDAY, com.example.data.ThemeSettings().themeMode)
     }
 
     @Test

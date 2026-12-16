@@ -134,7 +134,7 @@ data class UserProfile(
     val locationUpdatedAt: Long? = null,
     val interests: List<String> = emptyList(),
     val searchKeywords: List<String> = emptyList(),
-    val theme: String = "noir",
+    val theme: String = "DOOMSDAY",
     @ServerTimestamp val lastSeen: Timestamp? = null,
     @ServerTimestamp val lastActiveAt: Timestamp? = null,
     val lastScreen: String = "",
