@@ -1,14 +1,23 @@
 {
-  "versionCode": 118,
+  "versionCode": 119,
   "versionName": "2.16",
-  "fileName": "Morgan-v2.16-b118.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-118/Morgan-v2.16-b118.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-118/Morgan-v2.16-b118.apk",
+  "fileName": "Morgan-v2.16-b119.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-119/Morgan-v2.16-b119.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-119/Morgan-v2.16-b119.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "refactor(ui,build): optimize build configuration and polish UI components\n\n- Disable unused KSP plugin to speed up Kotlin compilation.\n- Scope Agora Maven repository content by group ID.\n- Refine WorldScreen chip styling and header backdrop alignment.\n- Bump app version to 2.16 (code 118).",
-  "publishedAt": "2026-12-15T13:58:45Z",
-  "publishedAtIst": "15 Dec 2026, 07:28 PM IST",
+  "releaseNotes": "feat(dj): improve audio stream resolution and cache eviction\n\nEnhance music playback reliability by adding playlist stream url detection, updating default volume levels, refining error recovery with improved disk cache eviction for Vault MP3s, and updating UI icon imports.",
+  "publishedAt": "2026-12-16T07:54:25Z",
+  "publishedAtIst": "16 Dec 2026, 01:24 PM IST",
   "history": [
+    {
+      "versionName": "2.16",
+      "versionCode": 119,
+      "fileName": "Morgan-v2.16-b119.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.16-119/Morgan-v2.16-b119.apk",
+      "timestampIso": "2026-12-16T07:54:25Z",
+      "timestampIst": "16 Dec 2026, 01:24 PM IST",
+      "summary": "feat(dj): improve audio stream resolution and cache eviction\n\nEnhance music playback reliability by adding playlist stream url detection, updating default volume levels, refining error recovery with improved disk cache eviction for Vault MP3s, and updating UI icon imports."
+    },
     {
       "versionName": "2.16",
       "versionCode": 118,
