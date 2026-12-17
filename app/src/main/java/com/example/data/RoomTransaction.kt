@@ -1,33 +1,143 @@
 package com.example.data
 
-import com.google.firebase.database.*
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.DatabaseReference
+import com.google.firebase.database.MutableData
+import com.google.firebase.database.Transaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+
+private val RTDB_RETRY_BACKOFFS_MS = longArrayOf(150L, 350L, 700L)
+private const val RTDB_SINGLE_TX_TIMEOUT_MS = 12_000L
+
+internal sealed class RoomTxOutcome {
+    data object Applied : RoomTxOutcome()
+    data class Abort(val message: String, val retryable: Boolean = false) : RoomTxOutcome()
+}
+
+internal class NonRetryableRoomConflict(message: String) : IllegalStateException(message)
+
+/**
+ * Runs an atomic RTDB `runTransaction` directly against the live server snapshot with up to 3
+ * transient retries (`150ms`, `350ms`, `700ms` backoff), automatically nudging `database.goOnline()`
+ * on weak 4G connections. Deterministic rule rejections (e.g. "Line already claimed.") abort once
+ * cleanly without unnecessary retries.
+ */
+internal suspend fun DatabaseReference.commitRoomTransactionWithRetry(
+    change: (MutableData) -> RoomTxOutcome
+) {
+    var lastError: Throwable? = null
+    val totalAttempts = RTDB_RETRY_BACKOFFS_MS.size + 1
+    for (attempt in 0 until totalAttempts) {
+        if (attempt > 0) {
+            runCatching { database.goOnline() }
+            delay(RTDB_RETRY_BACKOFFS_MS[attempt - 1])
+        } else {
+            runCatching { database.goOnline() }
+        }
+        try {
+            val deferred = CompletableDeferred<Unit>()
+            withTimeout(RTDB_SINGLE_TX_TIMEOUT_MS) {
+                runTransaction(object : Transaction.Handler {
+                    private var outcome: RoomTxOutcome = RoomTxOutcome.Abort("Sync conflict", retryable = true)
+                    private var sawData = false
+
+                    override fun doTransaction(data: MutableData): Transaction.Result {
+                        // Cold RTDB cache starts as null; unchanged success prompts Firebase SDK to fetch server snapshot.
+                        if (data.value == null) {
+                            sawData = false
+                            return Transaction.success(data)
+                        }
+                        sawData = true
+                        outcome = change(data)
+                        return when (outcome) {
+                            RoomTxOutcome.Applied -> Transaction.success(data)
+                            is RoomTxOutcome.Abort -> Transaction.abort()
+                        }
+                    }
+
+                    override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
+                        when {
+                            error != null -> deferred.completeExceptionally(
+                                IllegalStateException(friendlyRoomDatabaseMessage(error.message))
+                            )
+                            committed && outcome === RoomTxOutcome.Applied -> deferred.complete(Unit)
+                            !sawData -> deferred.completeExceptionally(
+                                IllegalStateException("Syncing latest room state. Please retry.")
+                            )
+                            outcome is RoomTxOutcome.Abort -> {
+                                val abort = outcome as RoomTxOutcome.Abort
+                                val ex = if (abort.retryable) {
+                                    IllegalStateException(abort.message)
+                                } else {
+                                    NonRetryableRoomConflict(abort.message)
+                                }
+                                deferred.completeExceptionally(ex)
+                            }
+                            else -> deferred.completeExceptionally(
+                                IllegalStateException("Room updated concurrently. Please retry.")
+                            )
+                        }
+                    }
+                }, false)
+                deferred.await()
+            }
+            return
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) {
+                lastError = IllegalStateException("Connection timed out while syncing move. Retrying…")
+            } else {
+                throw e
+            }
+        } catch (e: NonRetryableRoomConflict) {
+            throw e
+        } catch (e: Exception) {
+            lastError = e
+        }
+    }
+    throw (lastError ?: IllegalStateException("Unable to sync room state right now. Please try again."))
+}
+
+private fun friendlyRoomDatabaseMessage(raw: String?): String {
+    val msg = raw.orEmpty()
+    return when {
+        msg.contains("Permission denied", ignoreCase = true) ->
+            "Room access denied by Realtime Database rules."
+        msg.contains("network", ignoreCase = true) || msg.contains("disconnected", ignoreCase = true) ->
+            "Weak connection detected. Syncing room state…"
+        else -> msg.ifBlank { "Unable to sync room move right now." }
+    }
+}
+
+internal fun MutableData.childPath(path: String): MutableData {
+    var cursor = this
+    for (segment in path.split('/')) {
+        if (segment.isNotEmpty()) {
+            cursor = cursor.child(segment)
+        }
+    }
+    return cursor
+}
+
+internal fun MutableData.applyPathUpdates(updates: Map<String, Any?>) {
+    updates.forEach { (path, value) ->
+        childPath(path).value = value
+    }
+}
 
 /** Retry against the latest server snapshot. Do not publish speculative turns to UI listeners. */
 internal suspend fun DatabaseReference.commitRoomChange(change: (MutableData) -> Boolean) {
-    val result = CompletableDeferred<Unit>()
-    runTransaction(object : Transaction.Handler {
-        private var applied = false
-
-        override fun doTransaction(data: MutableData): Transaction.Result {
-            // A cold cache starts as null. An unchanged proposal makes Firebase fetch the server value.
-            if (data.value == null) {
-                applied = false
-                return Transaction.success(data)
-            }
-            applied = change(data)
-            return if (applied) Transaction.success(data) else Transaction.abort()
+    commitRoomTransactionWithRetry { data ->
+        if (change(data)) {
+            RoomTxOutcome.Applied
+        } else {
+            RoomTxOutcome.Abort("Room changed. Please try again.", retryable = false)
         }
-
-        override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
-            when {
-                error != null -> result.completeExceptionally(error.toException())
-                committed && applied -> result.complete(Unit)
-                else -> result.completeExceptionally(IllegalStateException("Room changed. Please try again."))
-            }
-        }
-    }, false)
-    result.await()
+    }
 }
 
 internal suspend fun DatabaseReference.commitIfCurrent(
@@ -35,10 +145,10 @@ internal suspend fun DatabaseReference.commitIfCurrent(
     vararg expected: Pair<String, Any?>
 ) = commitRoomChange { data ->
     val matches = expected.all { (path, value) ->
-        val actual = data.child(path).value
+        val actual = data.childPath(path).value
         if (value is Number && actual is Number) value.toLong() == actual.toLong() else value == actual
     }
-    if (matches) updates.forEach { (path, value) -> data.child(path).value = value }
+    if (matches) data.applyPathUpdates(updates)
     matches
 }
 
@@ -47,8 +157,9 @@ internal suspend fun DatabaseReference.commitSeat(snapshot: DataSnapshot, update
         val before = snapshot.child("players").children.map { it.key to it.child("seat").value }.toMap()
         val now = data.child("players").children.map { it.key to it.child("seat").value }.toMap()
         val matches = before == now && listOf("meta/status", "meta/maxPlayers", "meta/hostUid", "meta/createdAt").all {
-            data.child(it).value == snapshot.child(it).value
+            data.childPath(it).value == snapshot.child(it).value
         }
-        if (matches) updates.forEach { (path, value) -> data.child(path).value = value }
+        if (matches) data.applyPathUpdates(updates)
         matches
     }
+

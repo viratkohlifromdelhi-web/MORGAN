@@ -188,12 +188,25 @@ object UiDisplayModelMapper {
                 } else {
                     activeVoiceByChannel[VoiceCallManager.chatChannelId(chatId)].orEmpty().size
                 }
+                val isDeletedSummary = chat.lastMessageText.trim().let { trimmed ->
+                    trimmed.equals("🚫 Message deleted", ignoreCase = true) ||
+                        trimmed.equals("This message was deleted", ignoreCase = true) ||
+                        trimmed.equals("You deleted this message", ignoreCase = true)
+                }
+                val hasLastMessageContent = chat.lastMessageText.isNotBlank() ||
+                    chat.lastMessageTimestampMs > 0L ||
+                    chat.lastMessageAt != null
                 val isLastMessageOutgoing = chat.lastMessageSenderId == currentUserId &&
-                    chat.lastMessageText.isNotBlank()
+                    hasLastMessageContent &&
+                    !isDeletedSummary
+                val effectiveLastTs = maxOf(
+                    chat.lastMessageTimestampMs,
+                    chat.lastMessageAt?.toDate()?.time ?: 0L
+                )
                 val lastReceiptStatus = if (isLastMessageOutgoing) {
                     chat.receiptStatusFor(
                         currentUserId = currentUserId,
-                        messageTimestampMs = chat.lastMessageTimestampMs,
+                        messageTimestampMs = effectiveLastTs,
                         useRoomLastStatusFallback = true
                     )
                 } else {

@@ -27,6 +27,7 @@ import com.example.data.GameInviteCodec
 import com.example.data.GifItem
 import com.example.data.GifRepository
 import com.example.data.GmailVerifyOutcome
+import com.example.data.MediaFileCache
 import com.example.data.MediaItem
 import com.example.data.MediaProcessor
 import com.example.data.MediaStorageService
@@ -663,7 +664,8 @@ class ChatWorkspaceViewModel(
     private data class OptimisticChatBump(
         val lastMessageText: String,
         val lastMessageSenderId: String,
-        val timestampMs: Long
+        val timestampMs: Long,
+        val baselineRoomTs: Long = 0L
     )
 
     private val _optimisticChatBumps = MutableStateFlow<Map<String, OptimisticChatBump>>(emptyMap())
@@ -677,13 +679,18 @@ class ChatWorkspaceViewModel(
         val cleanChatId = chatId.trim()
         if (cleanChatId.isBlank()) return
         val cleanPreview = previewText.trim().take(ChatSchemaConstants.MAX_MESSAGE_LENGTH)
+        val currentRoomTs = com.example.data.AppPreloader.cachedChats.value
+            .firstOrNull { it.id == cleanChatId }
+            ?.effectiveSortTimestampMs
+            ?: 0L
         _optimisticChatBumps.update { current ->
             val existing = current[cleanChatId]
             val effectiveTs = maxOf(timestampMs, (existing?.timestampMs ?: 0L) + 1L)
             current + (cleanChatId to OptimisticChatBump(
                 lastMessageText = cleanPreview.ifBlank { existing?.lastMessageText.orEmpty() },
                 lastMessageSenderId = senderId.ifBlank { existing?.lastMessageSenderId.orEmpty() },
-                timestampMs = effectiveTs
+                timestampMs = effectiveTs,
+                baselineRoomTs = existing?.baselineRoomTs ?: currentRoomTs
             ))
         }
     }
@@ -738,11 +745,30 @@ class ChatWorkspaceViewModel(
             withDeletedPatched.map { room ->
                 val bump = optimisticBumps[room.id]
                 val roomSortTs = room.effectiveSortTimestampMs
-                if (bump != null && bump.timestampMs > roomSortTs) {
+                val serverConfirmedBump = bump != null && (
+                    (room.lastMessageSenderId == bump.lastMessageSenderId &&
+                        room.lastMessageText.trim() == bump.lastMessageText.trim() &&
+                        roomSortTs > bump.baselineRoomTs &&
+                        room.lastMessageTimestampMs > 0L) ||
+                        room.lastMessageStatus.equals("delivered", ignoreCase = true) ||
+                        room.lastMessageStatus.equals("read", ignoreCase = true)
+                    )
+                if (bump != null && bump.timestampMs > roomSortTs && !serverConfirmedBump) {
                     room.copy(
                         lastMessageText = bump.lastMessageText.ifBlank { room.lastMessageText },
                         lastMessageSenderId = bump.lastMessageSenderId.ifBlank { room.lastMessageSenderId },
-                        lastMessageStatus = if (bump.lastMessageSenderId == currentUserId) "sent" else room.lastMessageStatus,
+                        lastMessageStatus = if (bump.lastMessageSenderId == currentUserId &&
+                            room.lastMessageStatus.isBlank()
+                        ) {
+                            "sent"
+                        } else if (bump.lastMessageSenderId == currentUserId &&
+                            !room.lastMessageStatus.equals("delivered", ignoreCase = true) &&
+                            !room.lastMessageStatus.equals("read", ignoreCase = true)
+                        ) {
+                            "sent"
+                        } else {
+                            room.lastMessageStatus
+                        },
                         lastMessageAt = Timestamp(java.util.Date(bump.timestampMs)),
                         lastMessageTimestampMs = bump.timestampMs,
                         updatedAtMs = maxOf(room.updatedAtMs, bump.timestampMs)
@@ -1458,21 +1484,34 @@ class ChatWorkspaceViewModel(
             }
         }
         // Step 2 (Delivered): Whenever this device receives an incoming chat update while online,
-        // advance deliveryCursors.{currentUserId} (and lastMessageStatus for 1-on-1) even if the chat is not open.
+        // advance deliveryCursors.{currentUserId} + lastDeliveredAt.{currentUserId} (and lastMessageStatus) even if the chat is not open.
         viewModelScope.launch {
             chatsState.collect { state ->
                 val chats = (state as? UiState.Success)?.data ?: return@collect
                 chats.forEach { chat ->
-                    val incomingTs = chat.lastMessageTimestampMs
+                    val incomingTs = maxOf(chat.lastMessageTimestampMs, chat.lastMessageAt?.toDate()?.time ?: 0L)
                     val isIncoming = chat.lastMessageSenderId.isNotBlank() &&
                         chat.lastMessageSenderId != currentUserId &&
                         chat.lastMessageSenderId != ChatSchemaConstants.SYSTEM_SENDER_ID
-                    val remoteDeliveryCursor = chat.deliveryCursors[currentUserId] ?: 0L
+                    val remoteDeliveryCursor = chat.deliveredTimestampMsFor(currentUserId)
                     val localDeliveryCursor = syncedDeliveryCursors[chat.id] ?: 0L
                     if (isIncoming && incomingTs > 0L && incomingTs > remoteDeliveryCursor && incomingTs > localDeliveryCursor) {
                         syncedDeliveryCursors[chat.id] = incomingTs
-                        val shouldMarkLastDelivered = !chat.isGroup &&
-                            (chat.lastMessageStatus.isBlank() || chat.lastMessageStatus.equals("sent", ignoreCase = true))
+                        val otherRecipients = chat.participantIds.filter {
+                            it.isNotBlank() && it != chat.lastMessageSenderId
+                        }
+                        val allOthersDelivered = otherRecipients.isNotEmpty() && otherRecipients.all { uid ->
+                            uid == currentUserId || chat.deliveredTimestampMsFor(uid) >= incomingTs
+                        }
+                        val shouldMarkLastDelivered = (chat.lastMessageStatus.isBlank() ||
+                            chat.lastMessageStatus.equals("sent", ignoreCase = true)) &&
+                            (!chat.isGroup || allOthersDelivered)
+                        com.example.data.AppPreloader.patchChatDeliveredLocally(
+                            chatId = chat.id,
+                            uid = currentUserId,
+                            deliveredAtMs = incomingTs,
+                            markLastMessageDelivered = shouldMarkLastDelivered
+                        )
                         launch {
                             repository.markChatDelivered(
                                 chatId = chat.id,
@@ -1593,7 +1632,7 @@ class ChatWorkspaceViewModel(
             }
         }
 
-        // 2. Advance room-level readCursors / deliveryCursors / unreadCount in real time
+        // 2. Advance room-level readCursors / lastReadAt / deliveryCursors / unreadCount in real time
         val latestIncomingMsgTs = messages
             .asSequence()
             .filter { !it.isSystemMessage && it.senderId.isNotBlank() && it.senderId != currentUserId }
@@ -1602,9 +1641,13 @@ class ChatWorkspaceViewModel(
         val isLastIncoming = chat.lastMessageSenderId.isNotBlank() &&
             chat.lastMessageSenderId != currentUserId &&
             chat.lastMessageSenderId != ChatSchemaConstants.SYSTEM_SENDER_ID
-        val latestIncomingChatTs = if (isLastIncoming) chat.lastMessageTimestampMs else 0L
+        val latestIncomingChatTs = if (isLastIncoming) {
+            maxOf(chat.lastMessageTimestampMs, chat.lastMessageAt?.toDate()?.time ?: 0L)
+        } else {
+            0L
+        }
         val targetTs = maxOf(latestIncomingMsgTs, latestIncomingChatTs)
-        val remoteReadCursor = chat.readCursors[currentUserId] ?: 0L
+        val remoteReadCursor = chat.readTimestampMsFor(currentUserId)
         val localReadCursor = syncedReadCursors[chat.id] ?: 0L
         val otherRecipientsForLast = chat.participantIds.filter {
             it.isNotBlank() && it != chat.lastMessageSenderId
@@ -1612,7 +1655,7 @@ class ChatWorkspaceViewModel(
         val allOthersReadLast = isLastIncoming && (
             !chat.isGroup || (
                 otherRecipientsForLast.isNotEmpty() && otherRecipientsForLast.all { uid ->
-                    uid == currentUserId || (targetTs > 0L && (chat.readCursors[uid] ?: 0L) >= targetTs)
+                    uid == currentUserId || (targetTs > 0L && chat.readTimestampMsFor(uid) >= targetTs)
                 }
             )
         )
@@ -1629,6 +1672,12 @@ class ChatWorkspaceViewModel(
                     chatId = chat.id,
                     readAtMs = targetTs
                 )
+                com.example.data.AppPreloader.patchChatReadLocally(
+                    chatId = chat.id,
+                    uid = currentUserId,
+                    readAtMs = targetTs,
+                    markLastMessageRead = allOthersReadLast
+                )
                 viewModelScope.launch {
                     repository.markChatRead(
                         chatId = chat.id,
@@ -1643,13 +1692,25 @@ class ChatWorkspaceViewModel(
                 }
             }
         } else if (chat.unreadCountFor(currentUserId) > 0 && targetTs == 0L) {
+            val fallbackTs = System.currentTimeMillis()
             com.example.data.ActiveChatTracker.markChatRead(
                 context = null,
                 chatId = chat.id,
-                readAtMs = System.currentTimeMillis()
+                readAtMs = fallbackTs
+            )
+            com.example.data.AppPreloader.patchChatReadLocally(
+                chatId = chat.id,
+                uid = currentUserId,
+                readAtMs = fallbackTs,
+                markLastMessageRead = isLastIncoming && !chat.isGroup
             )
             viewModelScope.launch {
-                repository.markChatRead(chat.id, currentUserId, 0L, markLastMessageRead = false)
+                repository.markChatRead(
+                    chatId = chat.id,
+                    uid = currentUserId,
+                    timestampMs = fallbackTs,
+                    markLastMessageRead = isLastIncoming && !chat.isGroup
+                )
             }
         }
     }
@@ -2744,6 +2805,15 @@ class ChatWorkspaceViewModel(
                                         return@withPermit null
                                     }
 
+                                    runCatching {
+                                        MediaFileCache.preseedUrlBytes(
+                                            context = context,
+                                            rawUrl = uploadedVideo.publicUrl,
+                                            defaultExt = "mp4",
+                                            bytes = prepared.videoBytes
+                                        )
+                                    }
+
                                     val doneNow = completedCount.incrementAndGet()
                                     _uploadState.value = MediaUploadState(
                                         isUploading = true,
@@ -2791,6 +2861,15 @@ class ChatWorkspaceViewModel(
                                     ).getOrElse { err ->
                                         firstErrorRef.compareAndSet(null, err)
                                         return@withPermit null
+                                    }
+
+                                    runCatching {
+                                        MediaFileCache.preseedUrlBytes(
+                                            context = context,
+                                            rawUrl = uploadedPhoto.publicUrl,
+                                            defaultExt = "jpg",
+                                            bytes = binary.bytes
+                                        )
                                     }
 
                                     val doneNow = completedCount.incrementAndGet()

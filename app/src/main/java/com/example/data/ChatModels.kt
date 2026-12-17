@@ -413,6 +413,7 @@ data class ChatRoom(
     val pinnedMessageText: String? = null,
     val pinnedMessageSender: String? = null,
     val lastReadAt: Map<String, Timestamp> = emptyMap(),
+    val lastDeliveredAt: Map<String, Timestamp> = emptyMap(),
     val unreadCount: Map<String, Int> = emptyMap(),
     val deliveryCursors: Map<String, Long> = emptyMap(),
     val readCursors: Map<String, Long> = emptyMap(),
@@ -433,9 +434,19 @@ data class ChatRoom(
     val isDemoChat: Boolean
         get() = participantIds.contains(ChatSchemaConstants.DEMO_ARIA_UID)
 
+    fun readTimestampMsFor(uid: String): Long =
+        maxOf(readCursors[uid] ?: 0L, lastReadAt[uid]?.toDate()?.time ?: 0L)
+
+    fun deliveredTimestampMsFor(uid: String): Long = maxOf(
+        deliveryCursors[uid] ?: 0L,
+        lastDeliveredAt[uid]?.toDate()?.time ?: 0L,
+        readTimestampMsFor(uid)
+    )
+
     fun unreadCountFor(uid: String): Int {
         if (uid.isBlank() || lastMessageSenderId == uid) return 0
-        if (lastMessageTimestampMs > 0 && (readCursors[uid] ?: 0L) >= lastMessageTimestampMs) return 0
+        val latestIncomingTs = maxOf(lastMessageTimestampMs, lastMessageAt?.toDate()?.time ?: 0L)
+        if (latestIncomingTs > 0L && readTimestampMsFor(uid) >= latestIncomingTs) return 0
         return (unreadCount[uid] ?: 0).coerceAtLeast(0)
     }
 
@@ -474,7 +485,7 @@ data class ChatRoom(
     /**
      * Strict 3-step receipt resolution for outgoing messages:
      * - NEVER counts currentUserId (sender) as delivered or seen.
-     * - Supports both per-message `readBy` / `deliveredTo` maps and room-level cursors.
+     * - Supports both per-message `readBy` / `deliveredTo` maps and room-level cursors/timestamps.
      * - SEEN: all other participants have read the message.
      * - DELIVERED: all other participants have received the message.
      * - SENT: otherwise (including while server timestamp is still pending).
@@ -496,6 +507,14 @@ data class ChatRoom(
         val otherUids = participantIds.filter { it.isNotBlank() && it != currentUserId }
         if (otherUids.isEmpty()) return MessageDeliveryStatus.SENT
 
+        val effectiveMsgTs = if (messageTimestampMs > 0L) {
+            messageTimestampMs
+        } else if (useRoomLastStatusFallback) {
+            maxOf(lastMessageTimestampMs, lastMessageAt?.toDate()?.time ?: 0L)
+        } else {
+            0L
+        }
+
         val effectiveStatus = messageStatus.ifBlank {
             if (useRoomLastStatusFallback) lastMessageStatus else ""
         }
@@ -503,14 +522,14 @@ data class ChatRoom(
         if (!isGroup) {
             val otherUid = otherUids.firstOrNull()
             val directRead = otherUid != null && (messageReadBy[otherUid] ?: 0L) > 0L
-            val cursorRead = otherUid != null && messageTimestampMs > 0L &&
-                (readCursors[otherUid] ?: 0L) >= messageTimestampMs
+            val cursorRead = otherUid != null && effectiveMsgTs > 0L &&
+                readTimestampMsFor(otherUid) >= effectiveMsgTs
             if (directRead || cursorRead || effectiveStatus.equals("read", ignoreCase = true) || (messageReadAt ?: 0L) > 0L) {
                 return MessageDeliveryStatus.SEEN
             }
             val directDel = otherUid != null && (messageDeliveredTo[otherUid] ?: 0L) > 0L
-            val cursorDel = otherUid != null && messageTimestampMs > 0L &&
-                ((deliveryCursors[otherUid] ?: 0L) >= messageTimestampMs || (readCursors[otherUid] ?: 0L) >= messageTimestampMs)
+            val cursorDel = otherUid != null && effectiveMsgTs > 0L &&
+                deliveredTimestampMsFor(otherUid) >= effectiveMsgTs
             if (directDel || cursorDel || effectiveStatus.equals("delivered", ignoreCase = true) || (messageDeliveredAt ?: 0L) > 0L) {
                 return MessageDeliveryStatus.DELIVERED
             }
@@ -519,7 +538,7 @@ data class ChatRoom(
 
         val allSeen = otherUids.all { uid ->
             val directRead = (messageReadBy[uid] ?: 0L) > 0L
-            val cursorRead = messageTimestampMs > 0L && (readCursors[uid] ?: 0L) >= messageTimestampMs
+            val cursorRead = effectiveMsgTs > 0L && readTimestampMsFor(uid) >= effectiveMsgTs
             directRead || cursorRead
         }
         if (allSeen || (useRoomLastStatusFallback && effectiveStatus.equals("read", ignoreCase = true))) {
@@ -527,8 +546,7 @@ data class ChatRoom(
         }
         val allDelivered = otherUids.all { uid ->
             val directDel = (messageDeliveredTo[uid] ?: 0L) > 0L || (messageReadBy[uid] ?: 0L) > 0L
-            val cursorDel = messageTimestampMs > 0L &&
-                ((deliveryCursors[uid] ?: 0L) >= messageTimestampMs || (readCursors[uid] ?: 0L) >= messageTimestampMs)
+            val cursorDel = effectiveMsgTs > 0L && deliveredTimestampMsFor(uid) >= effectiveMsgTs
             directDel || cursorDel
         }
         return if (allDelivered || (useRoomLastStatusFallback && effectiveStatus.equals("delivered", ignoreCase = true))) {

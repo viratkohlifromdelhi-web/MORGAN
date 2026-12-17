@@ -1,9 +1,12 @@
 package com.example.ui
 
+import com.example.BuildConfig
 import com.example.ui.theme.morganArrival
-import com.example.ui.theme.TabHeaderArtwork
-import com.example.ui.theme.HeaderThemeSlot
-import com.example.ui.theme.discoverHeaderThemeSlots
+import com.example.ui.components.AnimatedHeaderTheme
+import com.example.ui.components.HeaderEntry
+import com.example.ui.components.MorganLogoBadge
+import com.example.ui.components.SessionHeaderManager
+import com.example.ui.components.TabHeaderArtwork
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.morganEngraving
 import com.example.ui.theme.morganHorizon
@@ -215,6 +218,7 @@ fun MagazineProfileScreen(
     onOpenFollowersSheet: (initialTab: Int) -> Unit = {},
     onUpdateQuickBio: (String, () -> Unit) -> Unit = { _, done -> done() },
     onToggleShowInWorld: (Boolean) -> Unit = {},
+    selectedTabIndex: Int = 3,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -299,35 +303,49 @@ fun MagazineProfileScreen(
     val soundEnabled by FeedbackManager.soundEnabled.collectAsStateWithLifecycle()
     val hapticsEnabled by FeedbackManager.hapticsEnabled.collectAsStateWithLifecycle()
 
+    val profileHeaderSafeTop = safeCutoutTopPadding(extraTop = 0.dp)
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas),
         contentAlignment = Alignment.TopCenter
     ) {
-        TabHeaderArtwork(
-            colors = colors,
-            height = 160.dp,
-            extraFadeTail = 24.dp,
-            modifier = Modifier.align(Alignment.TopCenter)
-        )
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 124.dp + com.example.ui.components.LocalBottomMiniPlayerPadding.current)
                 .testTag("magazine_profile_screen")
         ) {
-            // 1. Pinned Editorial Header: "Profile" on left, compact Admin (34dp) + Theme Toggle (38dp) on right
-            Row(
+            // 1. Dedicated, unobstructed Header Showcase Stage (safeTop + 210.dp)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .safeCutoutTopPadding(extraTop = 14.dp)
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .height(profileHeaderSafeTop + 210.dp)
             ) {
+                TabHeaderArtwork(
+                    tabOffset = 3,
+                    bottomFadeColor = colors.canvas,
+                    selectedTabIndex = selectedTabIndex,
+                    height = 210.dp,
+                    extraFadeTail = 0.dp,
+                    isDarkSurface = colors.isDark,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .safeCutoutTopPadding(extraTop = 14.dp)
+                        .padding(horizontal = 20.dp)
+                ) {
+                    // Editorial Header: "Profile" on left, compact Admin (34dp) + Theme Toggle (38dp) on right
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                 Text(
                     text = "Profile",
                     style = MaterialTheme.typography.headlineLarge.copy(
@@ -429,17 +447,17 @@ fun MagazineProfileScreen(
                         },
                         modifier = Modifier.testTag("profile_header_theme_toggle")
                     )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(96.dp))
                 }
             }
 
-            // Scrollable Profile Body (clipped cleanly below the pinned header, cleared above bottom dock)
+            // Profile Body Cards (begin cleanly AFTER the 210.dp header stage fades into canvas)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 4.dp, bottom = 124.dp + com.example.ui.components.LocalBottomMiniPlayerPadding.current),
+                    .padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
             // 2. Compact Social Identity Hero Card
@@ -1441,32 +1459,19 @@ fun MagazineProfileScreen(
 
             }
 
-            // 5.5 Compact Header Artwork Switcher (Auto every 3h / Animated Default / Photo 1..N)
-            val headerSlots = remember(context) { discoverHeaderThemeSlots(context) }
-            val currentHeaderMode = themeSettings.headerArtworkMode
-            val currentHeaderSubtitle = remember(headerSlots, currentHeaderMode) {
-                when {
-                    currentHeaderMode == HeaderArtworkModes.AUTO -> {
-                        val photoCount = headerSlots.count { it is HeaderThemeSlot.PhotoAsset }
-                        if (photoCount > 0) {
-                            "Auto (Every 3h) · Animated + $photoCount photos"
-                        } else {
-                            "Auto (Every 3h) · Animated Default"
-                        }
-                    }
-                    currentHeaderMode == HeaderArtworkModes.DEFAULT_ANIMATED -> "Animated Default (Sun / Moon)"
-                    currentHeaderMode.startsWith(HeaderArtworkModes.ASSET_PREFIX) -> {
-                        val fileName = currentHeaderMode.removePrefix(HeaderArtworkModes.ASSET_PREFIX)
-                        val match = headerSlots.firstOrNull {
-                            it is HeaderThemeSlot.PhotoAsset && it.fileName == fileName
-                        }
-                        match?.displayLabel ?: "Animated Default"
-                    }
-                    currentHeaderMode.startsWith(HeaderArtworkModes.PHOTO_PREFIX) -> {
-                        val idx = currentHeaderMode.removePrefix(HeaderArtworkModes.PHOTO_PREFIX).toIntOrNull()
-                        headerSlots.firstOrNull { it.slotIndex == idx }?.displayLabel ?: "Animated Default"
-                    }
-                    else -> "Auto (Every 3h)"
+            // 5.5 Compact Header Theme Switcher (Auto on App Open / Interactive Animated & Custom Photo Headers)
+            remember(context) {
+                SessionHeaderManager.ensureSessionInitialized(context)
+                true
+            }
+            val availableHeaderEntries by SessionHeaderManager.availableEntries.collectAsStateWithLifecycle()
+            val selectedOverrideEntry by SessionHeaderManager.selectedOverrideEntry.collectAsStateWithLifecycle()
+            val activeHeaderEntry by SessionHeaderManager.activeEntry.collectAsStateWithLifecycle()
+            val currentHeaderSubtitle = remember(selectedOverrideEntry, activeHeaderEntry) {
+                if (selectedOverrideEntry == null) {
+                    "Auto on App Open · ${activeHeaderEntry.displayName}"
+                } else {
+                    "${activeHeaderEntry.displayName} · ${activeHeaderEntry.subtitle}"
                 }
             }
             MorganTonalCard(
@@ -1496,7 +1501,7 @@ fun MagazineProfileScreen(
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = "Header Artwork",
+                                text = "Header Theme",
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontFamily = DisplayFontFamily,
                                     fontWeight = FontWeight.Bold
@@ -1521,39 +1526,26 @@ fun MagazineProfileScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         HeaderArtworkChip(
-                            label = "Auto (Every 3h)",
-                            selected = currentHeaderMode == HeaderArtworkModes.AUTO,
+                            label = "Auto on App Open",
+                            selected = selectedOverrideEntry == null,
                             onClick = {
                                 FeedbackManager.playUiSelect()
+                                SessionHeaderManager.setOverride(context, null)
                                 onSelectHeaderArtwork(HeaderArtworkModes.AUTO)
                             },
                             testTag = "header_artwork_chip_auto"
                         )
-                        HeaderArtworkChip(
-                            label = "Animated Default",
-                            selected = currentHeaderMode == HeaderArtworkModes.DEFAULT_ANIMATED,
-                            onClick = {
-                                FeedbackManager.playUiSelect()
-                                onSelectHeaderArtwork(HeaderArtworkModes.DEFAULT_ANIMATED)
-                            },
-                            testTag = "header_artwork_chip_default"
-                        )
-                        headerSlots
-                            .filterIsInstance<HeaderThemeSlot.PhotoAsset>()
-                            .forEach { photo ->
-                                val key = HeaderArtworkModes.assetKey(photo.fileName)
-                                val selected = currentHeaderMode == key ||
-                                    currentHeaderMode == HeaderArtworkModes.photoKey(photo.slotIndex)
-                                HeaderArtworkChip(
-                                    label = photo.displayLabel,
-                                    selected = selected,
-                                    onClick = {
-                                        FeedbackManager.playUiSelect()
-                                        onSelectHeaderArtwork(key)
-                                    },
-                                    testTag = "header_artwork_chip_photo_${photo.slotIndex}"
-                                )
-                            }
+                        availableHeaderEntries.forEach { entry ->
+                            HeaderArtworkChip(
+                                label = entry.displayName,
+                                selected = selectedOverrideEntry?.id == entry.id,
+                                onClick = {
+                                    FeedbackManager.playUiSelect()
+                                    SessionHeaderManager.setOverride(context, entry)
+                                },
+                                testTag = "header_artwork_chip_${entry.id.lowercase().replace(':', '_')}"
+                            )
+                        }
                     }
                 }
             }
@@ -1935,6 +1927,22 @@ fun MagazineProfileScreen(
                     titleColor = colors.danger,
                     onClick = onSignOut,
                     modifier = Modifier.testTag("magazine_sign_out_button")
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MorganLogoBadge(size = 20.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Morgan v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary
                 )
             }
             }

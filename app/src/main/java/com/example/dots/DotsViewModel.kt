@@ -2,18 +2,27 @@ package com.example.dots
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.NonRetryableRoomConflict
 import com.example.data.UserProfile
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class DotsViewModel(
     private val repository: DotsRepository,
     val currentUserId: String
 ) : ViewModel() {
+
+    companion object {
+        private const val COORDINATOR_POLL_MS = 1_000L
+        private const val OFFLINE_TAKEOVER_MS = 1_200L
+        private const val TURN_STALL_TIMEOUT_MS = 25_000L
+    }
 
     private val _lobbyState = MutableStateFlow(DotsLobbyUiState())
     val lobbyState: StateFlow<DotsLobbyUiState> = _lobbyState.asStateFlow()
@@ -23,6 +32,14 @@ class DotsViewModel(
 
     private var roomObserverJob: Job? = null
     private var openRoomsJob: Job? = null
+    private var watchdogJob: Job? = null
+    private var lastObservedRound: Int = -1
+    private var lastObservedMoveSeq: Int = -1
+    private var lastWatchdogRound: Int = -1
+    private var lastWatchdogMoveSeq: Int = -1
+    private var trackedTurnRound: Int = -1
+    private var trackedTurnMoveSeq: Int = -1
+    private var trackedTurnLocalStartMs: Long = 0L
 
     fun ensureRealtimeConnected() {
         if (openRoomsJob?.isActive == true) return
@@ -131,6 +148,14 @@ class DotsViewModel(
 
     private fun observeRoom(roomCode: String) {
         roomObserverJob?.cancel()
+        watchdogJob?.cancel()
+        lastObservedRound = -1
+        lastObservedMoveSeq = -1
+        lastWatchdogRound = -1
+        lastWatchdogMoveSeq = -1
+        trackedTurnRound = -1
+        trackedTurnMoveSeq = -1
+        trackedTurnLocalStartMs = 0L
         _uiState.update {
             DotsUiState(
                 activeRoomCode = roomCode,
@@ -152,12 +177,91 @@ class DotsViewModel(
                         )
                     }
                 } else {
+                    val incomingRound = room.game.roundNumber
+                    val incomingSeq = room.game.moveSeq
+                    val staleSnapshot = incomingRound < lastObservedRound ||
+                        (incomingRound == lastObservedRound && incomingSeq < lastObservedMoveSeq)
+                    if (staleSnapshot) {
+                        return@collect
+                    }
+                    if (incomingRound != lastObservedRound || incomingSeq != lastObservedMoveSeq) {
+                        lastObservedRound = incomingRound
+                        lastObservedMoveSeq = incomingSeq
+                        trackedTurnRound = incomingRound
+                        trackedTurnMoveSeq = incomingSeq
+                        trackedTurnLocalStartMs = if (room.game.turnStartedAt > 0L) {
+                            room.game.turnStartedAt
+                        } else {
+                            System.currentTimeMillis()
+                        }
+                    }
                     _uiState.update {
                         it.copy(
                             room = room,
                             isLoadingRoom = false,
                             roomMissingConfirmed = false
                         )
+                    }
+                }
+            }
+        }
+        startCoordinatorWatchdog(roomCode)
+    }
+
+    private fun pickCoordinatorUid(room: DotsRoom): String? {
+        val hostUid = room.meta.hostUid
+        if (hostUid.isNotBlank() && room.players.containsKey(hostUid) && room.connected[hostUid] == true) {
+            return hostUid
+        }
+        return room.orderedPlayers.firstOrNull { room.connected[it.uid] == true }?.uid
+    }
+
+    private fun startCoordinatorWatchdog(roomCode: String) {
+        watchdogJob?.cancel()
+        watchdogJob = viewModelScope.launch {
+            while (isActive) {
+                delay(COORDINATOR_POLL_MS)
+                val state = _uiState.value
+                val room = state.room ?: continue
+                if (!room.meta.roomCode.equals(roomCode, ignoreCase = true)) continue
+                if (room.meta.statusEnum != DotsRoomStatus.PLAYING || room.game.phaseEnum != DotsRoomStatus.PLAYING) {
+                    continue
+                }
+                if (state.isSubmittingEdge) continue
+                if (pickCoordinatorUid(room) != currentUserId) continue
+
+                val turnUid = room.game.currentTurnUid
+                if (turnUid.isBlank() || !room.players.containsKey(turnUid)) continue
+
+                val nowMs = System.currentTimeMillis()
+                val round = room.game.roundNumber
+                val moveSeq = room.game.moveSeq
+                if (trackedTurnRound != round || trackedTurnMoveSeq != moveSeq) {
+                    trackedTurnRound = round
+                    trackedTurnMoveSeq = moveSeq
+                    trackedTurnLocalStartMs = if (room.game.turnStartedAt > 0L) room.game.turnStartedAt else nowMs
+                }
+                val startedAt = if (room.game.turnStartedAt > 0L) room.game.turnStartedAt else trackedTurnLocalStartMs
+                val elapsedMs = nowMs - startedAt
+
+                val turnOnline = room.connected[turnUid] == true
+                val shouldOfflineAi = !turnOnline && elapsedMs >= OFFLINE_TAKEOVER_MS
+                val shouldDeadManSwitch = turnOnline && elapsedMs >= TURN_STALL_TIMEOUT_MS
+                if ((shouldOfflineAi || shouldDeadManSwitch) &&
+                    (lastWatchdogRound != round || lastWatchdogMoveSeq != moveSeq)
+                ) {
+                    val autoEdge = DotsRulesEngine.pickSmartAutoEdge(
+                        edges = room.game.edges,
+                        boxes = room.game.boxes,
+                        grid = room.meta.gridSizeEnum
+                    ) ?: continue
+                    lastWatchdogRound = round
+                    lastWatchdogMoveSeq = moveSeq
+                    repository.drawEdge(room, turnUid, autoEdge).onFailure { err ->
+                        if (err !is NonRetryableRoomConflict) {
+                            lastWatchdogRound = -1
+                            lastWatchdogMoveSeq = -1
+                        }
                     }
                 }
             }
@@ -174,7 +278,9 @@ class DotsViewModel(
     }
 
     fun drawEdge(edgeKey: String) {
-        val room = _uiState.value.room ?: return
+        val state = _uiState.value
+        if (state.isSubmittingEdge) return
+        val room = state.room ?: return
         val game = room.game
         val grid = room.meta.gridSizeEnum
         if (game.phaseEnum != DotsRoomStatus.PLAYING ||
@@ -212,6 +318,7 @@ class DotsViewModel(
         } else {
             0
         }
+        val nowMs = System.currentTimeMillis()
         val nextRoom = room.copy(
             game = game.copy(
                 edges = updatedEdges,
@@ -222,14 +329,31 @@ class DotsViewModel(
                 lastEdgeKey = edgeKey,
                 lastMoveUid = currentUserId,
                 lastClaimedBoxes = newlyClaimed,
-                currentChainCount = nextChainCount
+                currentChainCount = nextChainCount,
+                turnStartedAt = nowMs
             )
         )
-        _uiState.update { it.copy(room = nextRoom, errorMessage = null) }
+        _uiState.update { it.copy(room = nextRoom, isSubmittingEdge = true, errorMessage = null) }
 
         viewModelScope.launch {
-            repository.drawEdge(room, currentUserId, edgeKey).onFailure { err ->
-                _uiState.update { it.copy(room = room, errorMessage = err.message) }
+            try {
+                repository.drawEdge(room, currentUserId, edgeKey).onFailure { err ->
+                    _uiState.update { current ->
+                        val restoredRoom = if ((current.room?.game?.moveSeq ?: 0) <= game.moveSeq + 1 &&
+                            current.room?.game?.roundNumber == game.roundNumber
+                        ) {
+                            room
+                        } else {
+                            current.room
+                        }
+                        current.copy(
+                            room = restoredRoom,
+                            errorMessage = if (err is NonRetryableRoomConflict) null else err.message
+                        )
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isSubmittingEdge = false) }
             }
         }
     }
@@ -268,6 +392,9 @@ class DotsViewModel(
         val code = _uiState.value.activeRoomCode
         roomObserverJob?.cancel()
         roomObserverJob = null
+        watchdogJob?.cancel()
+        watchdogJob = null
+        repository.detachPresence()
         _uiState.value = DotsUiState()
         if (!code.isNullOrBlank()) {
             viewModelScope.launch {
@@ -280,6 +407,9 @@ class DotsViewModel(
         val code = _uiState.value.activeRoomCode
         roomObserverJob?.cancel()
         roomObserverJob = null
+        watchdogJob?.cancel()
+        watchdogJob = null
+        repository.detachPresence()
         _uiState.value = DotsUiState()
         if (!code.isNullOrBlank()) {
             runCatching {
@@ -290,7 +420,9 @@ class DotsViewModel(
 
     override fun onCleared() {
         roomObserverJob?.cancel()
+        watchdogJob?.cancel()
         openRoomsJob?.cancel()
+        repository.detachPresence()
         super.onCleared()
     }
 }

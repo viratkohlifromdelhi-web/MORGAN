@@ -483,7 +483,8 @@ class ChatRepository(
             val currentUid = requireUserId()
             check(currentUid == uid) { "Authenticated user mismatch." }
             val updates = mutableMapOf<String, Any>(
-                "deliveryCursors.$uid" to timestampMs
+                "deliveryCursors.$uid" to timestampMs,
+                "lastDeliveredAt.$uid" to FieldValue.serverTimestamp()
             )
             if (markLastMessageDelivered) {
                 updates["lastMessageStatus"] = "delivered"
@@ -510,12 +511,13 @@ class ChatRepository(
             val currentUid = requireUserId()
             check(currentUid == uid) { "Authenticated user mismatch." }
             val updates = mutableMapOf<String, Any>(
-                "unreadCount.$uid" to 0
+                "unreadCount.$uid" to 0,
+                "lastReadAt.$uid" to FieldValue.serverTimestamp(),
+                "lastDeliveredAt.$uid" to FieldValue.serverTimestamp()
             )
             if (timestampMs > 0L) {
                 updates["deliveryCursors.$uid"] = timestampMs
                 updates["readCursors.$uid"] = timestampMs
-                updates["lastReadAt.$uid"] = FieldValue.serverTimestamp()
             }
             if (markLastMessageRead) {
                 updates["lastMessageStatus"] = "read"
@@ -3431,7 +3433,16 @@ class ChatRepository(
         val lastReadAt = buildMap {
             rawLastRead?.forEach { (k, v) ->
                 val uidKey = k as? String ?: return@forEach
-                val ts = v as? Timestamp ?: return@forEach
+                val ts = (v as? Timestamp) ?: (v as? Number)?.toLong()?.takeIf { it > 0L }?.let { Timestamp(java.util.Date(it)) } ?: return@forEach
+                put(uidKey, ts)
+            }
+        }
+
+        val rawLastDelivered = get("lastDeliveredAt") as? Map<*, *>
+        val lastDeliveredAt = buildMap {
+            rawLastDelivered?.forEach { (k, v) ->
+                val uidKey = k as? String ?: return@forEach
+                val ts = (v as? Timestamp) ?: (v as? Number)?.toLong()?.takeIf { it > 0L }?.let { Timestamp(java.util.Date(it)) } ?: return@forEach
                 put(uidKey, ts)
             }
         }
@@ -3481,6 +3492,7 @@ class ChatRepository(
             pinnedMessageText = safeNullableString("pinnedMessageText"),
             pinnedMessageSender = safeNullableString("pinnedMessageSender"),
             lastReadAt = lastReadAt,
+            lastDeliveredAt = lastDeliveredAt,
             unreadCount = unreadCount,
             deliveryCursors = deliveryCursors,
             readCursors = readCursors,

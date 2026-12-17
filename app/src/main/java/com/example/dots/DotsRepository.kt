@@ -1,14 +1,18 @@
 package com.example.dots
 
+import com.example.data.RoomTxOutcome
+import com.example.data.applyPathUpdates
+import com.example.data.commitRoomTransactionWithRetry
 import com.example.data.commitSeat
-import com.example.data.commitIfCurrent
 
 import android.util.Log
 import com.example.data.AppAuditLogger
 import com.example.data.FirebaseProvider
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.MutableData
 import com.google.firebase.database.ValueEventListener
 import java.security.SecureRandom
 import java.util.UUID
@@ -32,6 +36,10 @@ class DotsRepository {
         private const val OPEN_ROOM_STALE_MS = 45 * 60_000L
         private val secureRandom = SecureRandom()
     }
+
+    private var activePresenceConnectedRef: DatabaseReference? = null
+    private var activePresenceListener: ValueEventListener? = null
+    private var activePresenceNodeRef: DatabaseReference? = null
 
     private fun rtdb(): FirebaseDatabase = FirebaseProvider.getRealtimeDatabase().getOrThrow()
 
@@ -102,6 +110,7 @@ class DotsRepository {
                     "lastMoveUid" to "",
                     "lastClaimedBoxes" to emptyList<String>(),
                     "currentChainCount" to 0,
+                    "turnStartedAt" to 0L,
                     "turnExpiresAt" to 0L,
                     "winnerUids" to emptyList<String>(),
                     "rematchReady" to emptyMap<String, Boolean>(),
@@ -235,6 +244,7 @@ class DotsRepository {
                 "game/phase" to DotsRoomStatus.PLAYING.wire,
                 "game/currentTurnUid" to firstUid,
                 "game/scores" to scores,
+                "game/turnStartedAt" to nowMs,
                 "game/turnExpiresAt" to (nowMs + TURN_DURATION_MS)
             )
             rtdb().reference.child(ROOT_ROOMS).child(room.meta.roomCode).updateChildren(updates).await()
@@ -259,102 +269,165 @@ class DotsRepository {
 
     suspend fun drawEdge(room: DotsRoom, myUid: String, edgeKey: String): Result<Int> {
         return try {
-            val game = room.game
-            if (game.phaseEnum != DotsRoomStatus.PLAYING) {
-                return Result.failure(IllegalStateException("Match is not active."))
-            }
-            if (game.currentTurnUid != myUid) {
-                return Result.failure(IllegalStateException("Wait for your turn."))
-            }
-            val grid = room.meta.gridSizeEnum
-            if (!DotsRulesEngine.isValidEdgeKey(edgeKey, grid)) {
-                return Result.failure(IllegalArgumentException("Invalid edge."))
-            }
-            if (game.edges.containsKey(edgeKey)) {
-                return Result.failure(IllegalStateException("Line already claimed."))
+            val roomCode = room.meta.roomCode
+            val expectedSeq = room.game.moveSeq
+            val expectedRound = room.game.roundNumber
+            val roomRef = rtdb().reference.child(ROOT_ROOMS).child(roomCode)
+
+            var claimedCount = 0
+            var finishedNow = false
+            var committedGrid = room.meta.gridSizeEnum
+            var committedWinnerUids = emptyList<String>()
+            var actorName = room.players[myUid]?.bestName ?: "Player"
+
+            roomRef.commitRoomTransactionWithRetry { data ->
+                val metaSnap = data.child("meta")
+                val metaStatus = DotsRoomStatus.fromWire(metaSnap.child("status").value as? String)
+                val grid = DotsGridSize.fromWire(metaSnap.child("gridSize").value as? String)
+                val gSnap = data.child("game")
+                val livePhase = DotsRoomStatus.fromWire(gSnap.child("phase").value as? String ?: metaStatus.wire)
+                val liveTurnUid = gSnap.child("currentTurnUid").value as? String ?: ""
+                val liveMoveSeq = (gSnap.child("moveSeq").value as? Number)?.toInt() ?: 0
+                val liveRound = (gSnap.child("roundNumber").value as? Number)?.toInt() ?: 1
+
+                if (livePhase != DotsRoomStatus.PLAYING || metaStatus != DotsRoomStatus.PLAYING) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Match is not active.", retryable = false)
+                }
+                if (liveRound != expectedRound || liveMoveSeq != expectedSeq) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Turn already advanced.", retryable = false)
+                }
+                if (liveTurnUid != myUid) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Wait for your turn.", retryable = false)
+                }
+                if (!DotsRulesEngine.isValidEdgeKey(edgeKey, grid)) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Invalid edge.", retryable = false)
+                }
+
+                val liveEdges = LinkedHashMap<String, String>()
+                gSnap.child("edges").children.forEach { eChild ->
+                    val k = eChild.key ?: return@forEach
+                    val v = eChild.value as? String ?: return@forEach
+                    liveEdges[k] = v
+                }
+                if (liveEdges.containsKey(edgeKey)) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Line already claimed.", retryable = false)
+                }
+
+                val liveOrderedPlayers = mutableListOf<DotsPlayer>()
+                data.child("players").children.forEach { pChild ->
+                    val uid = pChild.key ?: return@forEach
+                    val seat = (pChild.child("seatIndex").value as? Number)?.toInt() ?: 0
+                    val name = pChild.child("displayName").value as? String ?: ""
+                    val uname = pChild.child("username").value as? String ?: ""
+                    liveOrderedPlayers.add(
+                        DotsPlayer(
+                            uid = (pChild.child("uid").value as? String)?.ifBlank { uid } ?: uid,
+                            displayName = name,
+                            username = uname,
+                            seatIndex = seat
+                        )
+                    )
+                }
+                liveOrderedPlayers.sortBy { it.seatIndex }
+                if (liveOrderedPlayers.isEmpty()) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("No active players in room.", retryable = false)
+                }
+
+                val liveBoxes = LinkedHashMap<String, String>()
+                gSnap.child("boxes").children.forEach { bChild ->
+                    val k = bChild.key ?: return@forEach
+                    val v = bChild.value as? String ?: return@forEach
+                    liveBoxes[k] = v
+                }
+
+                val liveScores = LinkedHashMap<String, Int>()
+                gSnap.child("scores").children.forEach { sChild ->
+                    val k = sChild.key ?: return@forEach
+                    liveScores[k] = (sChild.value as? Number)?.toInt() ?: 0
+                }
+                liveOrderedPlayers.forEach { if (!liveScores.containsKey(it.uid)) liveScores[it.uid] = 0 }
+
+                val liveChain = (gSnap.child("currentChainCount").value as? Number)?.toInt() ?: 0
+
+                val updatedEdges = liveEdges.toMutableMap().apply { put(edgeKey, myUid) }
+                val newlyClaimed = DotsRulesEngine.findCompletedBoxesForEdge(
+                    edgeKey = edgeKey,
+                    updatedEdges = updatedEdges,
+                    existingBoxes = liveBoxes,
+                    grid = grid
+                )
+                val updatedBoxes = liveBoxes.toMutableMap().apply {
+                    newlyClaimed.forEach { put(it, myUid) }
+                }
+                if (newlyClaimed.isNotEmpty()) {
+                    liveScores[myUid] = (liveScores[myUid] ?: 0) + newlyClaimed.size
+                }
+
+                val myIdx = liveOrderedPlayers.indexOfFirst { it.uid == myUid }.coerceAtLeast(0)
+                val nextTurnUid = if (newlyClaimed.isNotEmpty()) {
+                    myUid
+                } else {
+                    liveOrderedPlayers[(myIdx + 1) % liveOrderedPlayers.size].uid
+                }
+                val nextChainCount = if (newlyClaimed.isNotEmpty()) {
+                    liveChain + newlyClaimed.size
+                } else {
+                    0
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val isFinished = updatedBoxes.size >= grid.totalBoxes
+                val winnerUids = if (isFinished) {
+                    val maxScore = liveScores.values.maxOrNull() ?: 0
+                    liveOrderedPlayers.filter { (liveScores[it.uid] ?: 0) == maxScore }.map { it.uid }
+                } else {
+                    emptyList()
+                }
+
+                val updates = mutableMapOf<String, Any?>(
+                    "meta/lastActivityAt" to nowMs,
+                    "game/edges/$edgeKey" to myUid,
+                    "game/scores" to liveScores,
+                    "game/currentTurnUid" to nextTurnUid,
+                    "game/moveSeq" to (liveMoveSeq + 1),
+                    "game/lastEdgeKey" to edgeKey,
+                    "game/lastMoveUid" to myUid,
+                    "game/lastClaimedBoxes" to newlyClaimed,
+                    "game/currentChainCount" to nextChainCount,
+                    "game/turnStartedAt" to nowMs,
+                    "game/turnExpiresAt" to (nowMs + TURN_DURATION_MS)
+                )
+                newlyClaimed.forEach { bKey ->
+                    updates["game/boxes/$bKey"] = myUid
+                }
+                if (isFinished) {
+                    updates["meta/status"] = DotsRoomStatus.FINISHED.wire
+                    updates["game/phase"] = DotsRoomStatus.FINISHED.wire
+                    updates["game/winnerUids"] = winnerUids
+                    updates["game/rematchReady"] = emptyMap<String, Boolean>()
+                }
+
+                data.applyPathUpdates(updates)
+                claimedCount = newlyClaimed.size
+                finishedNow = isFinished
+                committedGrid = grid
+                committedWinnerUids = winnerUids
+                actorName = liveOrderedPlayers.firstOrNull { it.uid == myUid }?.bestName ?: actorName
+                RoomTxOutcome.Applied
             }
 
-            val updatedEdges = game.edges.toMutableMap().apply { put(edgeKey, myUid) }
-            val newlyClaimed = DotsRulesEngine.findCompletedBoxesForEdge(
-                edgeKey = edgeKey,
-                updatedEdges = updatedEdges,
-                existingBoxes = game.boxes,
-                grid = grid
-            )
-            val updatedBoxes = game.boxes.toMutableMap().apply {
-                newlyClaimed.forEach { put(it, myUid) }
-            }
-            val updatedScores = game.scores.toMutableMap()
-            room.orderedPlayers.forEach { if (!updatedScores.containsKey(it.uid)) updatedScores[it.uid] = 0 }
-            if (newlyClaimed.isNotEmpty()) {
-                updatedScores[myUid] = (updatedScores[myUid] ?: 0) + newlyClaimed.size
-            }
-
-            val ordered = room.orderedPlayers
-            if (ordered.isEmpty()) {
-                return Result.failure(IllegalStateException("No active players in room."))
-            }
-            val myIdx = ordered.indexOfFirst { it.uid == myUid }.coerceAtLeast(0)
-            val nextTurnUid = if (newlyClaimed.isNotEmpty()) {
-                myUid // Bonus turn on box capture!
-            } else {
-                ordered[(myIdx + 1) % ordered.size].uid
-            }
-            val nextChainCount = if (newlyClaimed.isNotEmpty()) {
-                game.currentChainCount + newlyClaimed.size
-            } else {
-                0
-            }
-
-            val nowMs = System.currentTimeMillis()
-            val isFinished = updatedBoxes.size >= grid.totalBoxes
-            val winnerUids = if (isFinished) {
-                val maxScore = updatedScores.values.maxOrNull() ?: 0
-                ordered.filter { (updatedScores[it.uid] ?: 0) == maxScore }.map { it.uid }
-            } else {
-                emptyList()
-            }
-
-            val updates = mutableMapOf<String, Any?>(
-                "meta/lastActivityAt" to nowMs,
-                "game/edges/$edgeKey" to myUid,
-                "game/scores" to updatedScores,
-                "game/currentTurnUid" to nextTurnUid,
-                "game/moveSeq" to (game.moveSeq + 1),
-                "game/lastEdgeKey" to edgeKey,
-                "game/lastMoveUid" to myUid,
-                "game/lastClaimedBoxes" to newlyClaimed,
-                "game/currentChainCount" to nextChainCount,
-                "game/turnExpiresAt" to (nowMs + TURN_DURATION_MS)
-            )
-            newlyClaimed.forEach { bKey ->
-                updates["game/boxes/$bKey"] = myUid
-            }
-            if (isFinished) {
-                updates["meta/status"] = DotsRoomStatus.FINISHED.wire
-                updates["game/phase"] = DotsRoomStatus.FINISHED.wire
-                updates["game/winnerUids"] = winnerUids
-                updates["game/rematchReady"] = emptyMap<String, Boolean>()
-            }
-
-            rtdb().reference.child(ROOT_ROOMS).child(room.meta.roomCode).commitIfCurrent(
-                updates, "game/moveSeq" to game.moveSeq, "game/roundNumber" to game.roundNumber,
-                "game/currentTurnUid" to myUid, "game/phase" to DotsRoomStatus.PLAYING.wire,
-                "game/edges/$edgeKey" to null)
-
-            if (isFinished) {
-                val me = room.players[myUid]
+            if (finishedNow) {
                 AppAuditLogger.log(
                     category = AppAuditLogger.CAT_DOTS,
                     action = "DOTS_MATCH_FINISHED",
                     actorUid = myUid,
-                    actorUsername = me?.bestName ?: "Player",
-                    summary = "Dots & Boxes #${room.meta.roomCode} finished (${grid.label}, winners=${winnerUids.size})",
-                    roomCode = room.meta.roomCode,
-                    details = mapOf("winnerUids" to winnerUids.joinToString(","), "gridSize" to grid.wire)
+                    actorUsername = actorName,
+                    summary = "Dots & Boxes #$roomCode finished (${committedGrid.label}, winners=${committedWinnerUids.size})",
+                    roomCode = roomCode,
+                    details = mapOf("winnerUids" to committedWinnerUids.joinToString(","), "gridSize" to committedGrid.wire)
                 )
             }
-            Result.success(newlyClaimed.size)
+            Result.success(claimedCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -397,6 +470,7 @@ class DotsRepository {
                         "game/lastMoveUid" to "",
                         "game/lastClaimedBoxes" to emptyList<String>(),
                         "game/currentChainCount" to 0,
+                        "game/turnStartedAt" to nowMs,
                         "game/turnExpiresAt" to (nowMs + TURN_DURATION_MS),
                         "game/winnerUids" to emptyList<String>(),
                         "game/rematchReady" to emptyMap<String, Boolean>(),
@@ -421,6 +495,7 @@ class DotsRepository {
     }
 
     suspend fun leaveRoom(roomCode: String, myUid: String, myUsername: String): Result<Unit> {
+        detachPresence()
         return try {
             val roomRef = rtdb().reference.child(ROOT_ROOMS).child(roomCode)
             runCatching { roomRef.child("connected").child(myUid).onDisconnect().cancel().await() }
@@ -444,6 +519,7 @@ class DotsRepository {
                 updates["game/phase"] = DotsRoomStatus.CLOSED.wire
             } else if (room.game.currentTurnUid == myUid && remaining.isNotEmpty()) {
                 updates["game/currentTurnUid"] = remaining.first().uid
+                updates["game/turnStartedAt"] = nowMs
                 updates["game/turnExpiresAt"] = nowMs + TURN_DURATION_MS
             }
             roomRef.updateChildren(updates).await()
@@ -536,11 +612,40 @@ class DotsRepository {
     }
 
     fun attachPresence(roomCode: String, uid: String) {
+        detachPresence()
         runCatching {
-            val ref = rtdb().reference.child(ROOT_ROOMS).child(roomCode).child("connected").child(uid)
-            ref.setValue(true)
-            ref.onDisconnect().removeValue()
+            val db = rtdb()
+            val connectedInfoRef = db.getReference(".info/connected")
+            val nodeRef = db.reference.child(ROOT_ROOMS).child(roomCode).child("connected").child(uid)
+            val listener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    if (snapshot.value == true) {
+                        nodeRef.onDisconnect().removeValue()
+                        nodeRef.setValue(true)
+                    }
+                }
+
+                override fun onCancelled(error: DatabaseError) {
+                    Log.w(TAG, "Dots presence cancelled: ${error.message}")
+                }
+            }
+            connectedInfoRef.addValueEventListener(listener)
+            activePresenceConnectedRef = connectedInfoRef
+            activePresenceListener = listener
+            activePresenceNodeRef = nodeRef
         }
+    }
+
+    fun detachPresence() {
+        val ref = activePresenceConnectedRef
+        val listener = activePresenceListener
+        if (ref != null && listener != null) {
+            runCatching { ref.removeEventListener(listener) }
+        }
+        runCatching { activePresenceNodeRef?.onDisconnect()?.cancel() }
+        activePresenceConnectedRef = null
+        activePresenceListener = null
+        activePresenceNodeRef = null
     }
 
     fun observeRoom(roomCode: String): Flow<DotsRoom?> = callbackFlow {
@@ -681,6 +786,7 @@ class DotsRepository {
             lastMoveUid = gSnap.child("lastMoveUid").value as? String ?: "",
             lastClaimedBoxes = gSnap.child("lastClaimedBoxes").children.mapNotNull { it.value as? String },
             currentChainCount = (gSnap.child("currentChainCount").value as? Number)?.toInt() ?: 0,
+            turnStartedAt = (gSnap.child("turnStartedAt").value as? Number)?.toLong() ?: 0L,
             turnExpiresAt = (gSnap.child("turnExpiresAt").value as? Number)?.toLong() ?: 0L,
             winnerUids = gSnap.child("winnerUids").children.mapNotNull { it.value as? String },
             rematchReady = rematchReady,

@@ -108,7 +108,7 @@ fun MorganLaunchSignature() {
                 alpha = .7f + reveal.value * .3f
                 translationY = (1f - reveal.value) * 10.dp.toPx()
             }, horizontalAlignment = Alignment.CenterHorizontally) {
-            BannerSeal(28.dp)
+            com.example.ui.components.MorganLogoBadge(size = 36.dp, cornerRadius = 10.dp)
             Text("Morgan", color = if (launchColors.isCinematicTheme) launchColors.textPrimary else Color(0xFFFFF4DC), fontFamily = if (launchColors.isCinematicTheme) FontFamily.SansSerif else MorganEditorial,
                 fontSize = 44.sp, letterSpacing = (-1).sp)
         }
@@ -117,20 +117,6 @@ fun MorganLaunchSignature() {
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
                     .padding(bottom = 36.dp).size(92.dp, 2.dp),
                 color = if (launchColors.isCinematicTheme) launchColors.primary else Color(0xFFFFCD67), trackColor = Color(0x55FFFFFF))
-        }
-    }
-}
-
-@Composable
-fun BannerSeal(side: Dp) {
-    val c = MorganTheme.colors
-    val cinematic = c.isCinematicTheme
-    androidx.compose.foundation.Canvas(Modifier.size(side)) {
-        val u = size.minDimension / 20
-        drawRoundRect(if (cinematic) c.primary else Color(0xFFC43723), cornerRadius = androidx.compose.ui.geometry.CornerRadius(3*u))
-        repeat(3) { i ->
-            val x = (5 + i * 5) * u
-            drawLine(if (cinematic) c.canvas else Color(0xFFFFEAC5), Offset(x, 4*u), Offset(x, if (i == 1) 16*u else 13*u), 2*u)
         }
     }
 }
@@ -351,8 +337,8 @@ fun Modifier.morganHorizon(c: MorganColors): Modifier = if (c.isCinematicTheme) 
 
 /**
  * Unified atmospheric header backdrop shared across Home, World, Groups, and Profile.
- * Delegates to [TabHeaderArtwork] so all 4 tabs rotate every 3 hours between the animated
- * Sun/Moon [homeSky] default (or bespoke cinematic artwork) and any photo assets in `assets/headers/`.
+ * Delegates to [TabHeaderArtwork] so all 4 tabs rotate once per app open across the
+ * animated Canvas scenes and any living photo assets in `assets/headers/`.
  */
 @Composable
 fun MorganTabHeaderBackdrop(

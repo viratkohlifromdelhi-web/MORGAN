@@ -98,7 +98,7 @@ import com.example.ui.theme.MorganFilterChip
 import com.example.ui.theme.MorganHeaderIconButton
 import com.example.ui.theme.MorganRadii
 import com.example.ui.theme.MorganSpacing
-import com.example.ui.theme.TabHeaderArtwork
+import com.example.ui.components.TabHeaderArtwork
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.MorganTheme
 import com.example.ui.theme.SlidingFilterPillItem
@@ -156,6 +156,7 @@ fun WorldScreen(
     precomputedDisplayedUsers: List<UserProfile>? = null,
     precomputedOnlineCount: Int? = null,
     isCurrentUserAdmin: Boolean = false,
+    selectedTabIndex: Int = 1,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -245,10 +246,12 @@ fun WorldScreen(
             .testTag("world_screen")
     ) {
         TabHeaderArtwork(
-            colors = colors,
-            height = 160.dp,
-            extraFadeTail = 24.dp,
-            moonCenterXFraction = 0.44f,
+            tabOffset = 1,
+            bottomFadeColor = colors.canvas,
+            selectedTabIndex = selectedTabIndex,
+            height = 215.dp,
+            extraFadeTail = 0.dp,
+            isDarkSurface = colors.isDark,
             modifier = Modifier.align(Alignment.TopCenter)
         )
 

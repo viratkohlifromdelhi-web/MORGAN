@@ -139,6 +139,7 @@ data class DotsGameState(
     val lastMoveUid: String = "",
     val lastClaimedBoxes: List<String> = emptyList(),
     val currentChainCount: Int = 0,
+    val turnStartedAt: Long = 0L,
     val turnExpiresAt: Long = 0L,
     val winnerUids: List<String> = emptyList(),
     val rematchReady: Map<String, Boolean> = emptyMap(),
@@ -221,6 +222,7 @@ data class DotsUiState(
     val activeRoomCode: String? = null,
     val room: DotsRoom? = null,
     val isLoadingRoom: Boolean = false,
+    val isSubmittingEdge: Boolean = false,
     val roomMissingConfirmed: Boolean = false,
     val errorMessage: String? = null
 )
@@ -301,5 +303,62 @@ object DotsRulesEngine {
             }
         }
         return completed
+    }
+
+    fun allEdgeKeys(grid: DotsGridSize): List<String> {
+        val list = ArrayList<String>(grid.totalEdges)
+        for (r in 0..grid.rows) {
+            for (c in 0 until grid.cols) list.add("h_${r}_${c}")
+        }
+        for (r in 0 until grid.rows) {
+            for (c in 0..grid.cols) list.add("v_${r}_${c}")
+        }
+        return list
+    }
+
+    fun pickSmartAutoEdge(
+        edges: Map<String, String>,
+        boxes: Map<String, String>,
+        grid: DotsGridSize
+    ): String? {
+        val openEdges = allEdgeKeys(grid).filter { !edges.containsKey(it) }
+        if (openEdges.isEmpty()) return null
+
+        // Priority 1: complete a 4th side immediately
+        for (edge in openEdges) {
+            val testEdges = HashMap<String, String>(edges.size + 1).apply {
+                putAll(edges)
+                put(edge, "_")
+            }
+            if (findCompletedBoxesForEdge(edge, testEdges, boxes, grid).isNotEmpty()) {
+                return edge
+            }
+        }
+
+        // Priority 2: pick an edge that doesn't create a 3-sided giveaway box
+        val safeEdges = openEdges.filter { edge ->
+            val parts = edge.split("_")
+            if (parts.size != 3) return@filter true
+            val kind = parts[0]
+            val r = parts[1].toIntOrNull() ?: return@filter true
+            val c = parts[2].toIntOrNull() ?: return@filter true
+            val adj = mutableListOf<Pair<Int, Int>>()
+            if (kind == "h") {
+                if (r > 0) adj.add((r - 1) to c)
+                if (r < grid.rows) adj.add(r to c)
+            } else {
+                if (c > 0) adj.add(r to (c - 1))
+                if (c < grid.cols) adj.add(r to c)
+            }
+            adj.none { (br, bc) ->
+                var sidesAfter = 1
+                if (edges.containsKey("h_${br}_${bc}") && edge != "h_${br}_${bc}") sidesAfter++
+                if (edges.containsKey("h_${br + 1}_${bc}") && edge != "h_${br + 1}_${bc}") sidesAfter++
+                if (edges.containsKey("v_${br}_${bc}") && edge != "v_${br}_${bc}") sidesAfter++
+                if (edges.containsKey("v_${br}_${bc + 1}") && edge != "v_${br}_${bc + 1}") sidesAfter++
+                sidesAfter == 3
+            }
+        }
+        return (safeEdges.firstOrNull() ?: openEdges.firstOrNull())
     }
 }

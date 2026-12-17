@@ -1,10 +1,10 @@
 package com.example.ui
 
 import com.example.ui.theme.morganArrival
-import com.example.ui.theme.TabHeaderArtwork
+import com.example.ui.components.MorganLogoBadge
+import com.example.ui.components.TabHeaderArtwork
 import com.example.ui.theme.safeCutoutTopPadding
 import com.example.ui.theme.morganEngraving
-import com.example.ui.theme.BannerSeal
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
@@ -166,6 +166,7 @@ fun ChatListPane(
     incomingRequestsCount: Int = 0,
     onOpenRequestsSheet: () -> Unit = {},
     uiChatRows: List<UiChatRow>? = null,
+    selectedTabIndex: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
@@ -247,13 +248,13 @@ fun ChatListPane(
             .background(colors.canvas)
     ) {
         TabHeaderArtwork(
-            colors = colors,
-            height = 172.dp,
-            extraFadeTail = 24.dp,
-            replayKey = replaySky,
-            pagerProgress = {
-                filterPagerState.currentPage + filterPagerState.currentPageOffsetFraction
-            }
+            tabOffset = 0,
+            bottomFadeColor = colors.canvas,
+            selectedTabIndex = selectedTabIndex,
+            height = 215.dp,
+            extraFadeTail = 0.dp,
+            isDarkSurface = colors.isDark,
+            modifier = Modifier.align(Alignment.TopCenter)
         )
         // Locked outer Column: fixed top header, fixed filter row, presence-only live rail,
         // and weight(1f) content viewport with zero animateContentSize().
@@ -277,18 +278,21 @@ fun ChatListPane(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            BannerSeal(13.dp)
-                            Text(text = "MORGAN",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = DisplayFontFamily,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.5.sp
-                            ),
-                            color = colors.primary
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MorganLogoBadge(size = 22.dp)
+                            Text(
+                                text = "MORGAN",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = DisplayFontFamily,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.5.sp
+                                ),
+                                color = colors.primary
+                            )
                         }
                         Text(
                             text = stringResource(R.string.nav_tab_chats),
@@ -869,7 +873,7 @@ private fun ActiveFriendsRail(
 }
 
 @Composable
-private fun GameInvitePreviewBadge(
+internal fun GameInvitePreviewBadge(
     kind: ChatPreviewBadgeKind,
     isDark: Boolean
 ) {
@@ -949,12 +953,21 @@ private fun MorganChatThreadRow(
     val previewSenderPrefix = precomputed?.previewSenderPrefix ?: fallbackPreview?.senderPrefix
     val isPreviewEmpty = precomputed?.isPreviewEmpty ?: (fallbackPreview?.isEmptyPlaceholder == true)
 
+    val isDeletedSummary = remember(chat.lastMessageText) {
+        val trimmed = chat.lastMessageText.trim()
+        trimmed.equals("🚫 Message deleted", ignoreCase = true) ||
+            trimmed.equals("This message was deleted", ignoreCase = true) ||
+            trimmed.equals("You deleted this message", ignoreCase = true)
+    }
+    val hasLastMessageContent = chat.lastMessageText.isNotBlank() ||
+        chat.lastMessageTimestampMs > 0L ||
+        chat.lastMessageAt != null
     val isLastMessageOutgoing = precomputed?.isLastMessageOutgoing
-        ?: (chat.lastMessageSenderId == currentUserId && chat.lastMessageText.isNotBlank())
+        ?: (chat.lastMessageSenderId == currentUserId && hasLastMessageContent && !isDeletedSummary)
     val lastReceiptStatus = precomputed?.lastReceiptStatus ?: if (isLastMessageOutgoing) {
         chat.receiptStatusFor(
             currentUserId = currentUserId,
-            messageTimestampMs = chat.lastMessageTimestampMs,
+            messageTimestampMs = maxOf(chat.lastMessageTimestampMs, chat.lastMessageAt?.toDate()?.time ?: 0L),
             useRoomLastStatusFallback = true
         )
     } else {

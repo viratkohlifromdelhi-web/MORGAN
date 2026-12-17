@@ -346,6 +346,91 @@ object AppPreloader {
         }
     }
 
+    fun patchChatDeliveredLocally(
+        chatId: String,
+        uid: String,
+        deliveredAtMs: Long,
+        markLastMessageDelivered: Boolean
+    ) {
+        val cleanId = chatId.trim()
+        if (cleanId.isBlank() || uid.isBlank() || deliveredAtMs <= 0L) return
+        var changed = false
+        val updatedList = _cachedChats.value.map { room ->
+            if (room.id != cleanId) {
+                room
+            } else {
+                val prevDel = room.deliveryCursors[uid] ?: 0L
+                val nextDel = maxOf(prevDel, deliveredAtMs)
+                val nextStatus = if (markLastMessageDelivered &&
+                    (room.lastMessageStatus.isBlank() || room.lastMessageStatus.equals("sent", ignoreCase = true))
+                ) {
+                    "delivered"
+                } else {
+                    room.lastMessageStatus
+                }
+                val tsObj = Timestamp(Date(nextDel))
+                val prevLastDel = room.lastDeliveredAt[uid]?.toDate()?.time ?: 0L
+                val nextLastDel = if (nextDel > prevLastDel) room.lastDeliveredAt + (uid to tsObj) else room.lastDeliveredAt
+                if (nextDel != prevDel || nextStatus != room.lastMessageStatus || nextLastDel !== room.lastDeliveredAt) {
+                    changed = true
+                    room.copy(
+                        deliveryCursors = room.deliveryCursors + (uid to nextDel),
+                        lastDeliveredAt = nextLastDel,
+                        lastMessageStatus = nextStatus
+                    )
+                } else {
+                    room
+                }
+            }
+        }
+        if (changed) {
+            updateCachedChats(updatedList)
+        }
+    }
+
+    fun patchChatReadLocally(
+        chatId: String,
+        uid: String,
+        readAtMs: Long,
+        markLastMessageRead: Boolean
+    ) {
+        val cleanId = chatId.trim()
+        if (cleanId.isBlank() || uid.isBlank()) return
+        val effectiveTs = if (readAtMs > 0L) readAtMs else System.currentTimeMillis()
+        var changed = false
+        val updatedList = _cachedChats.value.map { room ->
+            if (room.id != cleanId) {
+                room
+            } else {
+                val prevRead = room.readCursors[uid] ?: 0L
+                val prevDel = room.deliveryCursors[uid] ?: 0L
+                val nextRead = maxOf(prevRead, effectiveTs)
+                val nextDel = maxOf(prevDel, effectiveTs)
+                val prevUnread = room.unreadCount[uid] ?: 0
+                val nextStatus = if (markLastMessageRead) "read" else room.lastMessageStatus
+                val tsObj = Timestamp(Date(nextRead))
+                val nextLastRead = room.lastReadAt + (uid to tsObj)
+                val nextLastDel = room.lastDeliveredAt + (uid to tsObj)
+                if (prevUnread != 0 || nextRead != prevRead || nextDel != prevDel || nextStatus != room.lastMessageStatus) {
+                    changed = true
+                    room.copy(
+                        unreadCount = room.unreadCount + (uid to 0),
+                        readCursors = room.readCursors + (uid to nextRead),
+                        deliveryCursors = room.deliveryCursors + (uid to nextDel),
+                        lastReadAt = nextLastRead,
+                        lastDeliveredAt = nextLastDel,
+                        lastMessageStatus = nextStatus
+                    )
+                } else {
+                    room
+                }
+            }
+        }
+        if (changed) {
+            updateCachedChats(updatedList)
+        }
+    }
+
     private fun persistMutedChatIds(context: Context, uid: String, rooms: List<ChatRoom>) {
         runCatching {
             val mutedIds = rooms

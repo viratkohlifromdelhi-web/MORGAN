@@ -1,7 +1,10 @@
 package com.example.snakes
 
+import com.example.data.NonRetryableRoomConflict
+import com.example.data.RoomTxOutcome
+import com.example.data.applyPathUpdates
+import com.example.data.commitRoomTransactionWithRetry
 import com.example.data.commitSeat
-import com.example.data.commitIfCurrent
 
 import android.util.Log
 import com.example.data.AppAuditLogger
@@ -9,6 +12,7 @@ import com.example.data.FirebaseProvider
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.MutableData
 import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
 import kotlinx.coroutines.CancellationException
@@ -570,7 +574,8 @@ class SnakesRepository(
                     "finishOrder" to emptyList<String>(),
                     "statusText" to "${firstPlayer.bestName}'s turn — roll 1 to unlock!",
                     "turnStartedAt" to nowMs,
-                    "turnNumber" to 0
+                    "turnNumber" to 0,
+                    "lastRoll" to null
                 )
             )
             db.getReference(NODE_SNAKES_ROOMS).child(roomCode).updateChildren(updates).await()
@@ -598,7 +603,8 @@ class SnakesRepository(
     }
 
     /**
-     * Single-commit atomic dice roll + movement + ladder/snake/bump resolution.
+     * Single-commit atomic dice roll + movement + ladder/snake/bump resolution evaluated directly
+     * inside RTDB `runTransaction` against the live server snapshot (3x backoff on transient drops).
      */
     suspend fun commitRoll(
         room: SnakesRoom,
@@ -610,47 +616,76 @@ class SnakesRepository(
         return try {
             val db = requireRtdb()
             val roomCode = room.meta.roomCode
-            val nowMs = System.currentTimeMillis()
-            val res = SnakesRulesEngine.resolveRoll(
-                room = room,
-                rollerUid = rollerUid,
-                diceValue = diceValue,
-                preset = preset,
-                nowMs = nowMs
-            )
-            val nextTurnNumber = room.game.turnNumber + 1
-            val lastRollMap = mapOf(
-                "rollId" to res.lastRoll.rollId,
-                "rollerUid" to res.lastRoll.rollerUid,
-                "value" to res.lastRoll.value,
-                "fromPos" to res.lastRoll.fromPos,
-                "walkEndPos" to res.lastRoll.walkEndPos,
-                "finalPos" to res.lastRoll.finalPos,
-                "eventType" to res.lastRoll.eventType.wire,
-                "bumpedVictimUid" to res.lastRoll.bumpedVictimUid,
-                "bumpedToPos" to res.lastRoll.bumpedToPos,
-                "timestamp" to res.lastRoll.timestamp
-            )
-            val updates = linkedMapOf<String, Any>(
-                "meta/lastActivityAt" to nowMs,
-                "meta/status" to res.nextStatus.wire,
-                "positions" to res.updatedPositions,
-                "game/turnUid" to res.nextTurnUid,
-                "game/phase" to res.nextPhase.wire,
-                "game/diceValue" to diceValue,
-                "game/consecutiveSixes" to res.nextConsecutiveSixes,
-                "game/turnStartPos" to res.nextTurnStartPos,
-                "game/winnerUid" to res.winnerUid,
-                "game/finishOrder" to res.finishOrder,
-                "game/statusText" to res.statusText,
-                "game/turnStartedAt" to nowMs,
-                "game/turnNumber" to nextTurnNumber,
-                "game/lastRoll" to lastRollMap
-            )
-            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).commitIfCurrent(
-                updates, "game/turnNumber" to room.game.turnNumber,
-                "game/turnStartedAt" to room.game.turnStartedAt, "meta/status" to room.meta.status.wire)
-            SnakesLaddersDiceEngine.recordOutcome(roomCode, rollerUid, nextTurnNumber, res.lastRoll)
+            val expectedTurnNumber = room.game.turnNumber
+            var committedResolution: SnakesRollResolution? = null
+            var committedTurnNumber = expectedTurnNumber + 1
+            var committedRoomMode = room.meta.mode
+            var committedRollerName = room.players[rollerUid]?.bestName ?: "Winner"
+
+            db.getReference(NODE_SNAKES_ROOMS).child(roomCode).commitRoomTransactionWithRetry { data ->
+                val liveRoom = parseRoomFromMutableData(data, roomCode)
+                if (liveRoom.meta.status != SnakesRoomStatus.PLAYING ||
+                    liveRoom.game.phase != SnakesGamePhase.ROLLING
+                ) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Match is not active.", retryable = false)
+                }
+                if (liveRoom.game.turnUid != rollerUid || liveRoom.game.turnNumber != expectedTurnNumber) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Turn already rolled or advanced.", retryable = false)
+                }
+                val liveRoller = liveRoom.players[rollerUid]
+                if (liveRoller == null || liveRoller.isLeft || liveRoller.removedByHost) {
+                    return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Player is no longer active.", retryable = false)
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val livePreset = SnakesBoardPresets.forTheme(liveRoom.meta.boardTheme)
+                val res = SnakesRulesEngine.resolveRoll(
+                    room = liveRoom,
+                    rollerUid = rollerUid,
+                    diceValue = diceValue,
+                    preset = livePreset,
+                    nowMs = nowMs
+                )
+                val nextTurnNumber = liveRoom.game.turnNumber + 1
+                val lastRollMap = mapOf(
+                    "rollId" to res.lastRoll.rollId,
+                    "rollerUid" to res.lastRoll.rollerUid,
+                    "value" to res.lastRoll.value,
+                    "fromPos" to res.lastRoll.fromPos,
+                    "walkEndPos" to res.lastRoll.walkEndPos,
+                    "finalPos" to res.lastRoll.finalPos,
+                    "eventType" to res.lastRoll.eventType.wire,
+                    "bumpedVictimUid" to res.lastRoll.bumpedVictimUid,
+                    "bumpedToPos" to res.lastRoll.bumpedToPos,
+                    "timestamp" to res.lastRoll.timestamp
+                )
+                val updates = linkedMapOf<String, Any?>(
+                    "meta/lastActivityAt" to nowMs,
+                    "meta/status" to res.nextStatus.wire,
+                    "positions" to res.updatedPositions,
+                    "game/turnUid" to res.nextTurnUid,
+                    "game/phase" to res.nextPhase.wire,
+                    "game/diceValue" to diceValue,
+                    "game/consecutiveSixes" to res.nextConsecutiveSixes,
+                    "game/turnStartPos" to res.nextTurnStartPos,
+                    "game/winnerUid" to res.winnerUid,
+                    "game/finishOrder" to res.finishOrder,
+                    "game/statusText" to res.statusText,
+                    "game/turnStartedAt" to nowMs,
+                    "game/turnNumber" to nextTurnNumber,
+                    "game/lastRoll" to lastRollMap
+                )
+                data.applyPathUpdates(updates)
+                committedResolution = res
+                committedTurnNumber = nextTurnNumber
+                committedRoomMode = liveRoom.meta.mode
+                committedRollerName = liveRoller.bestName
+                RoomTxOutcome.Applied
+            }
+
+            val res = committedResolution
+                ?: return Result.failure(IllegalStateException("Roll transaction did not produce a result."))
+            SnakesLaddersDiceEngine.recordOutcome(roomCode, rollerUid, committedTurnNumber, res.lastRoll)
 
             // Log notable audit milestones (ladder climbs, snake bites, match finish)
             when (res.lastRoll.eventType) {
@@ -680,8 +715,8 @@ class SnakesRepository(
                     action = "SNAKES_MATCH_FINISHED",
                     actorUid = rollerUid,
                     actorUsername = rollerUsername,
-                    summary = "${room.players[rollerUid]?.bestName ?: "Winner"} won Snakes & Ladders #$roomCode!",
-                    details = mapOf("turns" to nextTurnNumber, "mode" to room.meta.mode.wire),
+                    summary = "$committedRollerName won Snakes & Ladders #$roomCode!",
+                    details = mapOf("turns" to committedTurnNumber, "mode" to committedRoomMode.wire),
                     roomCode = roomCode
                 )
             }
@@ -691,6 +726,90 @@ class SnakesRepository(
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private fun parseRoomFromMutableData(snap: MutableData, fallbackCode: String): SnakesRoom {
+        val metaSnap = snap.child("meta")
+        val meta = SnakesRoomMeta(
+            roomCode = (metaSnap.child("roomCode").value as? String)?.trim()?.ifBlank { fallbackCode } ?: fallbackCode,
+            hostUid = (metaSnap.child("hostUid").value as? String)?.trim().orEmpty(),
+            maxPlayers = ((metaSnap.child("maxPlayers").value as? Number)?.toInt() ?: 4).coerceIn(2, 6),
+            mode = SnakesMode.fromWire(metaSnap.child("mode").value as? String),
+            boardTheme = SnakesBoardTheme.fromWire(metaSnap.child("boardTheme").value as? String),
+            status = SnakesRoomStatus.fromWire(metaSnap.child("status").value as? String),
+            createdAt = (metaSnap.child("createdAt").value as? Number)?.toLong() ?: 0L,
+            lastActivityAt = (metaSnap.child("lastActivityAt").value as? Number)?.toLong() ?: 0L,
+            closedAt = (metaSnap.child("closedAt").value as? Number)?.toLong() ?: 0L,
+            closedReason = (metaSnap.child("closedReason").value as? String)?.trim().orEmpty(),
+            isSoloBot = metaSnap.child("isSoloBot").value as? Boolean ?: false
+        )
+
+        val connected = LinkedHashSet<String>()
+        snap.child("connected").children.forEach { child ->
+            val cUid = child.key?.trim().orEmpty()
+            if (cUid.isNotBlank() && child.value == true) {
+                connected.add(cUid)
+            }
+        }
+
+        val players = LinkedHashMap<String, SnakesPlayer>()
+        snap.child("players").children.forEach { child ->
+            val pUid = child.key?.trim().orEmpty()
+            if (pUid.isBlank()) return@forEach
+            val isBot = child.child("isBot").value as? Boolean ?: false
+            val onlineRaw = child.child("isOnline").value as? Boolean
+            val isOnlineVal = onlineRaw ?: (isBot || (pUid in connected))
+            val statusVal = (child.child("status").value as? String)?.trim().orEmpty().ifBlank { "ACTIVE" }
+            val removedFlag = child.child("removedByHost").value as? Boolean ?: false
+            players[pUid] = SnakesPlayer(
+                uid = pUid,
+                username = (child.child("username").value as? String)?.trim().orEmpty(),
+                displayName = (child.child("displayName").value as? String)?.trim().orEmpty(),
+                photoUrl = (child.child("photoUrl").value as? String)?.trim().orEmpty(),
+                seat = ((child.child("seat").value as? Number)?.toInt() ?: players.size).coerceIn(0, 5),
+                isBot = isBot,
+                joinedAt = (child.child("joinedAt").value as? Number)?.toLong() ?: 0L,
+                isOnline = isOnlineVal && !removedFlag && !statusVal.equals("LEFT", ignoreCase = true),
+                lastSeen = (child.child("lastSeen").value as? Number)?.toLong() ?: 0L,
+                status = statusVal,
+                removedByHost = removedFlag
+            )
+        }
+
+        val positions = LinkedHashMap<String, Int>()
+        snap.child("positions").children.forEach { child ->
+            val pUid = child.key?.trim().orEmpty()
+            if (pUid.isNotBlank()) {
+                positions[pUid] = ((child.value as? Number)?.toInt() ?: 0).coerceIn(0, 100)
+            }
+        }
+        players.values.filter { !it.isLeft }.forEach { p -> positions.putIfAbsent(p.uid, 0) }
+
+        val gameSnap = snap.child("game")
+        val finishOrder = gameSnap.child("finishOrder").children
+            .mapNotNull { it.value as? String }
+            .filter { it.isNotBlank() }
+
+        val game = SnakesGameState(
+            turnUid = (gameSnap.child("turnUid").value as? String)?.trim().orEmpty(),
+            phase = SnakesGamePhase.fromWire(gameSnap.child("phase").value as? String),
+            diceValue = (gameSnap.child("diceValue").value as? Number)?.toInt() ?: 0,
+            consecutiveSixes = (gameSnap.child("consecutiveSixes").value as? Number)?.toInt() ?: 0,
+            turnStartPos = (gameSnap.child("turnStartPos").value as? Number)?.toInt() ?: 0,
+            winnerUid = (gameSnap.child("winnerUid").value as? String)?.trim().orEmpty(),
+            finishOrder = finishOrder,
+            statusText = (gameSnap.child("statusText").value as? String)?.trim().orEmpty(),
+            turnStartedAt = (gameSnap.child("turnStartedAt").value as? Number)?.toLong() ?: 0L,
+            turnNumber = (gameSnap.child("turnNumber").value as? Number)?.toInt() ?: 0
+        )
+
+        return SnakesRoom(
+            meta = meta,
+            players = players,
+            positions = positions,
+            connectedUids = connected,
+            game = game
+        )
     }
 
     suspend fun updateRoomTheme(roomCode: String, theme: SnakesBoardTheme): Result<Unit> = runCatching {

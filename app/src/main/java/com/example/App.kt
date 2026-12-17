@@ -81,6 +81,7 @@ class App : Application(), ImageLoaderFactory {
             runCatching { AppNotificationManager.init(appCtx) }
             runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true }
             runCatching { LudoBoardThemePrefs.init(appCtx) }
+            runCatching { com.example.ui.components.SessionHeaderManager.ensureSessionInitialized(appCtx) }
             // Observe offline -> online transitions to run a lightweight catch-up undelivered double-tick sweep
             var wasOffline = !NetworkMonitor.isOnline.value
             NetworkMonitor.isOnline

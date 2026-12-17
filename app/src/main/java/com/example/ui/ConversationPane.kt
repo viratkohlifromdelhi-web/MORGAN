@@ -564,7 +564,7 @@ fun ConversationPane(
     var activeCaptureUri by remember { mutableStateOf<Uri?>(null) }
     var pendingCameraAction by remember { mutableStateOf<String?>(null) }
 
-    // Zero-permission PickMultipleVisualMedia (up to 10 photos/videos), Video Picker, SAF Document Picker
+    // Zero-permission PickMultipleVisualMedia (up to 10 photos/videos), plus dedicated 5-item '+' add-more picker
     val multiPhotoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
     ) { uris ->
@@ -583,12 +583,42 @@ fun ConversationPane(
         }
     }
 
+    val addMorePhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val picked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    uris.distinct().take(5).map { uri ->
+                        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+                        PendingMediaDraft(uri = uri, isVideo = mime.startsWith("video/", ignoreCase = true))
+                    }
+                }
+                val combined = (pendingMediaDrafts + picked).distinctBy { it.uri }
+                pendingMediaDrafts = combined.take(10)
+                if (combined.size > 10) onShowSnackbar("You can send up to 10 items at once.")
+            }
+        }
+    }
+
     val launchGalleryPicker: () -> Unit = {
         showQuickMediaStrip = false
         if (pendingMediaDrafts.size >= 10) {
             onShowSnackbar("Remove an item before adding more. The limit is 10.")
         } else runCatching {
             multiPhotoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+            )
+        }.onFailure { err ->
+            onShowSnackbar("Gallery unavailable: ${err.localizedMessage ?: "Unable to open picker"}")
+        }
+    }
+
+    val launchAddMoreGalleryPicker: () -> Unit = {
+        if (pendingMediaDrafts.size >= 10) {
+            onShowSnackbar("Remove an item before adding more. The limit is 10.")
+        } else runCatching {
+            addMorePhotoPickerLauncher.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
             )
         }.onFailure { err ->
@@ -2844,20 +2874,58 @@ fun ConversationPane(
         )
     }
 
+    var awaitingMediaSendClose by remember(chat.id) { mutableStateOf(false) }
+    var sawUploadActiveDuringSend by remember(chat.id) { mutableStateOf(false) }
+
+    LaunchedEffect(chat.id, awaitingMediaSendClose, uploadState.isUploading, uploadState.failedError) {
+        if (!awaitingMediaSendClose) {
+            sawUploadActiveDuringSend = false
+            return@LaunchedEffect
+        }
+        if (uploadState.isUploading) {
+            sawUploadActiveDuringSend = true
+        } else if (!uploadState.failedError.isNullOrBlank()) {
+            awaitingMediaSendClose = false
+            sawUploadActiveDuringSend = false
+            onShowSnackbar(uploadState.failedError)
+        } else if (sawUploadActiveDuringSend) {
+            pendingMediaDrafts = emptyList()
+            awaitingMediaSendClose = false
+            sawUploadActiveDuringSend = false
+        } else {
+            kotlinx.coroutines.delay(500L)
+            if (awaitingMediaSendClose && !uploadState.isUploading) {
+                pendingMediaDrafts = emptyList()
+                awaitingMediaSendClose = false
+                sawUploadActiveDuringSend = false
+            }
+        }
+    }
+
     if (pendingMediaDrafts.isNotEmpty()) {
         val initialCaptionSnapshot = remember(pendingMediaDrafts.isNotEmpty()) { composerTextFlow.value }
+        val isSendingMedia = awaitingMediaSendClose || uploadState.isUploading
         MediaComposerOverlay(
             items = pendingMediaDrafts,
             recipientTitle = title,
             initialCaption = initialCaptionSnapshot,
+            isSending = isSendingMedia,
             onRemoveAt = { idx ->
-                pendingMediaDrafts = pendingMediaDrafts.filterIndexed { i, _ -> i != idx }
+                if (!isSendingMedia) {
+                    pendingMediaDrafts = pendingMediaDrafts.filterIndexed { i, _ -> i != idx }
+                }
             },
-            onAddMore = launchGalleryPicker,
-            onDismiss = { pendingMediaDrafts = emptyList() },
+            onAddMore = launchAddMoreGalleryPicker,
+            onDismiss = {
+                if (!isSendingMedia) {
+                    pendingMediaDrafts = emptyList()
+                }
+            },
             onSend = { drafts, caption ->
-                pendingMediaDrafts = emptyList()
-                onSendMediaBatch(drafts, caption)
+                if (!isSendingMedia) {
+                    awaitingMediaSendClose = true
+                    onSendMediaBatch(drafts, caption)
+                }
             }
         )
     }

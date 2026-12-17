@@ -2,12 +2,14 @@ package com.example.snakes
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.NonRetryableRoomConflict
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -27,6 +29,9 @@ class SnakesViewModel(
         const val BOT_VIPER_DISPLAY = "Viper Bot"
         private const val BOT_BREATHING_GAP_MS = 1_300L
         private const val BOT_WATCHDOG_MS = 7_500L
+        private const val COORDINATOR_POLL_MS = 1_000L
+        private const val OFFLINE_TAKEOVER_MS = 1_200L
+        private const val TURN_STALL_TIMEOUT_MS = 25_000L
     }
 
     private val _lobbyState = MutableStateFlow(
@@ -41,8 +46,14 @@ class SnakesViewModel(
     private var botTurnJob: Job? = null
     private var botWatchdogJob: Job? = null
     private var offlineAiJob: Job? = null
+    private var watchdogJob: Job? = null
     private var lastCompletedRollId: String? = null
     private var pendingAnimationRollId: String? = null
+    private var lastObservedTurnNumber: Int = -1
+    private var lastRollLockTurnNumber: Int? = null
+    private var lastWatchdogAttemptTurn: Int = -1
+    private var trackedTurnNumberForStall: Int = -1
+    private var trackedTurnLocalStartMs: Long = 0L
     private var lastSeenChatMessageId: String? = null
     private var previousOnlineByUid: Map<String, Boolean> = emptyMap()
 
@@ -275,6 +286,8 @@ class SnakesViewModel(
         if (state.isSubmittingRoll) return
         if (room.meta.status != SnakesRoomStatus.PLAYING || room.game.phase != SnakesGamePhase.ROLLING) return
         if (room.game.turnUid != currentUserId) return
+        val lockTurn = room.game.turnNumber
+        if (!state.isSoloMode && lastRollLockTurnNumber == lockTurn) return
 
         val preset = SnakesBoardPresets.forTheme(room.meta.boardTheme)
         val rolledValue = SnakesLaddersDiceEngine.roll(
@@ -287,18 +300,25 @@ class SnakesViewModel(
         if (state.isSoloMode) {
             applySoloRoll(room, currentUserId, rolledValue, preset)
         } else {
+            lastRollLockTurnNumber = lockTurn
             viewModelScope.launch {
                 _uiState.update { it.copy(isSubmittingRoll = true, roomError = null) }
-                repository.commitRoll(
-                    room = room,
-                    rollerUid = currentUserId,
-                    rollerUsername = actorUsername,
-                    diceValue = rolledValue,
-                    preset = preset
-                ).onFailure { err ->
-                    _uiState.update { it.copy(roomError = err.localizedMessage ?: "Roll failed to sync.") }
+                try {
+                    repository.commitRoll(
+                        room = room,
+                        rollerUid = currentUserId,
+                        rollerUsername = actorUsername,
+                        diceValue = rolledValue,
+                        preset = preset
+                    ).onFailure { err ->
+                        lastRollLockTurnNumber = null
+                        if (err !is NonRetryableRoomConflict) {
+                            _uiState.update { it.copy(roomError = err.localizedMessage ?: "Roll failed to sync.") }
+                        }
+                    }
+                } finally {
+                    _uiState.update { it.copy(isSubmittingRoll = false) }
                 }
-                _uiState.update { it.copy(isSubmittingRoll = false) }
             }
         }
     }
@@ -432,33 +452,84 @@ class SnakesViewModel(
         val latestRollId = room.game.lastRoll?.rollId.orEmpty()
         val waitingForRollAnimation = latestRollId.isNotBlank() &&
             (lastCompletedRollId != latestRollId || pendingAnimationRollId == latestRollId)
-        val initialDelayMs = if (waitingForRollAnimation) 4_500L else 180L
+        val initialDelayMs = if (waitingForRollAnimation) 3_500L else OFFLINE_TAKEOVER_MS
 
         offlineAiJob?.cancel()
         offlineAiJob = viewModelScope.launch {
             delay(initialDelayMs)
-            val latest = _uiState.value.room ?: return@launch
-            if (_uiState.value.isSoloMode) return@launch
-            if (latest.meta.status != SnakesRoomStatus.PLAYING || latest.game.phase != SnakesGamePhase.ROLLING) return@launch
-            if (latest.game.turnNumber != expectedTurnNumber || latest.game.turnUid != targetUid) return@launch
-            val latestTarget = latest.players[targetUid] ?: return@launch
-            if (latestTarget.isLeft || latestTarget.removedByHost || latestTarget.isOnline || latestTarget.isBot) return@launch
-            if (pickCoordinatorUid(latest) != currentUserId) return@launch
+            executeCoordinatorTurnTakeover(expectedTurnNumber, targetUid)
+        }
+    }
 
-            val preset = SnakesBoardPresets.forTheme(latest.meta.boardTheme)
-            val diceValue = SnakesLaddersDiceEngine.roll(
-                roomKey = latest.meta.roomCode,
-                rollerUid = targetUid,
-                room = latest,
-                preset = preset
-            )
-            repository.commitRoll(
-                room = latest,
-                rollerUid = targetUid,
-                rollerUsername = latestTarget.username.ifBlank { latestTarget.bestName },
-                diceValue = diceValue,
-                preset = preset
-            )
+    private fun startCoordinatorWatchdog(roomCode: String) {
+        watchdogJob?.cancel()
+        watchdogJob = viewModelScope.launch {
+            while (isActive) {
+                delay(COORDINATOR_POLL_MS)
+                val state = _uiState.value
+                val room = state.room ?: continue
+                if (state.isSoloMode || !room.meta.roomCode.equals(roomCode, ignoreCase = true)) continue
+                if (room.meta.status != SnakesRoomStatus.PLAYING || room.game.phase != SnakesGamePhase.ROLLING) continue
+                if (pickCoordinatorUid(room) != currentUserId) continue
+                if (state.isSubmittingRoll) continue
+
+                val turnNumber = room.game.turnNumber
+                val nowMs = System.currentTimeMillis()
+                if (trackedTurnNumberForStall != turnNumber) {
+                    trackedTurnNumberForStall = turnNumber
+                    trackedTurnLocalStartMs = if (room.game.turnStartedAt > 0L) room.game.turnStartedAt else nowMs
+                }
+                val turnStartedAt = if (room.game.turnStartedAt > 0L) room.game.turnStartedAt else trackedTurnLocalStartMs
+                val elapsedMs = nowMs - turnStartedAt
+
+                val activePlayer = room.players[room.game.turnUid] ?: continue
+                if (activePlayer.isLeft || activePlayer.removedByHost || activePlayer.isBot) continue
+
+                val latestRollId = room.game.lastRoll?.rollId.orEmpty()
+                val waitingAnim = latestRollId.isNotBlank() &&
+                    (lastCompletedRollId != latestRollId || pendingAnimationRollId == latestRollId) &&
+                    elapsedMs < 4_200L
+                if (waitingAnim) continue
+
+                val shouldOfflineTakeover = !activePlayer.isOnline && elapsedMs >= OFFLINE_TAKEOVER_MS
+                val shouldDeadManSwitch = activePlayer.isOnline && elapsedMs >= TURN_STALL_TIMEOUT_MS
+                if ((shouldOfflineTakeover || shouldDeadManSwitch) && lastWatchdogAttemptTurn != turnNumber) {
+                    lastWatchdogAttemptTurn = turnNumber
+                    executeCoordinatorTurnTakeover(turnNumber, activePlayer.uid)
+                }
+            }
+        }
+    }
+
+    private suspend fun executeCoordinatorTurnTakeover(
+        expectedTurnNumber: Int,
+        targetUid: String
+    ) {
+        val latest = _uiState.value.room ?: return
+        if (_uiState.value.isSoloMode) return
+        if (latest.meta.status != SnakesRoomStatus.PLAYING || latest.game.phase != SnakesGamePhase.ROLLING) return
+        if (latest.game.turnNumber != expectedTurnNumber || latest.game.turnUid != targetUid) return
+        val latestTarget = latest.players[targetUid] ?: return
+        if (latestTarget.isLeft || latestTarget.removedByHost || latestTarget.isBot) return
+        if (pickCoordinatorUid(latest) != currentUserId) return
+
+        val preset = SnakesBoardPresets.forTheme(latest.meta.boardTheme)
+        val diceValue = SnakesLaddersDiceEngine.roll(
+            roomKey = latest.meta.roomCode,
+            rollerUid = targetUid,
+            room = latest,
+            preset = preset
+        )
+        repository.commitRoll(
+            room = latest,
+            rollerUid = targetUid,
+            rollerUsername = latestTarget.username.ifBlank { latestTarget.bestName },
+            diceValue = diceValue,
+            preset = preset
+        ).onFailure { err ->
+            if (err !is NonRetryableRoomConflict) {
+                lastWatchdogAttemptTurn = -1
+            }
         }
     }
 
@@ -649,6 +720,25 @@ class SnakesViewModel(
                             return@collect
                         }
 
+                        val currentRoom = _uiState.value.room
+                        val isRematchReset = room.game.turnNumber == 0 &&
+                            room.game.lastRoll == null &&
+                            currentRoom?.meta?.status == SnakesRoomStatus.FINISHED &&
+                            room.meta.status == SnakesRoomStatus.PLAYING
+                        if (!isRematchReset && room.game.turnNumber < lastObservedTurnNumber) {
+                            return@collect
+                        }
+                        if (room.game.turnNumber != lastObservedTurnNumber || isRematchReset) {
+                            lastObservedTurnNumber = room.game.turnNumber
+                            lastRollLockTurnNumber = null
+                            trackedTurnNumberForStall = room.game.turnNumber
+                            trackedTurnLocalStartMs = if (room.game.turnStartedAt > 0L) {
+                                room.game.turnStartedAt
+                            } else {
+                                System.currentTimeMillis()
+                            }
+                        }
+
                         var rejoinToast: String? = null
                         if (room.meta.status == SnakesRoomStatus.PLAYING && previousOnlineByUid.isNotEmpty()) {
                             room.players.values.forEach { p ->
@@ -694,6 +784,7 @@ class SnakesViewModel(
                 }
             }
         }
+        startCoordinatorWatchdog(normalized)
     }
 
     private fun stopObservers() {
@@ -705,8 +796,15 @@ class SnakesViewModel(
         botWatchdogJob = null
         offlineAiJob?.cancel()
         offlineAiJob = null
+        watchdogJob?.cancel()
+        watchdogJob = null
         lastCompletedRollId = null
         pendingAnimationRollId = null
+        lastObservedTurnNumber = -1
+        lastRollLockTurnNumber = null
+        lastWatchdogAttemptTurn = -1
+        trackedTurnNumberForStall = -1
+        trackedTurnLocalStartMs = 0L
         previousOnlineByUid = emptyMap()
     }
 

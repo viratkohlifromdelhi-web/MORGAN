@@ -1,7 +1,11 @@
 package com.example.ludo
 
-import com.example.data.commitSeat
+import com.example.data.NonRetryableRoomConflict
+import com.example.data.RoomTxOutcome
+import com.example.data.applyPathUpdates
 import com.example.data.commitIfCurrent
+import com.example.data.commitRoomTransactionWithRetry
+import com.example.data.commitSeat
 
 import android.util.Log
 import com.example.data.DiagnosticErrorFormatter
@@ -144,23 +148,28 @@ class LudoRepository(
         targetRef: DatabaseReference,
         roomUpdates: Map<String, Any?>
     ) {
-        goOnline()
-        val firstAttemptMs = (RTDB_OP_TIMEOUT_MS / 2L).coerceAtLeast(5_000L)
-        try {
-            withTimeout(firstAttemptMs) {
-                targetRef.updateChildren(roomUpdates).await()
+        val backoffs = longArrayOf(150L, 350L, 700L)
+        val attemptTimeoutMs = (RTDB_OP_TIMEOUT_MS / 2L).coerceAtLeast(8_000L)
+        var lastError: Throwable? = null
+        for (attempt in 0..backoffs.size) {
+            if (attempt > 0) {
+                Log.w(TAG, "RTDB write retry #$attempt; waking socket", lastError)
+                delay(backoffs[attempt - 1])
             }
-        } catch (firstErr: Throwable) {
-            if (firstErr is kotlinx.coroutines.CancellationException && firstErr !is TimeoutCancellationException) {
-                throw firstErr
-            }
-            Log.w(TAG, "RTDB write hiccup; waking socket and retrying silently", firstErr)
-            delay(600L)
             goOnline()
-            withTimeout(RTDB_OP_TIMEOUT_MS) {
-                targetRef.updateChildren(roomUpdates).await()
+            try {
+                withTimeout(attemptTimeoutMs) {
+                    targetRef.updateChildren(roomUpdates).await()
+                }
+                return
+            } catch (err: Throwable) {
+                if (err is kotlinx.coroutines.CancellationException && err !is TimeoutCancellationException) {
+                    throw err
+                }
+                lastError = err
             }
         }
+        throw (lastError ?: IllegalStateException("Realtime Database write failed after retries."))
     }
 
     fun attachPresence(roomCode: String, uid: String) {
@@ -787,8 +796,31 @@ class LudoRepository(
                 roomUpdates["players/$actorUid/missedTurns"] = 0
             }
 
-            commitRoomUpdateWithRetry(targetRef, roomUpdates)
+            val expectedSeq = maxOf(game.seq, game.actionSeq)
+            withTimeout(RTDB_OP_TIMEOUT_MS) {
+                targetRef.commitRoomTransactionWithRetry { data ->
+                    val liveMetaStatus = data.child("meta").child("status").value as? String
+                    if (liveMetaStatus != null && liveMetaStatus != LudoRoomStatus.PLAYING.wire) {
+                        return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Match is no longer active.", retryable = false)
+                    }
+                    val liveGame = data.child("game")
+                    val liveSeq = (liveGame.child("seq").value as? Number)?.toLong() ?: 0L
+                    val liveActionSeq = (liveGame.child("actionSeq").value as? Number)?.toLong() ?: liveSeq
+                    val livePhase = liveGame.child("phase").value as? String
+                    val liveTurnSeat = (liveGame.child("turnSeat").value as? Number)?.toInt() ?: -1
+                    val matches = maxOf(liveSeq, liveActionSeq) == expectedSeq &&
+                        livePhase == LudoGamePhase.ROLL.wire &&
+                        liveTurnSeat == seat
+                    if (!matches) {
+                        return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Turn already rolled or advanced.", retryable = false)
+                    }
+                    data.applyPathUpdates(roomUpdates)
+                    RoomTxOutcome.Applied
+                }
+            }
             Result.success(effectiveDice)
+        } catch (_: NonRetryableRoomConflict) {
+            Result.success(null)
         } catch (t: Throwable) {
             Result.failure(Exception(friendlyRtdbError(t)))
         }
@@ -836,6 +868,8 @@ class LudoRepository(
                 targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
             }
             Result.success(true)
+        } catch (_: NonRetryableRoomConflict) {
+            Result.success(false)
         } catch (t: Throwable) {
             Result.failure(Exception(friendlyRtdbError(t)))
         }
@@ -981,7 +1015,35 @@ class LudoRepository(
                 roomUpdates["players/$actorUid/missedTurns"] = 0
             }
 
-            commitRoomUpdateWithRetry(targetRef, roomUpdates)
+            val expectedSeq = maxOf(game.seq, game.actionSeq)
+            val expectedRollId = game.lastRoll.rollId
+            val expectedDice = game.diceValue
+            withTimeout(RTDB_OP_TIMEOUT_MS) {
+                targetRef.commitRoomTransactionWithRetry { data ->
+                    val liveMetaStatus = data.child("meta").child("status").value as? String
+                    if (liveMetaStatus != null && liveMetaStatus != LudoRoomStatus.PLAYING.wire) {
+                        return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Match is no longer active.", retryable = false)
+                    }
+                    val liveGame = data.child("game")
+                    val liveSeq = (liveGame.child("seq").value as? Number)?.toLong() ?: 0L
+                    val liveActionSeq = (liveGame.child("actionSeq").value as? Number)?.toLong() ?: liveSeq
+                    val livePhase = liveGame.child("phase").value as? String
+                    val liveTurnSeat = (liveGame.child("turnSeat").value as? Number)?.toInt() ?: -1
+                    val liveDice = (liveGame.child("diceValue").value as? Number)?.toInt() ?: 0
+                    val liveRollId = (liveGame.child("lastRoll").child("rollId").value as? Number)?.toLong() ?: 0L
+                    val rollIdMatches = expectedRollId <= 0L || liveRollId == expectedRollId
+                    val matches = maxOf(liveSeq, liveActionSeq) == expectedSeq &&
+                        livePhase == LudoGamePhase.MOVE.wire &&
+                        liveTurnSeat == seat &&
+                        liveDice == expectedDice &&
+                        rollIdMatches
+                    if (!matches) {
+                        return@commitRoomTransactionWithRetry RoomTxOutcome.Abort("Turn already moved or advanced.", retryable = false)
+                    }
+                    data.applyPathUpdates(roomUpdates)
+                    RoomTxOutcome.Applied
+                }
+            }
 
             val attackerPlayer = players[movingUid] ?: players.values.firstOrNull { it.seat == seat }
             val attackerUsername = attackerPlayer?.username?.ifBlank { attackerPlayer.displayName }.orEmpty()
@@ -1026,6 +1088,8 @@ class LudoRepository(
                 )
             }
             Result.success(true)
+        } catch (_: NonRetryableRoomConflict) {
+            Result.success(false)
         } catch (t: Throwable) {
             Result.failure(Exception(friendlyRtdbError(t)))
         }
@@ -1326,6 +1390,8 @@ class LudoRepository(
                 targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
             }
             Result.success(true)
+        } catch (_: NonRetryableRoomConflict) {
+            Result.success(false)
         } catch (t: Throwable) {
             Result.failure(Exception(friendlyRtdbError(t)))
         }
@@ -1373,6 +1439,8 @@ class LudoRepository(
                 targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
             }
             Result.success(true)
+        } catch (_: NonRetryableRoomConflict) {
+            Result.success(false)
         } catch (t: Throwable) {
             Result.failure(Exception(friendlyRtdbError(t)))
         }
@@ -1450,6 +1518,8 @@ class LudoRepository(
                 targetRef.commitIfCurrent(roomUpdates, "game/seq" to game.seq, "game/phase" to game.phase.wire, "game/turnStartedAt" to game.turnStartedAt)
             }
             Result.success(true)
+        } catch (_: NonRetryableRoomConflict) {
+            Result.success(false)
         } catch (t: Throwable) {
             Result.failure(Exception(friendlyRtdbError(t)))
         }
@@ -2895,6 +2965,6 @@ class LudoRepository(
 
     companion object {
         private const val TAG = "LudoRepository"
-        private const val RTDB_OP_TIMEOUT_MS = 15_000L
+        private const val RTDB_OP_TIMEOUT_MS = 20_000L
     }
 }

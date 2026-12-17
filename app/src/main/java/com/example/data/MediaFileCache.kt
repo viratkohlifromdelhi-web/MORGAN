@@ -78,6 +78,41 @@ object MediaFileCache {
     }
 
     /**
+     * Immediately seeds the normalized URL cache entry with already-compressed local bytes so
+     * newly sent photos/videos render cleanly from disk with zero duplicate network fetches.
+     */
+    fun preseedUrlBytes(
+        context: Context,
+        rawUrl: String,
+        defaultExt: String,
+        bytes: ByteArray
+    ) {
+        val cleanUrl = rawUrl.trim()
+        if (cleanUrl.isBlank() || bytes.isEmpty()) return
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) return
+        val appCtx = context.applicationContext
+        val target = fileForUrl(appCtx, cleanUrl, defaultExt)
+        synchronized(ioLock) {
+            runCatching {
+                val parent = target.parentFile
+                if (parent != null && !parent.exists()) parent.mkdirs()
+                val tmp = File(parent, "${target.name}.${System.nanoTime()}.tmp")
+                FileOutputStream(tmp).use { output ->
+                    output.write(bytes)
+                    output.flush()
+                }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    runCatching { tmp.delete() }
+                } else {
+                    runCatching { target.setLastModified(System.currentTimeMillis()) }
+                    pruneLruLocked(appCtx)
+                }
+            }
+        }
+    }
+
+    /**
      * Returns the local cached file immediately if present; otherwise downloads it atomically
      * on [Dispatchers.IO], enforces the 150 MB LRU cap, and returns the local file (or `null`
      * if offline/download fails so callers can gracefully fall back).

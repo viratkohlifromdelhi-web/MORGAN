@@ -7,7 +7,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -28,20 +27,21 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +52,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -61,17 +62,25 @@ import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.morganBounceClick
+import com.example.ui.theme.safeCutoutTopPadding
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -133,9 +142,66 @@ enum class AnimatedHeaderTheme(
 }
 
 /**
+ * Unified header theme pool combining procedural animated Canvas themes and any custom photo
+ * headers placed under `app/src/main/assets/headers/`.
+ */
+@Immutable
+sealed interface HeaderEntry {
+    val id: String
+    val displayName: String
+    val subtitle: String
+    val accentColor: Color
+    val particleTint: Color
+
+    @Immutable
+    data class CanvasTheme(
+        val theme: AnimatedHeaderTheme
+    ) : HeaderEntry {
+        override val id: String get() = theme.name
+        override val displayName: String get() = theme.displayName
+        override val subtitle: String get() = theme.subtitle
+        override val accentColor: Color get() = theme.accentColor
+        override val particleTint: Color
+            get() = when (theme) {
+                AnimatedHeaderTheme.CRIMSON_ECLIPSE -> Color(0xFFFFA05C)
+                AnimatedHeaderTheme.NORTHERN_AURORA -> Color(0xFF7AF2B8)
+                AnimatedHeaderTheme.TERRACOTTA_DUSK -> Color(0xFFF3D18E)
+                AnimatedHeaderTheme.CRESCENT_NIGHT -> Color(0xFFF5E6C8)
+            }
+    }
+
+    @Immutable
+    data class PhotoAsset(
+        val fileName: String,
+        val assetPath: String,
+        val displayIndex: Int
+    ) : HeaderEntry {
+        override val id: String get() = "ASSET:$fileName"
+        override val displayName: String
+            get() = fileName.substringBeforeLast('.')
+                .replace('_', ' ')
+                .replace('-', ' ')
+                .trim()
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+                .ifBlank { "Edition $displayIndex" }
+        override val subtitle: String get() = "Living gallery · Ambient motion & particles"
+        override val accentColor: Color get() = Color(0xFFF3D18E)
+        override val particleTint: Color get() = Color(0xFFF6E7C8)
+    }
+}
+
+private val HEADER_IMAGE_EXTENSIONS = setOf("jpeg", "jpg", "png", "webp")
+
+fun computeNextLaunchHeaderIndex(lastIndex: Int, totalCount: Int): Int {
+    if (totalCount <= 0) return 0
+    return ((lastIndex + 1).mod(totalCount) + totalCount) % totalCount
+}
+
+/**
  * Process-scoped header theme coordinator backed by `morgan_header_prefs`.
- * Rotates automatically once per cold app start (`last_launch_animated_theme_index`)
- * with zero background timers, and syncs live overrides across all 4 tabs.
+ * Rotates automatically once per cold app start (`last_launch_animated_theme_index`) across
+ * all procedural Canvas scenes and `assets/headers/` images with zero background timers, and syncs
+ * live overrides across Home, World, Groups, and Profile.
  */
 object SessionHeaderManager {
     private const val PREFS_NAME = "morgan_header_prefs"
@@ -147,54 +213,105 @@ object SessionHeaderManager {
     private var initialized = false
     private val initLock = Any()
 
-    private var sessionAutoTheme: AnimatedHeaderTheme = AnimatedHeaderTheme.CRESCENT_NIGHT
+    private val defaultEntries: List<HeaderEntry> =
+        AnimatedHeaderTheme.entries.map { HeaderEntry.CanvasTheme(it) }
 
+    private var sessionAutoEntry: HeaderEntry = defaultEntries.first()
+
+    private val _availableEntries = MutableStateFlow<List<HeaderEntry>>(defaultEntries)
+    val availableEntries: StateFlow<List<HeaderEntry>> = _availableEntries.asStateFlow()
+
+    private val _selectedOverrideEntry = MutableStateFlow<HeaderEntry?>(null)
+    val selectedOverrideEntry: StateFlow<HeaderEntry?> = _selectedOverrideEntry.asStateFlow()
+
+    private val _activeEntry = MutableStateFlow<HeaderEntry>(defaultEntries.first())
+    val activeEntry: StateFlow<HeaderEntry> = _activeEntry.asStateFlow()
+
+    // Compatibility accessors kept for existing callers/helpers
     private val _selectedOverride = MutableStateFlow<AnimatedHeaderTheme?>(null)
     val selectedOverride: StateFlow<AnimatedHeaderTheme?> = _selectedOverride.asStateFlow()
 
     private val _activeTheme = MutableStateFlow(AnimatedHeaderTheme.CRESCENT_NIGHT)
     val activeTheme: StateFlow<AnimatedHeaderTheme> = _activeTheme.asStateFlow()
 
+    private fun discoverUnifiedEntries(context: Context): List<HeaderEntry> {
+        val assetFiles = runCatching {
+            context.applicationContext.assets.list("headers")
+                ?.asSequence()
+                ?.filter { name ->
+                    name.substringAfterLast('.', "").lowercase() in HEADER_IMAGE_EXTENSIONS
+                }
+                ?.sorted()
+                ?.toList()
+                .orEmpty()
+        }.getOrDefault(emptyList())
+
+        return buildList(defaultEntries.size + assetFiles.size) {
+            addAll(defaultEntries)
+            assetFiles.forEachIndexed { idx, fileName ->
+                add(
+                    HeaderEntry.PhotoAsset(
+                        fileName = fileName,
+                        assetPath = "file:///android_asset/headers/$fileName",
+                        displayIndex = idx + 1
+                    )
+                )
+            }
+        }
+    }
+
+    private fun publishSelection(overrideEntry: HeaderEntry?) {
+        val current = overrideEntry ?: sessionAutoEntry
+        _selectedOverrideEntry.value = overrideEntry
+        _activeEntry.value = current
+        _selectedOverride.value = (overrideEntry as? HeaderEntry.CanvasTheme)?.theme
+        _activeTheme.value = (current as? HeaderEntry.CanvasTheme)?.theme ?: AnimatedHeaderTheme.CRESCENT_NIGHT
+    }
+
     fun ensureSessionInitialized(context: Context) {
         if (initialized) return
         synchronized(initLock) {
             if (initialized) return
-            val entries = AnimatedHeaderTheme.entries
+            val entries = discoverUnifiedEntries(context)
+            _availableEntries.value = entries
+
             val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val lastIndex = sp.getInt(KEY_LAST_LAUNCH_INDEX, -1)
-            val nextIndex = ((lastIndex + 1).mod(entries.size) + entries.size) % entries.size
+            val nextIndex = computeNextLaunchHeaderIndex(lastIndex, entries.size)
             sp.edit().putInt(KEY_LAST_LAUNCH_INDEX, nextIndex).apply()
 
-            sessionAutoTheme = entries[nextIndex]
+            sessionAutoEntry = entries.getOrElse(nextIndex) { entries.first() }
             val rawOverride = sp.getString(KEY_OVERRIDE, VALUE_AUTO)
             val parsedOverride = rawOverride
                 ?.takeIf { !it.equals(VALUE_AUTO, ignoreCase = true) }
-                ?.let { name -> entries.firstOrNull { it.name == name } }
+                ?.let { savedId -> entries.firstOrNull { it.id == savedId } }
 
-            _selectedOverride.value = parsedOverride
-            _activeTheme.value = parsedOverride ?: sessionAutoTheme
+            publishSelection(parsedOverride)
             initialized = true
         }
     }
 
-    fun setThemeOverride(context: Context, overrideTheme: AnimatedHeaderTheme?) {
+    fun setOverride(context: Context, entry: HeaderEntry?) {
         ensureSessionInitialized(context)
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        sp.edit().putString(KEY_OVERRIDE, overrideTheme?.name ?: VALUE_AUTO).apply()
-        _selectedOverride.value = overrideTheme
-        _activeTheme.value = overrideTheme ?: sessionAutoTheme
+        sp.edit().putString(KEY_OVERRIDE, entry?.id ?: VALUE_AUTO).apply()
+        publishSelection(entry)
     }
 
-    fun cycleThemeInteractive(context: Context): AnimatedHeaderTheme {
+    fun setThemeOverride(context: Context, overrideTheme: AnimatedHeaderTheme?) {
+        setOverride(context, overrideTheme?.let { HeaderEntry.CanvasTheme(it) })
+    }
+
+    fun cycleThemeInteractive(context: Context): HeaderEntry {
         ensureSessionInitialized(context)
-        val entries = AnimatedHeaderTheme.entries
-        val current = _activeTheme.value
-        val next = entries[(current.ordinal + 1) % entries.size]
-        if (_selectedOverride.value != null) {
-            setThemeOverride(context, next)
+        val entries = _availableEntries.value.ifEmpty { defaultEntries }
+        val currentIdx = entries.indexOfFirst { it.id == _activeEntry.value.id }.coerceAtLeast(0)
+        val next = entries[(currentIdx + 1) % entries.size]
+        if (_selectedOverrideEntry.value != null) {
+            setOverride(context, next)
         } else {
-            sessionAutoTheme = next
-            _activeTheme.value = next
+            sessionAutoEntry = next
+            publishSelection(null)
         }
         return next
     }
@@ -256,7 +373,7 @@ private val CONSTELLATION_EDGES = listOf(
     10 to 11
 )
 
-private val AMBIENT_PARTICLES = List(16) { idx ->
+private val AMBIENT_PARTICLES = List(20) { idx ->
     ParticleSpec(
         xFrac = ((idx * 37 + 13) % 97) / 100f + 0.015f,
         yOffset = ((idx * 29 + 7) % 100) / 100f,
@@ -267,21 +384,27 @@ private val AMBIENT_PARTICLES = List(16) { idx ->
     )
 }
 
-private const val TAP_BURST_DURATION_NS = 520_000_000L
+private const val TAP_BURST_DURATION_NS = 450_000_000L
 
 /**
- * Pure, hardware-accelerated animated Compose Canvas header backdrop shared across
- * Home (Messages), World, Groups, and Profile:
- * - Rotates once per app launch via [SessionHeaderManager] (zero background timers)
- * - Continuous ambient Canvas motion (twinkling stars, drifting mist, pulsing corona, embers)
- * - 2.5D horizontal parallax + 450ms diagonal shimmer sweep on tab switch
- * - Touch-interactive: drag parallax, immediate tap ripple + burst, and double-tap theme crossfade
+ * Shared living header backdrop across Home, World, Groups, and Profile:
+ * - Rotates once per cold app open via [SessionHeaderManager] across all procedural Canvas themes
+ *   and custom `assets/headers/` images (zero 3-hour timers)
+ * - Continuous ambient animation across BOTH Canvas scenes (stars, aurora, corona, particles)
+ *   and custom header images (14s Ken Burns scale 1.02x..1.08x + ±8dp drift + 20 floating particles)
+ * - 2.5D tab-switch parallax (0.6x backdrop vs 1.2x particles), 450ms shimmer sweep, and gentle
+ *   tab-switch particle burst
+ * - Touch-interactive: drag parallax with spring-back, 450ms tap ripple + haptic burst, and
+ *   600ms double-tap Crossfade theme cycling
  */
 @Composable
 fun TabHeaderArtwork(
     tabOffset: Int,
     bottomFadeColor: Color,
     selectedTabIndex: Int = tabOffset,
+    height: Dp = 215.dp,
+    extraFadeTail: Dp = 0.dp,
+    isDarkSurface: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -293,9 +416,9 @@ fun TabHeaderArtwork(
         SessionHeaderManager.ensureSessionInitialized(context)
         true
     }
-    val activeTheme by SessionHeaderManager.activeTheme.collectAsStateWithLifecycle()
+    val activeEntry by SessionHeaderManager.activeEntry.collectAsStateWithLifecycle()
 
-    // Continuous ambient animation drivers (read strictly inside DrawScope)
+    // Continuous ambient animation drivers
     val infiniteTransition = rememberInfiniteTransition(label = "header_ambient_motion")
     val twinklePhase by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -324,6 +447,25 @@ fun TabHeaderArtwork(
         ),
         label = "header_corona_pulse"
     )
+    // Slow Ken Burns breathing & horizontal/vertical drift (14s cycle) for living header photos
+    val kenBurnsScale by infiniteTransition.animateFloat(
+        initialValue = 1.02f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 14_000, easing = EaseInOutSine),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "header_ken_burns_scale"
+    )
+    val kenBurnsDrift by infiniteTransition.animateFloat(
+        initialValue = -1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 14_000, easing = EaseInOutSine),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "header_ken_burns_drift"
+    )
 
     // 2.5D Tab-switch parallax & 450ms diagonal shimmer sweep
     val animatedTabIndex by animateFloatAsState(
@@ -332,17 +474,7 @@ fun TabHeaderArtwork(
         label = "header_tab_parallax"
     )
     val shimmerSweep = remember { Animatable(1.5f) }
-    var lastObservedTab by remember { mutableStateOf(selectedTabIndex) }
-    LaunchedEffect(selectedTabIndex) {
-        if (selectedTabIndex != lastObservedTab) {
-            lastObservedTab = selectedTabIndex
-            shimmerSweep.snapTo(-0.35f)
-            shimmerSweep.animateTo(
-                targetValue = 1.45f,
-                animationSpec = tween(durationMillis = 450, easing = EaseInOutSine)
-            )
-        }
-    }
+    var lastObservedTab by remember { mutableIntStateOf(selectedTabIndex) }
 
     // Touch drag parallax offset (rubber-banded and sprung back to rest on release)
     val dragX = remember { Animatable(0f) }
@@ -350,12 +482,46 @@ fun TabHeaderArtwork(
     val maxDragXPx = with(density) { 28.dp.toPx() }
     val maxDragYPx = with(density) { 12.dp.toPx() }
 
-    // Interactive tap ripple & burst particles + transient double-tap pill
+    // Interactive tap & tab-switch ripple/burst particles + transient double-tap pill
     val activeBursts = remember { mutableStateListOf<HeaderTapBurst>() }
     var burstClockNanos by remember { mutableLongStateOf(0L) }
     var burstSeq by remember { mutableLongStateOf(0L) }
-    var transientPillTheme by remember { mutableStateOf<AnimatedHeaderTheme?>(null) }
+    var headerPixelSize by remember { mutableStateOf(IntSize.Zero) }
+    var transientPillEntry by remember { mutableStateOf<HeaderEntry?>(null) }
     var transientPillTrigger by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(selectedTabIndex) {
+        if (selectedTabIndex != lastObservedTab) {
+            val movingForward = selectedTabIndex > lastObservedTab
+            lastObservedTab = selectedTabIndex
+            if (headerPixelSize.width > 0 && headerPixelSize.height > 0) {
+                val id = ++burstSeq
+                val count = 7
+                val origin = Offset(
+                    x = headerPixelSize.width * if (movingForward) 0.72f else 0.28f,
+                    y = headerPixelSize.height * 0.42f
+                )
+                activeBursts.add(
+                    HeaderTapBurst(
+                        id = id,
+                        origin = origin,
+                        createdAtNanos = System.nanoTime(),
+                        color = activeEntry.accentColor,
+                        angles = FloatArray(count) { idx ->
+                            ((idx.toFloat() / count) * 2f * PI.toFloat()) + 0.3f
+                        },
+                        speeds = FloatArray(count) { idx -> 24f + (idx * 7f) },
+                        radii = FloatArray(count) { idx -> 1.2f + (idx % 2) * 0.5f }
+                    )
+                )
+            }
+            shimmerSweep.snapTo(-0.35f)
+            shimmerSweep.animateTo(
+                targetValue = 1.45f,
+                animationSpec = tween(durationMillis = 450, easing = EaseInOutSine)
+            )
+        }
+    }
 
     LaunchedEffect(activeBursts.size) {
         if (activeBursts.isEmpty()) return@LaunchedEffect
@@ -368,11 +534,13 @@ fun TabHeaderArtwork(
 
     LaunchedEffect(transientPillTrigger) {
         if (transientPillTrigger == 0L) return@LaunchedEffect
-        delay(1_550L)
-        transientPillTheme = null
+        delay(1_600L)
+        transientPillEntry = null
     }
 
-    val safeTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+    val rawSafeTop = safeCutoutTopPadding(extraTop = 0.dp)
+    val safeTopPx = with(density) { rawSafeTop.toPx() }
+    val totalHeight = rawSafeTop + height + extraFadeTail
     val doubleTapDistPx = with(density) { 44.dp.toPx() }
 
     var lastTapMs by remember { mutableLongStateOf(0L) }
@@ -380,7 +548,11 @@ fun TabHeaderArtwork(
 
     Box(
         modifier = modifier
-            .background(HeaderBackdropDark)
+            .fillMaxWidth()
+            .height(totalHeight)
+            .clipToBounds()
+            .onSizeChanged { headerPixelSize = it }
+            .background(if (isDarkSurface) HeaderBackdropDark else bottomFadeColor)
             .pointerInput(maxDragXPx, maxDragYPx) {
                 detectDragGestures(
                     onDragStart = { },
@@ -434,7 +606,7 @@ fun TabHeaderArtwork(
                                     id = id,
                                     origin = origin,
                                     createdAtNanos = System.nanoTime(),
-                                    color = activeTheme.accentColor,
+                                    color = activeEntry.accentColor,
                                     angles = angles,
                                     speeds = speeds,
                                     radii = radii
@@ -447,7 +619,7 @@ fun TabHeaderArtwork(
                             if (isDoubleTap) {
                                 lastTapMs = 0L
                                 val next = SessionHeaderManager.cycleThemeInteractive(context)
-                                transientPillTheme = next
+                                transientPillEntry = next
                                 transientPillTrigger++
                             } else {
                                 lastTapMs = nowMs
@@ -459,120 +631,195 @@ fun TabHeaderArtwork(
             }
     ) {
         Crossfade(
-            targetState = activeTheme,
-            animationSpec = tween(durationMillis = 550, easing = EaseInOutSine),
+            targetState = activeEntry,
+            animationSpec = tween(durationMillis = 600, easing = EaseInOutSine),
             label = "header_theme_crossfade",
             modifier = Modifier.fillMaxSize()
-        ) { theme ->
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val tabParallaxPx = (animatedTabIndex - 1.5f) * (-16.dp.toPx())
-                val parallaxX = tabParallaxPx + dragX.value
-                val parallaxY = dragY.value
-                val focalY = (safeTopPx + 34.dp.toPx()).coerceIn(
-                    minimumValue = safeTopPx + 18.dp.toPx(),
-                    maximumValue = (size.height - 26.dp.toPx()).coerceAtLeast(safeTopPx + 20.dp.toPx())
-                )
-
-                // Layer 0: Atmospheric Sky Gradient
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0.0f to theme.skyTop,
-                        0.52f to theme.skyMid,
-                        1.0f to theme.skyHorizon
-                    )
-                )
-
-                // Tab-switch 450ms diagonal light sweep
-                val sweep = shimmerSweep.value
-                if (sweep in -0.4f..1.4f) {
-                    val beamX = size.width * sweep
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                theme.accentColor.copy(alpha = 0.14f),
-                                Color.White.copy(alpha = 0.08f),
-                                Color.Transparent
-                            ),
-                            start = Offset(beamX - size.width * 0.25f, 0f),
-                            end = Offset(beamX + size.width * 0.25f, size.height)
+        ) { entry ->
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (entry) {
+                    is HeaderEntry.PhotoAsset -> {
+                        val photoRequest = remember(entry.assetPath) {
+                            ImageRequest.Builder(context)
+                                .data(entry.assetPath)
+                                .crossfade(false)
+                                .build()
+                        }
+                        val tabParallaxXPx = with(density) {
+                            (animatedTabIndex - 1.5f) * (-16.dp.toPx()) * 0.6f
+                        }
+                        val maxDriftXPx = with(density) { 8.dp.toPx() }
+                        val maxDriftYPx = with(density) { 5.dp.toPx() }
+                        AsyncImage(
+                            model = photoRequest,
+                            contentDescription = "Header backdrop: ${entry.displayName}",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = kenBurnsScale
+                                    scaleY = kenBurnsScale
+                                    translationX = tabParallaxXPx + (dragX.value * 0.6f) + (kenBurnsDrift * maxDriftXPx)
+                                    translationY = (dragY.value * 0.45f) + (kenBurnsDrift * maxDriftYPx * 0.5f)
+                                }
                         )
-                    )
-                }
+                        // Living overlay Canvas for photo slots: 20 particles (1.2x parallax), shimmer & tap bursts
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val tabParallaxPx = (animatedTabIndex - 1.5f) * (-16.dp.toPx())
+                            val particleParallaxX = tabParallaxPx * 1.2f + dragX.value * 1.15f
+                            val particleParallaxY = dragY.value * 0.85f
 
-                // Layer 1: Stars & Subtle Constellations (0.35x parallax)
-                drawStarfieldLayer(
-                    theme = theme,
-                    twinklePhase = twinklePhase,
-                    offsetX = parallaxX * 0.35f,
-                    offsetY = parallaxY * 0.30f,
-                    safeTopPx = safeTopPx
-                )
+                            val sweep = shimmerSweep.value
+                            if (sweep in -0.4f..1.4f) {
+                                val beamX = size.width * sweep
+                                drawRect(
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            entry.accentColor.copy(alpha = 0.16f),
+                                            Color.White.copy(alpha = 0.10f),
+                                            Color.Transparent
+                                        ),
+                                        start = Offset(beamX - size.width * 0.25f, 0f),
+                                        end = Offset(beamX + size.width * 0.25f, size.height)
+                                    )
+                                )
+                            }
 
-                // Layer 2: Curated Theme Celestial / Atmospheric Art (0.55x parallax)
-                val focalCenter = Offset(
-                    x = size.width * 0.63f + parallaxX * 0.55f,
-                    y = focalY + parallaxY * 0.45f
-                )
-                when (theme) {
-                    AnimatedHeaderTheme.CRESCENT_NIGHT -> drawCrescentNightLayer(
-                        center = focalCenter,
-                        coronaPulse = coronaPulse,
-                        driftPhase = driftPhase
-                    )
-                    AnimatedHeaderTheme.CRIMSON_ECLIPSE -> drawCrimsonEclipseLayer(
-                        center = focalCenter,
-                        coronaPulse = coronaPulse,
-                        driftPhase = driftPhase
-                    )
-                    AnimatedHeaderTheme.NORTHERN_AURORA -> drawNorthernAuroraLayer(
-                        focalCenter = focalCenter,
-                        driftPhase = driftPhase,
-                        coronaPulse = coronaPulse,
-                        safeTopPx = safeTopPx
-                    )
-                    AnimatedHeaderTheme.TERRACOTTA_DUSK -> drawTerracottaDuskLayer(
-                        center = focalCenter,
-                        coronaPulse = coronaPulse,
-                        driftPhase = driftPhase
-                    )
-                }
+                            drawFloatingParticles(
+                                tint = entry.particleTint,
+                                driftPhase = driftPhase,
+                                parallaxX = particleParallaxX,
+                                parallaxY = particleParallaxY
+                            )
 
-                // Layer 3: Multi-Layer Mountain Ridges & Drifting Mist (0.72x & 0.98x parallax)
-                drawMountainLayers(
-                    theme = theme,
-                    parallaxX = parallaxX,
-                    parallaxY = parallaxY,
-                    driftPhase = driftPhase
-                )
+                            if (activeBursts.isNotEmpty() && burstClockNanos > 0L) {
+                                drawTapBursts(
+                                    bursts = activeBursts,
+                                    nowNanos = burstClockNanos
+                                )
+                            }
+                        }
+                    }
 
-                // Layer 4: Drifting Stardust / Embers (1.08x parallax)
-                drawFloatingParticles(
-                    theme = theme,
-                    driftPhase = driftPhase,
-                    parallaxX = parallaxX * 1.08f,
-                    parallaxY = parallaxY * 0.85f
-                )
+                    is HeaderEntry.CanvasTheme -> {
+                        val theme = entry.theme
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val tabParallaxPx = (animatedTabIndex - 1.5f) * (-16.dp.toPx())
+                            val bgParallaxX = tabParallaxPx * 0.6f + dragX.value * 0.72f
+                            val bgParallaxY = dragY.value * 0.72f
+                            val particleParallaxX = tabParallaxPx * 1.2f + dragX.value * 1.15f
+                            val particleParallaxY = dragY.value * 0.90f
+                            val usableH = (size.height - safeTopPx).coerceAtLeast(120.dp.toPx())
+                            val focalY = (safeTopPx + usableH * 0.42f).coerceIn(
+                                minimumValue = safeTopPx + 36.dp.toPx(),
+                                maximumValue = (size.height - 44.dp.toPx()).coerceAtLeast(safeTopPx + 38.dp.toPx())
+                            )
 
-                // Layer 4b: Interactive Tap Ripples & Radiating Bursts
-                if (activeBursts.isNotEmpty() && burstClockNanos > 0L) {
-                    drawTapBursts(
-                        bursts = activeBursts,
-                        nowNanos = burstClockNanos
-                    )
+                            // Layer 0: Atmospheric Sky Gradient
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.0f to theme.skyTop,
+                                    0.52f to theme.skyMid,
+                                    1.0f to theme.skyHorizon
+                                )
+                            )
+
+                            // Tab-switch 450ms diagonal light sweep
+                            val sweep = shimmerSweep.value
+                            if (sweep in -0.4f..1.4f) {
+                                val beamX = size.width * sweep
+                                drawRect(
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            theme.accentColor.copy(alpha = 0.14f),
+                                            Color.White.copy(alpha = 0.08f),
+                                            Color.Transparent
+                                        ),
+                                        start = Offset(beamX - size.width * 0.25f, 0f),
+                                        end = Offset(beamX + size.width * 0.25f, size.height)
+                                    )
+                                )
+                            }
+
+                            // Layer 1: Stars & Subtle Constellations (0.35x relative background parallax)
+                            drawStarfieldLayer(
+                                theme = theme,
+                                twinklePhase = twinklePhase,
+                                offsetX = bgParallaxX * 0.55f,
+                                offsetY = bgParallaxY * 0.40f,
+                                safeTopPx = safeTopPx
+                            )
+
+                            // Layer 2: Curated Theme Celestial / Atmospheric Art (0.6x background parallax)
+                            val focalCenter = Offset(
+                                x = size.width * 0.56f + bgParallaxX,
+                                y = focalY + bgParallaxY * 0.65f
+                            )
+                            when (theme) {
+                                AnimatedHeaderTheme.CRESCENT_NIGHT -> drawCrescentNightLayer(
+                                    center = focalCenter,
+                                    coronaPulse = coronaPulse,
+                                    driftPhase = driftPhase
+                                )
+                                AnimatedHeaderTheme.CRIMSON_ECLIPSE -> drawCrimsonEclipseLayer(
+                                    center = focalCenter,
+                                    coronaPulse = coronaPulse,
+                                    driftPhase = driftPhase
+                                )
+                                AnimatedHeaderTheme.NORTHERN_AURORA -> drawNorthernAuroraLayer(
+                                    focalCenter = focalCenter,
+                                    driftPhase = driftPhase,
+                                    coronaPulse = coronaPulse,
+                                    safeTopPx = safeTopPx
+                                )
+                                AnimatedHeaderTheme.TERRACOTTA_DUSK -> drawTerracottaDuskLayer(
+                                    center = focalCenter,
+                                    coronaPulse = coronaPulse,
+                                    driftPhase = driftPhase
+                                )
+                            }
+
+                            // Layer 3: Multi-Layer Mountain Ridges & Drifting Mist
+                            drawMountainLayers(
+                                theme = theme,
+                                parallaxX = tabParallaxPx * 0.85f + dragX.value,
+                                parallaxY = dragY.value,
+                                driftPhase = driftPhase
+                            )
+
+                            // Layer 4: 20 Drifting Stardust / Embers (1.2x tab-switch parallax depth)
+                            drawFloatingParticles(
+                                tint = entry.particleTint,
+                                driftPhase = driftPhase,
+                                parallaxX = particleParallaxX,
+                                parallaxY = particleParallaxY
+                            )
+
+                            // Layer 4b: Interactive Tap Ripples & Tab-Switch Particle Bursts
+                            if (activeBursts.isNotEmpty() && burstClockNanos > 0L) {
+                                drawTapBursts(
+                                    bursts = activeBursts,
+                                    nowNanos = burstClockNanos
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
         // Layer 5: Scrims & Borderless Multi-Stop Feather into Canvas
+        val scrimBase = if (isDarkSurface) HeaderBackdropDark else bottomFadeColor
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to HeaderBackdropDark.copy(alpha = 0.68f),
-                        0.30f to HeaderBackdropDark.copy(alpha = 0.22f),
-                        0.60f to Color.Transparent
+                        0.0f to scrimBase.copy(alpha = if (isDarkSurface) 0.68f else 0.72f),
+                        0.32f to scrimBase.copy(alpha = if (isDarkSurface) 0.22f else 0.34f),
+                        0.62f to Color.Transparent
                     )
                 )
         )
@@ -581,8 +828,8 @@ fun TabHeaderArtwork(
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
-                        0.0f to HeaderBackdropDark.copy(alpha = 0.64f),
-                        0.42f to HeaderBackdropDark.copy(alpha = 0.24f),
+                        0.0f to scrimBase.copy(alpha = if (isDarkSurface) 0.64f else 0.80f),
+                        0.42f to scrimBase.copy(alpha = if (isDarkSurface) 0.24f else 0.38f),
                         0.80f to Color.Transparent
                     )
                 )
@@ -592,9 +839,8 @@ fun TabHeaderArtwork(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.26f to Color.Transparent,
-                        0.56f to bottomFadeColor.copy(alpha = 0.36f),
-                        0.80f to bottomFadeColor.copy(alpha = 0.84f),
+                        0.55f to Color.Transparent,
+                        0.78f to bottomFadeColor.copy(alpha = 0.65f),
                         1.0f to bottomFadeColor
                     )
                 )
@@ -602,15 +848,14 @@ fun TabHeaderArtwork(
 
         // Brief transient theme badge on double-tap cycle (non-blocking)
         AnimatedVisibility(
-            visible = transientPillTheme != null,
+            visible = transientPillEntry != null,
             enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f),
             exit = fadeOut(tween(240)) + scaleOut(targetScale = 0.94f),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 6.dp)
+                .safeCutoutTopPadding(extraTop = 6.dp)
         ) {
-            val shown = transientPillTheme ?: activeTheme
+            val shown = transientPillEntry ?: activeEntry
             Surface(
                 shape = CircleShape,
                 color = Color(0xFF0E0D0D).copy(alpha = 0.84f),
@@ -628,7 +873,7 @@ fun TabHeaderArtwork(
                             .background(shown.accentColor)
                     )
                     Text(
-                        text = shown.displayName,
+                        text = "Theme switched · ${shown.displayName}",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = DisplayFontFamily,
                             fontWeight = FontWeight.Bold,
@@ -1005,18 +1250,11 @@ private fun DrawScope.drawMountainLayers(
 }
 
 private fun DrawScope.drawFloatingParticles(
-    theme: AnimatedHeaderTheme,
+    tint: Color,
     driftPhase: Float,
     parallaxX: Float,
     parallaxY: Float
 ) {
-    val tint = when (theme) {
-        AnimatedHeaderTheme.CRIMSON_ECLIPSE -> Color(0xFFFFA05C)
-        AnimatedHeaderTheme.NORTHERN_AURORA -> Color(0xFF7AF2B8)
-        AnimatedHeaderTheme.TERRACOTTA_DUSK -> Color(0xFFF3D18E)
-        AnimatedHeaderTheme.CRESCENT_NIGHT -> Color(0xFFF5E6C8)
-    }
-
     AMBIENT_PARTICLES.forEach { p ->
         val progress = (p.yOffset + driftPhase * p.speed) % 1f
         val y = size.height * (1f - progress) + parallaxY
@@ -1024,7 +1262,7 @@ private fun DrawScope.drawFloatingParticles(
         val x = p.xFrac * size.width + sway + parallaxX
         val edgeFade = sin(progress * PI.toFloat()).coerceIn(0f, 1f)
         drawCircle(
-            color = tint.copy(alpha = 0.42f * edgeFade),
+            color = tint.copy(alpha = 0.45f * edgeFade),
             radius = p.radiusDp.dp.toPx(),
             center = Offset(x, y)
         )

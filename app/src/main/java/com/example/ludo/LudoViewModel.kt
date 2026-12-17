@@ -169,6 +169,10 @@ class LudoViewModel(
     private var lastTimeoutAttemptSeq: Long = -1L
     private var lastRepairAttemptSeq: Long = -1L
     private var lastHandledTurnActionKey: String? = null
+    private var lastRollLockKey: String? = null
+    private var lastMoveLockKey: String? = null
+    private var stallTrackedSeq: Long = -1L
+    private var stallTurnLocalStartMs: Long = 0L
     private var lastSyncedShieldKey: String? = null
     private var lastLoggedFinishedKey: String? = null
     private var lastValidRoom: LudoRoomSnapshot? = null
@@ -705,6 +709,10 @@ class LudoViewModel(
         _adminOverrides.value = LudoAdminOverrides()
         lastSyncedShieldKey = null
         lastHandledTurnActionKey = null
+        lastRollLockKey = null
+        lastMoveLockKey = null
+        stallTrackedSeq = -1L
+        stallTurnLocalStartMs = 0L
         lastProcessedReactionId = null
         initialGameReactionSeeded = false
         rapidAiJob?.cancel()
@@ -838,6 +846,10 @@ class LudoViewModel(
         if (game.phase != LudoGamePhase.ROLL || game.turnSeat != myPlayer.seat) return
         if (state.isSubmitting) return
 
+        val rollLockKey = "${code}_${myPlayer.seat}_${canonicalActionSeq(game)}"
+        if (lastRollLockKey == rollLockKey) return
+        lastRollLockKey = rollLockKey
+
         val manualChoice = directDiceOverride?.takeIf { it in 1..6 } ?: _queuedDice.value
         if (manualChoice != null) {
             _queuedDice.value = null
@@ -865,7 +877,7 @@ class LudoViewModel(
 
     /**
      * Single unified dice roll execution shared identically by Admin, Host, and Guest.
-     * Commits directly to RTDB under a strict 5s timeout; the 460ms synchronized dice tumble
+     * Commits via atomic RTDB transaction with 3x retry backoff; the synchronized dice tumble
      * animation + sound/haptics on ALL devices (local & remote) is driven from `game.lastRoll.rollId`.
      */
     private fun rollDice(
@@ -904,14 +916,18 @@ class LudoViewModel(
                                 debugBanner = null
                             )
                         }
+                    } else {
+                        lastRollLockKey = null
                     }
                 }.onFailure { err ->
+                    lastRollLockKey = null
                     _boardState.update { it.copy(showRetryDicePill = true) }
                     val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: DiagnosticErrorFormatter.format(err)
                     reportDebugError("RollDice", msg, emitToast = true)
                 }
             } catch (t: Throwable) {
+                lastRollLockKey = null
                 _boardState.update { it.copy(showRetryDicePill = true) }
                 val msg = t.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: DiagnosticErrorFormatter.format(t)
@@ -986,11 +1002,13 @@ class LudoViewModel(
             return
         }
 
+        val moveLockKey = "${code}_${myPlayer.seat}_${canonicalActionSeq(game)}_${game.lastRoll.rollId}_${game.diceValue}"
         val turnActionKey = buildTurnActionKey(code, game)
-        if (lastHandledTurnActionKey == turnActionKey) {
+        if (lastHandledTurnActionKey == turnActionKey || lastMoveLockKey == moveLockKey) {
             return
         }
         lastHandledTurnActionKey = turnActionKey
+        lastMoveLockKey = moveLockKey
 
         autoActionJob?.cancel()
         moveToken(roomCode = code, seat = myPlayer.seat, tokenIdx = tokenIdx, actorUid = activeUid)
@@ -1023,18 +1041,20 @@ class LudoViewModel(
                     if (moved) {
                         _boardState.update { it.copy(debugBanner = null) }
                     } else {
-                        // Allow retry if server snapshot was briefly stale
+                        // Allow retry only if turn is still ours at the same seq
                         lastHandledTurnActionKey = null
-                        _toastEvents.tryEmit("Move could not be applied — tap again")
+                        lastMoveLockKey = null
                     }
                 }.onFailure { err ->
                     lastHandledTurnActionKey = null
+                    lastMoveLockKey = null
                     val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: DiagnosticErrorFormatter.format(err)
                     reportDebugError("MoveToken", msg, emitToast = true)
                 }
             } catch (t: Throwable) {
                 lastHandledTurnActionKey = null
+                lastMoveLockKey = null
                 val msg = t.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: DiagnosticErrorFormatter.format(t)
                 reportDebugError("MoveTokenTimeout", msg, emitToast = true)
@@ -1488,6 +1508,8 @@ class LudoViewModel(
                     }
 
                     if (isNewSeq) {
+                        lastRollLockKey = null
+                        lastMoveLockKey = null
                         handleGameActionEffects(code, incomingGame)
                     }
                 }
@@ -2027,8 +2049,8 @@ class LudoViewModel(
         if (valid.isEmpty()) {
             showBanner("No valid moves")
             autoActionJob = viewModelScope.launch {
-                // Hold 1_050ms so 460ms dice tumble + ~590ms result pause completes on all devices
-                delay(maxOf(1_050L, animWaitMs + 180L))
+                // Hold ~850ms so dice tumble completes crisply before passing
+                delay(maxOf(850L, animWaitMs + 140L))
                 var waited = 0
                 while (_boardState.value.isSubmitting && waited < 30) {
                     delay(40L)
@@ -2080,7 +2102,12 @@ class LudoViewModel(
         }
 
         val nowServerMs = serverNowMs()
-        val startedAt = if (game.turnStartedAt > 0L) game.turnStartedAt else nowServerMs
+        val actionSeq = canonicalActionSeq(game)
+        if (stallTrackedSeq != actionSeq) {
+            stallTrackedSeq = actionSeq
+            stallTurnLocalStartMs = nowServerMs
+        }
+        val startedAt = if (game.turnStartedAt > 0L) game.turnStartedAt else stallTurnLocalStartMs
         val effectiveExpiresAt = if (game.turnExpiresAt > 0L) {
             game.turnExpiresAt
         } else {
@@ -2099,12 +2126,15 @@ class LudoViewModel(
         if (activePlayer == null || activePlayer.isLeft) return
         if (!activePlayer.isEffectivelyOnline) return
 
-        // Require a full 5-second server-clock grace buffer past turnExpiresAt before any peer triggers AFK timeout skip
-        val timedOut = nowServerMs > effectiveExpiresAt + 5_000L
+        // Require a 5-second grace buffer past turnExpiresAt (or 25s local stall fallback if turnExpiresAt <= 0)
+        val timedOut = if (game.turnExpiresAt > 0L) {
+            nowServerMs > effectiveExpiresAt + 5_000L
+        } else {
+            nowServerMs - startedAt >= 25_000L
+        }
         if (!timedOut) return
         if (state.isAnimatingOrSubmitting || state.isDiceRollingOptimistic) return
         if (SystemClock.elapsedRealtime() < estimatedAnimEndAtMs) return
-        val actionSeq = canonicalActionSeq(game)
         if (lastTimeoutAttemptSeq == actionSeq) return
 
         val coordinatorUid = pickCoordinatorUid(state) ?: return
@@ -2239,6 +2269,6 @@ class LudoViewModel(
 
     companion object {
         private const val TAG = "LudoViewModel"
-        private const val LUDO_ACTION_TIMEOUT_MS = 15_000L
+        private const val LUDO_ACTION_TIMEOUT_MS = 20_000L
     }
 }

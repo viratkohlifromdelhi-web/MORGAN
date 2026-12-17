@@ -1109,6 +1109,12 @@ object OfflineSnapshotStore {
         put("unreadCount", JSONObject().apply { room.unreadCount.forEach { (k, v) -> put(k, v) } })
         put("deliveryCursors", JSONObject().apply { room.deliveryCursors.forEach { (k, v) -> put(k, v) } })
         put("readCursors", JSONObject().apply { room.readCursors.forEach { (k, v) -> put(k, v) } })
+        put("lastReadAtMs", JSONObject().apply {
+            room.lastReadAt.forEach { (k, v) -> put(k, v.toDate().time) }
+        })
+        put("lastDeliveredAtMs", JSONObject().apply {
+            room.lastDeliveredAt.forEach { (k, v) -> put(k, v.toDate().time) }
+        })
         put("mutedBy", JSONArray(room.mutedBy))
     }
 
@@ -1131,6 +1137,12 @@ object OfflineSnapshotStore {
         }
         val tsMs = obj.optLong("lastMessageTimestampMs", 0L)
         val updatedMs = obj.optLong("updatedAtMs", tsMs)
+        val lastReadAtMap = decodeLongMap(obj.optJSONObject("lastReadAtMs"))
+            .filterValues { it > 0L }
+            .mapValues { (_, ms) -> Timestamp(Date(ms)) }
+        val lastDeliveredAtMap = decodeLongMap(obj.optJSONObject("lastDeliveredAtMs"))
+            .filterValues { it > 0L }
+            .mapValues { (_, ms) -> Timestamp(Date(ms)) }
         return ChatRoom(
             id = id,
             isGroup = obj.optBoolean("isGroup", false),
@@ -1148,6 +1160,8 @@ object OfflineSnapshotStore {
             lastMessageSenderId = obj.optString("lastMessageSenderId"),
             lastMessageStatus = obj.optString("lastMessageStatus", "sent"),
             lastMessageAt = tsMs.takeIf { it > 0L }?.let { Timestamp(Date(it)) },
+            lastReadAt = lastReadAtMap,
+            lastDeliveredAt = lastDeliveredAtMap,
             unreadCount = decodeIntMap(obj.optJSONObject("unreadCount")),
             deliveryCursors = decodeLongMap(obj.optJSONObject("deliveryCursors")),
             readCursors = decodeLongMap(obj.optJSONObject("readCursors")),

@@ -895,6 +895,7 @@ fun MorganWorkspaceScreen(
                             precomputedDisplayedUsers = worldDisplayedUsers,
                             precomputedOnlineCount = worldOnlineCount,
                             isCurrentUserAdmin = isCurrentUserAdmin,
+                            selectedTabIndex = activeTab.ordinal,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -948,6 +949,7 @@ fun MorganWorkspaceScreen(
                                     },
                                     onUpdateQuickBio = viewModel::updateQuickBio,
                                     onToggleShowInWorld = { visible -> viewModel.updateWorldVisibility(context, visible) },
+                                    selectedTabIndex = activeTab.ordinal,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else if (activeTab == WorkspaceNavTab.GROUPS) {
@@ -963,6 +965,7 @@ fun MorganWorkspaceScreen(
                                         viewModel.ensureDirectoryUsersLoaded()
                                         isCreateGroupOpen = true
                                     },
+                                    selectedTabIndex = activeTab.ordinal,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -995,6 +998,7 @@ fun MorganWorkspaceScreen(
                                     incomingRequestsCount = incomingChatRequests.size,
                                     onOpenRequestsSheet = { isRequestsSheetOpen = true },
                                     uiChatRows = uiChatRows,
+                                    selectedTabIndex = activeTab.ordinal,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -1232,6 +1236,7 @@ fun MorganWorkspaceScreen(
                                         incomingRequestsCount = incomingChatRequests.size,
                                         onOpenRequestsSheet = { isRequestsSheetOpen = true },
                                         uiChatRows = uiChatRows,
+                                        selectedTabIndex = activeTab.ordinal,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1270,6 +1275,7 @@ fun MorganWorkspaceScreen(
                                         precomputedDisplayedUsers = worldDisplayedUsers,
                                         precomputedOnlineCount = worldOnlineCount,
                                         isCurrentUserAdmin = isCurrentUserAdmin,
+                                        selectedTabIndex = activeTab.ordinal,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1287,6 +1293,7 @@ fun MorganWorkspaceScreen(
                                             viewModel.ensureDirectoryUsersLoaded()
                                             isCreateGroupOpen = true
                                         },
+                                        selectedTabIndex = activeTab.ordinal,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1334,6 +1341,7 @@ fun MorganWorkspaceScreen(
                                         },
                                         onUpdateQuickBio = viewModel::updateQuickBio,
                                         onToggleShowInWorld = { visible -> viewModel.updateWorldVisibility(context, visible) },
+                                        selectedTabIndex = activeTab.ordinal,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
