@@ -74,6 +74,7 @@ import com.example.data.FeedbackManager
 import com.example.data.LocationHelper
 import com.example.data.ProfileCompletionValidator
 import com.example.ui.components.GradientActionButton
+import com.example.ui.components.MorganLogoBadge
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
@@ -274,12 +275,27 @@ fun CompleteProfileScreen(
                 .widthIn(max = 520.dp)
                 .align(Alignment.TopCenter)
         ) {
-            // Mandatory status badge (NO Skip button)
+            // Mandatory status badge + Morgan brand badge (NO Skip button)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    MorganLogoBadge(size = 22.dp)
+                    Text(
+                        text = "MORGAN",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = DisplayFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.4.sp
+                        ),
+                        color = colors.textSecondary
+                    )
+                }
                 Surface(
                     shape = CircleShape,
                     color = colors.primaryContainer,

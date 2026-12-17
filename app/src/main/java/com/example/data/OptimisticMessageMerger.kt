@@ -20,9 +20,16 @@ object OptimisticMessageMerger {
 
         val remainingOptimistic = optimistic.filter { local ->
             if (local.id in liveIds) return@filter false
-            // Fallback match when server assigned an ID instead of client-pregenerated ID
+            // Pre-generated Firestore document IDs deduplicate strictly by exact messageId so
+            // repeated short texts (e.g. "ok", "hi") never vanish before server confirmation.
+            if (!local.id.startsWith("pending_")) return@filter true
+            // Fallback match only when a legacy local pending_ ID was replaced by a server ID
+            val localMs = local.createdAt?.toDate()?.time ?: 0L
             val alreadyConfirmedByPayload = !local.isFailedLocal && live.any { serverMsg ->
-                serverMsg.senderId == local.senderId &&
+                val serverMs = serverMsg.createdAt?.toDate()?.time ?: 0L
+                val closeInTime = localMs == 0L || serverMs == 0L || kotlin.math.abs(serverMs - localMs) <= 15_000L
+                closeInTime &&
+                    serverMsg.senderId == local.senderId &&
                     serverMsg.type == local.type &&
                     serverMsg.text == local.text &&
                     serverMsg.mediaUrl == local.mediaUrl &&

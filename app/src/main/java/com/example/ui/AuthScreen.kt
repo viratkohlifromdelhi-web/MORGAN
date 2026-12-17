@@ -75,7 +75,7 @@ import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
 import com.example.data.ThemeMode
 import com.example.data.UserIdAuthService
-import com.example.ui.components.MorganMonogramMark
+import com.example.ui.components.MorganLogoBadge
 import com.example.ui.components.MorganPillButton
 import com.example.ui.components.MorganTonalTextField
 import com.example.ui.theme.DisplayFontFamily
@@ -190,13 +190,27 @@ fun AuthScreen(
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
-            // Top bar: Tactile Terracotta "M" monogram on left + Espresso/Oat theme pill on right
+            // Top bar: Real Morgan adaptive app icon badge on left + Espresso/Oat theme pill on right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MorganMonogramMark(size = 46.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MorganLogoBadge(size = 44.dp, cornerRadius = 12.dp)
+                    Text(
+                        text = "MORGAN",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = DisplayFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.8.sp
+                        ),
+                        color = colors.textSecondary
+                    )
+                }
 
                 Surface(
                     onClick = {
