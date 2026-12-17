@@ -1,14 +1,23 @@
 {
-  "versionCode": 128,
+  "versionCode": 129,
   "versionName": "2.17",
-  "fileName": "Morgan-v2.17-b128.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-128/Morgan-v2.17-b128.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-128/Morgan-v2.17-b128.apk",
+  "fileName": "Morgan-v2.17-b129.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-129/Morgan-v2.17-b129.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-129/Morgan-v2.17-b129.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(chat): add robust delivery tracking and local media preseeding\n\nImprove chat message delivery and read status management by introducing `lastDeliveredAt` timestamps and local cursor handling. Also, add media cache preseeding to prevent redundant network fetches for newly sent files.",
-  "publishedAt": "2026-12-17T08:43:58Z",
-  "publishedAtIst": "17 Dec 2026, 02:13 PM IST",
+  "releaseNotes": "refactor(ui): update magazine profile header height and artwork gradient",
+  "publishedAt": "2026-12-17T09:12:27Z",
+  "publishedAtIst": "17 Dec 2026, 02:42 PM IST",
   "history": [
+    {
+      "versionName": "2.17",
+      "versionCode": 129,
+      "fileName": "Morgan-v2.17-b129.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-129/Morgan-v2.17-b129.apk",
+      "timestampIso": "2026-12-17T09:12:27Z",
+      "timestampIst": "17 Dec 2026, 02:42 PM IST",
+      "summary": "refactor(ui): update magazine profile header height and artwork gradient"
+    },
     {
       "versionName": "2.17",
       "versionCode": 128,
