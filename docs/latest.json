@@ -1,14 +1,23 @@
 {
-  "versionCode": 129,
+  "versionCode": 130,
   "versionName": "2.17",
-  "fileName": "Morgan-v2.17-b129.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-129/Morgan-v2.17-b129.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-129/Morgan-v2.17-b129.apk",
+  "fileName": "Morgan-v2.17-b130.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-130/Morgan-v2.17-b130.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-130/Morgan-v2.17-b130.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "refactor(ui): update magazine profile header height and artwork gradient",
-  "publishedAt": "2026-12-17T09:12:27Z",
-  "publishedAtIst": "17 Dec 2026, 02:42 PM IST",
+  "releaseNotes": "feat: add Strike Pitch game room support and improve crash tracking",
+  "publishedAt": "2026-12-17T19:59:26Z",
+  "publishedAtIst": "18 Dec 2026, 01:29 AM IST",
   "history": [
+    {
+      "versionName": "2.17",
+      "versionCode": 130,
+      "fileName": "Morgan-v2.17-b130.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-130/Morgan-v2.17-b130.apk",
+      "timestampIso": "2026-12-17T19:59:26Z",
+      "timestampIst": "18 Dec 2026, 01:29 AM IST",
+      "summary": "feat: add Strike Pitch game room support and improve crash tracking"
+    },
     {
       "versionName": "2.17",
       "versionCode": 129,
