@@ -1,14 +1,23 @@
 {
-  "versionCode": 124,
+  "versionCode": 125,
   "versionName": "2.17",
-  "fileName": "Morgan-v2.17-b124.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-124/Morgan-v2.17-b124.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-124/Morgan-v2.17-b124.apk",
+  "fileName": "Morgan-v2.17-b125.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-125/Morgan-v2.17-b125.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-125/Morgan-v2.17-b125.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "merge: integrate infine (Strike Pitch 2P, Doomsday default, aesthetic chat themes, profile signatures) into main (v2.17)",
-  "publishedAt": "2026-12-16T19:07:41Z",
-  "publishedAtIst": "17 Dec 2026, 12:37 AM IST",
+  "releaseNotes": "fix: Improve message deduplication, APK release workflow, and UI branding\n\nRefine optimistic message merging to prevent premature deduplication of repeated short texts. Update the CI workflow to safely checkout branches and handle APK releases. Replace monogram marks with the new MorganLogoBadge across authentication and profile screens.",
+  "publishedAt": "2026-12-17T02:56:49Z",
+  "publishedAtIst": "17 Dec 2026, 08:26 AM IST",
   "history": [
+    {
+      "versionName": "2.17",
+      "versionCode": 125,
+      "fileName": "Morgan-v2.17-b125.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-125/Morgan-v2.17-b125.apk",
+      "timestampIso": "2026-12-17T02:56:49Z",
+      "timestampIst": "17 Dec 2026, 08:26 AM IST",
+      "summary": "fix: Improve message deduplication, APK release workflow, and UI branding\n\nRefine optimistic message merging to prevent premature deduplication of repeated short texts. Update the CI workflow to safely checkout branches and handle APK releases. Replace monogram marks with the new MorganLogoBadge across authentication and profile screens."
+    },
     {
       "versionName": "2.17",
       "versionCode": 124,
