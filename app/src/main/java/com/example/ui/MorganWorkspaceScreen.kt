@@ -419,6 +419,12 @@ fun MorganWorkspaceScreen(
         )
     }
 
+    LaunchedEffect(isLudoOverlayOpen, strikePitchUiState.activeRoomCode) {
+        com.example.data.AppNotificationManager.setCurrentlyOpenStrikeRoom(
+            if (isLudoOverlayOpen) strikePitchUiState.activeRoomCode else null
+        )
+    }
+
     // Sync active chat / active Ludo room into AppNotificationManager so open screens suppress redundant alerts
     LaunchedEffect(selectedChatId, isLudoOverlayOpen, isCreateGroupOpen, isGroupInfoOpen, activeTab) {
         val visibleChatId = if (!isLudoOverlayOpen && !isCreateGroupOpen && !isGroupInfoOpen && (activeTab == WorkspaceNavTab.CHATS || activeTab == WorkspaceNavTab.GROUPS)) {
@@ -514,6 +520,18 @@ fun MorganWorkspaceScreen(
                 val normalized = target.roomCode.trim().uppercase()
                 if (normalized.isNotBlank() && dotsUiState.activeRoomCode != normalized) {
                     dotsViewModel.joinRoom(normalized, currentUser)
+                }
+                onDeepLinkConsumed()
+            }
+            is com.example.DeepLinkTarget.OpenStrikePitchRoom -> {
+                isAdminPanelOpen = false
+                isCreateGroupOpen = false
+                isGroupInfoOpen = false
+                selectedGameHub = 4
+                isLudoOverlayOpen = true
+                val normalized = target.roomCode.trim().uppercase()
+                if (normalized.isNotBlank() && strikePitchUiState.activeRoomCode != normalized) {
+                    strikePitchViewModel.joinRoom(normalized, currentUser)
                 }
                 onDeepLinkConsumed()
             }
@@ -721,6 +739,14 @@ fun MorganWorkspaceScreen(
         } else if (chat != null && activeStrikeCode != null) {
             val strikeMeta = strikePitchUiState.room?.meta?.stadiumEnum?.label ?: "2P Online"
             viewModel.sendStrikePitchInviteToChat(chat.id, activeStrikeCode, metaLabel = strikeMeta)
+            chat.participantIds
+                .filter { it.isNotBlank() && it != viewModel.currentUserId }
+                .forEach { uid ->
+                    strikePitchViewModel.sendDirectInvite(
+                        targetUid = uid,
+                        fromName = currentUserDisplayName.ifBlank { "Friend" }
+                    )
+                }
         } else if (chat != null && activeLudoCode != null) {
             val ludoMeta = ludoBoardState.meta?.let { "${it.maxPlayers}P" }.orEmpty()
             viewModel.sendLudoInviteToChat(chat.id, activeLudoCode, metaLabel = ludoMeta)
@@ -940,6 +966,10 @@ fun MorganWorkspaceScreen(
                                     onClearOfflineTempCaches = { viewModel.clearOfflineTempCaches(context) },
                                     onOpenChessHub = {
                                         selectedGameHub = 2
+                                        isLudoOverlayOpen = true
+                                    },
+                                    onOpenStrikePitchHub = {
+                                        selectedGameHub = 4
                                         isLudoOverlayOpen = true
                                     },
                                     followersCount = currentUser?.followersCount ?: 0,
@@ -1334,6 +1364,10 @@ fun MorganWorkspaceScreen(
                                             selectedGameHub = 2
                                             isLudoOverlayOpen = true
                                         },
+                                        onOpenStrikePitchHub = {
+                                            selectedGameHub = 4
+                                            isLudoOverlayOpen = true
+                                        },
                                         followersCount = currentUser?.followersCount ?: 0,
                                         followingCount = currentUser?.followingCount ?: 0,
                                         onOpenFollowersSheet = { tab ->
@@ -1689,20 +1723,24 @@ fun MorganWorkspaceScreen(
                 onDotsDismissError = dotsViewModel::clearError,
                 strikePitchLobbyState = strikePitchLobbyState,
                 onStrikePitchJoinCodeChanged = strikePitchViewModel::onJoinCodeChanged,
-                onStrikePitchCreateRoom = { stadium, p1Club, p2Club, powerUps ->
+                onStrikePitchCreateRoom = { stadium, matchFormat, p1Club, p2Club, p1Kit, p2Kit, powerUps ->
                     strikePitchViewModel.createRoom(
                         user = currentUser,
                         stadium = stadium,
+                        matchFormat = matchFormat,
                         p1Club = p1Club,
                         p2Club = p2Club,
+                        p1Kit = p1Kit,
+                        p2Kit = p2Kit,
                         powerUpsEnabled = powerUps
                     )
                 },
-                onStrikePitchJoinRoom = { code, preferredClub ->
+                onStrikePitchJoinRoom = { code, preferredClub, preferredKit ->
                     strikePitchViewModel.joinRoom(
                         rawCode = code,
                         user = currentUser,
-                        preferredClub = preferredClub
+                        preferredClub = preferredClub,
+                        preferredKit = preferredKit
                     )
                 },
                 onStrikePitchDismissError = strikePitchViewModel::clearError,
@@ -1782,6 +1820,9 @@ fun MorganWorkspaceScreen(
                 com.example.strikepitch.StrikePitchGameScreen(
                     launchConfig = shownStrikePitchConfig,
                     onExit = { strikePitchLaunchConfig = null },
+                    currentUserId = viewModel.currentUserId,
+                    currentUserName = currentUserDisplayName.ifBlank { "Player" },
+                    onRecordStats = strikePitchViewModel::recordMatchResult,
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (shownStrikePitchUiState.activeRoomCode != null) {
@@ -1794,6 +1835,7 @@ fun MorganWorkspaceScreen(
                     availableChats = allChats,
                     directoryUsers = directoryUsers,
                     onStartMatch = strikePitchViewModel::startMatch,
+                    onSwitchClubKit = strikePitchViewModel::switchMyClubKit,
                     onSendChatMessage = { text, stickerId ->
                         strikePitchViewModel.sendChatMessage(
                             text = text,
@@ -1801,11 +1843,31 @@ fun MorganWorkspaceScreen(
                             stickerId = stickerId
                         )
                     },
+                    onSendReaction = strikePitchViewModel::sendReaction,
                     onSendInviteToChat = { chatId, roomCode ->
                         val cleanCode = com.example.strikepitch.StrikePitchRepository.normalizeCode(roomCode)
                         val strikeMeta = strikePitchUiState.room?.meta?.stadiumEnum?.label ?: "2P Online"
                         viewModel.sendStrikePitchInviteToChat(chatId, cleanCode, metaLabel = strikeMeta)
+                        val targetChat = allChats.firstOrNull { it.id == chatId }
+                        targetChat?.participantIds
+                            ?.filter { it.isNotBlank() && it != viewModel.currentUserId }
+                            ?.forEach { uid ->
+                                strikePitchViewModel.sendDirectInvite(
+                                    targetUid = uid,
+                                    fromName = safeActorName
+                                )
+                            }
                     },
+                    onSendDirectInvite = { targetUid ->
+                        strikePitchViewModel.sendDirectInvite(
+                            targetUid = targetUid,
+                            fromName = safeActorName
+                        )
+                    },
+                    onFinishOnlineMatch = strikePitchViewModel::finishMatch,
+                    onRequestRematch = strikePitchViewModel::requestRematch,
+                    onRecordStats = strikePitchViewModel::recordMatchResult,
+                    onPingMeasured = strikePitchViewModel::updatePingMs,
                     onMinimizeToChat = { isLudoOverlayOpen = false },
                     onLeaveRoom = { strikePitchViewModel.leaveRoom(safeActorName) },
                     onCopyCodeFeedback = { viewModel.emitSnackbar("Room code copied!") },
@@ -2655,6 +2717,19 @@ fun MorganWorkspaceScreen(
                             isLudoOverlayOpen = true
                             if (dotsUiState.activeRoomCode != code) {
                                 dotsViewModel.joinRoom(code, currentUser)
+                            }
+                        }
+                    }
+                    com.example.data.InAppBannerKind.STRIKE_INVITE -> {
+                        val code = item.roomCode.orEmpty().trim().uppercase()
+                        if (code.isNotBlank()) {
+                            isAdminPanelOpen = false
+                            isCreateGroupOpen = false
+                            isGroupInfoOpen = false
+                            selectedGameHub = 4
+                            isLudoOverlayOpen = true
+                            if (strikePitchUiState.activeRoomCode != code) {
+                                strikePitchViewModel.joinRoom(code, currentUser)
                             }
                         }
                     }

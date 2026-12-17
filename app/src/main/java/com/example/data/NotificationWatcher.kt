@@ -786,14 +786,25 @@ object NotificationWatcher {
 
                 val fromName = (snapshot.child("fromName").value as? String)?.trim()
                     ?.takeIf { it.isNotBlank() } ?: "A friend"
-                val gridRaw = (snapshot.child("gridSize").value as? String)?.trim().orEmpty()
-                val gridLabel = com.example.dots.DotsGridSize.fromWire(gridRaw).label
+                val gameType = (snapshot.child("gameType").value as? String)?.trim()?.uppercase().orEmpty()
+                if (gameType == "STRIKE") {
+                    val stadiumRaw = (snapshot.child("stadium").value as? String)?.trim().orEmpty()
+                    val stadiumLabel = com.example.strikepitch.StrikePitchStadium.fromWire(stadiumRaw).label
+                    AppNotificationManager.showStrikePitchRoomNotification(
+                        roomCode = roomCode,
+                        title = "⚽ Strike Pitch Invite from $fromName",
+                        body = "Jump straight into room #$roomCode ($stadiumLabel)"
+                    )
+                } else {
+                    val gridRaw = (snapshot.child("gridSize").value as? String)?.trim().orEmpty()
+                    val gridLabel = com.example.dots.DotsGridSize.fromWire(gridRaw).label
 
-                AppNotificationManager.showDotsRoomNotification(
-                    roomCode = roomCode,
-                    title = "✏️ Dots & Boxes Invite from $fromName",
-                    body = "Jump straight into room #$roomCode ($gridLabel)"
-                )
+                    AppNotificationManager.showDotsRoomNotification(
+                        roomCode = roomCode,
+                        title = "✏️ Dots & Boxes Invite from $fromName",
+                        body = "Jump straight into room #$roomCode ($gridLabel)"
+                    )
+                }
             }
 
             override fun onChildChanged(snapshot: DataSnapshot, previousChildName: String?) = Unit

@@ -45,7 +45,8 @@ enum class InAppBannerKind {
     LUDO_INVITE,
     SNAKES_INVITE,
     CHESS_INVITE,
-    DOTS_INVITE
+    DOTS_INVITE,
+    STRIKE_INVITE
 }
 
 data class InAppNotificationBanner(
@@ -85,6 +86,7 @@ object AppNotificationManager {
     const val EXTRA_OPEN_SNAKES_ROOM = "open_snakes_room"
     const val EXTRA_OPEN_CHESS_ROOM = "open_chess_room"
     const val EXTRA_OPEN_DOTS_ROOM = "open_dots_room"
+    const val EXTRA_OPEN_STRIKE_ROOM = "open_strike_room"
     const val EXTRA_OPEN_APPROVED_UPDATE = "open_approved_update"
 
     private const val GROUP_KEY_MORGAN_CHAT = "morgan_chat_group"
@@ -138,6 +140,10 @@ object AppNotificationManager {
 
     @Volatile
     var currentlyOpenDotsRoomCode: String? = null
+        private set
+
+    @Volatile
+    var currentlyOpenStrikeRoomCode: String? = null
         private set
 
     @Volatile
@@ -266,6 +272,16 @@ object AppNotificationManager {
         }
     }
 
+    fun setCurrentlyOpenStrikeRoom(roomCode: String?) {
+        currentlyOpenStrikeRoomCode = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        if (!currentlyOpenStrikeRoomCode.isNullOrBlank()) {
+            cancelStrikePitchNotification(currentlyOpenStrikeRoomCode!!)
+            if (_inAppBanner.value?.roomCode == currentlyOpenStrikeRoomCode) {
+                _inAppBanner.value = null
+            }
+        }
+    }
+
     fun clearActiveScreenState() {
         currentlyOpenChatId = null
         AppLifecycleTracker.setActiveChat(null)
@@ -273,6 +289,7 @@ object AppNotificationManager {
         currentlyOpenSnakesRoomCode = null
         currentlyOpenChessRoomCode = null
         currentlyOpenDotsRoomCode = null
+        currentlyOpenStrikeRoomCode = null
         _inAppBanner.value = null
     }
 
@@ -1114,6 +1131,78 @@ object AppNotificationManager {
         val ctx = appContext ?: return
         val normalizedCode = roomCode.trim().uppercase()
         val notificationId = 80_000 + (normalizedCode.hashCode() and 0x7FFF)
+        runCatching { NotificationManagerCompat.from(ctx).cancel(notificationId) }
+    }
+
+    fun showStrikePitchRoomNotification(
+        roomCode: String,
+        title: String,
+        body: String
+    ) {
+        val ctx = appContext ?: return
+        val normalizedCode = roomCode.trim().uppercase()
+        if (normalizedCode.isBlank()) return
+        if (isAppInForeground && currentlyOpenStrikeRoomCode == normalizedCode) return
+
+        val safeTitle = title.trim().ifBlank { "⚽ Strike Pitch Invite" }
+        val safeBody = body.trim().ifBlank { "Tap to join Strike Pitch room #$normalizedCode" }
+
+        if (isAppInForeground) {
+            FeedbackManager.playMessageReceived(
+                serverMessageId = "strike_$normalizedCode",
+                conversationId = normalizedCode
+            )
+            _inAppBanner.value = InAppNotificationBanner(
+                id = "strike_${normalizedCode}_${System.currentTimeMillis()}",
+                kind = InAppBannerKind.STRIKE_INVITE,
+                title = safeTitle,
+                body = safeBody,
+                badgeLabel = "#$normalizedCode",
+                roomCode = normalizedCode,
+                timestampMs = System.currentTimeMillis()
+            )
+            return
+        }
+
+        if (!canPostNotifications(ctx)) return
+
+        val openIntent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_STRIKE_ROOM, normalizedCode)
+        }
+        val notificationId = 90_000 + (normalizedCode.hashCode() and 0x7FFF)
+        val openPendingIntent = PendingIntent.getActivity(
+            ctx,
+            notificationId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(ctx, CHANNEL_LUDO_REQUESTS)
+            .setSmallIcon(R.drawable.ic_stat_ludo)
+            .setColor(0xFF4ADE80.toInt())
+            .setContentTitle(safeTitle)
+            .setContentText(safeBody)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
+            .addAction(
+                R.drawable.ic_notif_play,
+                "Join Match",
+                openPendingIntent
+            )
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(ctx).notify(notificationId, notification)
+        }
+    }
+
+    fun cancelStrikePitchNotification(roomCode: String) {
+        val ctx = appContext ?: return
+        val normalizedCode = roomCode.trim().uppercase()
+        val notificationId = 90_000 + (normalizedCode.hashCode() and 0x7FFF)
         runCatching { NotificationManagerCompat.from(ctx).cancel(notificationId) }
     }
 

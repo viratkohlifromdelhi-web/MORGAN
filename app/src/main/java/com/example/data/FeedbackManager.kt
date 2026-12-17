@@ -915,6 +915,76 @@ object FeedbackManager {
         )
     }
 
+    fun playStrikeKick(isPower: Boolean = false, isRemote: Boolean = false) {
+        dispatch(
+            FeedbackEvent(
+                id = "strike_kick_${nextLocalId()}",
+                kind = if (isPower) FeedbackEventKind.GAME_CAPTURE else FeedbackEventKind.GAME_BOARD_LAND,
+                origin = if (isRemote) FeedbackOrigin.REMOTE else FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun playStrikePost() {
+        dispatch(
+            FeedbackEvent(
+                id = "strike_post_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_CHESS_CHECK_LOCAL,
+                origin = FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun playStrikeWall() {
+        dispatch(
+            FeedbackEvent(
+                id = "strike_wall_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_DOTS_LINE,
+                origin = FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun playStrikePowerUp() {
+        dispatch(
+            FeedbackEvent(
+                id = "strike_powerup_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_SPECIAL_LAND,
+                origin = FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun playStrikeGoal(isLocalScore: Boolean = true) {
+        dispatch(
+            FeedbackEvent(
+                id = "strike_goal_${nextLocalId()}",
+                kind = if (isLocalScore) FeedbackEventKind.GAME_MATCH_WIN else FeedbackEventKind.GAME_SPECIAL_LAND,
+                origin = if (isLocalScore) FeedbackOrigin.LOCAL else FeedbackOrigin.REMOTE
+            )
+        )
+    }
+
+    fun playStrikeWhistle() {
+        dispatch(
+            FeedbackEvent(
+                id = "strike_whistle_${nextLocalId()}",
+                kind = FeedbackEventKind.GAME_TURN_LOCAL,
+                origin = FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
+    fun playStrikeFullTime(didWin: Boolean) {
+        dispatch(
+            FeedbackEvent(
+                id = "strike_fulltime_${nextLocalId()}",
+                kind = if (didWin) FeedbackEventKind.GAME_MATCH_WIN else FeedbackEventKind.GAME_INVALID,
+                origin = FeedbackOrigin.LOCAL
+            )
+        )
+    }
+
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private fun runOnMain(block: () -> Unit) {

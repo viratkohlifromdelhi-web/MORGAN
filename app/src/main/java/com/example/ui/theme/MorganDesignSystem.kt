@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,6 +164,7 @@ fun MorganHeaderIconButton(
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .size(buttonSize)
             .clip(CircleShape)
             .morganBounceClick(
@@ -214,6 +216,7 @@ fun MorganHeaderIconButton(
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .size(buttonSize)
             .clip(CircleShape)
             .morganBounceClick(

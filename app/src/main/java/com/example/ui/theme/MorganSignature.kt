@@ -338,7 +338,7 @@ fun Modifier.morganHorizon(c: MorganColors): Modifier = if (c.isCinematicTheme) 
 /**
  * Unified atmospheric header backdrop shared across Home, World, Groups, and Profile.
  * Delegates to [TabHeaderArtwork] so all 4 tabs rotate once per app open across the
- * animated Canvas scenes and any living photo assets in `assets/headers/`.
+ * 6 original built-in themes restored from ARCANE-2.O and infine.
  */
 @Composable
 fun MorganTabHeaderBackdrop(
@@ -365,10 +365,13 @@ fun MorganTabHeaderBackdrop(
 
 /** Wind passes once on entry or a Home replay. Pager position is read only during drawing. */
 @Composable
-internal fun CinematicTabHeaderBackdrop(
+fun CinematicTabHeaderBackdrop(
     colors: MorganColors = MorganTheme.colors,
     replayKey: Int = 0,
     pagerProgress: () -> Float = { 0f },
+    artworkResOverride: Int? = null,
+    moteColorOverride: Color? = null,
+    applyInternalScrims: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val quiet = LocalReducedMotion.current
@@ -380,15 +383,21 @@ internal fun CinematicTabHeaderBackdrop(
         }
     }
     val ink = colors.canvas
-    val moteColor = if (colors.isCinematicTheme) colors.primary else Color(0xFFFFD67A)
+    val moteColor = moteColorOverride ?: if (colors.isCinematicTheme) colors.primary else Color(0xFFFFD67A)
     Box(modifier.graphicsLayer { clip = true }) {
-        HorizonPainting(Modifier.matchParentSize(), androidx.compose.ui.BiasAlignment(.3f, 0f))
-        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
-            0f to ink, .27f to ink.copy(.90f), .55f to ink.copy(.06f), 1f to ink.copy(.22f)
-        )).background(Brush.verticalGradient(
-            0f to ink.copy(.63f), .22f to Color.Transparent, .56f to Color.Transparent,
-            .78f to ink.copy(.87f), 1f to ink
-        )))
+        HorizonPainting(
+            modifier = Modifier.matchParentSize(),
+            alignment = androidx.compose.ui.BiasAlignment(.3f, 0f),
+            artworkResOverride = artworkResOverride
+        )
+        if (applyInternalScrims) {
+            Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+                0f to ink, .27f to ink.copy(.90f), .55f to ink.copy(.06f), 1f to ink.copy(.22f)
+            )).background(Brush.verticalGradient(
+                0f to ink.copy(.63f), .22f to Color.Transparent, .56f to Color.Transparent,
+                .78f to ink.copy(.87f), 1f to ink
+            )))
+        }
         if (!quiet) androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
             val t = wind.value
             if (t >= 1f) return@Canvas
@@ -405,9 +414,13 @@ internal fun CinematicTabHeaderBackdrop(
 }
 
 @Composable
-fun HorizonPainting(modifier: Modifier, alignment: Alignment = Alignment.Center) {
+fun HorizonPainting(
+    modifier: Modifier,
+    alignment: Alignment = Alignment.Center,
+    artworkResOverride: Int? = null
+) {
     val c = MorganTheme.colors
-    val artworkRes = when (c.themeMode) {
+    val artworkRes = artworkResOverride ?: when (c.themeMode) {
         ThemeMode.OAT_LIGHT -> R.drawable.morgan_horizon
         ThemeMode.DOOMSDAY -> R.drawable.morgan_doomsday
         ThemeMode.NARUTO -> R.drawable.morgan_naruto

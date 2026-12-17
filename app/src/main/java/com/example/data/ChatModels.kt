@@ -108,6 +108,44 @@ data class ChessProfileStats(
         get() = if (gamesPlayed <= 0) 0 else ((wins * 100f) / gamesPlayed.toFloat()).toInt().coerceIn(0, 100)
 }
 
+@Keep
+@IgnoreExtraProperties
+@Immutable
+data class StrikePitchMatchSummary(
+    val matchId: String = "",
+    val opponentName: String = "",
+    val result: String = "WIN", // "WIN", "LOSS"
+    val myScore: Int = 0,
+    val opponentScore: Int = 0,
+    val shots: Int = 0,
+    val saves: Int = 0,
+    val stadium: String = "",
+    val formatBadge: String = "FT5",
+    val isOnline: Boolean = false,
+    val playedAtMs: Long = 0L
+)
+
+@Keep
+@IgnoreExtraProperties
+@Immutable
+data class StrikePitchProfileStats(
+    val gamesPlayed: Int = 0,
+    val wins: Int = 0,
+    val losses: Int = 0,
+    val goalsScored: Int = 0,
+    val goalsConceded: Int = 0,
+    val totalShots: Int = 0,
+    val totalSaves: Int = 0,
+    val currentWinStreak: Int = 0,
+    val bestWinStreak: Int = 0,
+    val lastRecordedMatchId: String = "",
+    val recentMatches: List<StrikePitchMatchSummary> = emptyList()
+) {
+    @get:Exclude
+    val winPercent: Int
+        get() = if (gamesPlayed <= 0) 0 else ((wins * 100f) / gamesPlayed.toFloat()).toInt().coerceIn(0, 100)
+}
+
 @Immutable
 @Keep
 @IgnoreExtraProperties
@@ -149,6 +187,7 @@ data class UserProfile(
     val ludoWins: Int = 0,
     val ludoStats: LudoProfileStats = LudoProfileStats(),
     val chessStats: ChessProfileStats = ChessProfileStats(),
+    val strikePitchStats: StrikePitchProfileStats = StrikePitchProfileStats(),
     val role: String = "",
     @get:PropertyName("isAdmin")
     @PropertyName("isAdmin")
@@ -190,8 +229,12 @@ data class UserProfile(
         get() = if (chessStats.eloRating <= 0) chessStats.copy(eloRating = 1000) else chessStats
 
     @get:Exclude
+    val effectiveStrikePitchStats: StrikePitchProfileStats
+        get() = strikePitchStats
+
+    @get:Exclude
     val totalMatchesPlayed: Int
-        get() = effectiveLudoStats.gamesPlayed + effectiveChessStats.gamesPlayed
+        get() = effectiveLudoStats.gamesPlayed + effectiveChessStats.gamesPlayed + effectiveStrikePitchStats.gamesPlayed
 
     @get:Exclude
     val effectiveContactEmail: String

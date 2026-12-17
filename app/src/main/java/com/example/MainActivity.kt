@@ -144,6 +144,7 @@ sealed interface DeepLinkTarget {
     data class OpenSnakesRoom(val roomCode: String) : DeepLinkTarget
     data class OpenChessRoom(val roomCode: String) : DeepLinkTarget
     data class OpenDotsRoom(val roomCode: String) : DeepLinkTarget
+    data class OpenStrikePitchRoom(val roomCode: String) : DeepLinkTarget
 }
 
 class MainActivity : ComponentActivity() {
@@ -195,7 +196,12 @@ class MainActivity : ComponentActivity() {
         val snakesRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_SNAKES_ROOM)?.trim()?.uppercase().orEmpty()
         val chessRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_CHESS_ROOM)?.trim()?.uppercase().orEmpty()
         val dotsRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_DOTS_ROOM)?.trim()?.uppercase().orEmpty()
+        val strikeRoom = intent.getStringExtra(AppNotificationManager.EXTRA_OPEN_STRIKE_ROOM)?.trim()?.uppercase().orEmpty()
         when {
+            strikeRoom.isNotBlank() -> {
+                _pendingDeepLink.value = DeepLinkTarget.OpenStrikePitchRoom(strikeRoom)
+                intent.removeExtra(AppNotificationManager.EXTRA_OPEN_STRIKE_ROOM)
+            }
             chessRoom.isNotBlank() -> {
                 _pendingDeepLink.value = DeepLinkTarget.OpenChessRoom(chessRoom)
                 intent.removeExtra(AppNotificationManager.EXTRA_OPEN_CHESS_ROOM)

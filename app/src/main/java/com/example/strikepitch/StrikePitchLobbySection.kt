@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,14 +27,12 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SportsSoccer
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -42,6 +41,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -65,8 +65,8 @@ import com.example.ui.theme.MorganTheme
 
 /**
  * Native Morgan Games Hub lobby section for **Strike Pitch** (Football Air Hockey).
- * Supports 1P vs 4-tier AI, 2P face-to-face multi-touch, 3 stadium themes, arcade power-ups,
- * and deep club/crest customization via the integrated Strike Pitch arena.
+ * Supports 1P vs 4-tier AI, 2-phone RTDB online rooms, 4 match formats (FT3/FT5/FT7/90s+Golden Goal),
+ * 3 stadium arenas with physics gimmicks, Top-5 clubs + Custom Kit builder, and Arcade Power-Ups.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -74,17 +74,43 @@ fun StrikePitchLobbySection(
     onLaunch: (StrikePitchLaunchConfig) -> Unit,
     lobbyState: StrikePitchLobbyUiState = StrikePitchLobbyUiState(),
     onJoinCodeChanged: (String) -> Unit = {},
-    onCreateOnlineRoom: (stadium: StrikePitchStadium, p1Club: StrikePitchClub, p2Club: StrikePitchClub, powerUps: Boolean) -> Unit = { _, _, _, _ -> },
-    onJoinOnlineRoom: (code: String, preferredClub: StrikePitchClub) -> Unit = { _, _ -> },
+    onCreateOnlineRoom: (
+        stadium: StrikePitchStadium,
+        matchFormat: StrikePitchMatchFormat,
+        p1Club: StrikePitchClub,
+        p2Club: StrikePitchClub,
+        p1Kit: StrikePitchKitStyle,
+        p2Kit: StrikePitchKitStyle,
+        powerUps: Boolean
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onJoinOnlineRoom: (
+        code: String,
+        preferredClub: StrikePitchClub,
+        preferredKit: StrikePitchKitStyle
+    ) -> Unit = { _, _, _ -> },
     onDismissOnlineError: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = MorganTheme.colors
     var selectedStadium by rememberSaveable { mutableStateOf(StrikePitchStadium.CHAMPIONS) }
+    var selectedFormat by rememberSaveable { mutableStateOf(StrikePitchMatchFormat.FIRST_TO_5) }
     var selectedDifficulty by rememberSaveable { mutableStateOf(StrikePitchDifficulty.PRO) }
     var p1Club by rememberSaveable { mutableStateOf(StrikePitchClub.REAL_MADRID) }
     var p2Club by rememberSaveable { mutableStateOf(StrikePitchClub.BARCELONA) }
+    var customTag by rememberSaveable { mutableStateOf("MRG") }
+    var customPaletteIndex by rememberSaveable { mutableIntStateOf(0) }
     var powerUpsEnabled by rememberSaveable { mutableStateOf(true) }
+
+    val customPalette = STRIKE_CUSTOM_KIT_PALETTES[customPaletteIndex.coerceIn(0, STRIKE_CUSTOM_KIT_PALETTES.lastIndex)]
+    val p1Kit = remember(p1Club, customTag, customPalette) {
+        StrikePitchKitStyle.fromClub(
+            club = p1Club,
+            customTag = customTag,
+            customPrimaryHex = customPalette.first,
+            customSecondaryHex = customPalette.second
+        )
+    }
+    val p2Kit = remember(p2Club) { StrikePitchKitStyle.fromClub(p2Club) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -110,7 +136,7 @@ fun StrikePitchLobbySection(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.SportsSoccer,
-                            contentDescription = null,
+                            contentDescription = "Strike Pitch",
                             tint = colors.primary,
                             modifier = Modifier.size(22.dp)
                         )
@@ -125,7 +151,7 @@ fun StrikePitchLobbySection(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Phone-first football air hockey · Online 2P across two phones or solo vs AI",
+                            text = "Native 60fps air hockey · Spin shots, Dash meter & 2P Online",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -136,7 +162,7 @@ fun StrikePitchLobbySection(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("2P Online Phones", "Solo vs AI", "Top 5 Clubs", "Arcade Power-Ups").forEach { tag ->
+                    listOf("60fps Native", "2P Online Voice", "Dash & Spin", "Arcade Power-Ups").forEach { tag ->
                         Surface(
                             shape = CircleShape,
                             color = colors.surfaceElevated,
@@ -157,7 +183,7 @@ fun StrikePitchLobbySection(
             }
         }
 
-        // 2. Choose Your Club (Top 5 Best Clubs for P1 & Opponent / P2)
+        // 2. Choose Your Club & Custom Kit Builder
         MorganTonalCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -177,7 +203,7 @@ fun StrikePitchLobbySection(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "${p1Club.tag} vs ${p2Club.tag}",
+                        text = "${p1Kit.tag} vs ${p2Kit.tag}",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
                         color = colors.primary
                     )
@@ -193,21 +219,25 @@ fun StrikePitchLobbySection(
                 ) {
                     items(StrikePitchClub.entries, key = { "p1_${it.code}" }) { club ->
                         val selected = p1Club == club
+                        val chipPrimary = if (club == StrikePitchClub.CUSTOM) customPalette.first else club.primaryHex
+                        val chipSecondary = if (club == StrikePitchClub.CUSTOM) customPalette.second else club.secondaryHex
                         Surface(
                             onClick = {
                                 FeedbackManager.playUiSelect()
                                 p1Club = club
                             },
                             shape = CircleShape,
-                            color = if (selected) Color(club.primaryHex).copy(alpha = 0.20f) else colors.surfaceElevated,
+                            color = if (selected) Color(chipPrimary).copy(alpha = 0.20f) else colors.surfaceElevated,
                             border = BorderStroke(
                                 width = if (selected) 1.6.dp else 1.dp,
-                                color = if (selected) Color(club.primaryHex) else colors.hairline.copy(alpha = 0.7f)
+                                color = if (selected) Color(chipPrimary) else colors.hairline.copy(alpha = 0.7f)
                             ),
-                            modifier = Modifier.testTag("strike_p1_club_${club.code}")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("strike_p1_club_${club.code}")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -215,15 +245,80 @@ fun StrikePitchLobbySection(
                                     modifier = Modifier
                                         .size(12.dp)
                                         .clip(CircleShape)
-                                        .background(Color(club.primaryHex))
-                                        .border(1.5.dp, Color(club.secondaryHex), CircleShape)
+                                        .background(Color(chipPrimary))
+                                        .border(1.5.dp, Color(chipSecondary), CircleShape)
                                 )
                                 Text(
-                                    text = club.displayName,
+                                    text = if (club == StrikePitchClub.CUSTOM) "Custom (${p1Kit.tag})" else club.displayName,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = if (selected) colors.textPrimary else colors.textSecondary,
                                     maxLines = 1
                                 )
+                            }
+                        }
+                    }
+                }
+
+                if (p1Club == StrikePitchClub.CUSTOM) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceElevated,
+                        border = BorderStroke(1.dp, Color(customPalette.first).copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = customTag,
+                                    onValueChange = { raw ->
+                                        customTag = raw.uppercase().filter { it.isLetterOrDigit() }.take(3)
+                                    },
+                                    singleLine = true,
+                                    label = { Text("3-Letter Tag") },
+                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .width(126.dp)
+                                        .testTag("strike_custom_kit_tag_input")
+                                )
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    items(STRIKE_CUSTOM_KIT_PALETTES.size) { idx ->
+                                        val pair = STRIKE_CUSTOM_KIT_PALETTES[idx]
+                                        val isPicked = customPaletteIndex == idx
+                                        Surface(
+                                            onClick = {
+                                                FeedbackManager.playUiTap()
+                                                customPaletteIndex = idx
+                                            },
+                                            shape = CircleShape,
+                                            color = Color.Transparent,
+                                            border = if (isPicked) BorderStroke(2.dp, colors.primary) else null,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("strike_custom_palette_$idx")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(pair.first))
+                                                        .border(2.5.dp, Color(pair.second), CircleShape)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -237,7 +332,7 @@ fun StrikePitchLobbySection(
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(StrikePitchClub.entries, key = { "p2_${it.code}" }) { club ->
+                    items(StrikePitchClub.standardClubs, key = { "p2_${it.code}" }) { club ->
                         val selected = p2Club == club
                         Surface(
                             onClick = {
@@ -250,10 +345,12 @@ fun StrikePitchLobbySection(
                                 width = if (selected) 1.6.dp else 1.dp,
                                 color = if (selected) Color(club.primaryHex) else colors.hairline.copy(alpha = 0.7f)
                             ),
-                            modifier = Modifier.testTag("strike_p2_club_${club.code}")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("strike_p2_club_${club.code}")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -303,7 +400,7 @@ fun StrikePitchLobbySection(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Play live with a friend on a separate phone using a room code or chat invite",
+                            text = "Play live with Agora Voice, Room DJ & chat on two separate phones",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary
                         )
@@ -330,13 +427,13 @@ fun StrikePitchLobbySection(
                             )
                             IconButton(
                                 onClick = onDismissOnlineError,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "Dismiss error",
                                     tint = colors.textSecondary,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
@@ -344,11 +441,19 @@ fun StrikePitchLobbySection(
                 }
 
                 GradientActionButton(
-                    text = if (lobbyState.isLoading) "Creating Room..." else "Create Online Room · ${p1Club.tag}",
+                    text = if (lobbyState.isLoading) "Creating Room..." else "Create Online Room · ${p1Kit.tag} (${selectedFormat.shortBadge})",
                     onClick = {
                         if (!lobbyState.isLoading) {
                             FeedbackManager.playUiSelect()
-                            onCreateOnlineRoom(selectedStadium, p1Club, p2Club, powerUpsEnabled)
+                            onCreateOnlineRoom(
+                                selectedStadium,
+                                selectedFormat,
+                                p1Club,
+                                p2Club,
+                                p1Kit,
+                                p2Kit,
+                                powerUpsEnabled
+                            )
                         }
                     },
                     modifier = Modifier
@@ -380,7 +485,7 @@ fun StrikePitchLobbySection(
                         keyboardActions = KeyboardActions(
                             onGo = {
                                 if (!lobbyState.isLoading && lobbyState.joinCodeInput.length >= 4) {
-                                    onJoinOnlineRoom(lobbyState.joinCodeInput, p1Club)
+                                    onJoinOnlineRoom(lobbyState.joinCodeInput, p1Club, p1Kit)
                                 }
                             }
                         ),
@@ -399,7 +504,7 @@ fun StrikePitchLobbySection(
                     Button(
                         onClick = {
                             FeedbackManager.playUiSelect()
-                            onJoinOnlineRoom(lobbyState.joinCodeInput, p1Club)
+                            onJoinOnlineRoom(lobbyState.joinCodeInput, p1Club, p1Kit)
                         },
                         enabled = !lobbyState.isLoading && lobbyState.joinCodeInput.length >= 4,
                         shape = RoundedCornerShape(14.dp),
@@ -429,7 +534,7 @@ fun StrikePitchLobbySection(
             }
         }
 
-        // 4. Stadium & AI Difficulty Selector Card
+        // 4. Stadium, Match Format & AI Difficulty Selector Card
         MorganTonalCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -463,6 +568,7 @@ fun StrikePitchLobbySection(
                             ),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 64.dp)
                                 .testTag("strike_stadium_${stadium.wire}")
                         ) {
                             Column(
@@ -493,7 +599,56 @@ fun StrikePitchLobbySection(
                 }
 
                 Text(
-                    text = "AI Difficulty",
+                    text = "${selectedStadium.tagline} · ${selectedStadium.gimmickHint}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(selectedStadium.accentHex)
+                )
+
+                Text(
+                    text = "Match Format",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StrikePitchMatchFormat.entries.forEach { fmt ->
+                        val selected = selectedFormat == fmt
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playUiTap()
+                                selectedFormat = fmt
+                            },
+                            shape = CircleShape,
+                            color = if (selected) colors.primary else colors.surfaceElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) colors.primary else colors.hairline.copy(alpha = 0.7f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("strike_format_${fmt.wire}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = fmt.shortBadge,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp
+                                    ),
+                                    color = if (selected) colors.onPrimary else colors.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "AI Difficulty (1P)",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     color = colors.textPrimary
                 )
@@ -517,7 +672,7 @@ fun StrikePitchLobbySection(
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(36.dp)
+                                .height(48.dp)
                                 .testTag("strike_diff_${tier.wire}")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -559,7 +714,7 @@ fun StrikePitchLobbySection(
                                 color = colors.textPrimary
                             )
                             Text(
-                                text = "Giant Striker · Ice Defence · Goal Barrier",
+                                text = "Giant Striker · Ice Freeze · Goal Wall · Turbo Shot",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary
                             )
@@ -581,18 +736,21 @@ fun StrikePitchLobbySection(
             }
         }
 
-        // 4. Kickoff CTA (same-phone 2P removed; live 2P lives in the Online 2-Player card above)
+        // 5. Instant 1P Kickoff CTA
         GradientActionButton(
-            text = "Kickoff · ${p1Club.tag} vs ${p2Club.tag}",
+            text = "Kickoff · ${p1Kit.tag} vs ${p2Kit.tag} (${selectedFormat.shortBadge})",
             onClick = {
                 FeedbackManager.playUiSelect()
                 onLaunch(
                     StrikePitchLaunchConfig(
                         mode = StrikePitchMode.SOLO_AI,
                         difficulty = selectedDifficulty,
+                        matchFormat = selectedFormat,
                         stadium = selectedStadium,
                         p1Club = p1Club,
                         p2Club = p2Club,
+                        p1Kit = p1Kit,
+                        p2Kit = p2Kit,
                         powerUpsEnabled = powerUpsEnabled,
                         autoStart = true
                     )
@@ -603,41 +761,5 @@ fun StrikePitchLobbySection(
                 .height(52.dp)
                 .testTag("strike_pitch_play_1p_button")
         )
-
-        OutlinedButton(
-            onClick = {
-                FeedbackManager.playUiTap()
-                onLaunch(
-                    StrikePitchLaunchConfig(
-                        mode = StrikePitchMode.SOLO_AI,
-                        difficulty = selectedDifficulty,
-                        stadium = selectedStadium,
-                        p1Club = p1Club,
-                        p2Club = p2Club,
-                        powerUpsEnabled = powerUpsEnabled,
-                        autoStart = false
-                    )
-                )
-            },
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.8f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp)
-                .testTag("strike_pitch_customize_button")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Tune,
-                contentDescription = null,
-                tint = colors.textSecondary,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.size(6.dp))
-            Text(
-                text = "Custom Clubs, Kits & Match Setup",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.textSecondary
-            )
-        }
     }
 }

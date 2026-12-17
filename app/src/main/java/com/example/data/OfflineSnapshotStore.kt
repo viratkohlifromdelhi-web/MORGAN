@@ -958,6 +958,44 @@ object OfflineSnapshotStore {
                     )
                 }
             )
+            val sps = u.effectiveStrikePitchStats
+            put(
+                "strikePitchStats",
+                JSONObject().apply {
+                    put("gp", sps.gamesPlayed)
+                    put("w", sps.wins)
+                    put("l", sps.losses)
+                    put("gs", sps.goalsScored)
+                    put("gc", sps.goalsConceded)
+                    put("sh", sps.totalShots)
+                    put("sv", sps.totalSaves)
+                    put("cs", sps.currentWinStreak)
+                    put("bs", sps.bestWinStreak)
+                    put("lm", sps.lastRecordedMatchId)
+                    put(
+                        "rm",
+                        JSONArray().apply {
+                            sps.recentMatches.take(10).forEach { m ->
+                                put(
+                                    JSONObject().apply {
+                                        put("id", m.matchId)
+                                        put("on", m.opponentName)
+                                        put("r", m.result)
+                                        put("ms", m.myScore)
+                                        put("os", m.opponentScore)
+                                        put("sh", m.shots)
+                                        put("sv", m.saves)
+                                        put("st", m.stadium)
+                                        put("fm", m.formatBadge)
+                                        put("ol", m.isOnline)
+                                        put("at", m.playedAtMs)
+                                    }
+                                )
+                            }
+                        }
+                    )
+                }
+            )
             put("role", u.role)
             put("isAdmin", u.isAdmin)
             put("isSuperAdmin", u.isSuperAdmin)
@@ -1029,6 +1067,47 @@ object OfflineSnapshotStore {
                 recentMatches = recentMatches
             )
         }
+        val spObj = obj.optJSONObject("strikePitchStats")
+        val strikePitchStats = if (spObj == null) {
+            StrikePitchProfileStats()
+        } else {
+            val spArr = spObj.optJSONArray("rm")
+            val spRecent = buildList {
+                if (spArr != null) {
+                    for (i in 0 until spArr.length()) {
+                        val m = spArr.optJSONObject(i) ?: continue
+                        add(
+                            StrikePitchMatchSummary(
+                                matchId = m.optString("id"),
+                                opponentName = m.optString("on"),
+                                result = m.optString("r", "WIN"),
+                                myScore = m.optInt("ms", 0),
+                                opponentScore = m.optInt("os", 0),
+                                shots = m.optInt("sh", 0),
+                                saves = m.optInt("sv", 0),
+                                stadium = m.optString("st"),
+                                formatBadge = m.optString("fm", "FT5"),
+                                isOnline = m.optBoolean("ol", false),
+                                playedAtMs = m.optLong("at", 0L)
+                            )
+                        )
+                    }
+                }
+            }.take(10)
+            StrikePitchProfileStats(
+                gamesPlayed = spObj.optInt("gp", 0),
+                wins = spObj.optInt("w", 0),
+                losses = spObj.optInt("l", 0),
+                goalsScored = spObj.optInt("gs", 0),
+                goalsConceded = spObj.optInt("gc", 0),
+                totalShots = spObj.optInt("sh", 0),
+                totalSaves = spObj.optInt("sv", 0),
+                currentWinStreak = spObj.optInt("cs", 0),
+                bestWinStreak = spObj.optInt("bs", 0),
+                lastRecordedMatchId = spObj.optString("lm"),
+                recentMatches = spRecent
+            )
+        }
         return UserProfile(
             id = uid,
             uid = uid,
@@ -1061,6 +1140,7 @@ object OfflineSnapshotStore {
             ludoWins = stats.gamesWon,
             ludoStats = stats,
             chessStats = chessStats,
+            strikePitchStats = strikePitchStats,
             role = obj.optString("role"),
             isAdmin = obj.optBoolean("isAdmin", false),
             isSuperAdmin = obj.optBoolean("isSuperAdmin", false),

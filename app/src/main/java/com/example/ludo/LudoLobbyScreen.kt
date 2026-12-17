@@ -158,11 +158,18 @@ fun LudoLobbyScreen(
     onStrikePitchJoinCodeChanged: (String) -> Unit = {},
     onStrikePitchCreateRoom: (
         stadium: com.example.strikepitch.StrikePitchStadium,
+        matchFormat: com.example.strikepitch.StrikePitchMatchFormat,
         p1Club: com.example.strikepitch.StrikePitchClub,
         p2Club: com.example.strikepitch.StrikePitchClub,
+        p1Kit: com.example.strikepitch.StrikePitchKitStyle,
+        p2Kit: com.example.strikepitch.StrikePitchKitStyle,
         powerUps: Boolean
-    ) -> Unit = { _, _, _, _ -> },
-    onStrikePitchJoinRoom: (String, com.example.strikepitch.StrikePitchClub) -> Unit = { _, _ -> },
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onStrikePitchJoinRoom: (
+        String,
+        com.example.strikepitch.StrikePitchClub,
+        com.example.strikepitch.StrikePitchKitStyle
+    ) -> Unit = { _, _, _ -> },
     onStrikePitchDismissError: () -> Unit = {},
     onLaunchStrikePitch: (com.example.strikepitch.StrikePitchLaunchConfig) -> Unit = {},
     rivalryBadgeText: String? = null,

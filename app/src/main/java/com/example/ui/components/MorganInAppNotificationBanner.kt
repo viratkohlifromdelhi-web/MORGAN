@@ -127,8 +127,10 @@ fun MorganInAppNotificationBanner(
         val isSnakes = item.kind == InAppBannerKind.SNAKES_INVITE
         val isChess = item.kind == InAppBannerKind.CHESS_INVITE
         val isDots = item.kind == InAppBannerKind.DOTS_INVITE
-        val isGameInvite = isLudo || isSnakes || isChess || isDots
+        val isStrike = item.kind == InAppBannerKind.STRIKE_INVITE
+        val isGameInvite = isLudo || isSnakes || isChess || isDots || isStrike
         val accentStart = when {
+            isStrike -> Color(0xFF4ADE80)
             isChess -> Color(0xFFE6B555)
             isDots -> Color(0xFFE06B58)
             isSnakes -> Color(0xFF34D399)
@@ -136,6 +138,7 @@ fun MorganInAppNotificationBanner(
             else -> colors.primary
         }
         val accentEnd = when {
+            isStrike -> Color(0xFFF5B041)
             isChess -> Color(0xFFB57C2A)
             isDots -> Color(0xFFF29E6E)
             isSnakes -> Color(0xFFF5B041)
@@ -253,7 +256,7 @@ fun MorganInAppNotificationBanner(
                                 .clip(CircleShape)
                                 .background(
                                     Brush.linearGradient(
-                                        if (isSnakes) {
+                                        if (isSnakes || isStrike) {
                                             listOf(Color(0xFF132A23), Color(0xFF0C1A16))
                                         } else {
                                             listOf(Color(0xFF2E2218), Color(0xFF1A1410))
@@ -262,7 +265,12 @@ fun MorganInAppNotificationBanner(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (isChess) {
+                            if (isStrike) {
+                                Text(
+                                    text = "⚽",
+                                    fontSize = 18.sp
+                                )
+                            } else if (isChess) {
                                 Text(
                                     text = "♟️",
                                     fontSize = 18.sp

@@ -138,7 +138,7 @@ class MotionAndLayoutTest {
     }
 
     @Test
-    fun strikePitchLobbyLaunchesSoloAndCustomWithoutLocal2p() {
+    fun strikePitchLobbyLaunchesSoloWithFormatAndCustomKitWithoutLocal2p() {
         val launched = mutableListOf<com.example.strikepitch.StrikePitchLaunchConfig>()
         compose.setContent {
             MorganTheme {
@@ -150,26 +150,26 @@ class MotionAndLayoutTest {
         compose.onNodeWithTag("strike_p1_club_fcb").performScrollTo().performClick()
         compose.onNodeWithTag("strike_p2_club_rma").performScrollTo().performClick()
         compose.onNodeWithTag("strike_stadium_neon").performScrollTo().performClick()
+        compose.onNodeWithTag("strike_format_90s").performScrollTo().performClick()
         compose.onNodeWithTag("strike_diff_world").performScrollTo().performClick()
         compose.onNodeWithTag("strike_pitch_play_1p_button").performScrollTo().performClick()
-        compose.onNodeWithTag("strike_pitch_customize_button").performScrollTo().performClick()
         compose.onNodeWithTag("strike_pitch_play_2p_button").assertDoesNotExist()
         compose.onNodeWithTag("strike_pitch_create_room_button").assertExists()
         compose.waitForIdle()
-        assertEquals(2, launched.size)
+        assertEquals(1, launched.size)
         assertEquals(com.example.strikepitch.StrikePitchMode.SOLO_AI, launched[0].mode)
         assertEquals(com.example.strikepitch.StrikePitchClub.BARCELONA, launched[0].p1Club)
         assertEquals(com.example.strikepitch.StrikePitchClub.REAL_MADRID, launched[0].p2Club)
         assertEquals(com.example.strikepitch.StrikePitchStadium.NEON, launched[0].stadium)
+        assertEquals(com.example.strikepitch.StrikePitchMatchFormat.TIMED_90S, launched[0].matchFormat)
         assertEquals(com.example.strikepitch.StrikePitchDifficulty.WORLD_CLASS, launched[0].difficulty)
         assertTrue(launched[0].autoStart)
-        assertTrue(launched[1].mode == com.example.strikepitch.StrikePitchMode.SOLO_AI)
-        assertEquals(false, launched[1].autoStart)
     }
 
     @Test
     fun strikePitchLobbyOnlineCreateAndJoinCallbacksWork() {
         var createdClub: com.example.strikepitch.StrikePitchClub? = null
+        var createdFormat: com.example.strikepitch.StrikePitchMatchFormat? = null
         var joinedPair: Pair<String, com.example.strikepitch.StrikePitchClub>? = null
         compose.setContent {
             MorganTheme {
@@ -177,17 +177,22 @@ class MotionAndLayoutTest {
                     com.example.strikepitch.StrikePitchLobbySection(
                         onLaunch = {},
                         lobbyState = com.example.strikepitch.StrikePitchLobbyUiState(joinCodeInput = "AB12CD"),
-                        onCreateOnlineRoom = { _, p1, _, _ -> createdClub = p1 },
-                        onJoinOnlineRoom = { code, club -> joinedPair = code to club }
+                        onCreateOnlineRoom = { _, fmt, p1, _, _, _, _ ->
+                            createdClub = p1
+                            createdFormat = fmt
+                        },
+                        onJoinOnlineRoom = { code, club, _ -> joinedPair = code to club }
                     )
                 }
             }
         }
         compose.onNodeWithTag("strike_p1_club_ars").performScrollTo().performClick()
+        compose.onNodeWithTag("strike_format_ft7").performScrollTo().performClick()
         compose.onNodeWithTag("strike_pitch_create_room_button").performScrollTo().performClick()
         compose.onNodeWithTag("strike_pitch_join_room_button").performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(com.example.strikepitch.StrikePitchClub.ARSENAL, createdClub)
+        assertEquals(com.example.strikepitch.StrikePitchMatchFormat.FIRST_TO_7, createdFormat)
         assertEquals("AB12CD", joinedPair?.first)
         assertEquals(com.example.strikepitch.StrikePitchClub.ARSENAL, joinedPair?.second)
     }
@@ -401,5 +406,55 @@ class MotionAndLayoutTest {
         compose.onNodeWithTag("dock_tab_chats").assertIsSelected()
         compose.onNodeWithTag("dock_tab_profile").assertIsDisplayed().performClick()
         assertEquals(com.example.ui.components.WorkspaceNavTab.PROFILE, chosen)
+    }
+
+    @Test
+    fun profileWallpaperStageLeavesClearanceAboveFollowersAndSwitchesThemes() {
+        val currentMode = androidx.compose.runtime.mutableStateOf(com.example.data.ThemeMode.DOOMSDAY)
+        compose.setContent {
+            MorganTheme(themeSettings = com.example.data.ThemeSettings(themeMode = currentMode.value)) {
+                MagazineProfileScreen(
+                    userProfile = com.example.data.UserProfile(
+                        uid = "u1",
+                        displayName = "Morgan Player",
+                        followersCount = 12,
+                        followingCount = 8
+                    ),
+                    privateDetails = null,
+                    recentSessions = emptyList(),
+                    chats = emptyList(),
+                    themeSettings = com.example.data.ThemeSettings(themeMode = currentMode.value),
+                    isUploadingAvatar = false,
+                    isVerifyingGmail = false,
+                    onUploadAvatar = {},
+                    onVerifyGmail = {},
+                    onCheckGmailStatus = {},
+                    onEditProfile = {},
+                    onSelectThemeMode = { currentMode.value = it },
+                    onSignOut = {}
+                )
+            }
+        }
+
+        val titleBounds = compose.onNodeWithText("Profile").fetchSemanticsNode().boundsInRoot
+        val followersBounds = compose.onNodeWithTag("profile_followers_stat").fetchSemanticsNode().boundsInRoot
+        val stageGapPx = followersBounds.top - titleBounds.bottom
+        val minClearancePx = with(compose.density) { 100.dp.toPx() }
+        assertTrue(
+            "Expected >= 100dp wallpaper clearance between Profile title and Followers table, got ${stageGapPx}px",
+            stageGapPx >= minClearancePx
+        )
+
+        compose.onNodeWithTag("profile_theme_quote").assertIsDisplayed()
+        compose.onNodeWithTag("profile_appearance_disclosure").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("profile_theme_naruto_card").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        assertEquals(com.example.data.ThemeMode.NARUTO, currentMode.value)
+        assertEquals(
+            com.example.ui.components.BuiltInHeaderTheme.NARUTO,
+            com.example.ui.components.SessionHeaderManager.activeEntry.value.theme
+        )
     }
 }

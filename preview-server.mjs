@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.PREVIEW_PORT || 3000);
+const PORT = Number(process.env.PREVIEW_PORT || process.env.PORT || 3000);
 
 const APK_CANDIDATES = [
   {

@@ -3359,6 +3359,43 @@ class ChatRepository(
                     )
                 }
             },
+            strikePitchStats = run {
+                val rawSp = get("strikePitchStats") as? Map<*, *>
+                if (rawSp == null) {
+                    StrikePitchProfileStats()
+                } else {
+                    val rawRecent = rawSp["recentMatches"] as? List<*>
+                    val recent = rawRecent?.mapNotNull { item ->
+                        val m = item as? Map<*, *> ?: return@mapNotNull null
+                        StrikePitchMatchSummary(
+                            matchId = m["matchId"]?.toString().orEmpty(),
+                            opponentName = m["opponentName"]?.toString().orEmpty(),
+                            result = m["result"]?.toString().orEmpty().ifBlank { "WIN" },
+                            myScore = (m["myScore"] as? Number)?.toInt() ?: 0,
+                            opponentScore = (m["opponentScore"] as? Number)?.toInt() ?: 0,
+                            shots = (m["shots"] as? Number)?.toInt() ?: 0,
+                            saves = (m["saves"] as? Number)?.toInt() ?: 0,
+                            stadium = m["stadium"]?.toString().orEmpty(),
+                            formatBadge = (m["formatBadge"] ?: m["format"])?.toString().orEmpty().ifBlank { "FT5" },
+                            isOnline = (m["isOnline"] as? Boolean) ?: false,
+                            playedAtMs = (m["playedAtMs"] as? Number)?.toLong() ?: 0L
+                        )
+                    }.orEmpty().take(10)
+                    StrikePitchProfileStats(
+                        gamesPlayed = (rawSp["gamesPlayed"] as? Number)?.toInt() ?: 0,
+                        wins = (rawSp["wins"] as? Number)?.toInt() ?: 0,
+                        losses = (rawSp["losses"] as? Number)?.toInt() ?: 0,
+                        goalsScored = (rawSp["goalsScored"] as? Number)?.toInt() ?: 0,
+                        goalsConceded = (rawSp["goalsConceded"] as? Number)?.toInt() ?: 0,
+                        totalShots = (rawSp["totalShots"] as? Number)?.toInt() ?: 0,
+                        totalSaves = (rawSp["totalSaves"] as? Number)?.toInt() ?: 0,
+                        currentWinStreak = (rawSp["currentWinStreak"] as? Number)?.toInt() ?: 0,
+                        bestWinStreak = (rawSp["bestWinStreak"] as? Number)?.toInt() ?: 0,
+                        lastRecordedMatchId = rawSp["lastRecordedMatchId"]?.toString().orEmpty(),
+                        recentMatches = recent
+                    )
+                }
+            },
             role = safeString("role"),
             isAdmin = safeBoolean("isAdmin"),
             isSuperAdmin = safeBoolean("isSuperAdmin"),

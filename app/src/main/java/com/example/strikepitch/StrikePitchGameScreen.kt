@@ -1,467 +1,1444 @@
 package com.example.strikepitch
 
-import android.annotation.SuppressLint
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.graphics.Color as AndroidColor
-import android.os.Handler
-import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
-import android.webkit.JavascriptInterface
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.Manifest
+import android.content.pm.PackageManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.annotation.Keep
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.WindowCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.data.FeedbackManager
-import com.example.data.feedback.FeedbackEventKind
+import com.example.data.VoiceCallManager
+import com.example.ui.components.GamePlayerActionSheet
+import com.example.ui.components.GameTopBar
+import com.example.ui.components.GameVoiceControlSheet
+import com.example.ui.components.GameVoicePlayer
+import com.example.ui.components.KineticStickerCard
+import com.example.ui.components.KineticStickerPack
+import com.example.ui.components.MorganPillButton
+import com.example.ui.components.MorganTonalCard
+import com.example.ui.components.RoomDjPalette
+import com.example.ui.components.RoomDjSheet
+import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MorganTheme
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
+import com.example.ui.theme.safeCutoutTopPadding
+import com.example.ui.theme.withTabularDigits
+import kotlin.math.abs
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
-import org.json.JSONObject
-
-private const val STRIKE_PITCH_HOST = "strikepitch.morgan.local"
-private const val STRIKE_PITCH_BASE_URL = "https://$STRIKE_PITCH_HOST/index.html"
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
-
-private fun mimeTypeForAssetPath(path: String): String = when {
-    path.endsWith(".html", ignoreCase = true) -> "text/html"
-    path.endsWith(".js", ignoreCase = true) || path.endsWith(".mjs", ignoreCase = true) -> "application/javascript"
-    path.endsWith(".css", ignoreCase = true) -> "text/css"
-    path.endsWith(".svg", ignoreCase = true) -> "image/svg+xml"
-    path.endsWith(".json", ignoreCase = true) || path.endsWith(".webmanifest", ignoreCase = true) -> "application/manifest+json"
-    path.endsWith(".png", ignoreCase = true) -> "image/png"
-    path.endsWith(".woff2", ignoreCase = true) -> "font/woff2"
-    else -> "application/octet-stream"
-}
-
-@Keep
-private class StrikePitchAndroidBridge(
-    private val mainHandler: Handler,
-    private val ioScope: CoroutineScope,
-    private val roomCodeProvider: () -> String,
-    private val roleProvider: () -> StrikePitchOnlineRole,
-    private val repositoryProvider: () -> StrikePitchRepository?,
-    private val onExit: () -> Unit
-) {
-    @JavascriptInterface
-    fun onGameEvent(name: String?, power: Double) {
-        val kind = when (name) {
-            "hit" -> FeedbackEventKind.GAME_BOARD_LAND
-            "post" -> FeedbackEventKind.GAME_CAPTURE
-            "powerup", "goal" -> FeedbackEventKind.GAME_SPECIAL_LAND
-            "fulltime" -> FeedbackEventKind.GAME_MATCH_WIN
-            "whistle" -> FeedbackEventKind.GAME_TURN_LOCAL
-            "ui" -> FeedbackEventKind.UI_CONTACT
-            "wall" -> if (power >= 0.45) FeedbackEventKind.UI_CONTACT else null
-            else -> null
-        } ?: return
-        mainHandler.post {
-            FeedbackManager.dispatchHapticOnly(kind)
-        }
-    }
-
-    @JavascriptInterface
-    fun exitGame() {
-        mainHandler.post(onExit)
-    }
-
-    @JavascriptInterface
-    fun onScreenChanged(@Suppress("UNUSED_PARAMETER") screen: String?) {
-        // Hook available for future telemetry without allocating per frame.
-    }
-
-    @JavascriptInterface
-    fun sendHostState(json: String?) {
-        val repo = repositoryProvider() ?: return
-        val code = roomCodeProvider()
-        if (roleProvider() != StrikePitchOnlineRole.HOST || code.isBlank() || json.isNullOrBlank()) return
-        repo.pushHostState(code, json)
-    }
-
-    @JavascriptInterface
-    fun sendGuestInput(x: Double, y: Double, active: Boolean, seq: Int) {
-        val repo = repositoryProvider() ?: return
-        val code = roomCodeProvider()
-        if (roleProvider() != StrikePitchOnlineRole.GUEST || code.isBlank()) return
-        repo.pushGuestInput(code, x, y, active, seq)
-    }
-
-    @JavascriptInterface
-    fun requestRematch() {
-        val repo = repositoryProvider() ?: return
-        val code = roomCodeProvider()
-        if (roleProvider() != StrikePitchOnlineRole.GUEST || code.isBlank()) return
-        ioScope.launch {
-            repo.requestRematch(code)
-        }
-    }
-}
 
 /**
- * Full-screen hardware-accelerated WebView host for **Strike Pitch**, served strictly from
- * bundled local Android assets (`assets/strike_pitch/`) with optional 2-phone RTDB sync.
+ * Pure native 60fps Jetpack Compose **Strike Pitch** arena supporting both 1P vs 4-tier AI and
+ * 2-phone RTDB online play with Agora Voice, Room DJ, live chat/banter, Dash/Spin shots,
+ * 90s + Golden Goal overtime, Guest bottom-up perspective lock, and Profile stats tracking.
  */
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun StrikePitchGameScreen(
     launchConfig: StrikePitchLaunchConfig,
     onExit: () -> Unit,
+    room: StrikePitchRoom? = null,
+    currentUserId: String = "",
+    currentUserName: String = "Player",
     repository: StrikePitchRepository? = null,
     isRealtimeConnected: Boolean = true,
+    pingMs: Int? = null,
+    onSendChatMessage: (text: String, stickerId: String) -> Unit = { _, _ -> },
+    onSendReaction: (emoji: String) -> Unit = {},
+    onFinishOnlineMatch: (
+        winnerUid: String,
+        p1Score: Int,
+        p2Score: Int,
+        p1Shots: Int,
+        p2Shots: Int,
+        p1Saves: Int,
+        p2Saves: Int,
+        reason: String
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onRequestRematch: () -> Unit = {},
+    onRecordStats: (
+        matchId: String,
+        opponentName: String,
+        myScore: Int,
+        opponentScore: Int,
+        shots: Int,
+        saves: Int,
+        stadiumLabel: String,
+        formatBadge: String,
+        isOnline: Boolean
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onPingMeasured: (Int?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val view = LocalView.current
-    val density = LocalDensity.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val latestOnExit by rememberUpdatedState(onExit)
-    val latestRoomCode by rememberUpdatedState(launchConfig.roomCode)
-    val latestRole by rememberUpdatedState(launchConfig.onlineRole)
-    val latestRepo by rememberUpdatedState(repository)
     val colors = MorganTheme.colors
+    val context = LocalContext.current
+    val latestOnExit by rememberUpdatedState(onExit)
+    val isSoloMode = launchConfig.onlineRole == StrikePitchOnlineRole.NONE
+    val isGuest = launchConfig.onlineRole == StrikePitchOnlineRole.GUEST
+    val isHost = launchConfig.onlineRole == StrikePitchOnlineRole.HOST
+    val roomCode = launchConfig.roomCode
+    val matchSeq = room?.matchSeq ?: 1
 
-    var pageLoaded by remember { mutableStateOf(false) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    val bridgeScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+    var localStadium by remember(launchConfig.stadium) { mutableStateOf(launchConfig.stadium) }
+    var soloRoundNonce by remember { mutableIntStateOf(0) }
+    var isPaused by remember { mutableStateOf(false) }
 
-    val statusTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp().value }.toInt()
-    val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp().value }.toInt()
+    val soundEnabled by FeedbackManager.soundEnabled.collectAsStateWithLifecycle()
+    val hapticsEnabled by FeedbackManager.hapticsEnabled.collectAsStateWithLifecycle()
+    val voiceState by VoiceCallManager.state.collectAsStateWithLifecycle()
+    val localDjState by VoiceCallManager.djState.collectAsStateWithLifecycle()
 
-    val launchUrl = remember(launchConfig) {
-        val mutedFlag = if (FeedbackManager.soundEnabled.value) "0" else "1"
-        val powerFlag = if (launchConfig.powerUpsEnabled) "1" else "0"
-        val autoFlag = if (launchConfig.autoStart) "1" else "0"
-        buildString {
-            append(STRIKE_PITCH_BASE_URL)
-            append("?mode=").append(launchConfig.mode.wire)
-            append("&difficulty=").append(launchConfig.difficulty.wire)
-            append("&theme=").append(launchConfig.stadium.wire)
-            append("&p1Club=").append(launchConfig.p1Club.code)
-            append("&p2Club=").append(launchConfig.p2Club.code)
-            append("&powerups=").append(powerFlag)
-            append("&autostart=").append(autoFlag)
-            append("&muted=").append(mutedFlag)
-            if (launchConfig.onlineRole != StrikePitchOnlineRole.NONE) {
-                append("&online=").append(launchConfig.onlineRole.wire)
-            }
-        }
+    var showVoiceControlSheet by remember { mutableStateOf(false) }
+    var showRoomDjSheet by remember { mutableStateOf(false) }
+    var showChatDrawer by remember { mutableStateOf(false) }
+    var selectedPlayerForAction by remember { mutableStateOf<GameVoicePlayer?>(null) }
+
+    val voiceChannelId = remember(roomCode, isSoloMode) {
+        if (isSoloMode || roomCode.isBlank()) ""
+        else VoiceCallManager.sanitizeChannelId("strike_${roomCode.uppercase()}")
     }
-
-    // Keep system status/navigation icons light while Strike Pitch's dark floodlit pitch is open.
-    val outerIsDark = colors.isDark
-    if (!view.isInEditMode) {
-        DisposableEffect(outerIsDark, view) {
-            val window = view.context.findActivity()?.window
-            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-            controller?.isAppearanceLightStatusBars = false
-            controller?.isAppearanceLightNavigationBars = false
-            onDispose {
-                val restoreLight = !outerIsDark
-                controller?.isAppearanceLightStatusBars = restoreLight
-                controller?.isAppearanceLightNavigationBars = restoreLight
-            }
-        }
+    val isInVoice = voiceChannelId.isNotBlank() && voiceState.isInChannel(voiceChannelId)
+    val roomDjFlow = remember(voiceChannelId, isSoloMode) {
+        if (!isSoloMode && voiceChannelId.isNotBlank()) VoiceCallManager.observeChannelDjState(voiceChannelId)
+        else flowOf(null)
     }
+    val roomDjState by roomDjFlow.collectAsStateWithLifecycle(initialValue = null)
+    val djPalette = RoomDjPalette.forCurrentTheme(isChatMidnight = false)
 
-    BackHandler(enabled = true) {
-        val wv = webViewRef
-        if (wv == null) {
-            latestOnExit()
-        } else {
-            wv.evaluateJavascript("window.__STRIKE_PITCH_BACK__ ? window.__STRIKE_PITCH_BACK__() : false") { result ->
-                if (result == "false" || result == "null" || result.isNullOrBlank()) {
-                    latestOnExit()
-                }
-            }
-        }
+    LaunchedEffect(isInVoice) {
+        FeedbackManager.setVoiceDucking(isInVoice)
     }
-
-    DisposableEffect(lifecycleOwner, webViewRef) {
-        val observer = LifecycleEventObserver { _, event ->
-            val wv = webViewRef ?: return@LifecycleEventObserver
-            when (event) {
-                Lifecycle.Event.ON_PAUSE -> {
-                    wv.evaluateJavascript("window.__STRIKE_PITCH_PAUSE__ && window.__STRIKE_PITCH_PAUSE__()", null)
-                    wv.onPause()
-                }
-                Lifecycle.Event.ON_RESUME -> wv.onResume()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    DisposableEffect(Unit) {
+    DisposableEffect(voiceChannelId) {
         onDispose {
-            bridgeScope.cancel()
-            webViewRef?.let { wv ->
-                wv.removeJavascriptInterface("MorganBridge")
-                wv.stopLoading()
-                wv.loadUrl("about:blank")
-                wv.destroy()
+            if (voiceChannelId.isNotBlank() && VoiceCallManager.state.value.isInChannel(voiceChannelId)) {
+                VoiceCallManager.leaveChannel()
+                FeedbackManager.setVoiceDucking(false)
             }
-            webViewRef = null
         }
     }
 
-    LaunchedEffect(webViewRef, pageLoaded, launchConfig.roomCode, launchConfig.onlineRole, repository) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        val repo = repository ?: return@LaunchedEffect
-        val code = launchConfig.roomCode
-        if (!pageLoaded || code.isBlank()) return@LaunchedEffect
-        when (launchConfig.onlineRole) {
-            StrikePitchOnlineRole.GUEST -> {
-                repo.observeHostState(code).collect { json ->
-                    wv.evaluateJavascript(
-                        "window.__STRIKE_PITCH_NET__&&window.__STRIKE_PITCH_NET__.onHostState(${JSONObject.quote(json)})",
-                        null
-                    )
-                }
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted && voiceChannelId.isNotBlank()) {
+            VoiceCallManager.joinChannel(
+                channelId = voiceChannelId,
+                contextLabel = "Strike Pitch #$roomCode",
+                firebaseUid = currentUserId,
+                displayName = currentUserName.ifBlank { "Player" },
+                defaultSpeaker = true
+            )
+        } else if (!granted) {
+            Toast.makeText(context, "Microphone permission is required for live voice.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun joinVoice() {
+        if (voiceChannelId.isBlank()) return
+        FeedbackManager.playUiTap()
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            VoiceCallManager.joinChannel(
+                channelId = voiceChannelId,
+                contextLabel = "Strike Pitch #$roomCode",
+                firebaseUid = currentUserId,
+                displayName = currentUserName.ifBlank { "Player" },
+                defaultSpeaker = true
+            )
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    // Track chat unread badge & incoming speech pill
+    val messages = room?.chat.orEmpty()
+    var lastSeenChatCount by remember(roomCode) { mutableIntStateOf(messages.size) }
+    LaunchedEffect(showChatDrawer, messages.size) {
+        if (showChatDrawer) lastSeenChatCount = messages.size
+    }
+    val unreadChatCount = (messages.size - lastSeenChatCount).coerceAtLeast(0)
+
+    var activeSpeechPill by remember(roomCode) { mutableStateOf<StrikePitchChatMessage?>(null) }
+    LaunchedEffect(messages.lastOrNull()?.id) {
+        val newest = messages.lastOrNull() ?: return@LaunchedEffect
+        if (!newest.isSystem && newest.senderUid != currentUserId && !showChatDrawer) {
+            activeSpeechPill = newest
+            delay(5_500L)
+            if (activeSpeechPill?.id == newest.id) activeSpeechPill = null
+        }
+    }
+
+    // Floating quick reaction toast
+    var activeReactionBubble by remember(roomCode) { mutableStateOf<Pair<String, String>?>(null) }
+    val latestReactionTs = room?.reactions?.values?.maxOfOrNull { it.timestamp } ?: 0L
+    LaunchedEffect(latestReactionTs) {
+        val newest = room?.reactions?.values?.maxByOrNull { it.timestamp } ?: return@LaunchedEffect
+        if (System.currentTimeMillis() - newest.timestamp < 5_000L) {
+            val senderName = room.players[newest.uid]?.bestName ?: "Player"
+            activeReactionBubble = senderName to newest.emoji
+            delay(2_800L)
+            if (activeReactionBubble?.second == newest.emoji) activeReactionBubble = null
+        }
+    }
+
+    // Opponent connection grace timer (12s grace before showing offline alert)
+    val orderedPlayers = room?.orderedPlayers.orEmpty()
+    val hostPlayer = orderedPlayers.firstOrNull { it.seatIndex == 0 } ?: orderedPlayers.firstOrNull()
+    val guestPlayer = orderedPlayers.firstOrNull { it.seatIndex == 1 } ?: orderedPlayers.getOrNull(1)
+    val opponentPlayer = if (isGuest) hostPlayer else guestPlayer
+    val opponentConnected = if (isSoloMode || opponentPlayer == null) true else room?.connected?.get(opponentPlayer.uid) != false
+    var reconnectGraceSec by remember(roomCode, matchSeq) { mutableIntStateOf(0) }
+    LaunchedEffect(opponentConnected, isSoloMode) {
+        if (!isSoloMode && !opponentConnected) {
+            reconnectGraceSec = 12
+            while (reconnectGraceSec > 0) {
+                delay(1_000L)
+                reconnectGraceSec--
             }
-            StrikePitchOnlineRole.HOST -> {
-                launch {
-                    repo.observeGuestInput(code).collect { input ->
-                        wv.evaluateJavascript(
-                            "window.__STRIKE_PITCH_NET__&&window.__STRIKE_PITCH_NET__.onGuestInput(${input.x},${input.y},${input.active},${input.seq})",
-                            null
-                        )
+        } else {
+            reconnectGraceSec = 0
+        }
+    }
+
+    // Kits & names oriented to local user's perspective (bottom = local player, top = opponent/AI)
+    val bottomKit = if (isGuest) launchConfig.p2Kit else launchConfig.p1Kit
+    val topKit = if (isGuest) launchConfig.p1Kit else launchConfig.p2Kit
+    val bottomName = if (isSoloMode) "You (${bottomKit.tag})" else currentUserName.ifBlank { bottomKit.tag }
+    val topName = if (isSoloMode) "${launchConfig.difficulty.label} AI" else opponentPlayer?.bestName ?: topKit.tag
+
+    // Native Physics Engine (runs on 1P Solo and 2P Host; Guest interpolates Host state)
+    val engine = remember(launchConfig, localStadium, matchSeq, soloRoundNonce) {
+        StrikePitchEngine(
+            mode = launchConfig.mode,
+            difficulty = launchConfig.difficulty,
+            stadium = localStadium,
+            matchFormat = launchConfig.matchFormat,
+            powerUpsEnabled = launchConfig.powerUpsEnabled
+        ).apply { resetMatch() }
+    }
+
+    var snapshot by remember(engine) { mutableStateOf(engine.snapshot()) }
+    var targetGuestSnapshot by remember(roomCode, matchSeq) { mutableStateOf<StrikePitchSnapshot?>(null) }
+    var guestInputSeq by remember(roomCode, matchSeq) { mutableIntStateOf(0) }
+    var guestDashNonce by remember(roomCode, matchSeq) { mutableIntStateOf(0) }
+    var lastGuestInputSentAt by remember { mutableStateOf(0L) }
+
+    fun handleSoundEvent(ev: StrikePitchSoundEvent, state: StrikePitchSnapshot) {
+        when (ev) {
+            StrikePitchSoundEvent.HIT -> FeedbackManager.playStrikeKick(isPower = false)
+            StrikePitchSoundEvent.POWER_HIT -> FeedbackManager.playStrikeKick(isPower = true)
+            StrikePitchSoundEvent.POST -> FeedbackManager.playStrikePost()
+            StrikePitchSoundEvent.WALL -> FeedbackManager.playStrikeWall()
+            StrikePitchSoundEvent.POWERUP -> FeedbackManager.playStrikePowerUp()
+            StrikePitchSoundEvent.WHISTLE -> FeedbackManager.playStrikeWhistle()
+            StrikePitchSoundEvent.GOAL -> {
+                val localScored = if (isGuest) state.lastGoalByP1 == false else state.lastGoalByP1 == true
+                FeedbackManager.playStrikeGoal(isLocalScore = localScored)
+            }
+            StrikePitchSoundEvent.FULLTIME -> {
+                val won = if (isGuest) state.p1Won == false else state.p1Won == true
+                FeedbackManager.playStrikeFullTime(didWin = won)
+            }
+        }
+    }
+
+    // 1P & Host 60Hz Fixed Simulation Loop (+ throttled ~28Hz RTDB state push for Host)
+    LaunchedEffect(engine, isGuest, isPaused) {
+        if (isGuest) {
+            var lastTime = 0L
+            while (true) {
+                withFrameNanos { now ->
+                    if (lastTime == 0L) lastTime = now
+                    val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                    lastTime = now
+                    val target = targetGuestSnapshot
+                    if (target != null) {
+                        val alpha = (dt * 26f).coerceIn(0.22f, 0.92f)
+                        snapshot = StrikePitchEngine.blendSnapshots(snapshot, target, alpha)
                     }
                 }
-                launch {
-                    repo.observeRematchNonce(code)
-                        .distinctUntilChanged()
-                        .drop(1)
-                        .collect { nonce ->
-                            if (nonce > 0L) {
-                                wv.evaluateJavascript(
-                                    "window.__STRIKE_PITCH_NET__&&window.__STRIKE_PITCH_NET__.onRematch()",
-                                    null
-                                )
+            }
+        } else {
+            var lastFrameNs = 0L
+            var lastPushMs = 0L
+            var wireSeq = 0
+            val stepEvents = ArrayList<StrikePitchSoundEvent>(6)
+            while (true) {
+                withFrameNanos { now ->
+                    if (lastFrameNs == 0L) lastFrameNs = now
+                    val dt = (now - lastFrameNs) / 1_000_000_000f
+                    lastFrameNs = now
+                    if (!isPaused) {
+                        stepEvents.clear()
+                        val next = engine.step(dt) { ev -> stepEvents.add(ev) }
+                        snapshot = next
+                        stepEvents.forEach { ev -> handleSoundEvent(ev, next) }
+                        if (isHost && repository != null && roomCode.isNotBlank()) {
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastPushMs >= 34L || next.finished || next.goalCelebrationTimer > 0f) {
+                                lastPushMs = nowMs
+                                wireSeq++
+                                repository.pushHostState(roomCode, next.encodeWire(wireSeq, nowMs))
                             }
                         }
+                    }
                 }
             }
-            StrikePitchOnlineRole.NONE -> Unit
+        }
+    }
+
+    // Host observes Guest input from RTDB
+    LaunchedEffect(isHost, roomCode, repository, engine) {
+        if (!isHost || repository == null || roomCode.isBlank()) return@LaunchedEffect
+        var lastHandledDash = 0
+        repository.observeGuestInput(roomCode).collect { input ->
+            engine.setP2Input(input.x, input.y, input.active)
+            if (input.dashNonce > lastHandledDash) {
+                lastHandledDash = input.dashNonce
+                engine.triggerDash(isP1 = false)
+            }
+            if (input.sentAtMs > 0L) {
+                val rtt = abs(System.currentTimeMillis() - input.sentAtMs).toInt().coerceIn(8, 999)
+                onPingMeasured(rtt)
+            }
+        }
+    }
+
+    // Guest observes Host wire state from RTDB & mirrors sound transitions
+    LaunchedEffect(isGuest, roomCode, repository, matchSeq) {
+        if (!isGuest || repository == null || roomCode.isBlank()) return@LaunchedEffect
+        var lastGoalSeqSeen = 0
+        var wasFinished = false
+        repository.observeHostState(roomCode).collect { raw ->
+            val decoded = StrikePitchSnapshot.decodeWire(raw) ?: return@collect
+            targetGuestSnapshot = decoded
+            if (decoded.hostTimestampMs > 0L) {
+                val rtt = abs(System.currentTimeMillis() - decoded.hostTimestampMs).toInt().coerceIn(8, 999)
+                onPingMeasured(rtt)
+            }
+            if (decoded.goalSeq > lastGoalSeqSeen) {
+                lastGoalSeqSeen = decoded.goalSeq
+                FeedbackManager.playStrikeGoal(isLocalScore = decoded.lastGoalByP1 == false)
+            }
+            if (decoded.finished && !wasFinished) {
+                wasFinished = true
+                FeedbackManager.playStrikeFullTime(didWin = decoded.p1Won == false)
+            }
+        }
+    }
+
+    // Publish online FINISHED status & persist Career Stats once per match
+    var recordedMatchId by remember { mutableStateOf("") }
+    LaunchedEffect(snapshot.finished, room?.meta?.statusEnum, matchSeq, soloRoundNonce) {
+        val isOnlineFinished = !isSoloMode && room?.meta?.statusEnum == StrikePitchRoomStatus.FINISHED
+        if (!snapshot.finished && !isOnlineFinished) return@LaunchedEffect
+
+        val p1Score = if (isOnlineFinished && room != null) room.result.p1Score else snapshot.p1Score
+        val p2Score = if (isOnlineFinished && room != null) room.result.p2Score else snapshot.p2Score
+        val p1Shots = if (isOnlineFinished && room != null) room.result.p1Shots else snapshot.p1Shots
+        val p2Shots = if (isOnlineFinished && room != null) room.result.p2Shots else snapshot.p2Shots
+        val p1Saves = if (isOnlineFinished && room != null) room.result.p1Saves else snapshot.p1Saves
+        val p2Saves = if (isOnlineFinished && room != null) room.result.p2Saves else snapshot.p2Saves
+        val reason = if (isOnlineFinished && room != null && room.result.finishReason.isNotBlank()) {
+            room.result.finishReason
+        } else {
+            snapshot.finishReason.ifBlank { launchConfig.matchFormat.label }
+        }
+
+        if (isHost && snapshot.finished && room?.meta?.statusEnum != StrikePitchRoomStatus.FINISHED) {
+            val winnerUid = if (p1Score >= p2Score) hostPlayer?.uid.orEmpty() else guestPlayer?.uid.orEmpty()
+            onFinishOnlineMatch(winnerUid, p1Score, p2Score, p1Shots, p2Shots, p1Saves, p2Saves, reason)
+        }
+
+        val matchKey = if (isSoloMode) {
+            "sp_solo_${soloRoundNonce}_${launchConfig.matchFormat.wire}_${p1Score}_${p2Score}"
+        } else {
+            "sp_${roomCode}_${matchSeq}_${p1Score}_${p2Score}"
+        }
+        if (recordedMatchId != matchKey) {
+            recordedMatchId = matchKey
+            val myScore = if (isGuest) p2Score else p1Score
+            val oppScore = if (isGuest) p1Score else p2Score
+            val myShots = if (isGuest) p2Shots else p1Shots
+            val mySaves = if (isGuest) p2Saves else p1Saves
+            onRecordStats(
+                matchKey,
+                topName,
+                myScore,
+                oppScore,
+                myShots,
+                mySaves,
+                localStadium.label,
+                launchConfig.matchFormat.shortBadge,
+                !isSoloMode
+            )
+        }
+    }
+
+    // Hardware Back Precedence Fixed: dismiss drawers first, pause in 1P, or show native Leave dialog in 2P
+    BackHandler(enabled = true) {
+        when {
+            selectedPlayerForAction != null -> selectedPlayerForAction = null
+            showVoiceControlSheet -> showVoiceControlSheet = false
+            showRoomDjSheet -> showRoomDjSheet = false
+            showChatDrawer -> showChatDrawer = false
+            isSoloMode && !snapshot.finished -> isPaused = !isPaused
+            else -> latestOnExit()
+        }
+    }
+
+    val voicePlayers = remember(orderedPlayers, room?.meta?.hostUid, currentUserId) {
+        orderedPlayers.map { p ->
+            GameVoicePlayer(
+                uid = p.uid,
+                name = p.bestName,
+                handle = p.username.ifBlank { p.bestName },
+                photoUrl = p.avatarUrl,
+                accentColor = Color(p.kitStyle.primaryHex),
+                isSelf = p.uid == currentUserId,
+                isHost = p.uid == room?.meta?.hostUid
+            )
+        }
+    }
+    LaunchedEffect(voicePlayers) {
+        if (voicePlayers.isNotEmpty()) {
+            VoiceCallManager.registerRoomParticipantUids(voicePlayers.map { it.uid })
+        }
+    }
+
+    val myScore = if (isGuest) snapshot.p2Score else snapshot.p1Score
+    val oppScore = if (isGuest) snapshot.p1Score else snapshot.p2Score
+    val myDashCharge = if (isGuest) snapshot.p2DashCharge else snapshot.p1DashCharge
+    val isMatchFinished = snapshot.finished || (!isSoloMode && room?.meta?.statusEnum == StrikePitchRoomStatus.FINISHED)
+
+    fun triggerLocalDash() {
+        if (isMatchFinished || isPaused) return
+        if (isGuest) {
+            if (myDashCharge >= 1f && repository != null && roomCode.isNotBlank()) {
+                guestDashNonce++
+                guestInputSeq++
+                FeedbackManager.playStrikeKick(isPower = true)
+                repository.pushGuestInput(
+                    roomCode = roomCode,
+                    x = snapshot.p2X,
+                    y = snapshot.p2Y,
+                    active = true,
+                    dashNonce = guestDashNonce,
+                    seq = guestInputSeq
+                )
+            }
+        } else {
+            if (engine.triggerDash(isP1 = true)) {
+                FeedbackManager.playStrikeKick(isPower = true)
+            }
         }
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF04130C))
+            .background(Color(0xFF04110B))
+            .safeCutoutTopPadding(extraTop = 6.dp)
+            .navigationBarsPadding()
     ) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                val mainHandler = Handler(Looper.getMainLooper())
-                WebView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    setBackgroundColor(AndroidColor.parseColor("#04130C"))
-                    overScrollMode = View.OVER_SCROLL_NEVER
-                    isVerticalScrollBarEnabled = false
-                    isHorizontalScrollBarEnabled = false
-                    isHapticFeedbackEnabled = false
-
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        mediaPlaybackRequiresUserGesture = false
-                        setSupportZoom(false)
-                        builtInZoomControls = false
-                        displayZoomControls = false
-                        useWideViewPort = true
-                        loadWithOverviewMode = true
-                        cacheMode = WebSettings.LOAD_DEFAULT
-                        allowFileAccess = false
-                        allowContentAccess = false
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // 1. Unified GameTopBar (Voice, Room DJ, Chat, Stadium Theme, Sound, Haptics, Leave)
+            GameTopBar(
+                titleLabel = "PITCH · ${launchConfig.matchFormat.shortBadge}",
+                voiceChannelId = voiceChannelId.ifBlank { null },
+                voicePlayers = voicePlayers,
+                isSoloMode = isSoloMode,
+                roomDjState = roomDjState,
+                djPalette = djPalette,
+                soundEnabled = soundEnabled,
+                hapticsEnabled = hapticsEnabled,
+                unreadChatCount = unreadChatCount,
+                onBack = {
+                    if (isSoloMode && !isMatchFinished) isPaused = !isPaused else latestOnExit()
+                },
+                onJoinVoice = { joinVoice() },
+                onOpenVoiceSheet = {
+                    showRoomDjSheet = false
+                    showChatDrawer = false
+                    showVoiceControlSheet = true
+                },
+                onOpenRoomDj = {
+                    showVoiceControlSheet = false
+                    showChatDrawer = false
+                    showRoomDjSheet = true
+                },
+                onOpenChat = if (!isSoloMode) {
+                    {
+                        showVoiceControlSheet = false
+                        showRoomDjSheet = false
+                        showChatDrawer = true
                     }
+                } else null,
+                onOpenTheme = {
+                    val all = StrikePitchStadium.entries
+                    localStadium = all[(all.indexOf(localStadium) + 1) % all.size]
+                    Toast.makeText(context, "Stadium: ${localStadium.label}", Toast.LENGTH_SHORT).show()
+                },
+                onToggleSound = { FeedbackManager.setSoundEnabled(!soundEnabled) },
+                onToggleHaptics = { FeedbackManager.setHapticsEnabled(!hapticsEnabled) },
+                onLeaveMatch = { latestOnExit() },
+                applyCutoutPadding = false
+            )
 
-                    addJavascriptInterface(
-                        StrikePitchAndroidBridge(
-                            mainHandler = mainHandler,
-                            ioScope = bridgeScope,
-                            roomCodeProvider = { latestRoomCode },
-                            roleProvider = { latestRole },
-                            repositoryProvider = { latestRepo },
-                            onExit = { latestOnExit() }
-                        ),
-                        "MorganBridge"
-                    )
-
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldInterceptRequest(
-                            view: WebView?,
-                            request: WebResourceRequest?
-                        ): WebResourceResponse? {
-                            val uri = request?.url ?: return null
-                            if (!uri.host.equals(STRIKE_PITCH_HOST, ignoreCase = true)) {
-                                return null
-                            }
-                            val rawPath = uri.path.orEmpty().trimStart('/').ifBlank { "index.html" }
-                            if (rawPath.contains("..")) return null
-                            val assetPath = "strike_pitch/$rawPath"
-                            return try {
-                                val stream = ctx.assets.open(assetPath)
-                                val mime = mimeTypeForAssetPath(assetPath)
-                                val charset = if (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json") || mime.contains("svg")) {
-                                    "UTF-8"
-                                } else {
-                                    null
-                                }
-                                WebResourceResponse(
-                                    mime,
-                                    charset,
-                                    200,
-                                    "OK",
-                                    mapOf("Access-Control-Allow-Origin" to "*"),
-                                    stream
-                                )
-                            } catch (_: Throwable) {
-                                null
-                            }
-                        }
-
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            view?.evaluateJavascript(
-                                "document.documentElement.style.setProperty('--morgan-sat','${statusTopDp}px');" +
-                                    "document.documentElement.style.setProperty('--morgan-sab','${navBottomDp}px');",
-                                null
-                            )
-                            pageLoaded = true
-                        }
-                    }
-
-                    webViewRef = this
-                    loadUrl(launchUrl)
-                }
-            }
-        )
-
-        if (launchConfig.onlineRole != StrikePitchOnlineRole.NONE && !isRealtimeConnected) {
+            // 2. Broadcast Scoreboard + Clock + Live Ping Strip
             Surface(
-                shape = CircleShape,
-                color = Color(0xCC0D1B14),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 8.dp)
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, Color(localStadium.accentHex).copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    CircularProgressIndicator(
-                        color = Color(0xFF57ED9E),
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Text(
-                        text = "Reconnecting…",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFFF1FFF8)
-                    )
+                    // Bottom Player (You)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(Color(bottomKit.primaryHex))
+                                .border(1.5.dp, Color(bottomKit.secondaryHex), CircleShape)
+                        )
+                        Text(
+                            text = bottomName,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    // Center Score + Clock + Ping
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(
+                            text = "$myScore  -  $oppScore",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 18.sp
+                            ).withTabularDigits(),
+                            color = Color(localStadium.accentHex)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val clockLabel = when {
+                                snapshot.isGoldenGoal -> "GOLDEN GOAL"
+                                launchConfig.matchFormat.durationSec > 0 -> {
+                                    val totalSec = snapshot.timeRemainingSec.toInt().coerceAtLeast(0)
+                                    "%d:%02d".format(totalSec / 60, totalSec % 60)
+                                }
+                                else -> "FT${launchConfig.matchFormat.targetGoals}"
+                            }
+                            Text(
+                                text = clockLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                ).withTabularDigits(),
+                                color = if (snapshot.isGoldenGoal) colors.accentGold else colors.textSecondary
+                            )
+                            if (!isSoloMode) {
+                                val pingColor = when {
+                                    !isRealtimeConnected || !opponentConnected -> colors.danger
+                                    (pingMs ?: 40) < 95 -> Color(0xFF4ADE80)
+                                    else -> colors.accentGold
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Wifi,
+                                        contentDescription = "Connection ping",
+                                        tint = pingColor,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = if (!isRealtimeConnected) "Offline" else "${pingMs ?: 28}ms",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ).withTabularDigits(),
+                                        color = pingColor
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Top Player (Opponent / AI)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.End)
+                    ) {
+                        Text(
+                            text = topName,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(Color(topKit.primaryHex))
+                                .border(1.5.dp, Color(topKit.secondaryHex), CircleShape)
+                        )
+                    }
+                }
+            }
+
+            // 3. Reconnecting / Opponent Grace Banner (non-blocking)
+            if (!isSoloMode && (!isRealtimeConnected || !opponentConnected)) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xCC2A1A14),
+                    border = BorderStroke(1.dp, colors.accentGold.copy(alpha = 0.65f)),
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CircularProgressIndicator(color = colors.accentGold, strokeWidth = 2.dp, modifier = Modifier.size(12.dp))
+                        Text(
+                            text = if (!isRealtimeConnected) {
+                                "Reconnecting to match…"
+                            } else {
+                                "Opponent reconnecting (${reconnectGraceSec}s grace)…"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color(0xFFFFF3E0)
+                        )
+                    }
+                }
+            }
+
+            // 3b. Active Power-Up Countdown Badges (shows remaining seconds cleanly)
+            val myBig = if (isGuest) snapshot.p2BigTimer else snapshot.p1BigTimer
+            val myBarrier = if (isGuest) snapshot.p2BarrierTimer else snapshot.p1BarrierTimer
+            val myTurbo = if (isGuest) snapshot.p2TurboTimer else snapshot.p1TurboTimer
+            val myFreezeOnOpp = if (isGuest) snapshot.p1FreezeTimer else snapshot.p2FreezeTimer
+            val activeBuffs = buildList {
+                if (myBig > 0f) add(Triple("BIG", "%.1fs".format(myBig), Color(StrikePitchPowerUpType.GIANT_STRIKER.accentHex)))
+                if (myFreezeOnOpp > 0f) add(Triple("ICE", "%.1fs".format(myFreezeOnOpp), Color(StrikePitchPowerUpType.ICE_FREEZE.accentHex)))
+                if (myBarrier > 0f) add(Triple("WALL", "%.1fs".format(myBarrier), Color(StrikePitchPowerUpType.GOAL_BARRIER.accentHex)))
+                if (myTurbo > 0f) add(Triple("2X", "%.1fs".format(myTurbo), Color(StrikePitchPowerUpType.POWER_SHOT.accentHex)))
+            }
+            if (activeBuffs.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    activeBuffs.forEach { (code, remaining, accentColor) ->
+                        Surface(
+                            shape = CircleShape,
+                            color = accentColor.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = "$code $remaining",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 10.sp
+                                ).withTabularDigits(),
+                                color = accentColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Native 60fps Football Pitch Canvas
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                StrikePitchBoardCanvas(
+                    snapshot = snapshot,
+                    stadium = localStadium,
+                    bottomKit = bottomKit,
+                    topKit = topKit,
+                    isGuestPerspective = isGuest,
+                    isPaused = isPaused || isMatchFinished,
+                    onPointerUpdate = { cx, cy, active ->
+                        if (isGuest) {
+                            val nowMs = System.currentTimeMillis()
+                            if (repository != null && roomCode.isNotBlank() && (!active || nowMs - lastGuestInputSentAt >= 28L)) {
+                                lastGuestInputSentAt = nowMs
+                                guestInputSeq++
+                                repository.pushGuestInput(
+                                    roomCode = roomCode,
+                                    x = cx,
+                                    y = cy,
+                                    active = active,
+                                    dashNonce = guestDashNonce,
+                                    seq = guestInputSeq
+                                )
+                            }
+                        } else {
+                            engine.setP1Input(cx, cy, active)
+                        }
+                    },
+                    onDoubleTapDash = { triggerLocalDash() }
+                )
+            }
+
+            // 5. Bottom Control Bar: Dash Power-Shot Button + Pause (1P) or Quick Banter Emojis (2P)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val dashReady = myDashCharge >= 1f
+                Surface(
+                    onClick = { triggerLocalDash() },
+                    shape = RoundedCornerShape(24.dp),
+                    color = if (dashReady) Color(localStadium.accentHex) else colors.surface,
+                    border = BorderStroke(
+                        1.2.dp,
+                        if (dashReady) Color.White.copy(alpha = 0.6f) else colors.hairline.copy(alpha = 0.6f)
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("strike_pitch_dash_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = "Power Dash",
+                            tint = if (dashReady) Color(0xFF04130C) else Color(localStadium.accentHex),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = if (dashReady) "DASH READY" else "CHARGING",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 10.sp
+                                ),
+                                color = if (dashReady) Color(0xFF04130C) else colors.textPrimary
+                            )
+                            LinearProgressIndicator(
+                                progress = { myDashCharge.coerceIn(0f, 1f) },
+                                color = if (dashReady) Color(0xFF04130C) else Color(localStadium.accentHex),
+                                trackColor = Color.Black.copy(alpha = 0.2f),
+                                modifier = Modifier
+                                    .width(64.dp)
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                    }
+                }
+
+                if (isSoloMode) {
+                    Surface(
+                        onClick = {
+                            FeedbackManager.playUiTap()
+                            isPaused = !isPaused
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("strike_pitch_pause_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = if (isPaused) "Resume" else "Pause",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isPaused) "Resume" else "Pause · Double-tap Pitch to Dash",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            STRIKE_QUICK_EMOJIS.forEach { emoji ->
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            FeedbackManager.playEmojiPop()
+                                            onSendReaction(emoji)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(text = emoji, fontSize = 19.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        if (!pageLoaded) {
+        // Reaction Floating Toast
+        AnimatedVisibility(
+            visible = activeReactionBubble != null,
+            enter = fadeIn() + scaleIn(initialScale = 0.7f),
+            exit = fadeOut() + scaleOut(targetScale = 0.8f),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 104.dp)
+        ) {
+            activeReactionBubble?.let { (sender, emoji) ->
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.2.dp, colors.accentGold.copy(alpha = 0.7f)),
+                    shadowElevation = 8.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(text = emoji, fontSize = 22.sp)
+                        Text(
+                            text = sender,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary
+                        )
+                    }
+                }
+            }
+        }
+
+        // 6-second Speech Pill for Incoming Chat
+        AnimatedVisibility(
+            visible = activeSpeechPill != null && !showChatDrawer,
+            enter = fadeIn() + scaleIn(initialScale = 0.9f),
+            exit = fadeOut() + scaleOut(targetScale = 0.92f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 66.dp, start = 18.dp, end = 18.dp)
+        ) {
+            activeSpeechPill?.let { pill ->
+                Surface(
+                    onClick = { showChatDrawer = true },
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.2.dp, colors.primary.copy(alpha = 0.65f)),
+                    shadowElevation = 10.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "${pill.senderName}:",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = colors.primary
+                        )
+                        Text(
+                            text = if (pill.text.isNotBlank()) pill.text else "Sent a sticker ✨",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 220.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 1P Solo Pause Overlay
+        if (isSoloMode && isPaused && !isMatchFinished) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFF04130C))
+                    .background(Color.Black.copy(alpha = 0.65f)),
+                contentAlignment = Alignment.Center
             ) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                MorganTonalCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp)
                 ) {
-                    CircularProgressIndicator(
-                        color = Color(0xFF57ED9E),
-                        strokeWidth = 3.dp,
-                        modifier = Modifier.size(34.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Match Paused",
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "$bottomName $myScore - $oppScore $topName",
+                            style = MaterialTheme.typography.titleMedium.withTabularDigits(),
+                            color = Color(localStadium.accentHex)
+                        )
+                        MorganPillButton(
+                            text = "Resume Match",
+                            onClick = { isPaused = false },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        MorganPillButton(
+                            text = "Restart Match",
+                            secondary = true,
+                            onClick = {
+                                isPaused = false
+                                soloRoundNonce++
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        MorganPillButton(
+                            text = "Exit to Lobby",
+                            secondary = true,
+                            onClick = { latestOnExit() },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+
+        // Match Finished Podium & Rematch Overlay (1P & 2P Online)
+        if (isMatchFinished) {
+            val didWin = myScore > oppScore
+            val myShots = if (isGuest) (room?.result?.p2Shots?.takeIf { it > 0 } ?: snapshot.p2Shots) else snapshot.p1Shots
+            val oppShots = if (isGuest) snapshot.p1Shots else (room?.result?.p2Shots?.takeIf { it > 0 } ?: snapshot.p2Shots)
+            val mySaves = if (isGuest) (room?.result?.p2Saves?.takeIf { it > 0 } ?: snapshot.p2Saves) else snapshot.p1Saves
+            val oppSaves = if (isGuest) snapshot.p1Saves else (room?.result?.p2Saves?.takeIf { it > 0 } ?: snapshot.p2Saves)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.66f)),
+                contentAlignment = Alignment.Center
+            ) {
+                MorganTonalCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.EmojiEvents,
+                            contentDescription = null,
+                            tint = if (didWin) colors.accentGold else colors.textSecondary,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Text(
+                            text = if (didWin) "You Won! 🏆" else "$topName Won!",
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = colors.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "${bottomKit.tag}  $myScore  -  $oppScore  ${topKit.tag}",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Black
+                            ).withTabularDigits(),
+                            color = Color(localStadium.accentHex)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MatchStatChip("Shots", "$myShots - $oppShots", Modifier.weight(1f))
+                            MatchStatChip("Saves", "$mySaves - $oppSaves", Modifier.weight(1f))
+                        }
+
+                        val myReady = !isSoloMode && room?.result?.rematchReady?.get(currentUserId) == true
+                        val readyCount = if (isSoloMode) 0 else orderedPlayers.count { room?.result?.rematchReady?.get(it.uid) == true }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            MorganPillButton(
+                                text = "Lobby",
+                                secondary = true,
+                                onClick = { latestOnExit() },
+                                height = 48.dp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MorganPillButton(
+                                text = when {
+                                    isSoloMode -> "Play Again"
+                                    myReady -> "Ready ✓ ($readyCount/2)"
+                                    else -> "Rematch"
+                                },
+                                enabled = isSoloMode || !myReady,
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    if (isSoloMode) {
+                                        soloRoundNonce++
+                                    } else {
+                                        onRequestRematch()
+                                    }
+                                },
+                                height = 48.dp,
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .testTag("strike_pitch_rematch_button")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showRoomDjSheet && !isSoloMode) {
+            RoomDjSheet(
+                djUsername = currentUserName.ifBlank { "Player" },
+                roomDjState = if (isInVoice) roomDjState else null,
+                palette = djPalette,
+                onDismiss = { showRoomDjSheet = false }
+            )
+        }
+
+        if (showVoiceControlSheet && !isSoloMode) {
+            GameVoiceControlSheet(
+                channelId = voiceChannelId,
+                players = voicePlayers,
+                isRoomHost = isHost,
+                onDismiss = { showVoiceControlSheet = false }
+            )
+        }
+
+        selectedPlayerForAction?.let { target ->
+            GamePlayerActionSheet(
+                player = target,
+                channelId = voiceChannelId,
+                isInVoice = isInVoice,
+                isRoomHost = isHost,
+                onJoinVoice = { joinVoice() },
+                onDismiss = { selectedPlayerForAction = null }
+            )
+        }
+
+        if (showChatDrawer && !isSoloMode) {
+            StrikePitchInGameChatOverlay(
+                messages = messages,
+                currentUserId = currentUserId,
+                onSendMessage = onSendChatMessage,
+                onDismiss = { showChatDrawer = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MatchStatChip(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceElevated,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.ExtraBold
+                ).withTabularDigits(),
+                color = colors.textPrimary
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun StrikePitchInGameChatOverlay(
+    messages: List<StrikePitchChatMessage>,
+    currentUserId: String,
+    onSendMessage: (text: String, stickerId: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = MorganTheme.colors
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
+    var draft by remember { mutableStateOf("") }
+    var showStickers by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val reversed = remember(messages) { messages.asReversed() }
+
+    LaunchedEffect(reversed.size) {
+        if (reversed.isNotEmpty()) {
+            runCatching { listState.animateScrollToItem(0) }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.48f))
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Surface(
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            color = colors.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(420.dp)
+                .imePadding()
+                .clickable(enabled = false) {}
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text(
-                        text = "Loading Strike Pitch…",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFFF1FFF8)
+                        text = "Match Chat",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = DisplayFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = colors.textPrimary
                     )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close chat", tint = colors.textSecondary)
+                    }
                 }
 
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0x33FFFFFF),
+                LazyColumn(
+                    state = listState,
+                    reverseLayout = true,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(14.dp)
+                        .fillMaxWidth()
+                        .weight(1f)
                 ) {
-                    IconButton(onClick = { latestOnExit() }) {
+                    items(reversed, key = { it.id }) { msg ->
+                        val isMine = msg.senderUid == currentUserId
+                        val align = if (msg.isSystem) Alignment.CenterHorizontally else if (isMine) Alignment.End else Alignment.Start
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = align
+                        ) {
+                            if (msg.isSystem) {
+                                Text(
+                                    text = msg.text,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            } else if (msg.stickerId.isNotBlank()) {
+                                val sticker = KineticStickerPack.all.firstOrNull { it.id == msg.stickerId }
+                                if (sticker != null) {
+                                    KineticStickerCard(
+                                        sticker = sticker,
+                                        compact = true,
+                                        modifier = Modifier.size(80.dp)
+                                    )
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isMine) colors.primary.copy(alpha = 0.22f) else colors.surfaceElevated
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)) {
+                                        if (!isMine) {
+                                            Text(
+                                                text = msg.senderName,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = colors.accentGold
+                                            )
+                                        }
+                                        Text(
+                                            text = msg.text,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showStickers,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(KineticStickerPack.all.take(8), key = { it.id }) { st ->
+                            Box(
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        FeedbackManager.playEmojiPop()
+                                        onSendMessage("", st.id)
+                                        showStickers = false
+                                    }
+                            ) {
+                                KineticStickerCard(sticker = st, compact = true, modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                }
+
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(STRIKE_QUICK_BANTER) { banter ->
+                        Surface(
+                            onClick = {
+                                FeedbackManager.playEmojiPop()
+                                onSendMessage(banter, "")
+                            },
+                            shape = CircleShape,
+                            color = colors.surfaceElevated,
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(banter, style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(onClick = { showStickers = !showStickers }) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Back to Morgan",
-                            tint = Color.White
+                            imageVector = Icons.Rounded.EmojiEmotions,
+                            contentDescription = "Stickers",
+                            tint = if (showStickers) colors.primary else colors.textSecondary
+                        )
+                    }
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it.take(240) },
+                        singleLine = true,
+                        placeholder = { Text("Message match…", style = MaterialTheme.typography.bodySmall) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                val clean = draft.trim()
+                                if (clean.isNotEmpty()) {
+                                    onSendMessage(clean, "")
+                                    draft = ""
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus(force = true)
+                                }
+                            }
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.primary,
+                            unfocusedBorderColor = colors.hairline
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = {
+                            val clean = draft.trim()
+                            if (clean.isNotEmpty()) {
+                                onSendMessage(clean, "")
+                                draft = ""
+                                coroutineScope.launch { runCatching { listState.animateScrollToItem(0) } }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Send",
+                            tint = colors.primary
                         )
                     }
                 }

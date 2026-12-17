@@ -68,9 +68,6 @@ android {
     versionName = appVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    ndk {
-      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-    }
     resourceConfigurations += listOf("en")
     buildConfigField("boolean", "FIREBASE_STORAGE_AUTH", (resolveBuildSecret("FIREBASE_STORAGE_AUTH") == "true").toString())
     buildConfigField("String", "UPDATE_PAGE_URL", "\"$escapedUpdatePageUrl\"")
@@ -104,6 +101,9 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = true
       isShrinkResources = true
+      ndk {
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -112,6 +112,9 @@ android {
     debug {
       isMinifyEnabled = false
       isShrinkResources = false
+      ndk {
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.

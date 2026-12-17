@@ -1092,7 +1092,9 @@ class AdminInspectorRepository(
             override fun onDataChange(snapshot: DataSnapshot) {
                 val list = snapshot.children.mapNotNull { child ->
                     val code = child.key?.trim()?.uppercase().orEmpty()
-                    if (code.isBlank()) return@mapNotNull null
+                    if (code.isBlank() || code.startsWith(com.example.strikepitch.StrikePitchRepository.KEY_PREFIX)) {
+                        return@mapNotNull null
+                    }
                     runCatching { parserRepo.parseRoom(child, code) }.getOrNull()
                 }.sortedByDescending { maxOf(it.meta.lastActivityAt, it.meta.createdAt) }
                 trySend(Result.success(list))

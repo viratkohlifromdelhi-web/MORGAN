@@ -2,8 +2,7 @@ package com.example.ui
 
 import com.example.BuildConfig
 import com.example.ui.theme.morganArrival
-import com.example.ui.components.AnimatedHeaderTheme
-import com.example.ui.components.HeaderEntry
+import com.example.ui.components.BuiltInHeaderTheme
 import com.example.ui.components.MorganLogoBadge
 import com.example.ui.components.SessionHeaderManager
 import com.example.ui.components.TabHeaderArtwork
@@ -20,6 +19,10 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -73,8 +76,10 @@ import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Vibration
@@ -97,6 +102,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -114,11 +120,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -213,6 +222,7 @@ fun MagazineProfileScreen(
     isClearingOfflineCache: Boolean = false,
     onClearOfflineTempCaches: (() -> Unit)? = null,
     onOpenChessHub: () -> Unit = {},
+    onOpenStrikePitchHub: () -> Unit = {},
     followersCount: Int = userProfile?.followersCount ?: 0,
     followingCount: Int = userProfile?.followingCount ?: 0,
     onOpenFollowersSheet: (initialTab: Int) -> Unit = {},
@@ -240,6 +250,14 @@ fun MagazineProfileScreen(
     var isSavingQuickBio by remember { mutableStateOf(false) }
     var selectedReviewMatch by remember { mutableStateOf<com.example.data.ChessMatchSummary?>(null) }
     var avatarPickerError by remember { mutableStateOf<String?>(null) }
+
+    remember(context) {
+        SessionHeaderManager.ensureSessionInitialized(context)
+        true
+    }
+    val availableHeaderEntries by SessionHeaderManager.availableEntries.collectAsStateWithLifecycle()
+    val selectedOverrideEntry by SessionHeaderManager.selectedOverrideEntry.collectAsStateWithLifecycle()
+    val activeHeaderEntry by SessionHeaderManager.activeEntry.collectAsStateWithLifecycle()
 
     val resolvedContactEmail = userProfile?.contactEmail?.takeIf { it.isNotBlank() }
         ?: privateDetails?.gmail?.takeIf { it.isNotBlank() }
@@ -317,7 +335,7 @@ fun MagazineProfileScreen(
                 .padding(bottom = 124.dp + com.example.ui.components.LocalBottomMiniPlayerPadding.current)
                 .testTag("magazine_profile_screen")
         ) {
-            // 1. Compact Header Backdrop (safeTop + 145.dp) fading softly behind the top edge of the Profile card
+            // 1. Open Header Backdrop Stage (safeTop + 296.dp) showcasing the wallpaper cleanly above & behind the frosted Profile/Followers card
             Box(
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -325,9 +343,13 @@ fun MagazineProfileScreen(
                     tabOffset = 3,
                     bottomFadeColor = colors.canvas,
                     selectedTabIndex = selectedTabIndex,
-                    height = 145.dp,
+                    height = 296.dp,
                     extraFadeTail = 0.dp,
                     isDarkSurface = colors.isDark,
+                    fadeStartFraction = 0.72f,
+                    fadeMidFraction = 0.91f,
+                    topScrimScale = 0.65f,
+                    horizontalScrimScale = 0.55f,
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
                 Column(
@@ -386,6 +408,7 @@ fun MagazineProfileScreen(
                             border = BorderStroke(1.dp, adminPillBorder),
                             shadowElevation = 0.dp,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .height(34.dp)
                                 .wrapContentWidth()
                                 .clip(RoundedCornerShape(999.dp))
@@ -442,26 +465,91 @@ fun MagazineProfileScreen(
                         buttonSize = 38.dp,
                         iconSize = 18.dp,
                         onClick = {
-                            onSelectThemeMode(themeSettings.themeMode.next())
+                            val nextMode = themeSettings.themeMode.next()
+                            onSelectThemeMode(nextMode)
+                            SessionHeaderManager.syncWithThemeMode(context, nextMode)
                         },
                         modifier = Modifier.testTag("profile_header_theme_toggle")
                     )
                         }
                     }
                     }
+                    Spacer(modifier = Modifier.height(52.dp))
+
+                    // Editorial theme-matched quote nestled into the left scenic vignette of the stage
+                    val isLightCrescent = !colors.isDark && activeHeaderEntry.theme == BuiltInHeaderTheme.CRESCENT_SKY
+                    val quoteInk = if (isLightCrescent) colors.textPrimary else Color(0xFFF5F0E6)
+                    val quoteShadow = if (isLightCrescent) {
+                        Shadow(color = colors.canvas.copy(alpha = 0.85f), offset = Offset(0f, 1f), blurRadius = 4f)
+                    } else {
+                        Shadow(color = Color(0xD9000000), offset = Offset(0f, 1.5f), blurRadius = 8f)
+                    }
+                    AnimatedContent(
+                        targetState = activeHeaderEntry,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "profile_theme_quote_transition",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .testTag("profile_theme_quote")
+                    ) { entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth(0.74f)
+                                .padding(end = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.5.dp)
+                                    .height(48.dp)
+                                    .clip(CircleShape)
+                                    .background(entry.accentColor.copy(alpha = 0.9f))
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "“${entry.quote}”",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = com.example.ui.theme.MorganEditorial,
+                                        fontStyle = FontStyle.Italic,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 19.sp,
+                                        shadow = quoteShadow
+                                    ),
+                                    color = quoteInk.copy(alpha = 0.94f),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = entry.quoteTag,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.5.sp,
+                                        letterSpacing = 1.1.sp,
+                                        shadow = quoteShadow
+                                    ),
+                                    color = entry.accentColor,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(22.dp))
 
-                    // Profile Body Cards (compact 22.dp gap below title row; header fades smoothly behind card top)
+                    // Profile Body Cards (starts cleanly below scenic stage; translucent hero card blends over wallpaper fade)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-            // 2. Compact Social Identity Hero Card
+            // 2. Frosted Translucent Social Identity Hero Card
             val totalMatchesCount = userProfile?.totalMatchesPlayed ?: ludoMatches
             MorganTonalCard(
-                containerColor = colors.surface,
+                containerColor = colors.surface.copy(alpha = if (colors.isDark) 0.78f else 0.86f),
                 cornerRadius = 20.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -864,7 +952,7 @@ fun MagazineProfileScreen(
 
             SettingsDisclosureRow(
                 title = "Games",
-                subtitle = "Ludo, Chess, Snakes & Dots stats & match history",
+                subtitle = "Ludo, Chess, Strike Pitch, Snakes & Dots stats & match history",
                 expanded = showGames,
                 onClick = { showGames = !showGames },
                 tag = "profile_games_disclosure"
@@ -1224,6 +1312,168 @@ fun MagazineProfileScreen(
                     }
                 }
 
+                // 3d. Persistent Strike Pitch Career Card (W-L, Goals For/Against, Win %, Streak & Recent Matches)
+                val strikeStats = userProfile?.effectiveStrikePitchStats ?: com.example.data.StrikePitchProfileStats()
+                MorganTonalCard(
+                    containerColor = colors.surface,
+                    cornerRadius = 20.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_strike_pitch_stats_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "⚽ Strike Pitch Career",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontFamily = DisplayFontFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "${strikeStats.goalsScored} Goals Scored · ${strikeStats.goalsConceded} Conceded",
+                                    style = MaterialTheme.typography.labelSmall.withTabularDigits(),
+                                    color = colors.textSecondary
+                                )
+                            }
+                            MorganPillButton(
+                                text = "Play →",
+                                onClick = {
+                                    FeedbackManager.playUiTap()
+                                    onOpenStrikePitchHub()
+                                },
+                                modifier = Modifier.testTag("profile_open_strike_pitch_button")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ProfileMetricTile(
+                                value = "${strikeStats.wins}W·${strikeStats.losses}L",
+                                label = "Record",
+                                accentColor = Color(0xFF4ADE80),
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProfileMetricTile(
+                                value = if (strikeStats.gamesPlayed > 0) "${strikeStats.winPercent}%" else "—",
+                                label = "Win Rate",
+                                accentColor = colors.primary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProfileMetricTile(
+                                value = "${strikeStats.bestWinStreak}",
+                                label = "Best Streak",
+                                accentColor = colors.accentGold,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        if (strikeStats.totalShots > 0 || strikeStats.totalSaves > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Total Shots: ${strikeStats.totalShots}",
+                                    style = MaterialTheme.typography.labelSmall.withTabularDigits(),
+                                    color = colors.textSecondary
+                                )
+                                Text(
+                                    text = "Keeper Saves: ${strikeStats.totalSaves}",
+                                    style = MaterialTheme.typography.labelSmall.withTabularDigits(),
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+
+                        if (strikeStats.recentMatches.isNotEmpty()) {
+                            HorizontalDivider(color = colors.hairline, thickness = 0.6.dp)
+                            Text(
+                                text = "RECENT MATCHES",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp
+                                ),
+                                color = colors.textSecondary
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                strikeStats.recentMatches.take(4).forEachIndexed { idx, match ->
+                                    val didWin = match.result.equals("WIN", ignoreCase = true)
+                                    val resColor = if (didWin) Color(0xFF4ADE80) else Color(0xFFFF6B6B)
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = colors.surfaceElevated,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("profile_strike_recent_match_$idx")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = resColor.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = if (didWin) "W" else "L",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                                    color = resColor,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "vs ${match.opponentName.ifBlank { "Opponent" }}",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = colors.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${match.stadium.ifBlank { "Arena" }} · ${match.formatBadge.ifBlank { "FT5" }} · ${if (match.isOnline) "Online" else "1P AI"}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Text(
+                                                text = "${match.myScore} - ${match.opponentScore}",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold)
+                                                    .withTabularDigits(),
+                                                color = resColor
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Play a Strike Pitch match (1P AI or 2P Online) to record goals, streaks & match results.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+
             }
 
             // 4. Guided Set Up Account Progress Card
@@ -1317,6 +1567,7 @@ fun MagazineProfileScreen(
                                     FeedbackManager.playUiSelect()
                                 }
                                 onSelectThemeMode(ThemeMode.ESPRESSO_DARK)
+                                SessionHeaderManager.syncWithThemeMode(context, ThemeMode.ESPRESSO_DARK)
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -1333,6 +1584,7 @@ fun MagazineProfileScreen(
                                     FeedbackManager.playUiSelect()
                                 }
                                 onSelectThemeMode(ThemeMode.OAT_LIGHT)
+                                SessionHeaderManager.syncWithThemeMode(context, ThemeMode.OAT_LIGHT)
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -1346,6 +1598,7 @@ fun MagazineProfileScreen(
                             FeedbackManager.playUiSelect()
                             onSelectThemeMode(picked)
                         }
+                        SessionHeaderManager.syncWithThemeMode(context, picked)
                     }
                     AppearancePillCard(
                         title = "Avengers: Doomsday",
@@ -1458,13 +1711,6 @@ fun MagazineProfileScreen(
             }
 
             // 5.5 Compact Header Theme Switcher (Auto on App Open / Interactive Animated & Custom Photo Headers)
-            remember(context) {
-                SessionHeaderManager.ensureSessionInitialized(context)
-                true
-            }
-            val availableHeaderEntries by SessionHeaderManager.availableEntries.collectAsStateWithLifecycle()
-            val selectedOverrideEntry by SessionHeaderManager.selectedOverrideEntry.collectAsStateWithLifecycle()
-            val activeHeaderEntry by SessionHeaderManager.activeEntry.collectAsStateWithLifecycle()
             val currentHeaderSubtitle = remember(selectedOverrideEntry, activeHeaderEntry) {
                 if (selectedOverrideEntry == null) {
                     "Auto on App Open · ${activeHeaderEntry.displayName}"
@@ -2841,8 +3087,7 @@ private fun AccountSetupDialog(
                     trailingContent = {
                         IconButton(
                             onClick = { openDatePicker() },
-                            enabled = !isSaving,
-                            modifier = Modifier.size(28.dp)
+                            enabled = !isSaving
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.CalendarMonth,

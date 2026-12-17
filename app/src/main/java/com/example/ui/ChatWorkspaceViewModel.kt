@@ -330,7 +330,7 @@ class ChatWorkspaceViewModel(
     fun startRealtimeSync() {
         if (!_realtimeSyncEnabled.compareAndSet(false, true)) return
         viewModelScope.launch {
-            delay(1_800L)
+            delay(900L)
             _profileGateTimeoutElapsed.value = true
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -801,10 +801,7 @@ class ChatWorkspaceViewModel(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
-            initialValue = com.example.data.AppPreloader.cachedChats.value
-                .takeIf { it.isNotEmpty() || !com.example.data.NetworkMonitor.isOnline.value }
-                ?.let { UiState.Success(it) }
-                ?: UiState.Loading
+            initialValue = UiState.Success(com.example.data.AppPreloader.cachedChats.value)
         )
 
     /**

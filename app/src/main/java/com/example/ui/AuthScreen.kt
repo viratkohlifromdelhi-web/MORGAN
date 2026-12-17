@@ -296,8 +296,7 @@ fun AuthScreen(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
-                            onClick = onDismissForcedMessage,
-                            modifier = Modifier.size(32.dp)
+                            onClick = onDismissForcedMessage
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
@@ -422,8 +421,7 @@ fun AuthScreen(
                                 leadingIcon = Icons.Rounded.Lock,
                                 trailingContent = {
                                     IconButton(
-                                        onClick = { signInPasswordVisible = !signInPasswordVisible },
-                                        modifier = Modifier.size(28.dp)
+                                        onClick = { signInPasswordVisible = !signInPasswordVisible }
                                     ) {
                                         Icon(
                                             imageVector = if (signInPasswordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
@@ -510,8 +508,7 @@ fun AuthScreen(
                                 leadingIcon = Icons.Rounded.Lock,
                                 trailingContent = {
                                     IconButton(
-                                        onClick = { signUpPasswordVisible = !signUpPasswordVisible },
-                                        modifier = Modifier.size(28.dp)
+                                        onClick = { signUpPasswordVisible = !signUpPasswordVisible }
                                     ) {
                                         Icon(
                                             imageVector = if (signUpPasswordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
@@ -542,8 +539,7 @@ fun AuthScreen(
                                 leadingIcon = Icons.Rounded.Lock,
                                 trailingContent = {
                                     IconButton(
-                                        onClick = { signUpConfirmVisible = !signUpConfirmVisible },
-                                        modifier = Modifier.size(28.dp)
+                                        onClick = { signUpConfirmVisible = !signUpConfirmVisible }
                                     ) {
                                         Icon(
                                             imageVector = if (signUpConfirmVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
