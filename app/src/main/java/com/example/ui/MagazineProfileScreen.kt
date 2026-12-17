@@ -303,8 +303,6 @@ fun MagazineProfileScreen(
     val soundEnabled by FeedbackManager.soundEnabled.collectAsStateWithLifecycle()
     val hapticsEnabled by FeedbackManager.hapticsEnabled.collectAsStateWithLifecycle()
 
-    val profileHeaderSafeTop = safeCutoutTopPadding(extraTop = 0.dp)
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -319,29 +317,30 @@ fun MagazineProfileScreen(
                 .padding(bottom = 124.dp + com.example.ui.components.LocalBottomMiniPlayerPadding.current)
                 .testTag("magazine_profile_screen")
         ) {
-            // 1. Dedicated, unobstructed Header Showcase Stage (safeTop + 210.dp)
+            // 1. Compact Header Backdrop (safeTop + 145.dp) fading softly behind the top edge of the Profile card
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(profileHeaderSafeTop + 210.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 TabHeaderArtwork(
                     tabOffset = 3,
                     bottomFadeColor = colors.canvas,
                     selectedTabIndex = selectedTabIndex,
-                    height = 210.dp,
+                    height = 145.dp,
                     extraFadeTail = 0.dp,
                     isDarkSurface = colors.isDark,
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .safeCutoutTopPadding(extraTop = 14.dp)
-                        .padding(horizontal = 20.dp)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    // Editorial Header: "Profile" on left, compact Admin (34dp) + Theme Toggle (38dp) on right
-                    Row(
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .safeCutoutTopPadding(extraTop = 14.dp)
+                            .padding(horizontal = 20.dp)
+                    ) {
+                        // Editorial Header: "Profile" on left, compact Admin (34dp) + Theme Toggle (38dp) on right
+                        Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -449,17 +448,16 @@ fun MagazineProfileScreen(
                     )
                         }
                     }
-                    Spacer(modifier = Modifier.height(96.dp))
-                }
-            }
+                    }
+                    Spacer(modifier = Modifier.height(22.dp))
 
-            // Profile Body Cards (begin cleanly AFTER the 210.dp header stage fades into canvas)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
+                    // Profile Body Cards (compact 22.dp gap below title row; header fades smoothly behind card top)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
             // 2. Compact Social Identity Hero Card
             val totalMatchesCount = userProfile?.totalMatchesPlayed ?: ludoMatches
             MorganTonalCard(
@@ -866,7 +864,7 @@ fun MagazineProfileScreen(
 
             SettingsDisclosureRow(
                 title = "Games",
-                subtitle = "Ludo and Chess stats & match history",
+                subtitle = "Ludo, Chess, Snakes & Dots stats & match history",
                 expanded = showGames,
                 onClick = { showGames = !showGames },
                 tag = "profile_games_disclosure"
@@ -1945,6 +1943,8 @@ fun MagazineProfileScreen(
                     color = colors.textSecondary
                 )
             }
+            }
+                }
             }
         }
 

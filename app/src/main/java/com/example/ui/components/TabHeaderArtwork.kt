@@ -839,8 +839,8 @@ fun TabHeaderArtwork(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.55f to Color.Transparent,
-                        0.78f to bottomFadeColor.copy(alpha = 0.65f),
+                        0.52f to Color.Transparent,
+                        0.78f to bottomFadeColor.copy(alpha = 0.72f),
                         1.0f to bottomFadeColor
                     )
                 )
