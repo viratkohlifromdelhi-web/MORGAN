@@ -2,6 +2,8 @@ package com.example.ludo
 
 import android.content.Context
 import android.net.Uri
+import android.view.View
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -70,6 +72,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -93,6 +96,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -404,12 +408,28 @@ fun LudoInGameChatModalSheet(
     onSendTextMessage: (text: String, replyToSender: String, replyToPreview: String) -> Unit
 ) {
     val isExpanded by isChatExpandedFlow.collectAsStateWithLifecycle()
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val focusManager = LocalFocusManager.current
+    val hostKeyboardController = LocalSoftwareKeyboardController.current
+    val hostFocusManager = LocalFocusManager.current
+    val hostView = LocalView.current
+    var modalWindowView by remember { mutableStateOf<View?>(null) }
+    var modalFocusManager by remember { mutableStateOf(hostFocusManager) }
+    var modalKeyboardController by remember { mutableStateOf(hostKeyboardController) }
+
+    fun dismissKeyboardNow() {
+        modalFocusManager.clearFocus(force = true)
+        hostFocusManager.clearFocus(force = true)
+        modalKeyboardController?.hide()
+        hostKeyboardController?.hide()
+        val imm = hostView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        modalWindowView?.windowToken?.let { token ->
+            imm?.hideSoftInputFromWindow(token, 0)
+        }
+        imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
+    }
+
     LaunchedEffect(isExpanded) {
         if (!isExpanded) {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
+            dismissKeyboardNow()
         }
     }
     if (!isExpanded) return
@@ -458,8 +478,7 @@ fun LudoInGameChatModalSheet(
     }
 
     val dismissClean: () -> Unit = {
-        focusManager.clearFocus(force = true)
-        keyboardController?.hide()
+        dismissKeyboardNow()
         onDismiss()
     }
 
@@ -467,8 +486,7 @@ fun LudoInGameChatModalSheet(
 
     DisposableEffect(Unit) {
         onDispose {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
+            dismissKeyboardNow()
         }
     }
 
@@ -482,7 +500,7 @@ fun LudoInGameChatModalSheet(
             withFrameNanos { }
             delay(60L)
             runCatching { inputFocusRequester.requestFocus() }
-            keyboardController?.show()
+            (modalKeyboardController ?: hostKeyboardController)?.show()
         }
     }
 
@@ -516,6 +534,24 @@ fun LudoInGameChatModalSheet(
             .padding(top = safeTop)
             .testTag("ludo_chat_drawer")
     ) {
+        val sheetView = LocalView.current
+        val sheetFocusManager = LocalFocusManager.current
+        val sheetKeyboardController = LocalSoftwareKeyboardController.current
+        SideEffect {
+            modalWindowView = sheetView
+            modalFocusManager = sheetFocusManager
+            modalKeyboardController = sheetKeyboardController
+        }
+        BackHandler(enabled = true) { dismissClean() }
+        DisposableEffect(Unit) {
+            onDispose {
+                sheetFocusManager.clearFocus(force = true)
+                sheetKeyboardController?.hide()
+                val imm = sheetView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(sheetView.windowToken, 0)
+                dismissKeyboardNow()
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()

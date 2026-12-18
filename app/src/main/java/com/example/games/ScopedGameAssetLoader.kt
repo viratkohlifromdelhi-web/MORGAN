@@ -92,6 +92,8 @@ object ScopedGameAssetLoader {
                 }
                 onProgress(0.92f, "Loading chess move & capture audio…")
                 withContext(Dispatchers.IO) {
+                    runCatching { GameHaptics.warmUp(appCtx) }
+                    runCatching { GameSoundEngine.warmUp(appCtx) }
                     runCatching { FeedbackManager.ensureSoundPoolLoadedAsync(appCtx) }
                 }
                 onProgress(1f, "Chess board ready")
@@ -114,6 +116,8 @@ object ScopedGameAssetLoader {
                 }
                 onProgress(0.90f, "Loading dice & capture SFX…")
                 withContext(Dispatchers.IO) {
+                    runCatching { GameHaptics.warmUp(appCtx) }
+                    runCatching { GameSoundEngine.warmUp(appCtx) }
                     runCatching { FeedbackManager.ensureSoundPoolLoadedAsync(appCtx) }
                 }
                 onProgress(1f, "Ludo arena ready")
@@ -144,6 +148,8 @@ object ScopedGameAssetLoader {
                 }
                 onProgress(0.94f, "Loading ladder & serpent SFX…")
                 withContext(Dispatchers.IO) {
+                    runCatching { GameHaptics.warmUp(appCtx) }
+                    runCatching { GameSoundEngine.warmUp(appCtx) }
                     runCatching { FeedbackManager.ensureSoundPoolLoadedAsync(appCtx) }
                 }
                 onProgress(1f, "Board ready")
@@ -158,6 +164,8 @@ object ScopedGameAssetLoader {
                 }
                 onProgress(0.82f, "Loading line & claim audio…")
                 withContext(Dispatchers.IO) {
+                    runCatching { GameHaptics.warmUp(appCtx) }
+                    runCatching { GameSoundEngine.warmUp(appCtx) }
                     runCatching { FeedbackManager.ensureSoundPoolLoadedAsync(appCtx) }
                 }
                 onProgress(1f, "Grid ready")
@@ -197,6 +205,8 @@ object ScopedGameAssetLoader {
                 }
                 onProgress(0.88f, "Loading peg-tick & chime SFX…")
                 withContext(Dispatchers.IO) {
+                    runCatching { GameHaptics.warmUp(appCtx) }
+                    runCatching { GameSoundEngine.warmUp(appCtx) }
                     runCatching { FeedbackManager.ensureSoundPoolLoadedAsync(appCtx) }
                 }
                 onProgress(1f, "Wheel ready")
@@ -224,6 +234,7 @@ object ScopedGameAssetLoader {
             MorganGameKind.DOTS -> Unit
             MorganGameKind.TRUTH_DARE -> Unit
         }
+        runCatching { GameSoundEngine.stopAllStreams() }
         runCatching { FeedbackManager.releaseGameAudioStreams() }
     }
 }

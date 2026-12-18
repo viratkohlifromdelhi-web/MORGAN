@@ -180,10 +180,11 @@ internal fun LudoClassicArenaPanel(
     isLocalVoiceMuted: Boolean,
     tumblingSeat: Int?,
     tumblingDisplayFace: Int,
+    lastAnimatedRollId: Long = 0L,
     lastRolledFaceBySeat: Map<Int, Int>,
     rollCalloutBySeat: Map<Int, LudoDiceCallout>,
     diceTumbleUntilElapsedMs: Long,
-    diceTumbleDurationMs: Int = 520,
+    diceTumbleDurationMs: Int = 440,
     onMotionChanged: (Boolean) -> Unit,
     onRollDice: () -> Unit,
     onTokenTapped: (Int) -> Unit,
@@ -220,14 +221,18 @@ internal fun LudoClassicArenaPanel(
     var showEmojiPopover by remember { mutableStateOf(false) }
     var lastEmojiSentMs by remember { mutableLongStateOf(0L) }
 
-    // Active dice state synchronized with game.lastRoll.rollId for BOTH local and remote players
+    // Active dice state synchronized with game.lastRoll.rollId + 0ms optimistic local roll (zero spoilers)
     val activeDiceSeat = tumblingSeat ?: game.turnSeat
     val activeDicePalette = theme.seatPalette(activeDiceSeat)
     val isDiceTumbling = tumblingSeat != null
+    val isLocalRollPending = boardState.isDiceRollingOptimistic
+    val hasAnimatedCurrentRoll = game.lastRoll.rollId == 0L || game.lastRoll.rollId == lastAnimatedRollId
+    val hasRolled = game.phase != LudoGamePhase.ROLL && hasAnimatedCurrentRoll
     val displayedDiceFace = when {
         isDiceTumbling -> tumblingDisplayFace
-        game.diceValue in 1..6 -> game.diceValue
-        else -> lastRolledFaceBySeat[activeDiceSeat] ?: 1
+        game.phase == LudoGamePhase.ROLL -> 0
+        hasRolled -> lastRolledFaceBySeat[activeDiceSeat] ?: 0
+        else -> lastRolledFaceBySeat[activeDiceSeat] ?: 0
     }
 
     Column(
@@ -289,6 +294,7 @@ internal fun LudoClassicArenaPanel(
                 boardTheme = theme,
                 roomKey = "${boardState.activeRoomCode.orEmpty()}_${game.matchId}",
                 diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                optimisticMoveKey = boardState.optimisticMoveKey,
                 onMotionChanged = onMotionChanged,
                 pauseIdleAnimations = isChatExpanded,
                 modifier = Modifier.size(boardSize)
@@ -550,6 +556,9 @@ internal fun LudoClassicArenaPanel(
                 activeSeatPalette = activeDicePalette,
                 canRoll = isMyRollPhase && !isMatchFinished && !boardState.isSubmitting,
                 isRolling = isDiceTumbling,
+                hasRolled = hasRolled,
+                rollId = game.lastRoll.rollId,
+                isLocalRollPending = isLocalRollPending,
                 tumbleDurationMs = diceTumbleDurationMs,
                 pauseIdleAnimations = isChatExpanded,
                 onRollDice = onRollDice,
@@ -1284,11 +1293,15 @@ private fun ClassicArenaCenterDiceTray(
     activeSeatPalette: LudoSeatPalette,
     canRoll: Boolean,
     isRolling: Boolean,
-    tumbleDurationMs: Int = 520,
+    hasRolled: Boolean = diceValue in 1..6,
+    rollId: Long = 0L,
+    isLocalRollPending: Boolean = false,
+    tumbleDurationMs: Int = 440,
     pauseIdleAnimations: Boolean,
     onRollDice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val view = androidx.compose.ui.platform.LocalView.current
     val glowPulse = if (canRoll && !pauseIdleAnimations) {
         val t = rememberInfiniteTransition(label = "classic_dice_ready_pulse")
         t.animateFloat(
@@ -1306,12 +1319,13 @@ private fun ClassicArenaCenterDiceTray(
 
     Surface(
         onClick = {
-            if (canRoll) {
-                FeedbackManager.dispatchUi(FeedbackEventKind.GAME_DICE_ROLL_REQUEST)
+            if (canRoll && !isRolling && !isLocalRollPending) {
+                com.example.games.GameHaptics.onDiceTap(view)
+                com.example.games.GameSoundEngine.play(com.example.games.GameSoundEngine.GameSfxCue.DICE_SHAKE)
                 onRollDice()
             }
         },
-        enabled = canRoll,
+        enabled = canRoll && !isRolling && !isLocalRollPending,
         shape = RoundedCornerShape(14.dp),
         color = Color(0xFFF6E9E4),
         border = BorderStroke(
@@ -1343,7 +1357,7 @@ private fun ClassicArenaCenterDiceTray(
             contentAlignment = Alignment.Center
         ) {
             Ludo3DTumbleDice(
-                diceValue = diceValue.coerceIn(1, 6),
+                diceValue = diceValue,
                 isRolling = isRolling,
                 canRoll = canRoll,
                 accentColor = activeSeatPalette.primary,
@@ -1355,6 +1369,9 @@ private fun ClassicArenaCenterDiceTray(
                 tintBody = true,
                 pauseIdleAnimations = pauseIdleAnimations,
                 tumbleDurationMs = tumbleDurationMs,
+                hasRolled = hasRolled,
+                rollId = rollId,
+                isLocalRollPending = isLocalRollPending,
                 onRoll = onRollDice
             )
         }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -40,25 +41,36 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.FeedbackManager
 import com.example.data.feedback.FeedbackEvent
 import com.example.data.feedback.FeedbackEventKind
 import com.example.data.feedback.FeedbackOrigin
+import com.example.games.GameHaptics
+import com.example.games.GameSoundEngine
 import com.example.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -68,6 +80,7 @@ import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 internal data class HexTileQuad(
@@ -308,16 +321,26 @@ fun HexLudoBoardCanvas(
     boardTheme: LudoBoardTheme = LudoBoardTheme.ROYAL_CLASSIC,
     roomKey: String = game.matchId,
     diceTumbleUntilElapsedMs: Long = 0L,
+    optimisticMoveKey: String? = null,
     onMotionChanged: (Boolean) -> Unit = {},
     pauseIdleAnimations: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val latestView by rememberUpdatedState(view)
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val reducedMotion = LocalReducedMotion.current
     val anchorSeat = (mySeat ?: 0).mod(6)
 
-    val pulseProgress: Float = if (pauseIdleAnimations || reducedMotion) {
-        0.5f
+    LaunchedEffect(context) {
+        GameSoundEngine.warmUp(context)
+        GameHaptics.warmUp(context)
+    }
+
+    val pulseProgressState: State<Float> = if (pauseIdleAnimations || reducedMotion) {
+        remember { mutableStateOf(0.5f) }
     } else {
         val transition = rememberInfiniteTransition(label = "hex_ludo_pulse")
         transition.animateFloat(
@@ -328,7 +351,7 @@ fun HexLudoBoardCanvas(
                 repeatMode = RepeatMode.Reverse
             ),
             label = "hex_pulse"
-        ).value
+        )
     }
 
     // Pinch-to-zoom (1.0f..1.8f) + pan + double-tap reset
@@ -354,6 +377,8 @@ fun HexLudoBoardCanvas(
     val latestGame by rememberUpdatedState(game)
     val latestOnTokenTapped by rememberUpdatedState(onTokenTapped)
     val latestDiceTumbleUntilMs by rememberUpdatedState(diceTumbleUntilElapsedMs)
+    val latestOptimisticMoveKey by rememberUpdatedState(optimisticMoveKey)
+    var lastLocallyAnimatedMoveKey by remember(roomKey) { mutableStateOf("") }
 
     LaunchedEffect(roomKey, canonicalSeq, tokenSignature) {
         val target = latestServerTokens
@@ -369,6 +394,14 @@ fun HexLudoBoardCanvas(
         if (isRoomReset) {
             lastAnimatedSeq = 0L
         }
+        val optKey = latestOptimisticMoveKey
+        if (!optKey.isNullOrBlank() &&
+            optKey == lastLocallyAnimatedMoveKey &&
+            target == committedTarget
+        ) {
+            if (action.seq > lastAnimatedSeq) lastAnimatedSeq = action.seq
+            return@LaunchedEffect
+        }
         if (target == displayedTokens && target == committedTarget) {
             if (action.seq > lastAnimatedSeq) lastAnimatedSeq = action.seq
             return@LaunchedEffect
@@ -376,6 +409,9 @@ fun HexLudoBoardCanvas(
         if (target == committedTarget && hopJob?.isActive == true) {
             if (action.seq > lastAnimatedSeq) lastAnimatedSeq = action.seq
             return@LaunchedEffect
+        }
+        if (!optKey.isNullOrBlank()) {
+            lastLocallyAnimatedMoveKey = optKey
         }
         val previousHopJob = hopJob
         if (isRoomReset) {
@@ -414,6 +450,7 @@ fun HexLudoBoardCanvas(
                     } else {
                         FeedbackOrigin.REMOTE
                     }
+                    val isLocalMove = moveOrigin == FeedbackOrigin.LOCAL
                     var working = startTokens.toMutableMap()
                     val path = LudoEngine.computeStepPath(action.fromStep, action.toStep)
                     for (i in 0 until (path.size - 1).coerceAtLeast(1)) {
@@ -421,9 +458,11 @@ fun HexLudoBoardCanvas(
                         val sTo = path.getOrElse(i + 1) { action.toStep }
                         activeHop = HexActiveHop(action.seat, action.tokenIdx, sFrom, sTo)
                         hopProgress.snapTo(0f)
+                        GameSoundEngine.playTokenHop(i, isRemote = !isLocalMove)
+                        if (isLocalMove) GameHaptics.onTileHop(latestView)
                         hopProgress.animateTo(
                             targetValue = 1f,
-                            animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                            animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)
                         )
                         val seatList = working[action.seat]?.toMutableList()
                             ?: MutableList(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
@@ -443,6 +482,17 @@ fun HexLudoBoardCanvas(
                         }
                     }
                     activeHop = null
+                    when {
+                        action.type == LudoActionType.CAPTURE -> {
+                            GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_CAPTURE, isRemote = !isLocalMove)
+                            if (isLocalMove) GameHaptics.onMajorEvent(latestView)
+                        }
+                        action.toStep == LudoEngine.SIX_HOME_STEP -> {
+                            GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_HOME, isRemote = !isLocalMove)
+                            if (isLocalMove) GameHaptics.onMajorEvent(latestView)
+                        }
+                        else -> if (isLocalMove) GameHaptics.onLineOrMove(latestView)
+                    }
                     val landKind = when {
                         action.type == LudoActionType.CAPTURE -> FeedbackEventKind.GAME_CAPTURE
                         action.toStep == LudoEngine.SIX_HOME_STEP -> FeedbackEventKind.GAME_SPECIAL_LAND
@@ -591,6 +641,7 @@ fun HexLudoBoardCanvas(
                                 }
                             }
                             if (bestIdx != null) {
+                                GameHaptics.onLineOrMove(latestView)
                                 FeedbackManager.dispatchUi(FeedbackEventKind.GAME_TOKEN_SELECT)
                                 latestOnTokenTapped(bestIdx)
                                 return@detectTapGestures
@@ -605,6 +656,7 @@ fun HexLudoBoardCanvas(
                                         seatSteps.getOrElse(idx) { LudoEngine.BASE_STEP } == LudoEngine.BASE_STEP
                                     }
                                     if (firstBase != null) {
+                                        GameHaptics.onLineOrMove(latestView)
                                         FeedbackManager.dispatchUi(FeedbackEventKind.GAME_TOKEN_SELECT)
                                         latestOnTokenTapped(firstBase)
                                     }
@@ -616,6 +668,56 @@ fun HexLudoBoardCanvas(
                     )
                 }
 
+            val boardSizeInt = boardWidthPx.roundToInt().coerceAtLeast(0)
+            val cachedHexBoardBitmap = remember(
+                boardSizeInt,
+                boardTheme,
+                anchorSeat,
+                leftSeats,
+                density,
+                layoutDirection
+            ) {
+                if (boardSizeInt >= 60) {
+                    renderStaticHexBoardBitmap(
+                        sizePx = boardSizeInt,
+                        geom = geometry,
+                        boardTheme = boardTheme,
+                        leftSeats = leftSeats,
+                        density = density,
+                        layoutDirection = layoutDirection
+                    )
+                } else {
+                    null
+                }
+            }
+
+            // Static cached hexagonal board layer — zero redraws during token hops or pulses
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = zoomScale
+                        scaleY = zoomScale
+                        translationX = panOffset.x
+                        translationY = panOffset.y
+                    }
+            ) {
+                val bmp = cachedHexBoardBitmap
+                if (bmp != null) {
+                    drawImage(
+                        image = bmp,
+                        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
+                    )
+                } else {
+                    drawHexBoardBackground(
+                        geom = geometry,
+                        boardTheme = boardTheme,
+                        leftSeats = leftSeats
+                    )
+                }
+            }
+
+            // Dynamic tokens + landing guides layer — reads pulseProgressState & hopProgress strictly in DrawScope
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
@@ -627,18 +729,14 @@ fun HexLudoBoardCanvas(
                         translationY = panOffset.y
                     }
             ) {
-                drawHexBoardBackground(
-                    geom = geometry,
-                    boardTheme = boardTheme,
-                    leftSeats = leftSeats
-                )
+                val pulseNow = pulseProgressState.value
                 drawHexValidLandingGuides(
                     geom = geometry,
                     game = game,
                     mySeat = mySeat,
                     canSelectToken = canSelectToken,
                     validSet = validSet,
-                    pulse = pulseProgress,
+                    pulse = pulseNow,
                     boardTheme = boardTheme
                 )
                 drawHexTokens(
@@ -650,12 +748,38 @@ fun HexLudoBoardCanvas(
                     validSet = validSet,
                     activeHop = activeHop,
                     hopProgress = hopProgress.value,
-                    pulse = pulseProgress,
+                    pulse = pulseNow,
                     boardTheme = boardTheme
                 )
             }
         }
     }
+}
+
+private fun renderStaticHexBoardBitmap(
+    sizePx: Int,
+    geom: HexLudoGeometry,
+    boardTheme: LudoBoardTheme,
+    leftSeats: Set<Int>,
+    density: Density,
+    layoutDirection: LayoutDirection
+): ImageBitmap {
+    val bitmap = ImageBitmap(sizePx, sizePx)
+    val composeCanvas = ComposeCanvas(bitmap)
+    val drawScope = CanvasDrawScope()
+    drawScope.draw(
+        density = density,
+        layoutDirection = layoutDirection,
+        canvas = composeCanvas,
+        size = Size(sizePx.toFloat(), sizePx.toFloat())
+    ) {
+        drawHexBoardBackground(
+            geom = geom,
+            boardTheme = boardTheme,
+            leftSeats = leftSeats
+        )
+    }
+    return bitmap
 }
 
 private fun DrawScope.drawQuad(
@@ -1013,7 +1137,7 @@ private fun computeHexTokenPlacements(
                     x = fromPos.x + (toPos.x - fromPos.x) * t,
                     y = fromPos.y + (toPos.y - fromPos.y) * t
                 ),
-                scale = 1.0f + 0.15f * parabolic,
+                scale = 1.0f + 0.18f * parabolic,
                 liftPx = arc,
                 isSelectable = false
             )

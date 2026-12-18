@@ -1,9 +1,11 @@
 package com.example.dots
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Typeface
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,6 +29,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -89,6 +92,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -101,25 +105,30 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -138,6 +147,8 @@ import com.example.data.VoiceCallManager
 import com.example.data.feedback.FeedbackEvent
 import com.example.data.feedback.FeedbackEventKind
 import com.example.data.feedback.FeedbackOrigin
+import com.example.games.GameHaptics
+import com.example.games.GameSoundEngine
 import com.example.games.GameWaitingRoomView
 import com.example.games.WaitingRoomChatMessage
 import com.example.games.WaitingRoomSeat
@@ -242,8 +253,20 @@ fun DotsGameScreen(
     var activeSpeechPill by remember(room?.meta?.roomCode) { mutableStateOf<DotsChatMessage?>(null) }
     var activeReactionBubble by remember(room?.meta?.roomCode) { mutableStateOf<Pair<String, String>?>(null) }
 
+    val hostKeyboardController = LocalSoftwareKeyboardController.current
+    val hostFocusManager = LocalFocusManager.current
+    val hostView = LocalView.current
+
+    fun dismissHostKeyboardNow() {
+        hostFocusManager.clearFocus(force = true)
+        hostKeyboardController?.hide()
+        val imm = hostView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
+    }
+
     // Single active modal sheet hygiene
     fun openVoiceSheet() {
+        dismissHostKeyboardNow()
         showRoomDjSheet = false
         showChatDrawer = false
         selectedPlayerForAction = null
@@ -251,6 +274,7 @@ fun DotsGameScreen(
     }
 
     fun openDjSheet() {
+        dismissHostKeyboardNow()
         showVoiceControlSheet = false
         showChatDrawer = false
         selectedPlayerForAction = null
@@ -265,6 +289,7 @@ fun DotsGameScreen(
     }
 
     fun openPlayerAction(target: GameVoicePlayer) {
+        dismissHostKeyboardNow()
         showVoiceControlSheet = false
         showRoomDjSheet = false
         showChatDrawer = false
@@ -343,7 +368,10 @@ fun DotsGameScreen(
             selectedPlayerForAction != null -> selectedPlayerForAction = null
             showVoiceControlSheet -> showVoiceControlSheet = false
             showRoomDjSheet -> showRoomDjSheet = false
-            showChatDrawer -> showChatDrawer = false
+            showChatDrawer -> {
+                dismissHostKeyboardNow()
+                showChatDrawer = false
+            }
             room != null && room.game.phaseEnum == DotsRoomStatus.PLAYING -> showLeaveDialog = true
             else -> onLeaveRoom()
         }
@@ -492,15 +520,12 @@ fun DotsGameScreen(
             activeSpeechPill = null
         }
     }
-    val hostKeyboardController = LocalSoftwareKeyboardController.current
-    val hostFocusManager = LocalFocusManager.current
     LaunchedEffect(showChatDrawer) {
         if (showChatDrawer) {
             unreadChatCount = 0
             activeSpeechPill = null
         } else {
-            hostFocusManager.clearFocus(force = true)
-            hostKeyboardController?.hide()
+            dismissHostKeyboardNow()
         }
     }
 
@@ -534,7 +559,8 @@ fun DotsGameScreen(
         else ((game.turnExpiresAt - nowMs).toFloat() / DotsRepository.TURN_DURATION_MS.toFloat()).coerceIn(0f, 1f)
     }
 
-    // Synced edge-draw (170ms) + box-claim spring pop (240ms) animations + Foley audio on moveSeq
+    // Synced edge-draw (170ms) + box-claim spring pop (240ms) animations + instant SoundPool audio & haptics
+    val view = LocalView.current
     val reducedMotion = LocalReducedMotion.current
     val edgeDrawAnim = remember { Animatable(1f) }
     val boxPopAnim = remember { Animatable(1f) }
@@ -544,9 +570,12 @@ fun DotsGameScreen(
     var lastAnimatedSeq by remember(roomCode) { mutableIntStateOf(game.moveSeq) }
     var lastRound by remember(roomCode) { mutableIntStateOf(game.roundNumber) }
     var isMoveAnimationSettled by remember(roomCode) { mutableStateOf(true) }
+    var lastLocalSfxEdgeKey by remember(roomCode) { mutableStateOf("") }
 
-    // Warm Android audio HAL on room entry & initialize room revision silently
-    LaunchedEffect(roomCode) {
+    // Warm Android audio HAL + SoundPool on room entry & initialize room revision silently
+    LaunchedEffect(roomCode, context) {
+        GameSoundEngine.warmUp(context)
+        GameHaptics.warmUp(context)
         FeedbackManager.warmUpAudioMixer()
         FeedbackManager.initializeRoomRevision(roomCode, game.moveSeq.toLong())
     }
@@ -557,6 +586,7 @@ fun DotsGameScreen(
         if (game.roundNumber != lastRound || game.moveSeq < lastAnimatedSeq) {
             lastRound = game.roundNumber
             lastAnimatedSeq = 0
+            lastLocalSfxEdgeKey = ""
             FeedbackManager.resetRoomRevision(roomCode)
             animatedEdgeKey = ""
             animatedBoxes = emptyList()
@@ -571,6 +601,20 @@ fun DotsGameScreen(
             animatedEdgeKey = game.lastEdgeKey
             animatedBoxes = game.lastClaimedBoxes
             val moveOrigin = if (game.lastMoveUid == currentUserId) FeedbackOrigin.LOCAL else FeedbackOrigin.REMOTE
+            val isRemoteMove = moveOrigin != FeedbackOrigin.LOCAL
+
+            if (game.lastEdgeKey != lastLocalSfxEdgeKey) {
+                val claimed = game.lastClaimedBoxes.isNotEmpty()
+                GameSoundEngine.play(
+                    if (claimed) GameSoundEngine.GameSfxCue.BOX_CLAIM else GameSoundEngine.GameSfxCue.LINE_DRAW,
+                    isRemote = isRemoteMove
+                )
+                if (!isRemoteMove) {
+                    if (claimed) GameHaptics.onMajorEvent(view) else GameHaptics.onLineOrMove(view)
+                }
+            } else {
+                lastLocalSfxEdgeKey = ""
+            }
 
             withFrameNanos { }
             // Section 7: Dots line (GRAIN/H1) or completed box (PUFF/H3, one impact even for double box)
@@ -785,11 +829,19 @@ fun DotsGameScreen(
                     isMyTurn = isMyTurn,
                     lastEdgeKey = game.lastEdgeKey,
                     animatedEdgeKey = animatedEdgeKey,
-                    edgeDrawProgress = edgeDrawAnim.value,
+                    edgeDrawProgressState = edgeDrawAnim.asState(),
                     animatedBoxes = animatedBoxes,
-                    boxPopScale = boxPopAnim.value,
-                    sparkProgress = sparkAnim.value,
-                    onClaimEdge = { edgeKey -> onDrawEdge(edgeKey) },
+                    boxPopScaleState = boxPopAnim.asState(),
+                    sparkProgressState = sparkAnim.asState(),
+                    onClaimEdge = { edgeKey ->
+                        val claimsBox = doesEdgeClaimBox(grid, game.edges, edgeKey)
+                        lastLocalSfxEdgeKey = edgeKey
+                        GameSoundEngine.play(
+                            if (claimsBox) GameSoundEngine.GameSfxCue.BOX_CLAIM else GameSoundEngine.GameSfxCue.LINE_DRAW
+                        )
+                        if (claimsBox) GameHaptics.onMajorEvent(view) else GameHaptics.onLineOrMove(view)
+                        onDrawEdge(edgeKey)
+                    },
                     modifier = Modifier
                         .size(boardDp)
                         .testTag("dots_board_canvas")
@@ -1131,8 +1183,33 @@ fun DotsGameScreen(
     }
 }
 
+private fun doesEdgeClaimBox(
+    grid: DotsGridSize,
+    existingEdges: Map<String, String>,
+    edgeKey: String
+): Boolean {
+    val parts = edgeKey.split("_")
+    if (parts.size != 3) return false
+    val r = parts[1].toIntOrNull() ?: return false
+    val c = parts[2].toIntOrNull() ?: return false
+    fun has(k: String) = existingEdges.containsKey(k)
+    return when (parts[0]) {
+        "h" -> {
+            val above = r > 0 && has("h_${r - 1}_$c") && has("v_${r - 1}_$c") && has("v_${r - 1}_${c + 1}")
+            val below = r < grid.rows && has("h_${r + 1}_$c") && has("v_${r}_$c") && has("v_${r}_${c + 1}")
+            above || below
+        }
+        "v" -> {
+            val left = c > 0 && has("v_${r}_${c - 1}") && has("h_${r}_${c - 1}") && has("h_${r + 1}_${c - 1}")
+            val right = c < grid.cols && has("v_${r}_${c + 1}") && has("h_${r}_$c") && has("h_${r + 1}_$c")
+            left || right
+        }
+        else -> false
+    }
+}
+
 /**
- * 60fps Interactive Dots & Boxes Canvas supporting BOTH forgiving Tap-Near-Edge (`0.40 * cellSize`)
+ * 60/120fps Interactive Dots & Boxes Canvas supporting BOTH forgiving Tap-Near-Edge (`0.40 * cellSize`)
  * and smooth Dot-to-Dot Drag with glowing dashed candidate preview.
  */
 @Composable
@@ -1146,10 +1223,10 @@ private fun DotsBoardCanvas(
     isMyTurn: Boolean,
     lastEdgeKey: String,
     animatedEdgeKey: String,
-    edgeDrawProgress: Float,
+    edgeDrawProgressState: State<Float>,
     animatedBoxes: List<String>,
-    boxPopScale: Float,
-    sparkProgress: Float,
+    boxPopScaleState: State<Float>,
+    sparkProgressState: State<Float>,
     onClaimEdge: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1300,45 +1377,53 @@ private fun DotsBoardCanvas(
                     )
                 }
         ) {
-            // Static Guide Tracks Layer — isolated in its own GPU RenderNode
-            Canvas(
+            // Static Guide Tracks Layer — cached Path via drawWithCache so guide lines never recalculate on animation frames
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {}
-            ) {
-                val w = size.width
-                val pad = w * 0.085f
-                val usable = w - pad * 2f
-                val stepX = usable / grid.cols.toFloat()
-                val stepY = usable / grid.rows.toFloat()
-                fun pt(r: Int, c: Int) = Offset(pad + c * stepX, pad + r * stepY)
+                    .drawWithCache {
+                        val w = size.width
+                        val pad = w * 0.085f
+                        val usable = w - pad * 2f
+                        val stepX = usable / grid.cols.toFloat()
+                        val stepY = usable / grid.rows.toFloat()
+                        fun pt(r: Int, c: Int) = Offset(pad + c * stepX, pad + r * stepY)
 
-                for (r in 0..grid.rows) {
-                    for (c in 0 until grid.cols) {
-                        drawLine(
-                            color = theme.guideLine,
-                            start = pt(r, c),
-                            end = pt(r, c + 1),
-                            strokeWidth = 2.5f,
-                            cap = StrokeCap.Round
-                        )
+                        val guidePath = Path().apply {
+                            for (r in 0..grid.rows) {
+                                for (c in 0 until grid.cols) {
+                                    val a = pt(r, c)
+                                    val b = pt(r, c + 1)
+                                    moveTo(a.x, a.y)
+                                    lineTo(b.x, b.y)
+                                }
+                            }
+                            for (r in 0 until grid.rows) {
+                                for (c in 0..grid.cols) {
+                                    val a = pt(r, c)
+                                    val b = pt(r + 1, c)
+                                    moveTo(a.x, a.y)
+                                    lineTo(b.x, b.y)
+                                }
+                            }
+                        }
+                        val guideColor = theme.guideLine
+                        onDrawBehind {
+                            drawPath(
+                                path = guidePath,
+                                color = guideColor,
+                                style = Stroke(width = 2.5f, cap = StrokeCap.Round)
+                            )
+                        }
                     }
-                }
-                for (r in 0 until grid.rows) {
-                    for (c in 0..grid.cols) {
-                        drawLine(
-                            color = theme.guideLine,
-                            start = pt(r, c),
-                            end = pt(r + 1, c),
-                            strokeWidth = 2.5f,
-                            cap = StrokeCap.Round
-                        )
-                    }
-                }
-            }
+            )
 
-            // Dynamic Claimed Boxes, Ink Edges & Interactive Vertex Dots Layer
+            // Dynamic Claimed Boxes, Ink Edges & Interactive Vertex Dots Layer (reads Animatable States strictly in DrawScope)
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val edgeDrawProgress = edgeDrawProgressState.value
+                val boxPopScale = boxPopScaleState.value
+                val sparkProgress = sparkProgressState.value
                 val w = size.width
                 val pad = w * 0.085f
                 val usable = w - pad * 2f
@@ -1531,6 +1616,7 @@ private fun DotsInGameChatOverlay(
     val colors = MorganTheme.colors
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val view = LocalView.current
     val focusRequester = remember { FocusRequester() }
     val coroutineScope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
@@ -1552,9 +1638,15 @@ private fun DotsInGameChatOverlay(
         }
     }
 
-    fun dismissClean() {
+    fun dismissKeyboardNow() {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
+        val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(view.windowToken, 0)
+    }
+
+    fun dismissClean() {
+        dismissKeyboardNow()
         onDismiss()
     }
 
@@ -1562,8 +1654,7 @@ private fun DotsInGameChatOverlay(
 
     DisposableEffect(Unit) {
         onDispose {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
+            dismissKeyboardNow()
         }
     }
 
@@ -1611,12 +1702,40 @@ private fun DotsInGameChatOverlay(
                 )
                 .testTag("dots_chat_overlay")
         ) {
+            val swipeDismissThresholdPx = with(LocalDensity.current) { 36.dp.toPx() }
             Column(modifier = Modifier.fillMaxSize()) {
-                // Slim 48dp header
+                // Slim 48dp header (swipe down to dismiss)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
+                        .pointerInput(Unit) {
+                            var dragSum = 0f
+                            var dismissed = false
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    dragSum = 0f
+                                    dismissed = false
+                                },
+                                onDragEnd = {
+                                    dragSum = 0f
+                                    dismissed = false
+                                },
+                                onDragCancel = {
+                                    dragSum = 0f
+                                    dismissed = false
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    if (!dismissed && dragAmount > 0f) {
+                                        dragSum += dragAmount
+                                        if (dragSum >= swipeDismissThresholdPx) {
+                                            dismissed = true
+                                            dismissClean()
+                                        }
+                                    }
+                                }
+                            )
+                        }
                         .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween

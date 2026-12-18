@@ -408,6 +408,7 @@ data class SnakesUiState(
     val roomMissingConfirmed: Boolean = false,
     val isSoloMode: Boolean = false,
     val isSubmittingRoll: Boolean = false,
+    val isLocalRollPending: Boolean = false,
     val isChatOpen: Boolean = false,
     val unreadChatCount: Int = 0,
     val localThemeOverride: SnakesBoardTheme? = null,

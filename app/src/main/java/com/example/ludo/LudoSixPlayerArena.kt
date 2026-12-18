@@ -65,9 +65,10 @@ internal fun LudoSixPlayerArenaContent(
     isInVoice: Boolean,
     tumblingSeat: Int?,
     tumblingDisplayFace: Int,
+    lastAnimatedRollId: Long = 0L,
     lastRolledFaceBySeat: Map<Int, Int>,
     diceTumbleUntilElapsedMs: Long,
-    diceTumbleDurationMs: Int = 520,
+    diceTumbleDurationMs: Int = 440,
     pauseIdleAnimations: Boolean,
     maxHudWidth: Dp,
     onMotionChanged: (Boolean) -> Unit,
@@ -97,10 +98,14 @@ internal fun LudoSixPlayerArenaContent(
     val bottomRightSeat = (anchorSeat + 5) % 6
 
     val activeDiceSeat = tumblingSeat ?: game.turnSeat
+    val hasAnimatedCurrentRoll = game.lastRoll.rollId == 0L || game.lastRoll.rollId == lastAnimatedRollId
+    val hasRolled = game.phase != LudoGamePhase.ROLL && hasAnimatedCurrentRoll
+    val isLocalRollPending = boardState.isDiceRollingOptimistic
     val displayedDiceFace = when {
         tumblingSeat != null -> tumblingDisplayFace
-        game.diceValue in 1..6 -> game.diceValue
-        else -> lastRolledFaceBySeat[activeDiceSeat] ?: 1
+        game.phase == LudoGamePhase.ROLL -> 0
+        hasRolled -> lastRolledFaceBySeat[activeDiceSeat] ?: 0
+        else -> lastRolledFaceBySeat[activeDiceSeat] ?: 0
     }
 
     Column(
@@ -196,6 +201,7 @@ internal fun LudoSixPlayerArenaContent(
                 boardTheme = boardTheme,
                 roomKey = "${boardState.activeRoomCode.orEmpty()}_${game.matchId}",
                 diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
+                optimisticMoveKey = boardState.optimisticMoveKey,
                 onMotionChanged = onMotionChanged,
                 pauseIdleAnimations = pauseIdleAnimations,
                 modifier = Modifier.size(boardSize)
@@ -287,6 +293,9 @@ internal fun LudoSixPlayerArenaContent(
                         tintBody = false,
                         pauseIdleAnimations = pauseIdleAnimations,
                         tumbleDurationMs = diceTumbleDurationMs,
+                        hasRolled = hasRolled,
+                        rollId = game.lastRoll.rollId,
+                        isLocalRollPending = isLocalRollPending,
                         testTag = "hex_ludo_roll_dice_button",
                         onRoll = { if (isMyRollPhase) onRollDice() }
                     )

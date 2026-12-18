@@ -655,7 +655,23 @@ class LocalLudoController(
             return
         }
 
-        // Manual-only piece movement: human players always explicitly tap a glowing piece (even if only 1 move is valid).
+        val cfg = _config.value
+        if (cfg.mode == LocalLudoMode.SOLO_VS_BOTS && seat == cfg.humanSeat && outcome.validTokenIndices.size == 1) {
+            val onlyToken = outcome.validTokenIndices.first()
+            val turnKey = buildTurnActionKey(nextGame, seat)
+            autoActionJob?.cancel()
+            autoActionJob = scope.launch {
+                // Pause cleanly until dice landing (~440ms) + 140ms so player sees the rolled number clearly
+                if (botDelayMs > 0L) delay(LUDO_DICE_TUMBLE_TOTAL_MS + 140L)
+                val latest = _boardState.value
+                if (latest.game.seq == nextGame.seq &&
+                    latest.game.phase == LudoGamePhase.MOVE &&
+                    lastHandledTurnActionKey != turnKey
+                ) {
+                    onTokenTapped(onlyToken)
+                }
+            }
+        }
     }
 
     private fun performMove(seat: Int, tokenIdx: Int) {

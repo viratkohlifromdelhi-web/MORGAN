@@ -50,6 +50,8 @@ data class LudoBoardUiState(
     val meta: LudoRoomMeta? = null,
     val players: Map<String, LudoPlayer> = emptyMap(),
     val game: LudoGameState = LudoGameState(),
+    val optimisticPreviewGame: LudoGameState? = null,
+    val optimisticMoveKey: String? = null,
     val isSubmitting: Boolean = false,
     val showRetryDicePill: Boolean = false,
     val isDiceRollingOptimistic: Boolean = false,
@@ -66,6 +68,7 @@ data class LudoBoardUiState(
     val roomMissingConfirmed: Boolean = false,
     val isMatchEntered: Boolean = false
 ) {
+    val displayGame: LudoGameState get() = optimisticPreviewGame ?: game
     val orderedPlayers: List<LudoPlayer> get() = players.values.sortedBy { it.seat }
     val activeSeats: List<Int> get() = orderedPlayers.filter { !it.isLeft }.map { it.seat }
     val leftSeats: Set<Int> get() = orderedPlayers.filter { it.isLeft }.map { it.seat }.toSet()
@@ -890,8 +893,9 @@ class LudoViewModel(
         val snapshotAtRoll = currentSnapshotForCommit()
         val overridesSnapshot = _adminOverrides.value
         val rollNowMs = serverNowMs()
+        // Instant 0ms optimistic roll start: disable duplicate taps & spin 3D decoy dice immediately
+        setSubmittingLocked(locked = true, diceRolling = true)
         viewModelScope.launch {
-            setSubmittingLocked(locked = true, diceRolling = false)
             repository.goOnline()
             try {
                 val result = withTimeout(LUDO_ACTION_TIMEOUT_MS) {
@@ -912,23 +916,35 @@ class LudoViewModel(
                         _boardState.update {
                             it.copy(
                                 optimisticDiceFace = resolved,
+                                isDiceRollingOptimistic = false,
                                 showRetryDicePill = false,
                                 debugBanner = null
                             )
                         }
                     } else {
                         lastRollLockKey = null
+                        _boardState.update { it.copy(isDiceRollingOptimistic = false) }
                     }
                 }.onFailure { err ->
                     lastRollLockKey = null
-                    _boardState.update { it.copy(showRetryDicePill = true) }
+                    _boardState.update {
+                        it.copy(
+                            isDiceRollingOptimistic = false,
+                            showRetryDicePill = true
+                        )
+                    }
                     val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: DiagnosticErrorFormatter.format(err)
                     reportDebugError("RollDice", msg, emitToast = true)
                 }
             } catch (t: Throwable) {
                 lastRollLockKey = null
-                _boardState.update { it.copy(showRetryDicePill = true) }
+                _boardState.update {
+                    it.copy(
+                        isDiceRollingOptimistic = false,
+                        showRetryDicePill = true
+                    )
+                }
                 val msg = t.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: DiagnosticErrorFormatter.format(t)
                 reportDebugError("RollDiceTimeout", msg, emitToast = true)
@@ -1011,6 +1027,29 @@ class LudoViewModel(
         lastMoveLockKey = moveLockKey
 
         autoActionJob?.cancel()
+        val optimisticOutcome = LudoEngine.applyMove(
+            game = game,
+            seat = myPlayer.seat,
+            tokenIdx = tokenIdx,
+            activeSeats = state.activeSeats,
+            nowMs = serverNowMs(),
+            shieldedSeats = _adminOverrides.value.shieldedSeats,
+            tokensToWin = state.meta?.mode?.tokensToWin ?: LudoEngine.TOKENS_PER_SEAT,
+            isSixPlayer = isSixPlayer
+        )
+        val optMoveKey = "${game.lastRoll.rollId}_$tokenIdx"
+        if (optimisticOutcome != null) {
+            // Instant 0ms optimistic piece hop preview while locking taps and committing RTDB transaction in parallel
+            _boardState.update {
+                it.copy(
+                    optimisticPreviewGame = optimisticOutcome.nextState.copy(lastRoll = game.lastRoll),
+                    optimisticMoveKey = optMoveKey,
+                    isSubmitting = true,
+                    isAnimatingOrSubmitting = true,
+                    debugBanner = null
+                )
+            }
+        }
         moveToken(roomCode = code, seat = myPlayer.seat, tokenIdx = tokenIdx, actorUid = activeUid)
     }
 
@@ -1021,8 +1060,8 @@ class LudoViewModel(
         val snapshotAtMove = currentSnapshotForCommit()
         val overridesSnapshot = _adminOverrides.value
         val moveNowMs = serverNowMs()
+        setSubmittingLocked(locked = true)
         viewModelScope.launch {
-            setSubmittingLocked(locked = true)
             repository.goOnline()
             try {
                 val result = withTimeout(LUDO_ACTION_TIMEOUT_MS) {
@@ -1041,13 +1080,25 @@ class LudoViewModel(
                     if (moved) {
                         _boardState.update { it.copy(debugBanner = null) }
                     } else {
-                        // Allow retry only if turn is still ours at the same seq
+                        // Roll back optimistic move cleanly if transaction declined
                         lastHandledTurnActionKey = null
                         lastMoveLockKey = null
+                        _boardState.update {
+                            it.copy(
+                                optimisticPreviewGame = null,
+                                optimisticMoveKey = null
+                            )
+                        }
                     }
                 }.onFailure { err ->
                     lastHandledTurnActionKey = null
                     lastMoveLockKey = null
+                    _boardState.update {
+                        it.copy(
+                            optimisticPreviewGame = null,
+                            optimisticMoveKey = null
+                        )
+                    }
                     val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: DiagnosticErrorFormatter.format(err)
                     reportDebugError("MoveToken", msg, emitToast = true)
@@ -1055,6 +1106,12 @@ class LudoViewModel(
             } catch (t: Throwable) {
                 lastHandledTurnActionKey = null
                 lastMoveLockKey = null
+                _boardState.update {
+                    it.copy(
+                        optimisticPreviewGame = null,
+                        optimisticMoveKey = null
+                    )
+                }
                 val msg = t.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: DiagnosticErrorFormatter.format(t)
                 reportDebugError("MoveTokenTimeout", msg, emitToast = true)
@@ -1497,6 +1554,16 @@ class LudoViewModel(
                     _boardState.update { cur ->
                         cur.copy(
                             game = incomingGame,
+                            optimisticPreviewGame = if (cur.optimisticPreviewGame != null && incomingSeq > canonicalActionSeq(cur.game)) {
+                                null
+                            } else {
+                                cur.optimisticPreviewGame
+                            },
+                            optimisticMoveKey = if (incomingSeq > canonicalActionSeq(cur.game)) {
+                                cur.optimisticMoveKey
+                            } else {
+                                cur.optimisticMoveKey
+                            },
                             isReconnecting = false,
                             debugBanner = null,
                             isDiceRollingOptimistic = if (incomingGame.phase != LudoGamePhase.ROLL) {
@@ -2049,8 +2116,11 @@ class LudoViewModel(
         if (valid.isEmpty()) {
             showBanner("No valid moves")
             autoActionJob = viewModelScope.launch {
-                // Hold ~850ms so dice tumble completes crisply before passing
-                delay(maxOf(850L, animWaitMs + 140L))
+                // Wait until dice landing settle finishes cleanly, then pass after brief beat
+                withTimeoutOrNull(900L) {
+                    _isUiTurnAnimating.first { !it }
+                }
+                delay(280L)
                 var waited = 0
                 while (_boardState.value.isSubmitting && waited < 30) {
                     delay(40L)
@@ -2079,6 +2149,29 @@ class LudoViewModel(
                         passTurnSuspend(roomCode, expectedSeq = actionSeq)
                     }
                 }
+            }
+        } else if (valid.size == 1) {
+            val onlyTokenIdx = valid.first()
+            autoActionJob = viewModelScope.launch {
+                // Wait for the dice tumble to settle so the player clearly sees the rolled number, pause 140ms, then auto-hop
+                withTimeoutOrNull(900L) {
+                    _isUiTurnAnimating.first { !it }
+                }
+                delay(140L)
+                var waited = 0
+                while (_boardState.value.isSubmitting && waited < 25) {
+                    delay(30L)
+                    waited++
+                }
+                val cur = _boardState.value
+                if (canonicalActionSeq(cur.game) != actionSeq ||
+                    cur.game.phase != LudoGamePhase.MOVE ||
+                    cur.game.turnSeat != myPlayer.seat ||
+                    cur.optimisticPreviewGame != null
+                ) {
+                    return@launch
+                }
+                onTokenTapped(onlyTokenIdx)
             }
         }
     }

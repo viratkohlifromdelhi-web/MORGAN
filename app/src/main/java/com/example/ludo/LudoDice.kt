@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,31 +32,42 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.data.FeedbackManager
-import com.example.data.feedback.FeedbackEventKind
+import com.example.games.GameHaptics
+import com.example.games.GameSoundEngine
 import com.example.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Decelerating pip-swap delays (ms) for a physical ~550ms 3D dice tumble:
- * rapid blur at lift-off (`45 -> 65 -> 95 -> 140 -> 205`) right before locking onto the rolled value.
+ * Strictly decelerating pip-swap delays (ms) for a crisp physical 3D dice tumble (`sum == 550ms`):
+ * rapid blur at lift-off (`45 -> 65 -> 95 -> 130 -> 215`) right before locking onto the rolled value.
  */
-internal val LUDO_DICE_TUMBLE_DELAYS_MS: List<Long> = listOf(45L, 65L, 95L, 140L, 205L)
+internal val LUDO_DICE_TUMBLE_DELAYS_MS: List<Long> = listOf(45L, 65L, 95L, 130L, 215L)
 internal const val LUDO_DICE_TUMBLE_TOTAL_MS: Long = 550L
+internal const val LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS: Long = 420L
 internal val LUDO_DICE_FAST_TUMBLE_DELAYS_MS: List<Long> = listOf(35L, 45L, 60L, 80L)
 internal const val LUDO_DICE_FAST_TUMBLE_TOTAL_MS: Long = 220L
 
 private val TERRACOTTA_SIX_PIP = Color(0xFFE4582E)
 private val GOLD_SIX_BORDER = Color(0xFFF59E0B)
 private val GOLD_SIX_HALO = Color(0xFFFFC93C)
+
+/**
+ * Picks a next decoy face in 1..6 guaranteed never to equal [previousFace].
+ */
+internal fun nextDistinctDecoyFace(previousFace: Int, step: Int, seed: Long): Int {
+    val prev = previousFace.coerceIn(1, 6)
+    val raw = (((seed xor (step * 2654435761L)).ushr(3) and 0x7FFF_FFFFL) % 5L).toInt() + 1
+    return ((prev - 1 + raw) % 6) + 1
+}
 
 /**
  * Builds [count] intermediate faces so no two consecutive tumbled faces match and the final
@@ -73,10 +85,7 @@ internal fun buildDeceleratingTumbleSequence(
     repeat(safeCount) { idx ->
         state = state * 2862933555777941757L + 3037000493L
         var candidate = (((state ushr 16) and 0x7FFF_FFFFL) % 6L).toInt() + 1
-        if (candidate == prev) {
-            candidate = (candidate % 6) + 1
-        }
-        if (idx == safeCount - 1 && candidate == targetFace) {
+        while (candidate == prev || (idx == safeCount - 1 && candidate == targetFace)) {
             candidate = (candidate % 6) + 1
         }
         result.add(candidate)
@@ -86,10 +95,10 @@ internal fun buildDeceleratingTumbleSequence(
 }
 
 /**
- * Shared 3-phase physical 3D-tumble Ludo die:
- * 1. Lift-off & 3D perspective tumble (`cameraDistance = 12f * density`, `rotationX/Y/Z`).
- * 2. Parabolic hop scale (`1.0f -> 1.24f -> 0.94f`) paired with a shrinking/fading ground shadow.
- * 3. Spring settle (`Spring.DampingRatioMediumBouncy`) + tactile landing haptic tick & clean vector pips.
+ * Shared 3-phase physical 3D-tumble Ludo die with strict anti-spoiler `displayedFace` separation:
+ * 1. Never renders incoming `diceValue` until spinning finishes and the landing settle (`>= 0.88f`) triggers.
+ * 2. On click at `0ms`, fires immediate hardware haptic + SoundPool dice shake while starting 3D tumble.
+ * 3. Before tap on a fresh turn (`!hasRolled && !spinning`), displays a clean neutral ready state.
  */
 @Composable
 fun Ludo3DTumbleDice(
@@ -104,15 +113,19 @@ fun Ludo3DTumbleDice(
     isProminent: Boolean = true,
     tintBody: Boolean = false,
     pauseIdleAnimations: Boolean = false,
-    tumbleDurationMs: Int = 520,
+    tumbleDurationMs: Int = 440,
+    hasRolled: Boolean = diceValue in 1..6,
+    rollId: Long = 0L,
+    isLocalRollPending: Boolean = false,
     testTag: String? = null,
     modifier: Modifier = Modifier,
     onRoll: () -> Unit
 ) {
     val reducedMotion = LocalReducedMotion.current
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
+    val spinning = isRolling || isLocalRollPending
 
-    val readyScale = if (canRoll && !isRolling && !reducedMotion && !pauseIdleAnimations) {
+    val readyScale = if (canRoll && !spinning && !reducedMotion && !pauseIdleAnimations) {
         val pulse = rememberInfiniteTransition(label = "ludo_3d_dice_ready")
         pulse.animateFloat(
             initialValue = 1f,
@@ -133,14 +146,24 @@ fun Ludo3DTumbleDice(
     val hopScale = remember { Animatable(1f) }
     val shadowLift = remember { Animatable(0f) }
     val sixGlowAlpha = remember { Animatable(0f) }
-    var wasRolling by remember { mutableStateOf(false) }
+    val settleProgress = remember { Animatable(if (!spinning && hasRolled && diceValue in 1..6) 1f else 0f) }
+    var wasSpinning by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isRolling, if (isRolling) null else diceValue, reducedMotion, isProminent, tumbleDurationMs) {
-        if (isRolling) {
-            wasRolling = true
+    // Decoupled visual face: 0 = neutral ready pip; 1..6 = decoy (while spinning) or landed result.
+    var internalDisplayedFace by remember {
+        mutableIntStateOf(if (!spinning && hasRolled && diceValue in 1..6) diceValue else 0)
+    }
+
+    LaunchedEffect(spinning, if (spinning) null else rollId, if (spinning) null else diceValue, hasRolled, reducedMotion, isProminent, tumbleDurationMs) {
+        if (spinning) {
+            wasSpinning = true
+            settleProgress.snapTo(0f)
+            if (internalDisplayedFace !in 1..6) {
+                internalDisplayedFace = if (diceValue in 1..6) ((diceValue % 6) + 1) else 2
+            }
             if (!reducedMotion) {
                 sixGlowAlpha.snapTo(0f)
-                val totalMs = tumbleDurationMs.coerceIn(160, 800)
+                val totalMs = tumbleDurationMs.coerceIn(180, 680)
                 val rotZ1 = (totalMs * 0.34f).toInt().coerceAtLeast(50)
                 val rotZ2 = (totalMs * 0.36f).toInt().coerceAtLeast(50)
                 val rotZ3 = (totalMs - rotZ1 - rotZ2).coerceAtLeast(50)
@@ -179,29 +202,44 @@ fun Ludo3DTumbleDice(
                         shadowLift.animateTo(1f, tween(hopUpMs, easing = FastOutSlowInEasing))
                         shadowLift.animateTo(0f, tween(hopDownMs, easing = FastOutSlowInEasing))
                     }
+                    launch {
+                        settleProgress.animateTo(0.88f, tween(durationMillis = totalMs, easing = FastOutSlowInEasing))
+                    }
+                    launch {
+                        // Cycle strictly through non-repeating decoy faces on decelerating schedule
+                        val schedule = listOf(45L, 65L, 95L, 130L)
+                        var idx = 0
+                        val spinSeed = System.nanoTime() xor rollId
+                        while (isActive) {
+                            internalDisplayedFace = nextDistinctDecoyFace(internalDisplayedFace, idx, spinSeed)
+                            val waitMs = schedule.getOrElse(idx) { 130L }
+                            idx++
+                            delay(waitMs)
+                        }
+                    }
                 }
             }
         } else {
-            val landedFromRoll = wasRolling
-            wasRolling = false
+            val landedFromSpin = wasSpinning
+            wasSpinning = false
             rotX.snapTo(0f)
             rotY.snapTo(0f)
             rotZ.snapTo(0f)
             shadowLift.snapTo(0f)
 
-            if (diceValue in 1..6 && (isProminent || landedFromRoll)) {
-                if (landedFromRoll) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
+            if (hasRolled && diceValue in 1..6) {
+                // Reveal authoritative dice face ONLY on landing (>= 0.88f / settle)
+                settleProgress.snapTo(1f)
+                internalDisplayedFace = diceValue
                 if (diceValue == 6 && isProminent) {
                     sixGlowAlpha.snapTo(1f)
                 } else {
                     sixGlowAlpha.snapTo(0f)
                 }
-                if (!reducedMotion && landedFromRoll) {
+                if (!reducedMotion && landedFromSpin) {
                     coroutineScope {
                         launch {
-                            hopScale.snapTo(0.94f)
+                            hopScale.snapTo(0.92f)
                             hopScale.animateTo(
                                 targetValue = 1f,
                                 animationSpec = spring(
@@ -226,28 +264,44 @@ fun Ludo3DTumbleDice(
                     }
                 }
             } else {
+                // Pre-roll / waiting turn state: neutral or dimmed previous face, never next turn's number
+                settleProgress.snapTo(0f)
+                internalDisplayedFace = if (!hasRolled) 0 else diceValue.coerceIn(1, 6)
                 hopScale.snapTo(1f)
                 sixGlowAlpha.snapTo(0f)
             }
         }
     }
 
-    val face = diceValue.coerceIn(1, 6)
-    val showIdle = diceValue !in 1..6 && !isRolling
-    val isGoldSix = face == 6 && !isRolling && !showIdle && isProminent
-    val diceAlpha = if (isProminent || canRoll) 1f else 0.78f
+    // While spinning, never fall back to authoritative diceValue; only show decoy internalDisplayedFace
+    val activeVisualFace = if (spinning) {
+        internalDisplayedFace.coerceIn(1, 6)
+    } else if (hasRolled && settleProgress.value >= 0.88f && diceValue in 1..6) {
+        diceValue
+    } else {
+        internalDisplayedFace
+    }
+    val showNeutral = activeVisualFace !in 1..6
+    val face = activeVisualFace.coerceIn(1, 6)
+    val isGoldSix = !spinning && !showNeutral && face == 6 && isProminent
+    val diceAlpha = when {
+        spinning || isProminent || canRoll -> 1f
+        showNeutral -> 0.68f
+        else -> 0.78f
+    }
     val minTouch = touchTargetSize.coerceAtLeast(48.dp)
 
     Box(
         modifier = modifier
             .sizeIn(minWidth = minTouch, minHeight = minTouch)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = canRoll) {
-                FeedbackManager.dispatchUi(FeedbackEventKind.GAME_DICE_ROLL_REQUEST)
+            .clickable(enabled = canRoll && !spinning) {
+                GameHaptics.onDiceTap(view)
+                GameSoundEngine.play(GameSoundEngine.GameSfxCue.DICE_SHAKE)
                 onRoll()
             }
             .semantics {
-                contentDescription = if (showIdle) {
+                contentDescription = if (showNeutral) {
                     "Roll Ludo dice"
                 } else {
                     "Ludo dice showing $face"
@@ -365,15 +419,25 @@ fun Ludo3DTumbleDice(
                 style = Stroke(width = 1.1.dp.toPx())
             )
 
-            // Crisp vector pips (highlight 6 pips in Terracotta/Gold)
+            // Crisp vector pips (neutral ready center ring/dot before tap; 6 pips in Terracotta/Gold)
             val pipR = w * if (tintBody) 0.105f else 0.092f
             val l = w * 0.27f
             val c = w * 0.50f
             val r = w * 0.73f
-            val pips = if (showIdle) {
-                listOf(Offset(c, c))
+            if (showNeutral) {
+                drawCircle(
+                    color = accentColor.copy(alpha = if (canRoll) 0.32f else 0.18f),
+                    radius = pipR * 1.9f,
+                    center = Offset(c, c),
+                    style = Stroke(width = 1.6.dp.toPx())
+                )
+                drawCircle(
+                    color = accentColor.copy(alpha = if (canRoll) 0.92f else 0.55f),
+                    radius = pipR * 1.05f,
+                    center = Offset(c, c)
+                )
             } else {
-                when (face) {
+                val pips = when (face) {
                     1 -> listOf(Offset(c, c))
                     2 -> listOf(Offset(l, l), Offset(r, r))
                     3 -> listOf(Offset(l, l), Offset(c, c), Offset(r, r))
@@ -385,31 +449,28 @@ fun Ludo3DTumbleDice(
                         Offset(l, r), Offset(r, r)
                     )
                 }
-            }
-            val pipColor = when {
-                showIdle -> accentColor
-                tintBody -> if (face == 6) Color(0xFFFFF3B0) else Color(0xFFFFFDF7)
-                face == 6 -> TERRACOTTA_SIX_PIP
-                else -> Color(0xFF14171F)
-            }
-            pips.forEach { pt ->
-                // Subtle pip inset shadow
-                drawCircle(
-                    color = Color.Black.copy(alpha = if (tintBody) 0.45f else 0.16f),
-                    radius = pipR + 0.8f,
-                    center = Offset(pt.x, pt.y + 0.8f)
-                )
-                drawCircle(
-                    color = pipColor,
-                    radius = if (showIdle) pipR * 1.42f else pipR,
-                    center = pt
-                )
-                // Crisp pip glint
-                drawCircle(
-                    color = Color.White.copy(alpha = if (tintBody) 0.75f else 0.30f),
-                    radius = pipR * 0.30f,
-                    center = Offset(pt.x - pipR * 0.22f, pt.y - pipR * 0.22f)
-                )
+                val pipColor = when {
+                    tintBody -> if (face == 6) Color(0xFFFFF3B0) else Color(0xFFFFFDF7)
+                    face == 6 -> TERRACOTTA_SIX_PIP
+                    else -> Color(0xFF14171F)
+                }
+                pips.forEach { pt ->
+                    drawCircle(
+                        color = Color.Black.copy(alpha = if (tintBody) 0.45f else 0.16f),
+                        radius = pipR + 0.8f,
+                        center = Offset(pt.x, pt.y + 0.8f)
+                    )
+                    drawCircle(
+                        color = pipColor,
+                        radius = pipR,
+                        center = pt
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = if (tintBody) 0.75f else 0.30f),
+                        radius = pipR * 0.30f,
+                        center = Offset(pt.x - pipR * 0.22f, pt.y - pipR * 0.22f)
+                    )
+                }
             }
         }
     }

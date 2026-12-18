@@ -1,5 +1,7 @@
 package com.example.chess
 
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -12,6 +14,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,6 +81,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -122,6 +126,7 @@ fun ChessInGameChatSheet(
     val colors = MorganTheme.colors
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val view = LocalView.current
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     val reversedMessages = remember(messages) { messages.asReversed() }
@@ -169,9 +174,15 @@ fun ChessInGameChatSheet(
         showStickers = false
     }
 
-    fun dismissClean() {
+    fun dismissKeyboardNow() {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
+        val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(view.windowToken, 0)
+    }
+
+    fun dismissClean() {
+        dismissKeyboardNow()
         onDismiss()
     }
 
@@ -179,8 +190,7 @@ fun ChessInGameChatSheet(
 
     DisposableEffect(Unit) {
         onDispose {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
+            dismissKeyboardNow()
         }
     }
 
@@ -215,27 +225,59 @@ fun ChessInGameChatSheet(
                 )
                 .testTag("chess_in_game_chat_sheet")
         ) {
+            val swipeDismissThresholdPx = with(LocalDensity.current) { 36.dp.toPx() }
             Column(
                 modifier = Modifier.fillMaxSize()
             ) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(top = 8.dp, bottom = 2.dp)
-                        .width(36.dp)
-                        .height(3.5.dp)
-                        .clip(CircleShape)
-                        .background(if (colors.isDark) Color.White.copy(alpha = 0.18f) else colors.hairline)
-                )
-
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .pointerInput(Unit) {
+                            var dragSum = 0f
+                            var dismissed = false
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    dragSum = 0f
+                                    dismissed = false
+                                },
+                                onDragEnd = {
+                                    dragSum = 0f
+                                    dismissed = false
+                                },
+                                onDragCancel = {
+                                    dragSum = 0f
+                                    dismissed = false
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    if (!dismissed && dragAmount > 0f) {
+                                        dragSum += dragAmount
+                                        if (dragSum >= swipeDismissThresholdPx) {
+                                            dismissed = true
+                                            dismissClean()
+                                        }
+                                    }
+                                }
+                            )
+                        }
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(top = 8.dp, bottom = 2.dp)
+                            .width(36.dp)
+                            .height(3.5.dp)
+                            .clip(CircleShape)
+                            .background(if (colors.isDark) Color.White.copy(alpha = 0.18f) else colors.hairline)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                     Icon(
                         imageVector = Icons.Rounded.ChatBubble,
                         contentDescription = null,
@@ -286,6 +328,7 @@ fun ChessInGameChatSheet(
                             )
                         }
                     }
+                }
                 }
 
                 HorizontalDivider(thickness = 0.8.dp, color = hairlineColor)

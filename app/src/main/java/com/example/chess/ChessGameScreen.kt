@@ -1,7 +1,9 @@
 package com.example.chess
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -104,6 +106,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -122,6 +125,8 @@ import com.example.data.VoiceCallManager
 import com.example.data.feedback.FeedbackEvent
 import com.example.data.feedback.FeedbackEventKind
 import com.example.data.feedback.FeedbackOrigin
+import com.example.games.GameHaptics
+import com.example.games.GameSoundEngine
 import com.example.games.GameWaitingRoomView
 import com.example.games.WaitingRoomChatMessage
 import com.example.games.WaitingRoomSeat
@@ -237,8 +242,20 @@ fun ChessGameScreen(
     var activeSpeechPill by remember(room?.meta?.roomCode) { mutableStateOf<ChessChatMessage?>(null) }
     var activeReactionBubble by remember(room?.meta?.roomCode) { mutableStateOf<Pair<String, String>?>(null) }
 
+    val hostKeyboardController = LocalSoftwareKeyboardController.current
+    val hostFocusManager = LocalFocusManager.current
+    val hostView = LocalView.current
+
+    fun dismissHostKeyboardNow() {
+        hostFocusManager.clearFocus(force = true)
+        hostKeyboardController?.hide()
+        val imm = hostView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
+    }
+
     // Single active modal sheet hygiene
     fun openVoiceSheet() {
+        dismissHostKeyboardNow()
         showRoomDjSheet = false
         showChatSheet = false
         selectedPlayerForAction = null
@@ -246,6 +263,7 @@ fun ChessGameScreen(
     }
 
     fun openDjSheet() {
+        dismissHostKeyboardNow()
         showVoiceControlSheet = false
         showChatSheet = false
         selectedPlayerForAction = null
@@ -261,6 +279,7 @@ fun ChessGameScreen(
     }
 
     fun openPlayerAction(target: GameVoicePlayer) {
+        dismissHostKeyboardNow()
         showVoiceControlSheet = false
         showRoomDjSheet = false
         showChatSheet = false
@@ -340,6 +359,7 @@ fun ChessGameScreen(
             showVoiceControlSheet -> showVoiceControlSheet = false
             showRoomDjSheet -> showRoomDjSheet = false
             showChatSheet -> {
+                dismissHostKeyboardNow()
                 showChatSheet = false
                 pendingReplyTarget = null
             }
@@ -544,15 +564,12 @@ fun ChessGameScreen(
             activeSpeechPill = null
         }
     }
-    val hostKeyboardController = LocalSoftwareKeyboardController.current
-    val hostFocusManager = LocalFocusManager.current
     LaunchedEffect(showChatSheet) {
         if (showChatSheet) {
             unreadChatCount = 0
             activeSpeechPill = null
         } else {
-            hostFocusManager.clearFocus(force = true)
-            hostKeyboardController?.hide()
+            dismissHostKeyboardNow()
         }
     }
 
@@ -646,9 +663,13 @@ fun ChessGameScreen(
     var glideRookFromSq by remember(roomCode) { mutableStateOf<String?>(null) }
     var glideRookToSq by remember(roomCode) { mutableStateOf<String?>(null) }
     var glideRookSide by remember(roomCode) { mutableStateOf<ChessSide?>(null) }
+    val view = LocalView.current
     var lastAnimatedSeq by remember(roomCode) { mutableIntStateOf(game.moveSeq) }
+    var lastLocalSfxMoveSeq by remember(roomCode) { mutableIntStateOf(-1) }
 
-    LaunchedEffect(roomCode) {
+    LaunchedEffect(roomCode, context) {
+        GameSoundEngine.warmUp(context)
+        GameHaptics.warmUp(context)
         FeedbackManager.warmUpAudioMixer()
         FeedbackManager.initializeRoomRevision(roomCode, game.moveSeq.toLong())
     }
@@ -659,6 +680,7 @@ fun ChessGameScreen(
         previousBoardPieces = livePieces
         if (game.moveSeq < lastAnimatedSeq) {
             lastAnimatedSeq = game.moveSeq
+            lastLocalSfxMoveSeq = -1
             FeedbackManager.resetRoomRevision(roomCode)
             return@LaunchedEffect
         }
@@ -675,6 +697,23 @@ fun ChessGameScreen(
             val victimPiece = prevSnapshot[victimSquare]?.takeIf { it.side != movedPiece?.side }
 
             fun dispatchMoveArrivalCue() {
+                val alreadyPlayedLocally = game.moveSeq == lastLocalSfxMoveSeq
+                if (!alreadyPlayedLocally) {
+                    val isCap = moveEvent == "CAPTURE"
+                    GameSoundEngine.play(
+                        if (isCap) GameSoundEngine.GameSfxCue.TOKEN_CAPTURE else GameSoundEngine.GameSfxCue.CHESS_MOVE,
+                        isRemote = !isLocalMove
+                    )
+                    if (isLocalMove) {
+                        if (isCap) GameHaptics.onMajorEvent(view) else GameHaptics.onLineOrMove(view)
+                    }
+                } else {
+                    lastLocalSfxMoveSeq = -1
+                }
+                if (moveEvent == "CHECK" && game.turnSideEnum == mySide) {
+                    GameSoundEngine.play(GameSoundEngine.GameSfxCue.TURN_CHIME)
+                    GameHaptics.onMajorEvent(view)
+                }
                 val resolved = resolveGameContactPrecedence(
                     isTerminalWin = moveEvent == "CHECKMATE" && game.winnerUid == currentUserId,
                     isTerminalDrawOrLoss = moveEvent == "CHECKMATE" && game.winnerUid != currentUserId,
@@ -845,14 +884,21 @@ fun ChessGameScreen(
         selectedSquare = null
         legalTargets = emptyList()
         if (ChessEngineHelper.isPawnPromotionMove(game.fen, from, to)) {
+            GameHaptics.onTileHop(view)
             pendingPromotion = PendingPromotion(fromSquare = from, toSquare = to)
         } else {
+            lastLocalSfxMoveSeq = game.moveSeq + 1
+            GameSoundEngine.play(
+                if (matched.isCapture) GameSoundEngine.GameSfxCue.TOKEN_CAPTURE
+                else GameSoundEngine.GameSfxCue.CHESS_MOVE
+            )
+            if (matched.isCapture) GameHaptics.onMajorEvent(view) else GameHaptics.onLineOrMove(view)
             onMakeMove(from, to, null)
         }
     }
 
     val checkPulseTransition = rememberInfiniteTransition(label = "chess_check_pulse")
-    val checkPulse by checkPulseTransition.animateFloat(
+    val checkPulseState = checkPulseTransition.animateFloat(
         initialValue = 0.55f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
@@ -1175,6 +1221,7 @@ fun ChessGameScreen(
                                     }
 
                                     if (tappedPiece != null && tappedPiece.side == mySide) {
+                                        GameHaptics.onTileHop(view)
                                         FeedbackManager.dispatchUi(FeedbackEventKind.GAME_PIECE_PICKUP)
                                         selectedSquare = tappedSq
                                         legalTargets = ChessEngineHelper.getLegalTargetsFrom(game.fen, tappedSq)
@@ -1196,6 +1243,7 @@ fun ChessGameScreen(
                                         val sq = ChessBoardGeometry.visualCellToSquare(row, col, isFlipped) ?: return@detectDragGestures
                                         val piece = boardPieces[sq]
                                         if (piece != null && piece.side == mySide) {
+                                            GameHaptics.onTileHop(view)
                                             FeedbackManager.dispatchUi(FeedbackEventKind.GAME_PIECE_PICKUP)
                                             draggingSquare = sq
                                             selectedSquare = sq
@@ -1294,11 +1342,12 @@ fun ChessGameScreen(
                                 if (game.checkedKingSquare.isNotBlank()) {
                                     val (r, c) = ChessBoardGeometry.squareToVisualCell(game.checkedKingSquare, isFlipped) ?: return@Canvas
                                     val center = Offset((c + 0.5f) * cell, (r + 0.5f) * cell)
+                                    val pulseVal = checkPulseState.value
                                     drawCircle(
                                         brush = Brush.radialGradient(
                                             colors = listOf(
-                                                Color(0xE0E83838).copy(alpha = (0.9f * checkPulse).coerceIn(0f, 1f)),
-                                                Color(0x66E83838).copy(alpha = (0.48f * checkPulse).coerceIn(0f, 1f)),
+                                                Color(0xE0E83838).copy(alpha = (0.9f * pulseVal).coerceIn(0f, 1f)),
+                                                Color(0x66E83838).copy(alpha = (0.48f * pulseVal).coerceIn(0f, 1f)),
                                                 Color(0x00E83838)
                                             ),
                                             center = center,
@@ -1532,6 +1581,14 @@ fun ChessGameScreen(
                                                 Surface(
                                                     onClick = {
                                                         pendingPromotion = null
+                                                        val isCap = ChessEngineHelper.getLegalTargetsFrom(game.fen, promo.fromSquare)
+                                                            .firstOrNull { it.toSquare == promo.toSquare }?.isCapture == true
+                                                        lastLocalSfxMoveSeq = game.moveSeq + 1
+                                                        GameSoundEngine.play(
+                                                            if (isCap) GameSoundEngine.GameSfxCue.TOKEN_CAPTURE
+                                                            else GameSoundEngine.GameSfxCue.CHESS_MOVE
+                                                        )
+                                                        GameHaptics.onMajorEvent(view)
                                                         onMakeMove(promo.fromSquare, promo.toSquare, uciCode)
                                                     },
                                                     shape = RoundedCornerShape(14.dp),

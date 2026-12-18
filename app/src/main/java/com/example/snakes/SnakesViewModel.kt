@@ -283,7 +283,7 @@ class SnakesViewModel(
     fun rollDice(actorUsername: String) {
         val state = _uiState.value
         val room = state.room ?: return
-        if (state.isSubmittingRoll) return
+        if (state.isSubmittingRoll || state.isLocalRollPending) return
         if (room.meta.status != SnakesRoomStatus.PLAYING || room.game.phase != SnakesGamePhase.ROLLING) return
         if (room.game.turnUid != currentUserId) return
         val lockTurn = room.game.turnNumber
@@ -301,8 +301,8 @@ class SnakesViewModel(
             applySoloRoll(room, currentUserId, rolledValue, preset)
         } else {
             lastRollLockTurnNumber = lockTurn
+            _uiState.update { it.copy(isSubmittingRoll = true, isLocalRollPending = true, roomError = null) }
             viewModelScope.launch {
-                _uiState.update { it.copy(isSubmittingRoll = true, roomError = null) }
                 try {
                     repository.commitRoll(
                         room = room,
@@ -317,7 +317,7 @@ class SnakesViewModel(
                         }
                     }
                 } finally {
-                    _uiState.update { it.copy(isSubmittingRoll = false) }
+                    _uiState.update { it.copy(isSubmittingRoll = false, isLocalRollPending = false) }
                 }
             }
         }

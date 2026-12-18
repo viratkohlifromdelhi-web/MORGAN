@@ -539,24 +539,43 @@ internal fun ClassicArenaPawnPiece(
     hoverBobMaxPx: Float,
     modifier: Modifier = Modifier,
     alpha: Float = 1f,
-    shadowScaleMult: Float = 1f
+    shadowScaleMult: Float = 1f,
+    scaleProvider: (() -> Float)? = null,
+    liftPxProvider: (() -> Float)? = null,
+    liftFractionProvider: (() -> Float)? = null,
+    hopTiltDegProvider: (() -> Float)? = null,
+    squashXProvider: (() -> Float)? = null,
+    squashYProvider: (() -> Float)? = null,
+    alphaProvider: (() -> Float)? = null,
+    shadowScaleMultProvider: (() -> Float)? = null
 ) {
     val sprite = remember(seat) { ClassicArenaPawnSpriteCache.getSprite(seat) }
+    fun currentScale() = scaleProvider?.invoke() ?: scale
+    fun currentLiftPx() = liftPxProvider?.invoke() ?: liftPx
+    fun currentLiftFraction() = liftFractionProvider?.invoke() ?: liftFraction
+    fun currentHopTiltDeg() = hopTiltDegProvider?.invoke() ?: hopTiltDeg
+    fun currentSquashX() = squashXProvider?.invoke() ?: squashX
+    fun currentSquashY() = squashYProvider?.invoke() ?: squashY
+    fun currentAlpha() = alphaProvider?.invoke() ?: alpha
+    fun currentShadowScaleMult() = shadowScaleMultProvider?.invoke() ?: shadowScaleMult
     fun hoverBobPx() = if (isSelectable && !isAnimating) hoverBobMaxPx * (0.42f + 0.58f * pulseProgress.value) else 0f
-    fun totalLiftPx() = liftPx + hoverBobPx()
-    fun effectiveLiftFraction() = (liftFraction + if (isSelectable && !isAnimating) 0.14f * pulseProgress.value else 0f)
+    fun totalLiftPx() = currentLiftPx() + hoverBobPx()
+    fun effectiveLiftFraction() = (currentLiftFraction() + if (isSelectable && !isAnimating) 0.14f * pulseProgress.value else 0f)
         .coerceIn(0f, 1f)
 
     Box(modifier = modifier) {
         // 1. Tile-Floor Layer (Unrotated): Rotating champagne-gold broken-arc halo + decoupled contact shadow
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val s = currentScale()
+            val a = currentAlpha()
+            val sMult = currentShadowScaleMult()
             val center = Offset(size.width / 2f, size.height / 2f)
-            val floorY = center.y + cellPx * 0.22f * scale
+            val floorY = center.y + cellPx * 0.22f * s
 
             if (isSelectable) {
                 val champagneGold = Color(0xFFE9C36B)
                 val brightGold = Color(0xFFFFF3C4)
-                val haloR = cellPx * (0.46f + 0.04f * pulseProgress.value) * scale.coerceAtLeast(0.84f)
+                val haloR = cellPx * (0.46f + 0.04f * pulseProgress.value) * s.coerceAtLeast(0.84f)
                 val ovalW = haloR * 2.08f
                 val ovalH = haloR * 1.16f
                 val arcTopLeft = Offset(center.x - ovalW / 2f, floorY - ovalH / 2f)
@@ -593,10 +612,10 @@ internal fun ClassicArenaPawnPiece(
             }
 
             // Decoupled Ground Contact Shadow: tightens 20% at contact & softens when lifted
-            val shadowScale = (1.0f - 0.38f * effectiveLiftFraction()).coerceIn(0.62f, 1f) * shadowScaleMult
-            val shadowAlpha = ((0.42f - 0.26f * effectiveLiftFraction()).coerceIn(0.16f, 0.42f)) * alpha
-            val shadowRx = cellPx * 0.36f * scale * shadowScale
-            val shadowRy = cellPx * 0.145f * scale * shadowScale
+            val shadowScale = (1.0f - 0.38f * effectiveLiftFraction()).coerceIn(0.62f, 1f) * sMult
+            val shadowAlpha = ((0.42f - 0.26f * effectiveLiftFraction()).coerceIn(0.16f, 0.42f)) * a
+            val shadowRx = cellPx * 0.36f * s * shadowScale
+            val shadowRy = cellPx * 0.145f * s * shadowScale
             val shadowCenter = Offset(center.x, floorY + cellPx * 0.03f)
 
             drawOval(
@@ -620,18 +639,19 @@ internal fun ClassicArenaPawnPiece(
                 .fillMaxSize()
                 .graphicsLayer {
                     translationY = -totalLiftPx()
-                    this.rotationZ = rotationZ + hopTiltDeg
-                    scaleX = squashX
-                    scaleY = squashY
-                    this.alpha = alpha
+                    this.rotationZ = rotationZ + currentHopTiltDeg()
+                    this.scaleX = currentSquashX()
+                    this.scaleY = currentSquashY()
+                    this.alpha = currentAlpha()
                 }
         ) {
+            val s = currentScale()
             val center = Offset(size.width / 2f, size.height / 2f)
-            val spriteW = (cellPx * 1.12f * scale).roundToInt().coerceAtLeast(14)
-            val spriteH = (cellPx * 1.40f * scale).roundToInt().coerceAtLeast(18)
+            val spriteW = (cellPx * 1.12f * s).roundToInt().coerceAtLeast(14)
+            val spriteH = (cellPx * 1.40f * s).roundToInt().coerceAtLeast(18)
 
             // Anchor pedestal bottom cleanly at tile floor so crown rises ~28% above upper tile edge
-            val floorY = center.y + cellPx * 0.25f * scale
+            val floorY = center.y + cellPx * 0.25f * s
             val dstLeft = (center.x - spriteW / 2f).roundToInt()
             val dstTop = (floorY - spriteH * 0.94f).roundToInt()
 
