@@ -52,6 +52,7 @@ fun TabHeaderArtwork(
         height = height,
         extraFadeTail = extraFadeTail,
         isDarkSurface = colors.isDark,
+        enableGyroParallax = false,
         modifier = modifier
     )
 }

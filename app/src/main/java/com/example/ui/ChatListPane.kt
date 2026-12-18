@@ -254,6 +254,7 @@ fun ChatListPane(
             height = 215.dp,
             extraFadeTail = 0.dp,
             isDarkSurface = colors.isDark,
+            enableGyroParallax = true,
             modifier = Modifier.align(Alignment.TopCenter)
         )
         // Locked outer Column: fixed top header, fixed filter row, presence-only live rail,

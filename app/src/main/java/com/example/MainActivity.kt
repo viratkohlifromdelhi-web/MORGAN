@@ -284,8 +284,11 @@ class MainActivity : ComponentActivity() {
             runCatching { AppNotificationManager.init(appCtx) }
         }
 
-        // 2. Guard edge-to-edge / window inset setup cleanly for MIUI Android 11-13 devices.
-        runCatching { enableEdgeToEdge() }
+        // 2. Guard edge-to-edge / window inset setup cleanly across Android 11-15+ and OEMs.
+        runCatching {
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+            enableEdgeToEdge()
+        }
 
         // 3. Wrap Compose startup in try/catch so even immediate onCreate errors display on-screen.
         try {

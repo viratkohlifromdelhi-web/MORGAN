@@ -252,6 +252,7 @@ fun WorldScreen(
             height = 215.dp,
             extraFadeTail = 0.dp,
             isDarkSurface = colors.isDark,
+            enableGyroParallax = true,
             modifier = Modifier.align(Alignment.TopCenter)
         )
 

@@ -3,6 +3,7 @@ package com.example.ui
 import com.example.BuildConfig
 import com.example.ui.theme.morganArrival
 import com.example.ui.components.BuiltInHeaderTheme
+import com.example.ui.components.GyroParallaxController
 import com.example.ui.components.MorganLogoBadge
 import com.example.ui.components.SessionHeaderManager
 import com.example.ui.components.TabHeaderArtwork
@@ -72,6 +73,7 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
@@ -350,6 +352,7 @@ fun MagazineProfileScreen(
                     fadeMidFraction = 0.91f,
                     topScrimScale = 0.65f,
                     horizontalScrimScale = 0.55f,
+                    enableGyroParallax = true,
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
                 Column(
@@ -1792,6 +1795,30 @@ fun MagazineProfileScreen(
                         }
                     }
                 }
+
+                InsetHairlineDivider()
+
+                remember(context) {
+                    GyroParallaxController.ensureInitialized(context)
+                    true
+                }
+                val motionWallpaperEnabled by GyroParallaxController.isEnabled.collectAsStateWithLifecycle()
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Layers,
+                    iconTint = colors.primary,
+                    title = "3D Motion Wallpaper",
+                    subtitle = if (motionWallpaperEnabled) {
+                        "Tilt phone to shift header sky & depth layers"
+                    } else {
+                        "Motion parallax paused for stationary headers"
+                    },
+                    checked = motionWallpaperEnabled,
+                    onCheckedChange = { enabled ->
+                        FeedbackManager.playUiSelect()
+                        GyroParallaxController.setEnabled(context, enabled)
+                    },
+                    switchTag = "profile_gyro_motion_wallpaper_switch"
+                )
             }
 
             // 6. Inset Grouped Settings Block: Account & Security

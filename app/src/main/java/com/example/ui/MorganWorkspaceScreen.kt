@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -120,7 +121,11 @@ import com.example.ludo.LudoViewModel
 import com.example.ludo.SoloLudoSetupSheet
 import com.example.ui.components.CopyableErrorBanner
 import com.example.ui.components.FloatingPillNavDock
+import com.example.ui.components.LocalGyroTabHostActive
+import com.example.ui.components.MediaPreviewOverlay
+import com.example.ui.components.MediaPreviewOverlayRequest
 import com.example.ui.components.MorganInAppNotificationBanner
+import com.example.ui.components.rememberGyroParallaxTiltState
 import com.example.ui.components.MorganNavigationRail
 import com.example.ui.components.WorkspaceNavTab
 import com.example.data.ChatRoom
@@ -231,6 +236,7 @@ fun MorganWorkspaceScreen(
     var activeTab by remember { mutableStateOf(WorkspaceNavTab.CHATS) }
     var lightboxPhotoUrl by remember { mutableStateOf<String?>(null) }
     var activeVideoUrl by remember { mutableStateOf<String?>(null) }
+    var activeMediaPreviewRequest by remember { mutableStateOf<MediaPreviewOverlayRequest?>(null) }
     var isLudoOverlayOpen by remember { mutableStateOf(false) }
     var selectedGameHub by remember { mutableIntStateOf(0) }
     var strikePitchLaunchConfig by remember { mutableStateOf<com.example.strikepitch.StrikePitchLaunchConfig?>(null) }
@@ -260,6 +266,7 @@ fun MorganWorkspaceScreen(
     LaunchedEffect(selectedChatId) {
         isGroupInfoOpen = false
         contactProfileUid = null
+        activeMediaPreviewRequest = null
     }
 
     val updates = remember(viewModel.currentUserId) { com.example.data.UpdateManager(context, viewModel.currentUserId, scope) }
@@ -811,6 +818,7 @@ fun MorganWorkspaceScreen(
         isGroupInfoOpen = false
         groupMemberProfileTarget = null
         showSoloLudoSetupSheet = false
+        activeMediaPreviewRequest = null
         viewModel.closeProfileModal()
         signOutUser(
             scope = scope,
@@ -864,6 +872,33 @@ fun MorganWorkspaceScreen(
     ) }
     val maxRootOverlayProgress = { maxOf(chatOverlayProgress.value, maxNonChatOverlayProgress()) }
 
+    val isMainTabVisibleForGyro = activeChat == null &&
+        activeMediaPreviewRequest == null &&
+        lightboxPhotoUrl == null &&
+        activeVideoUrl == null &&
+        !isLudoOverlayOpen &&
+        ludoBoardState.activeRoomCode == null &&
+        strikePitchLaunchConfig == null &&
+        strikePitchUiState.activeRoomCode == null &&
+        !isLocalLudoActive &&
+        !isSnakesBoardActive &&
+        snakesUiState.activeRoomCode == null &&
+        chessUiState.activeRoomCode == null &&
+        dotsUiState.activeRoomCode == null &&
+        !isAdminPanelOpen &&
+        !isCreateGroupOpen &&
+        !isGroupInfoOpen &&
+        contactProfileUid == null &&
+        !showSoloLudoSetupSheet &&
+        !newChatModalState.isOpen &&
+        !profileModalState.isOpen &&
+        !isRequestsSheetOpen &&
+        followersSheetTarget == null &&
+        groupMemberProfileTarget == null
+
+    rememberGyroParallaxTiltState(isActive = isMainTabVisibleForGyro)
+
+    CompositionLocalProvider(LocalGyroTabHostActive provides isMainTabVisibleForGyro) {
     Box(modifier = modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isMediumOrExpanded = maxWidth >= 600.dp
@@ -1165,6 +1200,7 @@ fun MorganWorkspaceScreen(
                                             viewModel.sendTruthDareLeaderboardMessage(selectedRoom.id, encoded)
                                         },
                                         precomputedMessageList = uiMessageList.takeIf { it.chatId == selectedRoom.id } ?: UiMessageList(),
+                                        onMediaPreviewStateChanged = { activeMediaPreviewRequest = it },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -1187,7 +1223,7 @@ fun MorganWorkspaceScreen(
                     lastRenderedRoom = selectedRoom
                 }
 
-                BackHandler(enabled = selectedRoom != null || activeTab != WorkspaceNavTab.CHATS) {
+                BackHandler(enabled = activeMediaPreviewRequest == null && (selectedRoom != null || activeTab != WorkspaceNavTab.CHATS)) {
                     if (selectedRoom != null) {
                         handleSelectChatDebounced(null)
                     } else {
@@ -1591,6 +1627,7 @@ fun MorganWorkspaceScreen(
                                         viewModel.sendTruthDareLeaderboardMessage(roomToShow.id, encoded)
                                     },
                                     precomputedMessageList = uiMessageList.takeIf { it.chatId == roomToShow.id } ?: UiMessageList(),
+                                    onMediaPreviewStateChanged = { activeMediaPreviewRequest = it },
                                     modifier = Modifier.fillMaxSize()
                                 )
                         }
@@ -2754,6 +2791,23 @@ fun MorganWorkspaceScreen(
                 .navigationBarsPadding()
                 .padding(bottom = if (isLudoOverlayOpen) 118.dp else if (activeChat == null) 88.dp else 14.dp)
         )
+
+        activeMediaPreviewRequest?.let { req ->
+            key(req.sessionKey) {
+                MediaPreviewOverlay(
+                    items = req.items,
+                    recipientTitle = req.recipientTitle,
+                    initialCaption = req.initialCaption,
+                    isSending = req.isSending,
+                    mode = req.mode,
+                    onRemoveAt = req.onRemoveAt,
+                    onAddMore = req.onAddMore,
+                    onDismiss = req.onDismiss,
+                    onSend = req.onSend
+                )
+            }
+        }
+    }
     }
 
     val isAnyGameActive = isLudoOverlayOpen ||

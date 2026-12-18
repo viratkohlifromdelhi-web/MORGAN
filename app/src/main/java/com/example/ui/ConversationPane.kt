@@ -223,8 +223,10 @@ import com.example.ui.components.GlowingVoiceOrb
 import com.example.ui.components.ImageMessageBlock
 import com.example.ui.components.InlineChatTextWithMeta
 import com.example.ui.components.MarkdownMessageContent
-import com.example.ui.components.MediaComposerOverlay
+import com.example.ui.components.MediaPreviewOverlay
+import com.example.ui.components.MediaPreviewOverlayRequest
 import com.example.ui.components.MessageContextOverlay
+import com.example.ui.components.PhotoPreviewMode
 import com.example.ui.components.MessageFeedSkeleton
 import com.example.ui.components.MidnightCarnivalWallpaper
 import com.example.ui.components.NowPlayingPill
@@ -339,6 +341,7 @@ fun ConversationPane(
     onSendTruthDareLeaderboardMessage: (String) -> Unit = {},
     precomputedMessageList: UiMessageList? = null,
     precomputedMessageItems: List<UiMessageItem>? = null,
+    onMediaPreviewStateChanged: ((MediaPreviewOverlayRequest?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -560,6 +563,14 @@ fun ConversationPane(
 
     // Direct Camera capture + Multi-select Gallery review overlay + Full-screen viewer state
     var pendingMediaDrafts by remember(chat.id) { mutableStateOf<List<PendingMediaDraft>>(emptyList()) }
+    var previewSessionNonce by remember(chat.id) { mutableIntStateOf(0) }
+    val applyPendingDrafts: (List<PendingMediaDraft>) -> Unit = { next ->
+        val wasEmpty = pendingMediaDrafts.isEmpty()
+        pendingMediaDrafts = next
+        if (wasEmpty && next.isNotEmpty()) {
+            previewSessionNonce++
+        }
+    }
     var mediaViewerPayload by remember(chat.id) { mutableStateOf<MediaViewerPayload?>(null) }
     var activeCaptureUri by remember { mutableStateOf<Uri?>(null) }
     var pendingCameraAction by remember { mutableStateOf<String?>(null) }
@@ -577,7 +588,7 @@ fun ConversationPane(
                     }
                 }
                 val combined = (pendingMediaDrafts + picked).distinctBy { it.uri }
-                pendingMediaDrafts = combined.take(10)
+                applyPendingDrafts(combined.take(10))
                 if (combined.size > 10 || uris.size > 10) onShowSnackbar("You can send up to 10 items at once.")
             }
         }
@@ -595,7 +606,7 @@ fun ConversationPane(
                     }
                 }
                 val combined = (pendingMediaDrafts + picked).distinctBy { it.uri }
-                pendingMediaDrafts = combined.take(10)
+                applyPendingDrafts(combined.take(10))
                 if (combined.size > 10) onShowSnackbar("You can send up to 10 items at once.")
             }
         }
@@ -630,9 +641,11 @@ fun ConversationPane(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            pendingMediaDrafts = (pendingMediaDrafts + PendingMediaDraft(uri = uri, isVideo = true))
-                .distinctBy { it.uri.toString() }
-                .take(10)
+            applyPendingDrafts(
+                (pendingMediaDrafts + PendingMediaDraft(uri = uri, isVideo = true))
+                    .distinctBy { it.uri.toString() }
+                    .take(10)
+            )
         }
     }
 
@@ -642,9 +655,11 @@ fun ConversationPane(
         val captured = activeCaptureUri
         activeCaptureUri = null
         if (saved && captured != null) {
-            pendingMediaDrafts = (pendingMediaDrafts + PendingMediaDraft(uri = captured, isVideo = false))
-                .distinctBy { it.uri.toString() }
-                .take(10)
+            applyPendingDrafts(
+                (pendingMediaDrafts + PendingMediaDraft(uri = captured, isVideo = false))
+                    .distinctBy { it.uri.toString() }
+                    .take(10)
+            )
         }
     }
 
@@ -654,9 +669,11 @@ fun ConversationPane(
         val captured = activeCaptureUri
         activeCaptureUri = null
         if (saved && captured != null) {
-            pendingMediaDrafts = (pendingMediaDrafts + PendingMediaDraft(uri = captured, isVideo = true))
-                .distinctBy { it.uri.toString() }
-                .take(10)
+            applyPendingDrafts(
+                (pendingMediaDrafts + PendingMediaDraft(uri = captured, isVideo = true))
+                    .distinctBy { it.uri.toString() }
+                    .take(10)
+            )
         }
     }
 
@@ -2902,14 +2919,18 @@ fun ConversationPane(
         }
     }
 
-    if (pendingMediaDrafts.isNotEmpty()) {
-        val initialCaptionSnapshot = remember(pendingMediaDrafts.isNotEmpty()) { composerTextFlow.value }
-        val isSendingMedia = awaitingMediaSendClose || uploadState.isUploading
-        MediaComposerOverlay(
+    val isSendingMedia = awaitingMediaSendClose || uploadState.isUploading
+    val shouldShowMediaPreview = isOverlayActive && pendingMediaDrafts.isNotEmpty()
+    val latestPreviewStateCallback by rememberUpdatedState(onMediaPreviewStateChanged)
+    val previewRequest = if (shouldShowMediaPreview) {
+        val initialCaptionSnapshot = remember(chat.id, previewSessionNonce) { composerTextFlow.value }
+        MediaPreviewOverlayRequest(
+            sessionKey = "${chat.id}_$previewSessionNonce",
             items = pendingMediaDrafts,
             recipientTitle = title,
             initialCaption = initialCaptionSnapshot,
             isSending = isSendingMedia,
+            mode = PhotoPreviewMode.COMPOSE,
             onRemoveAt = { idx ->
                 if (!isSendingMedia) {
                     pendingMediaDrafts = pendingMediaDrafts.filterIndexed { i, _ -> i != idx }
@@ -2927,6 +2948,38 @@ fun ConversationPane(
                     onSendMediaBatch(drafts, caption)
                 }
             }
+        )
+    } else {
+        null
+    }
+
+    if (onMediaPreviewStateChanged != null) {
+        LaunchedEffect(
+            isOverlayActive,
+            chat.id,
+            previewSessionNonce,
+            pendingMediaDrafts,
+            isSendingMedia,
+            title
+        ) {
+            latestPreviewStateCallback?.invoke(previewRequest)
+        }
+        DisposableEffect(chat.id, onMediaPreviewStateChanged) {
+            onDispose {
+                latestPreviewStateCallback?.invoke(null)
+            }
+        }
+    } else if (previewRequest != null) {
+        MediaPreviewOverlay(
+            items = previewRequest.items,
+            recipientTitle = previewRequest.recipientTitle,
+            initialCaption = previewRequest.initialCaption,
+            isSending = previewRequest.isSending,
+            mode = previewRequest.mode,
+            onRemoveAt = previewRequest.onRemoveAt,
+            onAddMore = previewRequest.onAddMore,
+            onDismiss = previewRequest.onDismiss,
+            onSend = previewRequest.onSend
         )
     }
 

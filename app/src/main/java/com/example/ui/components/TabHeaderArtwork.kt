@@ -290,6 +290,7 @@ fun TabHeaderArtwork(
     fadeMidFraction: Float = 0.78f,
     topScrimScale: Float = 1f,
     horizontalScrimScale: Float = 1f,
+    enableGyroParallax: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -304,8 +305,11 @@ fun TabHeaderArtwork(
     }
     val activeEntry by SessionHeaderManager.activeEntry.collectAsStateWithLifecycle()
 
-    // Smooth tab-switch horizontal parallax & brightness/shimmer pulse
-    val animatedTabIndex by animateFloatAsState(
+    val isTabVisible = enableGyroParallax && LocalGyroTabHostActive.current && (tabOffset == selectedTabIndex)
+    val gyroTiltState = rememberGyroParallaxTiltState(isActive = isTabVisible)
+
+    // Smooth tab-switch horizontal parallax & brightness/shimmer pulse (State read only in graphicsLayer/draw)
+    val animatedTabIndexState = animateFloatAsState(
         targetValue = selectedTabIndex.toFloat(),
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 220f),
         label = "header_tab_parallax"
@@ -444,24 +448,39 @@ fun TabHeaderArtwork(
             modifier = Modifier.fillMaxSize()
         ) { entry ->
             val theme = entry.theme
-            val parallaxBasePx = with(density) { (animatedTabIndex - 1.5f) * (-14.dp.toPx()) }
             val backdropModifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = 1.05f
-                    scaleY = 1.05f
-                    translationX = parallaxBasePx + dragX.value
-                    translationY = dragY.value
+                    val gyro = if (enableGyroParallax) gyroTiltState.value else Offset.Zero
+                    val tiltX = gyro.x.coerceIn(-1f, 1f)
+                    val tiltY = gyro.y.coerceIn(-1f, 1f)
+                    val tabParallaxPx = (animatedTabIndexState.value - 1.5f) * (-4.5.dp.toPx())
+                    val rawTransX = tabParallaxPx + dragX.value + tiltX * 9.dp.toPx()
+                    val rawTransY = dragY.value + tiltY * 6.dp.toPx()
+                    val safeMaxX = (size.width * 0.044f - 1.dp.toPx()).coerceAtLeast(0f)
+                    val safeMaxY = (size.height * 0.044f - 1.dp.toPx()).coerceAtLeast(0f)
+
+                    scaleX = 1.09f
+                    scaleY = 1.09f
+                    translationX = rawTransX.coerceIn(-safeMaxX, safeMaxX)
+                    translationY = rawTransY.coerceIn(-safeMaxY, safeMaxY)
+                    rotationY = tiltX * 2.2f
+                    rotationX = -tiltY * 1.8f
+                    cameraDistance = 14f * density.density
                 }
 
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+            ) {
                 when (theme) {
                     BuiltInHeaderTheme.CRESCENT_SKY -> {
                         Box(
                             modifier = backdropModifier.homeSky(
                                 c = colors,
                                 replay = replayTrigger,
-                                page = { animatedTabIndex.coerceIn(0f, 3f) * 0.45f },
+                                page = { animatedTabIndexState.value.coerceIn(0f, 3f) * 0.45f },
                                 topInsetPx = safeTopPx,
                                 moonCenterXFraction = 0.56f
                             )
@@ -471,7 +490,7 @@ fun TabHeaderArtwork(
                         CinematicTabHeaderBackdrop(
                             colors = colors,
                             replayKey = replayTrigger,
-                            pagerProgress = { animatedTabIndex.coerceIn(0f, 3f) * 0.45f },
+                            pagerProgress = { animatedTabIndexState.value.coerceIn(0f, 3f) * 0.45f },
                             artworkResOverride = theme.drawableRes,
                             moteColorOverride = theme.accentColor,
                             applyInternalScrims = false,
@@ -480,7 +499,50 @@ fun TabHeaderArtwork(
                     }
                 }
 
-                // Subtle tab-switch shimmer sweep & tap glow/ripple overlay
+                // Foreground 2.5D glow & ambient particle layer shifting faster than backdrop
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val gyro = if (enableGyroParallax) gyroTiltState.value else Offset.Zero
+                            val tiltX = gyro.x.coerceIn(-1f, 1f)
+                            val tiltY = gyro.y.coerceIn(-1f, 1f)
+                            scaleX = 1.09f
+                            scaleY = 1.09f
+                            translationX = tiltX * 16.dp.toPx() + dragX.value * 1.25f
+                            translationY = tiltY * 10.dp.toPx() + dragY.value * 1.25f
+                        }
+                ) {
+                    val w = size.width
+                    val h = size.height
+                    val glowCenter = Offset(w * 0.70f, h * 0.28f)
+                    val glowRadius = maxOf(1f, w * 0.42f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                theme.accentColor.copy(alpha = if (isDarkSurface) 0.14f else 0.10f),
+                                Color.Transparent
+                            ),
+                            center = glowCenter,
+                            radius = glowRadius
+                        ),
+                        radius = glowRadius,
+                        center = glowCenter
+                    )
+                    val smallDot = 1.15.dp.toPx()
+                    val largeDot = 1.85.dp.toPx()
+                    for (i in 0 until 9) {
+                        val fx = ((i * 0.193f + 0.11f) % 0.84f) + 0.08f
+                        val fy = ((i * 0.271f + 0.14f) % 0.54f) + 0.12f
+                        drawCircle(
+                            color = theme.accentColor.copy(alpha = if (i % 3 == 0) 0.24f else 0.14f),
+                            radius = if (i % 3 == 0) largeDot else smallDot,
+                            center = Offset(w * fx, h * fy)
+                        )
+                    }
+                }
+
+                // Subtle tab-switch shimmer sweep & tap glow/ripple overlay (stays aligned with finger)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val glowAlpha = pulseGlow.value
                     if (glowAlpha > 0.005f) {
