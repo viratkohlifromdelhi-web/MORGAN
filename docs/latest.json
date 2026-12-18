@@ -1,14 +1,23 @@
 {
-  "versionCode": 130,
+  "versionCode": 132,
   "versionName": "2.17",
-  "fileName": "Morgan-v2.17-b130.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-130/Morgan-v2.17-b130.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-130/Morgan-v2.17-b130.apk",
+  "fileName": "Morgan-v2.17-b132.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-132/Morgan-v2.17-b132.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-132/Morgan-v2.17-b132.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat: add Strike Pitch game room support and improve crash tracking",
-  "publishedAt": "2026-12-17T19:59:26Z",
-  "publishedAtIst": "18 Dec 2026, 01:29 AM IST",
+  "releaseNotes": "feat(games): add game haptic feedback and sound engines\n\nImplement GameHaptics and GameSoundEngine utilities to provide low-latency haptic feedback and audio effects across board games like Chess and Dots. Update related game screens and chat sheets to integrate these improvements and handle software inputs cleanly.",
+  "publishedAt": "2026-12-18T11:32:48Z",
+  "publishedAtIst": "18 Dec 2026, 05:02 PM IST",
   "history": [
+    {
+      "versionName": "2.17",
+      "versionCode": 132,
+      "fileName": "Morgan-v2.17-b132.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-132/Morgan-v2.17-b132.apk",
+      "timestampIso": "2026-12-18T11:32:48Z",
+      "timestampIst": "18 Dec 2026, 05:02 PM IST",
+      "summary": "feat(games): add game haptic feedback and sound engines\n\nImplement GameHaptics and GameSoundEngine utilities to provide low-latency haptic feedback and audio effects across board games like Chess and Dots. Update related game screens and chat sheets to integrate these improvements and handle software inputs cleanly."
+    },
     {
       "versionName": "2.17",
       "versionCode": 130,
