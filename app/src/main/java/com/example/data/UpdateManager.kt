@@ -6,7 +6,6 @@ import com.example.BuildConfig
 import com.example.admin.SuperAdminIdentity
 import kotlinx.coroutines.*
 import kotlinx.coroutines.tasks.await
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.net.URI
@@ -14,7 +13,7 @@ import java.util.concurrent.TimeUnit
 
 data class MorganRelease(
     val code: Int, val name: String, val apk: String, val page: String,
-    val notes: String, val mandatory: Boolean = false
+    val notes: String, val mandatory: Boolean = false, val sha256: String = ""
 ) {
     fun validate(): MorganRelease {
         require(code > 0 && name.matches(Regex("[A-Za-z0-9._-]{1,60}")))
@@ -22,7 +21,11 @@ data class MorganRelease(
         require(uri.scheme == "https" && uri.host == "github.com" && uri.userInfo == null &&
             uri.rawPath.matches(Regex("/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/v" +
                 Regex.escape(name) + "-" + code + "/Morgan-v" + Regex.escape(name) + "(?:-b" + code + ")?[.]apk")))
-        require(URI(page).scheme == "https" && !URI(page).host.isNullOrBlank())
+        val pageUri = URI(page)
+        require(pageUri.scheme == "https" && !pageUri.host.isNullOrBlank() && pageUri.userInfo == null)
+        require(sha256.isEmpty() || sha256.matches(Regex("^[0-9a-fA-F]{64}$"))) {
+            "Invalid APK SHA-256 checksum format"
+        }
         return this
     }
 
@@ -63,7 +66,8 @@ class UpdateManager(context: Context, private val uid: String, private val scope
                 MorganRelease(doc.getLong("approvedVersionCode")!!.toInt(),
                     doc.getString("approvedVersionName")!!, doc.getString("apkUrl")!!,
                     doc.getString("downloadPageUrl")!!, doc.getString("releaseNotes").orEmpty(),
-                    doc.getBoolean("isMandatory") == true).validate()
+                    doc.getBoolean("isMandatory") == true,
+                    doc.getString("sha256").orEmpty().trim().lowercase()).validate()
             }.getOrNull() ?: return@addSnapshotListener
             approved = release
             until = prefs.getLong("later_${release?.code}", 0L)
@@ -89,7 +93,9 @@ class UpdateManager(context: Context, private val uid: String, private val scope
             if (json.optInt("versionCode") == 0) return@use null
             MorganRelease(json.getInt("versionCode"), json.getString("versionName"),
                 json.getString("apkUrl"), json.getString("downloadPageUrl"),
-                json.optString("releaseNotes").take(2000)).validate()
+                json.optString("releaseNotes").take(2000),
+                false,
+                json.optString("sha256").trim().lowercase()).validate()
         }
     }
 
@@ -107,9 +113,17 @@ class UpdateManager(context: Context, private val uid: String, private val scope
         runAdminAction {
             check(manifest() == release) { "New build detected. Refresh and test it first." }
             val ref = gate
-            val fields = mapOf("approvedVersionCode" to release.code, "approvedVersionName" to release.name,
-                "apkUrl" to release.apk, "downloadPageUrl" to release.page, "releaseNotes" to notes.trim().take(2000),
-                "approvedBy" to uid, "approvedAt" to System.currentTimeMillis(), "isMandatory" to mandatory)
+            val fields = buildMap<String, Any> {
+                put("approvedVersionCode", release.code)
+                put("approvedVersionName", release.name)
+                put("apkUrl", release.apk)
+                put("downloadPageUrl", release.page)
+                put("releaseNotes", notes.trim().take(2000))
+                put("approvedBy", uid)
+                put("approvedAt", System.currentTimeMillis())
+                put("isMandatory", mandatory)
+                if (release.sha256.isNotEmpty()) put("sha256", release.sha256)
+            }
             ref.firestore.runTransaction { tx ->
                 check((tx.get(ref).getLong("approvedVersionCode") ?: 0L) < release.code) { "Already approved." }
                 tx.set(ref, fields)
@@ -157,6 +171,6 @@ class UpdateManager(context: Context, private val uid: String, private val scope
             private set
         fun openFromNotification() { notificationRequested = true }
 
-        private val client by lazy { OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build() }
+        private val client by lazy { MorganHttpClient.base.newBuilder().callTimeout(12, TimeUnit.SECONDS).build() }
     }
 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -249,7 +250,7 @@ fun WorldScreen(
             tabOffset = 1,
             bottomFadeColor = colors.canvas,
             selectedTabIndex = selectedTabIndex,
-            height = 215.dp,
+            height = 158.dp,
             extraFadeTail = 0.dp,
             isDarkSurface = colors.isDark,
             enableGyroParallax = true,
@@ -259,6 +260,8 @@ fun WorldScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .widthIn(max = 840.dp)
+                .align(Alignment.TopCenter)
                 .safeCutoutTopPadding(extraTop = 14.dp)
         ) {
         // 1. Editorial "World" Header
@@ -382,8 +385,7 @@ fun WorldScreen(
                         )
                     } else if (state.searchQuery.isNotEmpty()) {
                         IconButton(
-                            onClick = { onSearchQueryChange("") },
-                            modifier = Modifier.size(28.dp)
+                            onClick = { onSearchQueryChange("") }
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,

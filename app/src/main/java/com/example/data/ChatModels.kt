@@ -352,7 +352,12 @@ object ProfileCompletionValidator {
         if (profile == null) return false
         val name = profile.displayName.trim()
         val username = profile.username.trim().ifBlank { privateDetails?.username.orEmpty().trim() }
-        return isValidDisplayName(name) && isValidUsername(username)
+        val hasValidIdentity = isValidDisplayName(name) && isValidUsername(username)
+        return hasValidIdentity || (
+            (profile.profileCompleted || profile.accountSetupCompleted) &&
+                name.isNotBlank() &&
+                username.isNotBlank()
+        )
     }
 }
 
@@ -367,6 +372,9 @@ data class UserPrivateDetails(
     val dateOfBirth: String = "",
     val gender: String = "",
     val city: String = "",
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val locationUpdatedAt: Long? = null,
     val deviceManufacturer: String = "",
     val deviceModel: String = "",
     val deviceBrand: String = "",
@@ -379,6 +387,19 @@ data class UserPrivateDetails(
     val lastLoginAt: Timestamp? = null,
     val accountCreatedAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
+)
+
+@Immutable
+@Keep
+@IgnoreExtraProperties
+data class UserLocationEntry(
+    @DocumentId val id: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val city: String = "",
+    val source: String = "foreground",
+    val recordedAtMs: Long = 0L,
+    val recordedAt: Timestamp? = null
 )
 
 @Immutable

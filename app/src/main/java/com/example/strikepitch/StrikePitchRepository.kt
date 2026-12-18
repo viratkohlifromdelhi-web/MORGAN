@@ -3,7 +3,9 @@ package com.example.strikepitch
 import android.util.Log
 import com.example.data.AppAuditLogger
 import com.example.data.FirebaseProvider
+import com.example.data.MAX_ROOM_CHAT_MESSAGES
 import com.example.data.commitSeat
+import com.example.data.pruneRoomChat
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
@@ -490,7 +492,7 @@ class StrikePitchRepository {
         text: String,
         stickerId: String = ""
     ): Result<Unit> {
-        val cleanText = text.trim()
+        val cleanText = text.trim().take(240)
         val cleanSticker = stickerId.trim()
         if (cleanText.isBlank() && cleanSticker.isBlank()) return Result.success(Unit)
         return try {
@@ -498,6 +500,7 @@ class StrikePitchRepository {
             db.goOnline()
             val nowMs = System.currentTimeMillis()
             val msgId = "m_${nowMs}_${UUID.randomUUID().toString().take(5)}"
+            val roomRef = db.reference.child(ROOT_ROOMS).child(roomKey(roomCode))
             val updates = mapOf<String, Any?>(
                 "chat/$msgId" to mapOf(
                     "senderUid" to uid,
@@ -510,8 +513,9 @@ class StrikePitchRepository {
                 "meta/lastActivityAt" to nowMs
             )
             withTimeout(WRITE_TIMEOUT_MS) {
-                db.reference.child(ROOT_ROOMS).child(roomKey(roomCode)).updateChildren(updates).await()
+                roomRef.updateChildren(updates).await()
             }
+            pruneRoomChat(roomRef.child("chat"))
             Result.success(Unit)
         } catch (e: TimeoutCancellationException) {
             Log.w(TAG, "Strike Pitch RTDB request timed out", e)
@@ -722,7 +726,7 @@ class StrikePitchRepository {
                 isSystem = cSnap.child("isSystem").value as? Boolean ?: false,
                 timestamp = (cSnap.child("timestamp").value as? Number)?.toLong() ?: 0L
             )
-        }.sortedBy { it.timestamp }.takeLast(80)
+        }.sortedBy { it.timestamp }.takeLast(MAX_ROOM_CHAT_MESSAGES)
 
         val reactions = linkedMapOf<String, StrikePitchReaction>()
         for (rSnap in snapshot.child("reactions").children) {

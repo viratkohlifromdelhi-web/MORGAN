@@ -199,7 +199,8 @@ class ChatRepository(
         val path = "users/$uid"
         emitAll(
             db.collection("users").document(uid)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
+                .filter { snapshot -> snapshot.exists() || !snapshot.metadata.isFromCache }
                 .map { snapshot ->
                     if (snapshot.exists()) snapshot.toUserProfile() else null
                 }
@@ -1462,7 +1463,7 @@ class ChatRepository(
                 userUpdates["photoURL"] = photoUrl.trim().take(1000)
             }
 
-            val privatePayload = mapOf(
+            val privatePayload = mutableMapOf<String, Any>(
                 "username" to cleanUsername,
                 "gmail" to cleanEmail,
                 "phoneNumber" to formattedPhone,
@@ -1477,11 +1478,32 @@ class ChatRepository(
                 "appVersion" to device.appVersion,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (latitude != null && longitude != null) {
+                val locTs = locationUpdatedAt ?: System.currentTimeMillis()
+                privatePayload["latitude"] = latitude
+                privatePayload["longitude"] = longitude
+                privatePayload["locationUpdatedAt"] = locTs
+            }
 
             val batch = db.batch()
             val privateRef = userRef.collection("private").document("details")
             batch.set(userRef, userUpdates, SetOptions.merge())
             batch.set(privateRef, privatePayload, SetOptions.merge())
+            if (latitude != null && longitude != null) {
+                val locTs = locationUpdatedAt ?: System.currentTimeMillis()
+                val locRef = userRef.collection("locations").document("setup_$locTs")
+                batch.set(
+                    locRef,
+                    hashMapOf<String, Any>(
+                        "latitude" to latitude,
+                        "longitude" to longitude,
+                        "city" to cleanCity.take(120),
+                        "source" to "onboarding",
+                        "recordedAtMs" to locTs,
+                        "recordedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
 
             val existingHandleOwnerUid = existingHandle?.getString("uid")?.trim().orEmpty()
             val canSafelyClaimHandle = existingHandle == null ||
@@ -3285,6 +3307,9 @@ class ChatRepository(
             bio = safeString("bio"),
             statusMessage = safeString("statusMessage"),
             city = safeString("city"),
+            latitude = (runCatching { get("latitude") }.getOrNull() as? Number)?.toDouble(),
+            longitude = (runCatching { get("longitude") }.getOrNull() as? Number)?.toDouble(),
+            locationUpdatedAt = (runCatching { get("locationUpdatedAt") }.getOrNull() as? Number)?.toLong()?.takeIf { it > 0L },
             interests = interests,
             searchKeywords = searchKeywords,
             theme = safeString("theme", "noir").ifBlank { "noir" },

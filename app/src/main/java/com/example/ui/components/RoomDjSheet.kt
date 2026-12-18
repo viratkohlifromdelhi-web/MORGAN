@@ -402,9 +402,7 @@ fun RoomDjSheet(
                         FeedbackManager.playUiTap()
                         onDismiss()
                     },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("room_dj_close_button")
+                    modifier = Modifier.testTag("room_dj_close_button")
                 ) {
                     Box(
                         modifier = Modifier
@@ -550,8 +548,7 @@ fun RoomDjSheet(
                         }
                         if (searchQuery.isNotEmpty()) {
                             IconButton(
-                                onClick = { searchQuery = "" },
-                                modifier = Modifier.size(28.dp)
+                                onClick = { searchQuery = "" }
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
@@ -1385,34 +1382,34 @@ private fun DjDeckBar(
         ) {
             val rawTitle = when {
                 showLocalVoiceDeck -> localDj.activeTrack?.title.orEmpty()
-                showRemoteVoiceDeck -> roomDjState?.title.orEmpty()
+                showRemoteVoiceDeck -> roomDjState.title
                 else -> soloState.activeTrack?.title.orEmpty()
             }
             val rawSubtitle = when {
                 showLocalVoiceDeck -> localDj.activeTrack?.subtitle.orEmpty()
-                showRemoteVoiceDeck -> roomDjState?.subtitle.orEmpty()
+                showRemoteVoiceDeck -> roomDjState.subtitle
                 else -> soloState.activeTrack?.subtitle.orEmpty()
             }
             val artworkUrl = when {
                 showLocalVoiceDeck -> localDj.activeTrack?.artworkUrl.orEmpty()
-                showRemoteVoiceDeck -> roomDjState?.artworkUrl.orEmpty()
+                showRemoteVoiceDeck -> roomDjState.artworkUrl
                 else -> soloState.activeTrack?.artworkUrl.orEmpty()
             }
             val sourceType = when {
                 showLocalVoiceDeck -> localDj.activeTrack?.sourceType ?: DjSourceType.RADIO
-                showRemoteVoiceDeck -> roomDjState?.sourceType ?: DjSourceType.RADIO
+                showRemoteVoiceDeck -> roomDjState.sourceType
                 else -> soloState.activeTrack?.sourceType ?: DjSourceType.RADIO
             }
             if (rawTitle.isBlank()) return@Surface
 
             val isPlaying = when {
                 showLocalVoiceDeck -> localDj.status == DjPlaybackStatus.PLAYING
-                showRemoteVoiceDeck -> roomDjState?.isPlaying == true
+                showRemoteVoiceDeck -> roomDjState.isPlaying
                 else -> soloState.isPlaying
             }
             val isBuffering = when {
                 showLocalVoiceDeck -> localDj.status == DjPlaybackStatus.BUFFERING
-                showRemoteVoiceDeck -> roomDjState?.isBuffering == true
+                showRemoteVoiceDeck -> roomDjState.isBuffering
                 else -> soloState.isBuffering
             }
             val volumePercent = if (isVoiceDeck) localDj.musicVolume else soloState.volume
@@ -1427,7 +1424,7 @@ private fun DjDeckBar(
                 rawSubtitle
             }
             val activeDjHandle = when {
-                showRemoteVoiceDeck -> roomDjState?.djUsername?.trim().orEmpty().ifBlank { "Friend" }
+                showRemoteVoiceDeck -> roomDjState.djUsername.trim().ifBlank { "Friend" }
                 showLocalVoiceDeck -> roomDjState?.djUsername?.trim().orEmpty().ifBlank { djUsername.trim().ifBlank { "You" } }
                 else -> ""
             }

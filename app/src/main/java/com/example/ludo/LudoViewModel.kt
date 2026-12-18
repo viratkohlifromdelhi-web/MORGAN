@@ -139,7 +139,10 @@ class LudoViewModel(
     private var roomThemeSyncedCode: String? = null
 
     private var serverTimeOffsetMs: Long = 0L
+    private var lastTimerTurnKey: String = ""
+    private var lastShownTurnSeconds: Int = LudoEngine.TURN_DURATION_SECONDS
     private var lastProcessedSeq: Long = -1L
+    private var lastCompletedRollId: Long = 0L
     private var lastProcessedChatId: String? = null
     private var lastProcessedReactionId: String? = null
     private var lastProcessedSoundboardId: String? = null
@@ -911,15 +914,31 @@ class LudoViewModel(
                         cachedAdminOverrides = overridesSnapshot
                     )
                 }
-                result.onSuccess { resolved ->
-                    if (resolved != null && resolved in 1..6) {
-                        _boardState.update {
-                            it.copy(
-                                optimisticDiceFace = resolved,
+                result.onSuccess { committed ->
+                    if (committed != null && committed.diceValue in 1..6) {
+                        val committedSeq = canonicalActionSeq(committed.nextState)
+                        val isNewCommit = committedSeq > lastProcessedSeq
+                        if (committedSeq >= lastProcessedSeq) {
+                            lastProcessedSeq = committedSeq
+                        }
+                        if (committed.rollId > lastCompletedRollId) {
+                            lastCompletedRollId = committed.rollId
+                        }
+                        lastValidRoom = lastValidRoom?.copy(game = committed.nextState)
+                        _boardState.update { cur ->
+                            val curSeq = canonicalActionSeq(cur.game)
+                            val appliedGame = if (committedSeq >= curSeq) committed.nextState else cur.game
+                            cur.copy(
+                                game = appliedGame,
+                                optimisticDiceFace = committed.diceValue,
                                 isDiceRollingOptimistic = false,
                                 showRetryDicePill = false,
                                 debugBanner = null
                             )
+                        }
+                        if (isNewCommit) {
+                            lastMoveLockKey = null
+                            handleGameActionEffects(roomCode, committed.nextState)
                         }
                     } else {
                         lastRollLockKey = null
@@ -1034,7 +1053,7 @@ class LudoViewModel(
             activeSeats = state.activeSeats,
             nowMs = serverNowMs(),
             shieldedSeats = _adminOverrides.value.shieldedSeats,
-            tokensToWin = state.meta?.mode?.tokensToWin ?: LudoEngine.TOKENS_PER_SEAT,
+            tokensToWin = state.meta.mode.tokensToWin,
             isSixPlayer = isSixPlayer
         )
         val optMoveKey = "${game.lastRoll.rollId}_$tokenIdx"
@@ -1352,6 +1371,7 @@ class LudoViewModel(
         val cached = lastValidRoom?.takeIf { it.meta.roomCode.equals(code, ignoreCase = true) }
         if (cached == null) {
             lastProcessedSeq = -1L
+            lastCompletedRollId = 0L
             lastTimeoutAttemptSeq = -1L
             lastProcessedChatId = null
             lastProcessedReactionId = null
@@ -1540,11 +1560,23 @@ class LudoViewModel(
                         return@collect
                     }
 
-                    // Ignore stale or out-of-order actionSeq packets
+                    // Ignore stale or out-of-order actionSeq packets (keep server timestamps if same seq echo arrives)
                     val incomingSeq = canonicalActionSeq(incomingGame)
                     if (incomingSeq < lastProcessedSeq) return@collect
                     val isNewSeq = incomingSeq > lastProcessedSeq
+                    val isDuplicateCommittedRoll = !isNewSeq &&
+                        incomingGame.lastRoll.rollId > 0L &&
+                        incomingGame.lastRoll.rollId <= lastCompletedRollId
                     lastProcessedSeq = incomingSeq
+                    if (incomingGame.lastRoll.rollId > lastCompletedRollId) {
+                        lastCompletedRollId = incomingGame.lastRoll.rollId
+                    }
+                    if (isDuplicateCommittedRoll && incomingGame.phase == _boardState.value.game.phase &&
+                        incomingGame.turnStartedAt == _boardState.value.game.turnStartedAt &&
+                        incomingGame.turnExpiresAt == _boardState.value.game.turnExpiresAt
+                    ) {
+                        return@collect
+                    }
 
                     lastValidRoom = (lastValidRoom ?: LudoRoomSnapshot(
                         meta = _boardState.value.meta ?: LudoRoomMeta(roomCode = code),
@@ -1560,7 +1592,7 @@ class LudoViewModel(
                                 cur.optimisticPreviewGame
                             },
                             optimisticMoveKey = if (incomingSeq > canonicalActionSeq(cur.game)) {
-                                cur.optimisticMoveKey
+                                null
                             } else {
                                 cur.optimisticMoveKey
                             },
@@ -1654,9 +1686,9 @@ class LudoViewModel(
                             FeedbackManager.playMessageReceived()
                             val isSticker = msg.isStickerOrGif
                             val durationMs = when {
-                                isSticker -> 5_500L
+                                isSticker -> 4_500L
                                 msg.isQuickEmoji -> 2_200L
-                                else -> 6_000L
+                                else -> 2_800L
                             }
                             showFloatingReactionBubble(
                                 seat = msg.seat,
@@ -2153,11 +2185,11 @@ class LudoViewModel(
         } else if (valid.size == 1) {
             val onlyTokenIdx = valid.first()
             autoActionJob = viewModelScope.launch {
-                // Wait for the dice tumble to settle so the player clearly sees the rolled number, pause 140ms, then auto-hop
+                // Wait for the dice tumble to settle so the player clearly sees the rolled number, pause 180ms, then auto-hop
                 withTimeoutOrNull(900L) {
                     _isUiTurnAnimating.first { !it }
                 }
-                delay(140L)
+                delay(180L)
                 var waited = 0
                 while (_boardState.value.isSubmitting && waited < 25) {
                     delay(30L)
@@ -2207,8 +2239,23 @@ class LudoViewModel(
             startedAt + LudoEngine.TURN_DURATION_MS
         }
         val remainingMs = (effectiveExpiresAt - nowServerMs).coerceAtLeast(0L)
-        val fraction = (remainingMs.toFloat() / LudoEngine.TURN_DURATION_MS.toFloat()).coerceIn(0f, 1f)
-        val seconds = ((remainingMs + 999L) / 1000L).toInt().coerceIn(0, LudoEngine.TURN_DURATION_SECONDS)
+        val turnKey = "${game.matchId}_${game.turnSeat}_${game.turnStartedAt}"
+        val rawSeconds = ((remainingMs + 999L) / 1000L).toInt().coerceIn(0, LudoEngine.TURN_DURATION_SECONDS)
+        val seconds = if (lastTimerTurnKey == turnKey) {
+            minOf(rawSeconds, lastShownTurnSeconds)
+        } else {
+            lastTimerTurnKey = turnKey
+            rawSeconds
+        }
+        lastShownTurnSeconds = seconds
+        val fraction = if (lastTimerTurnKey == turnKey) {
+            minOf(
+                (remainingMs.toFloat() / LudoEngine.TURN_DURATION_MS.toFloat()).coerceIn(0f, 1f),
+                (seconds.toFloat() / LudoEngine.TURN_DURATION_SECONDS.toFloat()).coerceIn(0f, 1f)
+            )
+        } else {
+            (remainingMs.toFloat() / LudoEngine.TURN_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+        }
 
         _boardState.update {
             it.copy(turnRemainingFraction = fraction, turnRemainingSeconds = seconds)

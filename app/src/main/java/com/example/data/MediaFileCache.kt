@@ -44,7 +44,7 @@ object MediaFileCache {
     )
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        MorganHttpClient.base.newBuilder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)

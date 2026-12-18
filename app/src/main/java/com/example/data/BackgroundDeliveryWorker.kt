@@ -49,7 +49,7 @@ object FastDeliveryAckEngine {
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     private val restClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        MorganHttpClient.base.newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .writeTimeout(5, TimeUnit.SECONDS)

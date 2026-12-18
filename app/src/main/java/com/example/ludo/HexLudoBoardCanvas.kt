@@ -322,6 +322,7 @@ fun HexLudoBoardCanvas(
     roomKey: String = game.matchId,
     diceTumbleUntilElapsedMs: Long = 0L,
     optimisticMoveKey: String? = null,
+    offlineAiSeats: Set<Int> = emptySet(),
     onMotionChanged: (Boolean) -> Unit = {},
     pauseIdleAnimations: Boolean = false,
     modifier: Modifier = Modifier
@@ -453,32 +454,37 @@ fun HexLudoBoardCanvas(
                     val isLocalMove = moveOrigin == FeedbackOrigin.LOCAL
                     var working = startTokens.toMutableMap()
                     val path = LudoEngine.computeStepPath(action.fromStep, action.toStep)
-                    for (i in 0 until (path.size - 1).coerceAtLeast(1)) {
+                    val isSeatOfflineAi = action.seat in offlineAiSeats
+                    val unlockMs = if (isSeatOfflineAi) LUDO_AI_UNLOCK_HOP_MS else LUDO_UNLOCK_HOP_MS
+                    val hopMs = if (isSeatOfflineAi) LUDO_AI_HOP_DURATION_MS else LUDO_HOP_DURATION_MS
+                    val homeMs = if (isSeatOfflineAi) LUDO_AI_HOME_HOP_MS else LUDO_HOME_HOP_MS
+                    val cadenceMs = if (isSeatOfflineAi) LUDO_AI_HOP_CADENCE_MS else LUDO_HOP_CADENCE_MS
+                    val totalHops = (path.size - 1).coerceAtLeast(1)
+                    for (i in 0 until totalHops) {
                         val sFrom = path[i]
                         val sTo = path.getOrElse(i + 1) { action.toStep }
+                        val isFinalHop = i == totalHops - 1
+                        val isUnlockHop = sFrom == LudoEngine.BASE_STEP && sTo == LudoEngine.START_STEP
+                        val stepDurationMs = when {
+                            isUnlockHop -> unlockMs
+                            isFinalHop && sTo == LudoEngine.SIX_HOME_STEP -> homeMs
+                            else -> hopMs
+                        }
                         activeHop = HexActiveHop(action.seat, action.tokenIdx, sFrom, sTo)
                         hopProgress.snapTo(0f)
                         GameSoundEngine.playTokenHop(i, isRemote = !isLocalMove)
                         if (isLocalMove) GameHaptics.onTileHop(latestView)
                         hopProgress.animateTo(
                             targetValue = 1f,
-                            animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)
+                            animationSpec = tween(durationMillis = stepDurationMs, easing = FastOutSlowInEasing)
                         )
                         val seatList = working[action.seat]?.toMutableList()
                             ?: MutableList(LudoEngine.TOKENS_PER_SEAT) { LudoEngine.BASE_STEP }
                         seatList[action.tokenIdx] = sTo
                         working[action.seat] = seatList
                         displayedTokens = working.toMap()
-                        if (i < path.size - 2) {
-                            FeedbackManager.dispatch(
-                                FeedbackEvent(
-                                    id = "hex_hop_${action.seq}_$i",
-                                    kind = FeedbackEventKind.GAME_HOP_GRAIN,
-                                    origin = moveOrigin,
-                                    roomId = roomKey,
-                                    revision = action.seq
-                                )
-                            )
+                        if (!isFinalHop) {
+                            delay(cadenceMs)
                         }
                     }
                     activeHop = null
@@ -493,20 +499,6 @@ fun HexLudoBoardCanvas(
                         }
                         else -> if (isLocalMove) GameHaptics.onLineOrMove(latestView)
                     }
-                    val landKind = when {
-                        action.type == LudoActionType.CAPTURE -> FeedbackEventKind.GAME_CAPTURE
-                        action.toStep == LudoEngine.SIX_HOME_STEP -> FeedbackEventKind.GAME_SPECIAL_LAND
-                        else -> FeedbackEventKind.GAME_BOARD_LAND
-                    }
-                    FeedbackManager.dispatch(
-                        FeedbackEvent(
-                            id = "hex_land_${action.seq}",
-                            kind = landKind,
-                            origin = moveOrigin,
-                            roomId = roomKey,
-                            revision = action.seq
-                        )
-                    )
                 } else {
                     if (action.seq > lastAnimatedSeq) lastAnimatedSeq = action.seq
                 }
@@ -642,7 +634,6 @@ fun HexLudoBoardCanvas(
                             }
                             if (bestIdx != null) {
                                 GameHaptics.onLineOrMove(latestView)
-                                FeedbackManager.dispatchUi(FeedbackEventKind.GAME_TOKEN_SELECT)
                                 latestOnTokenTapped(bestIdx)
                                 return@detectTapGestures
                             }
@@ -657,7 +648,6 @@ fun HexLudoBoardCanvas(
                                     }
                                     if (firstBase != null) {
                                         GameHaptics.onLineOrMove(latestView)
-                                        FeedbackManager.dispatchUi(FeedbackEventKind.GAME_TOKEN_SELECT)
                                         latestOnTokenTapped(firstBase)
                                     }
                                 } else {
@@ -1126,8 +1116,10 @@ private fun computeHexTokenPlacements(
         val fromPos = geom.tokenPosition(activeHop.seat, activeHop.tokenIdx, activeHop.fromStep)
         val toPos = geom.tokenPosition(activeHop.seat, activeHop.tokenIdx, activeHop.toStep)
         val t = hopProgress.coerceIn(0f, 1f)
-        val arc = 4f * t * (1f - t) * geom.colW * 0.45f
-        val parabolic = (4f * t * (1f - t)).coerceIn(0f, 1f)
+        val sinArc = kotlin.math.sin(t * kotlin.math.PI).toFloat().coerceIn(0f, 1f)
+        val isUnlockHop = activeHop.fromStep == LudoEngine.BASE_STEP && activeHop.toStep == LudoEngine.START_STEP
+        val liftPeakPx = geom.colW * if (isUnlockHop) 0.62f else 0.45f
+        val arc = sinArc * liftPeakPx
         drawList.add(
             PlacedHexToken(
                 seat = activeHop.seat,
@@ -1137,7 +1129,7 @@ private fun computeHexTokenPlacements(
                     x = fromPos.x + (toPos.x - fromPos.x) * t,
                     y = fromPos.y + (toPos.y - fromPos.y) * t
                 ),
-                scale = 1.0f + 0.18f * parabolic,
+                scale = 1.0f + 0.22f * sinArc,
                 liftPx = arc,
                 isSelectable = false
             )
@@ -1200,10 +1192,13 @@ private fun DrawScope.drawHexTokens(
             )
         }
 
-        // Ground shadow
+        // Ground shadow stays on board plane, softens 0.34f -> 0.16f and shrinks slightly at hop peak
+        val liftFrac = (tok.liftPx / (geom.colW * 0.50f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val shadowAlpha = 0.34f - 0.18f * liftFrac
+        val shadowScale = 1f - 0.24f * liftFrac
         drawCircle(
-            color = Color(0x66000000),
-            radius = r * 0.96f,
+            color = Color.Black.copy(alpha = shadowAlpha),
+            radius = r * 0.96f * shadowScale,
             center = Offset(tok.pos.x, tok.pos.y + r * 0.18f)
         )
         // Outer white contrast rim

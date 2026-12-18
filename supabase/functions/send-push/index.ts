@@ -11,6 +11,59 @@ const denied = (status = 403) => new Response("Not authorized", { status, header
 const validId = (id: unknown): id is string =>
   typeof id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(id);
 
+const rateBuckets = new Map<string, number[]>();
+const inFlightBroadcastVersions = new Set<number>();
+
+function checkRateLimit(key: string, maxRequests: number, windowMs = 60_000): boolean {
+  const now = Date.now();
+  const prev = rateBuckets.get(key) ?? [];
+  const recent = prev.filter((ts) => now - ts < windowMs);
+  if (recent.length >= maxRequests) {
+    rateBuckets.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  rateBuckets.set(key, recent);
+  if (rateBuckets.size > 5_000) {
+    for (const [k, list] of rateBuckets) {
+      if (!list.length || now - list[list.length - 1] >= windowMs) {
+        rateBuckets.delete(k);
+      }
+    }
+  }
+  return true;
+}
+
+function clampTtl(raw: unknown): string {
+  const str = String(raw ?? "60s").trim();
+  const match = /^(\d{1,7})s$/.exec(str);
+  if (!match) return "60s";
+  const secs = Math.min(2_419_200, Math.max(1, Number(match[1])));
+  return `${secs}s`;
+}
+
+function isValidReleaseApkUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" &&
+      parsed.hostname === "github.com" &&
+      !parsed.username &&
+      !parsed.password &&
+      /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/releases\/download\/v[A-Za-z0-9._-]+\/Morgan-v[A-Za-z0-9._-]+\.apk$/.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function isValidHttpsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" && Boolean(parsed.hostname) && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
 type Field = { stringValue?: string; integerValue?: string; booleanValue?: boolean; timestampValue?: string; arrayValue?: { values?: Field[] } };
 type Fields = Record<string, Field>;
 function strings(field?: Field) {
@@ -204,90 +257,178 @@ async function firestorePatch(sa: ServiceAccount, accessToken: string, path: str
 async function broadcastApprovedUpdate(sa: ServiceAccount, uid: string, requestedData: Record<string, string>) {
   if (uid !== (Deno.env.get("FIREBASE_SUPER_ADMIN_UID") ?? SUPER_ADMIN_UID) ||
       requestedData.senderId !== uid || requestedData.type !== "app_update") return denied();
+  if (!checkRateLimit(`broadcast:${uid}`, 2, 60_000)) return denied(429);
   const versionCode = Number(requestedData.versionCode);
   if (!Number.isSafeInteger(versionCode) || versionCode < 1) return denied(400);
-
-  const accessToken = await getGoogleAccessToken(sa);
-  const gateDoc = await firestoreGet(sa, accessToken, "app_config/release_gate");
-  const gate = gateDoc?.fields ?? {};
-  const approvedVersionCode = fsInt(gate, "approvedVersionCode");
-  if (!gateDoc || approvedVersionCode !== versionCode || fsString(gate, "approvedBy") !== uid ||
-      fsString(gate, "downloadPageUrl").length === 0 || fsString(gate, "apkUrl").length === 0) return denied();
-  if (fsInt(gate, "broadcastedVersionCode") >= approvedVersionCode) {
-    return new Response(JSON.stringify({ ok: true, delivered: 0, failed: 0, alreadyBroadcast: true }), {
-      status: 200, headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+  if (inFlightBroadcastVersions.has(versionCode)) {
+    return new Response(JSON.stringify({ ok: true, delivered: 0, failed: 0, inFlight: true }), {
+      status: 202, headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
     });
   }
 
-  const base = `${FIRESTORE_API}${sa.project_id}/databases/${encodeURIComponent(firestoreDatabase(sa))}/documents/users`;
-  let pageToken = "";
-  const tokens = new Set<string>();
-  do {
-    const url = new URL(base);
-    url.searchParams.set("pageSize", "1000");
-    if (pageToken) url.searchParams.set("pageToken", pageToken);
-    const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
-    if (!response.ok) throw new Error(`Firestore user listing failed (${response.status})`);
-    const page = await response.json();
-    for (const doc of page.documents ?? []) {
-      const fields = (doc.fields ?? {}) as Fields;
-      for (const token of [...strings(fields.fcmTokens), fsString(fields, "fcmToken")]) {
-        if (token.length > 0) tokens.add(token);
-      }
-      if (tokens.size > 50000) throw new Error("Broadcast recipient limit exceeded");
-    }
-    pageToken = page.nextPageToken ?? "";
-  } while (pageToken);
-  if (!tokens.size) return denied();
-
-  const title = `Morgan v${fsString(gate, "approvedVersionName")} is out!`;
-  const body = "Tap to download the latest update with new features & fixes.";
-  const sentAtMs = String(Date.now());
-  const data: Record<string, string> = {
-    type: "app_update",
-    senderId: uid,
-    versionCode: String(approvedVersionCode),
-    versionName: fsString(gate, "approvedVersionName"),
-    apkUrl: fsString(gate, "apkUrl"),
-    downloadPageUrl: fsString(gate, "downloadPageUrl"),
-    isMandatory: String(fsBool(gate, "isMandatory")),
-    approvedAt: String(fsInt(gate, "approvedAt")),
-    title,
-    body,
-    preview: body,
-    sentAtMs,
-    timestamp: sentAtMs,
-    priority: "high",
-    dataOnly: "true",
-  };
-  const fcmEndpoint = `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
-  const tokenList = [...tokens];
-  const results: { ok: boolean; status: number }[] = [];
-  for (let offset = 0; offset < tokenList.length; offset += 100) {
-    const batch = tokenList.slice(offset, offset + 100);
-    const batchResults = await Promise.all(batch.map(async token => {
-      const resp = await fetch(fcmEndpoint, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json; charset=UTF-8" },
-        body: JSON.stringify({ message: { token, data, android: { priority: "HIGH", ttl: "60s" } } }),
+  inFlightBroadcastVersions.add(versionCode);
+  try {
+    const accessToken = await getGoogleAccessToken(sa);
+    const gateDoc = await firestoreGet(sa, accessToken, "app_config/release_gate");
+    const gate = gateDoc?.fields ?? {};
+    const approvedVersionCode = fsInt(gate, "approvedVersionCode");
+    const apkUrl = fsString(gate, "apkUrl");
+    const downloadPageUrl = fsString(gate, "downloadPageUrl");
+    if (!gateDoc || approvedVersionCode !== versionCode || fsString(gate, "approvedBy") !== uid ||
+        !isValidReleaseApkUrl(apkUrl) || !isValidHttpsUrl(downloadPageUrl)) return denied();
+    if (fsInt(gate, "broadcastedVersionCode") >= approvedVersionCode) {
+      return new Response(JSON.stringify({ ok: true, delivered: 0, failed: 0, alreadyBroadcast: true }), {
+        status: 200, headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
       });
-      await resp.body?.cancel();
-      return { ok: resp.ok, status: resp.status };
-    }));
-    results.push(...batchResults);
+    }
+
+    const base = `${FIRESTORE_API}${sa.project_id}/databases/${encodeURIComponent(firestoreDatabase(sa))}/documents/users`;
+    let pageToken = "";
+    const tokens = new Set<string>();
+    const tokenOwners = new Map<string, Set<string>>();
+    do {
+      const url = new URL(base);
+      url.searchParams.set("pageSize", "1000");
+      url.searchParams.append("mask.fieldPaths", "fcmToken");
+      url.searchParams.append("mask.fieldPaths", "fcmTokens");
+      if (pageToken) url.searchParams.set("pageToken", pageToken);
+      const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+      if (!response.ok) throw new Error(`Firestore user listing failed (${response.status})`);
+      const page = await response.json();
+      for (const doc of page.documents ?? []) {
+        const docName = String(doc.name ?? "");
+        const docUid = docName.split("/").pop() ?? "";
+        const fields = (doc.fields ?? {}) as Fields;
+        for (const token of [...strings(fields.fcmTokens), fsString(fields, "fcmToken")]) {
+          if (token.length > 0) {
+            tokens.add(token);
+            if (docUid) {
+              const owners = tokenOwners.get(token) ?? new Set<string>();
+              owners.add(docUid);
+              tokenOwners.set(token, owners);
+            }
+          }
+        }
+        if (tokens.size > 50000) throw new Error("Broadcast recipient limit exceeded");
+      }
+      pageToken = page.nextPageToken ?? "";
+    } while (pageToken);
+    if (!tokens.size) {
+      return new Response(JSON.stringify({ ok: true, delivered: 0, failed: 0, reason: "No registered devices" }), {
+        status: 200, headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+      });
+    }
+
+    const title = `Morgan v${fsString(gate, "approvedVersionName")} is out!`;
+    const body = "Tap to download the latest update with new features & fixes.";
+    const sentAtMs = String(Date.now());
+    const data: Record<string, string> = {
+      type: "app_update",
+      senderId: uid,
+      versionCode: String(approvedVersionCode),
+      versionName: fsString(gate, "approvedVersionName"),
+      apkUrl,
+      downloadPageUrl,
+      isMandatory: String(fsBool(gate, "isMandatory")),
+      approvedAt: String(fsInt(gate, "approvedAt")),
+      title,
+      body,
+      preview: body,
+      sentAtMs,
+      timestamp: sentAtMs,
+      priority: "high",
+      dataOnly: "true",
+    };
+    const fcmEndpoint = `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
+    const tokenList = [...tokens];
+    const results: { ok: boolean; status: number }[] = [];
+    const deadTokens: string[] = [];
+    for (let offset = 0; offset < tokenList.length; offset += 100) {
+      const batch = tokenList.slice(offset, offset + 100);
+      const batchResults = await Promise.all(batch.map(async token => {
+        const resp = await fetch(fcmEndpoint, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json; charset=UTF-8" },
+          body: JSON.stringify({ message: { token, data, android: { priority: "HIGH", ttl: "60s" } } }),
+        });
+        if (!resp.ok && (resp.status === 404 || resp.status === 400)) {
+          const errText = await resp.text().catch(() => "");
+          if (resp.status === 404 || errText.includes("UNREGISTERED")) {
+            deadTokens.push(token);
+          }
+        } else {
+          await resp.body?.cancel();
+        }
+        return { ok: resp.ok, status: resp.status };
+      }));
+      results.push(...batchResults);
+    }
+    const prunedTokens = await pruneDeadTokens(sa, accessToken, deadTokens, tokenOwners);
+    const delivered = results.filter(result => result.ok).length;
+    const failed = results.length - delivered;
+    if (delivered > 0) {
+      await firestorePatch(sa, accessToken, "app_config/release_gate", {
+        broadcastedVersionCode: approvedVersionCode,
+        broadcastedAt: new Date().toISOString(),
+      }, ["broadcastedVersionCode", "broadcastedAt"]);
+    }
+    return new Response(JSON.stringify({ ok: delivered > 0, delivered, failed, prunedTokens, androidPriority: "HIGH", ttl: "60s", results }), {
+      status: delivered > 0 ? 200 : 502,
+      headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+    });
+  } finally {
+    inFlightBroadcastVersions.delete(versionCode);
   }
-  const delivered = results.filter(result => result.ok).length;
-  const failed = results.length - delivered;
-  if (delivered > 0) {
-    await firestorePatch(sa, accessToken, "app_config/release_gate", {
-      broadcastedVersionCode: approvedVersionCode,
-      broadcastedAt: new Date().toISOString(),
-    }, ["broadcastedVersionCode", "broadcastedAt"]);
+}
+
+async function pruneDeadTokens(
+  sa: ServiceAccount,
+  accessToken: string,
+  deadTokens: string[],
+  tokenOwners: Map<string, Set<string>>
+): Promise<number> {
+  if (!deadTokens.length) return 0;
+  const uniqueDead = [...new Set(deadTokens)].slice(0, 200);
+  const byUser = new Map<string, string[]>();
+  for (const token of uniqueDead) {
+    const owners = tokenOwners.get(token);
+    if (!owners) continue;
+    for (const ownerUid of owners) {
+      if (!validId(ownerUid)) continue;
+      const list = byUser.get(ownerUid) ?? [];
+      list.push(token);
+      byUser.set(ownerUid, list);
+    }
   }
-  return new Response(JSON.stringify({ ok: delivered > 0, delivered, failed, androidPriority: "HIGH", ttl: "60s", results }), {
-    status: delivered > 0 ? 200 : 502,
-    headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
-  });
+  const commitUrl = `${FIRESTORE_API}${sa.project_id}/databases/${encodeURIComponent(firestoreDatabase(sa))}/documents:commit`;
+  const docBase = `projects/${sa.project_id}/databases/${firestoreDatabase(sa)}/documents/users/`;
+  const writes: unknown[] = [];
+  for (const [ownerUid, badTokens] of byUser) {
+    writes.push({
+      transform: {
+        document: `${docBase}${ownerUid}`,
+        fieldTransforms: [{
+          fieldPath: "fcmTokens",
+          removeAllFromArray: {
+            values: badTokens.map(stringValue => ({ stringValue })),
+          },
+        }],
+      },
+    });
+  }
+  if (!writes.length) return 0;
+  try {
+    const resp = await fetch(commitUrl, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ writes }),
+    });
+    await resp.body?.cancel();
+    return resp.ok ? uniqueDead.length : 0;
+  } catch (err) {
+    console.error("Failed pruning dead FCM tokens:", err);
+    return 0;
+  }
 }
 
 function normalizeStringData(payload: PushRequestPayload): Record<string, string> {
@@ -345,6 +486,10 @@ Deno.serve(async (req: Request) => {
     if (payload.action === "broadcast_approved_update") {
       return await broadcastApprovedUpdate(sa, uid, data);
     }
+    const isTest = data.isTest === "true";
+    if (!checkRateLimit(isTest ? `test:${uid}` : `push:${uid}`, isTest ? 5 : 60, 60_000)) {
+      return denied(429);
+    }
     if (data.senderId !== uid || !Array.isArray(payload.recipientUids)) return denied();
     const recipients = [...new Set(payload.recipientUids)];
     if (!recipients.length || recipients.length > 100 || !recipients.every(validId)) return denied(400);
@@ -359,7 +504,12 @@ Deno.serve(async (req: Request) => {
       if (!response.ok) { await response.body?.cancel(); return null; }
       return (await response.json()).fields ?? {};
     };
-    if (data.isTest === "true") {
+    const sender = await read("users/" + uid);
+    if (!sender) return denied();
+    const authoritativeSenderName = (fsString(sender, "displayName") || fsString(sender, "username") || "Morgan Friend").slice(0, 80);
+    const authoritativeSenderPhoto = fsString(sender, "photoURL");
+
+    if (isTest) {
       if (recipients.length !== 1 || recipients[0] !== uid) return denied();
     } else if (data.type === "chat_message") {
       if (!validId(data.chatId) || !validId(data.messageId)) return denied();
@@ -368,8 +518,34 @@ Deno.serve(async (req: Request) => {
       const members = strings(chat?.participantIds);
       if (!members.includes(uid) || message?.senderId?.stringValue !== uid ||
           recipients.some(id => !members.includes(id))) return denied();
+      // Derive authoritative notification copy from Firestore so callers cannot spoof previews or identities.
+      const isGroup = chat?.isGroup?.booleanValue === true;
+      const groupName = isGroup ? fsString(chat ?? {}, "groupName").slice(0, 80) : "";
+      const mediaType = fsString(message ?? {}, "type") || "text";
+      const rawText = fsString(message ?? {}, "text").trim();
+      const fallbackMediaLabel = mediaType === "image" ? "📷 Photo"
+        : mediaType === "video" ? "🎥 Video"
+        : mediaType === "audio" ? "🎤 Voice note"
+        : mediaType === "poll" ? "📊 Poll"
+        : mediaType === "album" ? "🖼️ Media Album"
+        : "New message";
+      const safePreview = (rawText || fallbackMediaLabel).slice(0, 240);
+      const safeTitle = isGroup && groupName ? `${authoritativeSenderName} · ${groupName}` : authoritativeSenderName;
+      data.senderName = authoritativeSenderName;
+      data.senderPhotoUrl = authoritativeSenderPhoto;
+      data.isGroup = String(isGroup);
+      data.groupName = groupName;
+      data.mediaType = mediaType;
+      data.preview = safePreview;
+      data.body = safePreview;
+      data.title = safeTitle;
     } else if (data.type === "new_follower") {
       if (recipients.length !== 1 || !await read("users/" + uid + "/following/" + recipients[0])) return denied();
+      data.senderName = authoritativeSenderName;
+      data.senderPhotoUrl = authoritativeSenderPhoto;
+      data.title = "New Follower";
+      data.body = `${authoritativeSenderName} started following you`;
+      data.preview = data.body;
     } else if (data.type === "chat_request" || data.type === "chat_request_accepted") {
       if (recipients.length !== 1) return denied();
       const pair = await read("chat_requests/" + [uid, recipients[0]].sort().join("_"));
@@ -377,25 +553,36 @@ Deno.serve(async (req: Request) => {
       if (pair?.status?.stringValue !== (pending ? "pending" : "accepted") ||
           pair?.fromUid?.stringValue !== (pending ? uid : recipients[0]) ||
           pair?.toUid?.stringValue !== (pending ? recipients[0] : uid)) return denied();
+      data.senderName = authoritativeSenderName;
+      data.senderPhotoUrl = authoritativeSenderPhoto;
+      data.title = pending ? "New Chat Request" : "Request Accepted";
+      data.body = pending ? `${authoritativeSenderName} sent you a chat request` : `${authoritativeSenderName} accepted your chat request`;
+      data.preview = data.body;
     } else if (data.type === "game_invite") {
       if (!validId(data.roomCode) || !["dots","snakes","ludo","chess"].includes(data.gameType)) return denied();
-      const root = Deno.env.get("FIREBASE_DATABASE_URL")?.replace(/\/$/, "");
+      const root = (Deno.env.get("FIREBASE_DATABASE_URL") ?? Deno.env.get("FIREBASE_RTDB_URL"))?.replace(/\/$/, "");
       if (!root?.startsWith("https://")) return denied();
       const lookup = await fetch(root + "/" + data.gameType + "Rooms/" + data.roomCode +
         "/players/" + uid + ".json?auth=" + encodeURIComponent(idToken), { redirect: "error" });
       if (!lookup.ok || !(await lookup.json())) return denied();
+      data.senderName = authoritativeSenderName;
     } else return denied();
 
-    const sender = await read("users/" + uid);
-    if (!sender) return denied();
     const blocked = strings(sender.blockedUids);
     const requested = new Set([...(payload.tokens ?? []), payload.token ?? ""]);
+    const tokenOwners = new Map<string, Set<string>>();
     const devices = await Promise.all(recipients.map(async recipient => {
       if (blocked.includes(recipient)) return [];
       const user = await read("users/" + recipient);
       if (!user || strings(user.blockedUids).includes(uid)) return [];
       return [...strings(user.fcmTokens), user.fcmToken?.stringValue ?? ""]
-        .filter(token => token.length > 0 && requested.has(token));
+        .filter(token => token.length > 0 && requested.has(token))
+        .map(token => {
+          const owners = tokenOwners.get(token) ?? new Set<string>();
+          owners.add(recipient);
+          tokenOwners.set(token, owners);
+          return token;
+        });
     }));
     const tokens = [...new Set(devices.flat())];
     if (!tokens.length || tokens.length > 500) return denied();
@@ -403,10 +590,11 @@ Deno.serve(async (req: Request) => {
     const fcmEndpoint =
       `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
 
-    // Strictly data-only payload + Android HIGH priority + 60s TTL so Doze wakes immediately
+    // Strictly data-only payload + Android HIGH priority + clamped TTL so Doze wakes immediately
     // and MorganFirebaseMessagingService can enforce ActiveChatTracker + SeenMessageTracker.
     const stringData = data;
-    const ttl = (payload.android?.ttl ?? payload.ttl ?? "60s").trim() || "60s";
+    const ttl = clampTtl(payload.android?.ttl ?? payload.ttl);
+    const deadTokens: string[] = [];
 
     const results = await Promise.all(
       tokens.map(async (token) => {
@@ -428,16 +616,22 @@ Deno.serve(async (req: Request) => {
           },
           body: JSON.stringify(fcmBody),
         });
-        await resp.body?.cancel();
+        if (!resp.ok && (resp.status === 404 || resp.status === 400)) {
+          const errText = await resp.text().catch(() => "");
+          if (resp.status === 404 || errText.includes("UNREGISTERED")) {
+            deadTokens.push(token);
+          }
+        } else {
+          await resp.body?.cancel();
+        }
         return {
-
           ok: resp.ok,
           status: resp.status,
-
         };
       }),
     );
 
+    const prunedTokens = await pruneDeadTokens(sa, accessToken, deadTokens, tokenOwners);
     const delivered = results.filter((r) => r.ok).length;
     const failed = results.length - delivered;
 
@@ -446,6 +640,7 @@ Deno.serve(async (req: Request) => {
         ok: delivered > 0,
         delivered,
         failed,
+        prunedTokens,
         androidPriority: "HIGH",
         ttl,
         results,
@@ -456,6 +651,7 @@ Deno.serve(async (req: Request) => {
       },
     );
   } catch (err) {
+    console.error("send-push dispatch error:", err);
     const message = "Push dispatch failed";
     return new Response(JSON.stringify({ ok: false, error: message }), {
       status: 500,

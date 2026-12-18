@@ -547,8 +547,6 @@ fun MorganAppRoot(
                                     }
                                 }
                                 AuthScreen(
-                                    themeMode = themeSettings.themeMode,
-                                    onCycleTheme = cycleThemeMode,
                                     forcedSignOutMessage = forcedAuthBanner,
                                     onDismissForcedMessage = { forcedAuthBanner = null },
                                     onAuthSuccess = { _, _ ->
@@ -637,9 +635,9 @@ fun MorganAppRoot(
                                             watchdogArmed = true
                                             com.example.ui.awaitFirstFrameAndIdle()
                                             launch(Dispatchers.IO + ioErrorHandler) {
-                                                // Silently refresh Firebase Auth token on launch to recover cleanly from long inactivity
+                                                // Validate cached Firebase Auth token (auto-refreshes only if expired) to recover cleanly from long inactivity
                                                 try {
-                                                    user.getIdToken(true).await()
+                                                    user.getIdToken(false).await()
                                                 } catch (authErr: Exception) {
                                                     val isExpiredOrRevoked =
                                                         authErr is FirebaseAuthInvalidUserException ||
@@ -694,6 +692,11 @@ fun MorganAppRoot(
                                                     uid = uid,
                                                     lastScreen = "Workspace",
                                                     dbOverride = firestore
+                                                )
+                                                com.example.data.LocationHelper.syncForegroundLocationIfPermitted(
+                                                    context = appCtx,
+                                                    db = firestore,
+                                                    uid = uid
                                                 )
 
                                                 // Run throttled delta-only background sync after user settles (~3.2s)

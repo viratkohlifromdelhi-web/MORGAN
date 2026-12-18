@@ -145,7 +145,7 @@ fun Modifier.homeSky(
     replay: Int,
     page: () -> Float,
     topInsetPx: Float = 0f,
-    moonCenterXFraction: Float = 0.50f
+    moonCenterXFraction: Float = 0.46f
 ): Modifier {
     val quiet = LocalReducedMotion.current
     val rise = remember { Animatable(if (quiet) 1f else 0f) }
@@ -159,77 +159,95 @@ fun Modifier.homeSky(
         val w = size.width
         val h = size.height
         val artTop = topInsetPx.coerceIn(0f, h * 0.50f)
-        val artH = (h - artTop).coerceAtLeast(1f)
         val night = c.isDark
         val gold = if (night) Color(0xFFFFDE9F) else Color(0xFFFFAA5F)
         val sky = if (night) Color(0xFF24243F) else Color(0xFFB4D9D5)
         val glow = if (night) Color(0xFFAD6266) else Color(0xFFFFCB91)
+
+        // Single shared safeTop-anchored horizon blueprint (identical in Light & Dark Mode)
+        val skyEndY = (artTop + 132.dp.toPx()).coerceAtMost(h)
+        val mountainBaseY = (artTop + 128.dp.toPx()).coerceAtMost(h)
         val cx = w * moonCenterXFraction.coerceIn(0.25f, 0.75f)
-        val r = 17.dp.toPx().coerceAtMost(w * 0.048f)
-        val moonRestY = artTop + 34.dp.toPx()
+        val r = 18.dp.toPx().coerceAtMost(w * 0.050f)
+        val moonRestY = artTop + 30.dp.toPx()
+
         val wash = Brush.verticalGradient(
             0f to sky,
-            0.34f to lerp(sky, glow, .28f),
-            0.66f to lerp(glow, c.canvas, .34f),
-            0.94f to c.canvas,
+            0.34f to lerp(sky, glow, .30f),
+            0.64f to lerp(glow, c.canvas, .38f),
+            0.90f to c.canvas.copy(alpha = 0.94f),
             1f to c.canvas,
             startY = 0f,
-            endY = h
+            endY = skyEndY
         )
         val haze = Brush.radialGradient(
-            listOf(gold.copy(if (night) .36f else .40f), gold.copy(0f)),
+            listOf(gold.copy(if (night) .38f else .42f), gold.copy(0f)),
             Offset(cx, moonRestY),
-            maxOf(1f, r * 3.4f)
+            maxOf(1f, r * 3.1f)
         )
         val shade = Brush.horizontalGradient(
-            0f to c.canvas.copy(.92f),
-            .19f to c.canvas.copy(.72f),
-            .36f to c.canvas.copy(0f),
-            .74f to c.canvas.copy(0f),
-            1f to c.canvas.copy(.26f)
+            0f to c.canvas.copy(if (night) .84f else .62f),
+            .20f to c.canvas.copy(if (night) .58f else .38f),
+            .40f to c.canvas.copy(0f),
+            .76f to c.canvas.copy(0f),
+            1f to c.canvas.copy(if (night) .24f else .14f)
         )
         val mist = Brush.verticalGradient(
-            listOf(c.canvas.copy(0f), c.canvas.copy(.74f), c.canvas),
-            artTop + artH * .68f,
-            h
+            0f to c.canvas.copy(alpha = 0f),
+            0.48f to c.canvas.copy(alpha = 0.56f),
+            0.84f to c.canvas.copy(alpha = 0.94f),
+            1f to c.canvas,
+            startY = (artTop + 88.dp.toPx()).coerceAtMost(skyEndY),
+            endY = skyEndY
         )
-        val ridgeLiftPx = 22.dp.toPx()
+
+        // Strict dp-anchored peak bands right beneath Sun/Moon (zero size.height dependency):
+        // Layer 0 (Far):  safeTop + 54..66.dp
+        // Layer 1 (Mid):  safeTop + 64..76.dp
+        // Layer 2 (Near): safeTop + 72..86.dp
+        val peakBandsDp = listOf(
+            54f to 66f,
+            64f to 76f,
+            72f to 86f
+        )
         val ridgePairs = List(3) { layer ->
+            val (minPeakDp, maxPeakDp) = peakBandsDp[layer]
+            val midDp = (minPeakDp + maxPeakDp) * 0.5f
+            val ampDp = (maxPeakDp - minPeakDp) * 0.5f
             val fillPath = Path()
             val crestPath = Path()
-            fillPath.moveTo(-w * .12f, h)
+            fillPath.moveTo(-w * .12f, mountainBaseY)
             for (i in -6..56) {
                 val x = i / 50f
-                val yNorm = .56f + .068f * layer +
-                    .082f * kotlin.math.cos((x - .52f) * 10.5f + layer * .42f) +
-                    .026f * kotlin.math.sin(i * .81f + layer) +
-                    .008f * kotlin.math.cos(i * 2.4f)
+                val wave = (0.62f * kotlin.math.cos((x - .48f) * 10.2f + layer * .55f) +
+                    0.28f * kotlin.math.sin(i * .78f + layer * 1.1f) +
+                    0.10f * kotlin.math.cos(i * 2.25f)).coerceIn(-1f, 1f)
                 val px = w * x
-                val py = (artTop + artH * yNorm - ridgeLiftPx).coerceAtLeast(artTop + 44.dp.toPx())
+                val py = (artTop + (midDp + ampDp * wave).dp.toPx()).coerceAtMost(mountainBaseY - 4.dp.toPx())
                 fillPath.lineTo(px, py)
                 if (i == -6) crestPath.moveTo(px, py) else crestPath.lineTo(px, py)
             }
-            fillPath.lineTo(w * 1.12f, h)
+            fillPath.lineTo(w * 1.12f, mountainBaseY)
             fillPath.close()
             fillPath to crestPath
         }
         val ridgeColors = if (night) {
             listOf(
-                Color(0xFF241D35).copy(alpha = 0.62f),
-                Color(0xFF1D172B).copy(alpha = 0.66f),
-                Color(0xFF161222).copy(alpha = 0.70f)
+                Color(0xFF28223C).copy(alpha = 0.72f),
+                Color(0xFF1F1A30).copy(alpha = 0.80f),
+                Color(0xFF161324).copy(alpha = 0.88f)
             )
         } else {
             listOf(
-                Color(0xFF95B9AE).copy(alpha = 0.60f),
-                Color(0xFF548A80).copy(alpha = 0.65f),
-                Color(0xFF245C55).copy(alpha = 0.70f)
+                Color(0xFF9ABCB2).copy(alpha = 0.70f),
+                Color(0xFF5D9288).copy(alpha = 0.76f),
+                Color(0xFF2E665E).copy(alpha = 0.82f)
             )
         }
         val ridgeRimColor = if (night) {
-            Color(0xFF9B8BB4).copy(alpha = 0.45f)
+            Color(0xFFA798C2).copy(alpha = 0.48f)
         } else {
-            gold.copy(alpha = 0.45f)
+            gold.copy(alpha = 0.50f)
         }
         val hair = Stroke(.65.dp.toPx())
         val ridgeRimStroke = Stroke(
@@ -237,61 +255,74 @@ fun Modifier.homeSky(
             cap = StrokeCap.Round,
             join = StrokeJoin.Round
         )
-        val stars = List(24) { i ->
+        val stars = List(22) { i ->
             Offset(
-                w * (.24f + .60f * ((i * 37) % 61) / 61f),
-                artTop + (8.dp.toPx() + 44.dp.toPx() * ((i * 19) % 31) / 31f)
+                w * (.22f + .62f * ((i * 37) % 61) / 61f),
+                artTop + (14.dp.toPx() + 34.dp.toPx() * ((i * 19) % 31) / 31f)
             )
         }
         onDrawBehind {
             val t = rise.value
             val p = if (quiet) 0f else page().coerceIn(0f, 2f)
             val lift = 1f - LinearOutSlowInEasing.transform(t)
-            drawRect(wash)
-            drawRect(haze)
+            drawRect(color = c.canvas)
+            drawRect(brush = wash, size = androidx.compose.ui.geometry.Size(w, skyEndY))
+            drawRect(brush = haze, size = androidx.compose.ui.geometry.Size(w, skyEndY))
             if (night) {
                 stars.forEachIndexed { i, point ->
-                    val at = point - Offset(p * w * .009f, 0f)
-                    drawCircle(gold.copy(.56f), if (i % 5 == 0) 1.05.dp.toPx() else .52.dp.toPx(), at)
+                    val at = point - Offset(p * w * .008f, 0f)
+                    drawCircle(gold.copy(.58f), if (i % 5 == 0) 1.05.dp.toPx() else .55.dp.toPx(), at)
                     if (i % 5 == 0) {
-                        val ray = Offset(0f, 2.5.dp.toPx())
-                        drawLine(gold.copy(.75f), at - ray, at + ray, hair.width)
+                        val ray = Offset(0f, 2.4.dp.toPx())
+                        drawLine(gold.copy(.78f), at - ray, at + ray, hair.width)
                     }
                 }
                 if (t < 1f) {
-                    val at = Offset(w * (.74f - .32f * t), artTop + 10.dp.toPx() + 34.dp.toPx() * t)
+                    val at = Offset(w * (.74f - .30f * t), artTop + 14.dp.toPx() + 28.dp.toPx() * t)
                     val alpha = kotlin.math.sin(t * 3.14159f).coerceIn(0f, 1f)
                     for (i in 0..11) {
-                        val step = Offset(w * .007f, -artH * .005f)
+                        val step = Offset(w * .007f, -4.dp.toPx())
                         drawLine(
                             gold.copy(alpha * (1f - i / 12f)),
                             at + step * i.toFloat(),
                             at + step * (i + 1).toFloat(),
-                            hair.width * 1.6f
+                            hair.width * 1.5f
                         )
                     }
                 }
             }
-            val orb = Offset(cx - p * w * .013f, moonRestY + 10.dp.toPx() * lift)
+            val orb = Offset(cx - p * w * .011f, moonRestY + 8.dp.toPx() * lift)
             drawCircle(gold.copy(.34f), r * 1.24f, orb, style = hair)
             drawCircle(gold, r, orb)
-            if (night) drawCircle(lerp(sky, glow, .24f), r * .86f, orb + Offset(r * .37f, -r * .24f))
-            else for (i in 0..2) {
-                val at = Offset(w * (.33f + .04f * i + .09f * t), artTop + 20.dp.toPx() + 8.dp.toPx() * (i % 2))
-                val wing = 3.8.dp.toPx()
-                drawLine(ridgeColors[2], at, at + Offset(-wing, -wing * .5f), hair.width * 2)
-                drawLine(ridgeColors[2], at, at + Offset(wing, -wing * .65f), hair.width * 2)
+            if (night) {
+                drawCircle(lerp(sky, glow, .24f), r * .86f, orb + Offset(r * .37f, -r * .24f))
+            } else {
+                for (i in 0..2) {
+                    val at = Offset(w * (.31f + .042f * i + .08f * t), artTop + 20.dp.toPx() + 8.dp.toPx() * (i % 2))
+                    val wing = 3.8.dp.toPx()
+                    drawLine(ridgeColors[2], at, at + Offset(-wing, -wing * .5f), hair.width * 2)
+                    drawLine(ridgeColors[2], at, at + Offset(wing, -wing * .65f), hair.width * 2)
+                }
             }
+            val ridgeLiftStepPx = 6.dp.toPx()
             ridgePairs.forEachIndexed { i, (fillPath, crestPath) ->
                 withTransform({
-                    translate(-w * .014f * (i + 1) * p, artH * .022f * (i + 1) * lift)
+                    translate(-w * .012f * (i + 1) * p, ridgeLiftStepPx * (i + 1) * lift)
                 }) {
                     drawPath(fillPath, ridgeColors[i])
                     drawPath(crestPath, ridgeRimColor, style = ridgeRimStroke)
                 }
             }
-            drawRect(shade)
-            drawRect(mist)
+            drawRect(brush = shade, size = androidx.compose.ui.geometry.Size(w, skyEndY))
+            drawRect(brush = mist, size = androidx.compose.ui.geometry.Size(w, skyEndY))
+            // Guarantee zero mountain or haze pixels leak below safeTop + 132.dp
+            if (h > skyEndY) {
+                drawRect(
+                    color = c.canvas,
+                    topLeft = Offset(0f, skyEndY),
+                    size = androidx.compose.ui.geometry.Size(w, h - skyEndY)
+                )
+            }
         }
     }
 }
@@ -372,6 +403,9 @@ fun CinematicTabHeaderBackdrop(
     artworkResOverride: Int? = null,
     moteColorOverride: Color? = null,
     applyInternalScrims: Boolean = true,
+    isDoomsday: Boolean = false,
+    isProfileHeader: Boolean = false,
+    topInsetDp: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     val quiet = LocalReducedMotion.current
@@ -385,11 +419,70 @@ fun CinematicTabHeaderBackdrop(
     val ink = colors.canvas
     val moteColor = moteColorOverride ?: if (colors.isCinematicTheme) colors.primary else Color(0xFFFFD67A)
     Box(modifier.graphicsLayer { clip = true }) {
-        HorizonPainting(
-            modifier = Modifier.matchParentSize(),
-            alignment = androidx.compose.ui.BiasAlignment(.3f, 0f),
-            artworkResOverride = artworkResOverride
-        )
+        if (isDoomsday && artworkResOverride != null) {
+            // Downscaled, mask-anchored framing for morgan_doomsday (1280x720, mask at x=0.71, eyes y=0.36)
+            // Keeps entire mask inside the unobstructed pocket above pills / right of Profile quote.
+            val doomAmbientBg = Color(0xFF070C0A)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(doomAmbientBg)
+            ) {
+                val desiredHeight = if (isProfileHeader) 152.dp else 138.dp
+                val artHeight = desiredHeight.coerceAtMost(maxHeight)
+                val artWidth = artHeight * (16f / 9f)
+                val targetMaskX = if (isProfileHeader) maxWidth * 0.78f else maxWidth * 0.61f
+                val offsetX = targetMaskX - artWidth * 0.71f
+                val offsetY = (if (isProfileHeader) topInsetDp + 18.dp else topInsetDp + 2.dp)
+                    .coerceIn(0.dp, (maxHeight - artHeight).coerceAtLeast(0.dp))
+                val rightEdgeFadeColor = if (offsetX + artWidth < maxWidth - 2.dp) doomAmbientBg else Color.Transparent
+
+                Box(
+                    modifier = Modifier
+                        .size(width = artWidth, height = artHeight)
+                        .offset(x = offsetX, y = offsetY)
+                ) {
+                    coil.compose.AsyncImage(
+                        model = artworkResOverride,
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // Dissolve Doom's left/right image bounds seamlessly into ambient emerald-black fog
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    0.00f to doomAmbientBg,
+                                    0.22f to Color.Transparent,
+                                    0.86f to Color.Transparent,
+                                    1.00f to rightEdgeFadeColor
+                                )
+                            )
+                    )
+                    // Soft top edge feather so hood never hits a hard top line during gyro tilt
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.00f to doomAmbientBg.copy(alpha = 0.65f),
+                                    0.12f to Color.Transparent,
+                                    0.84f to Color.Transparent,
+                                    1.00f to doomAmbientBg.copy(alpha = 0.45f)
+                                )
+                            )
+                    )
+                }
+            }
+        } else {
+            HorizonPainting(
+                modifier = Modifier.matchParentSize(),
+                alignment = androidx.compose.ui.BiasAlignment(.3f, 0f),
+                artworkResOverride = artworkResOverride
+            )
+        }
         if (applyInternalScrims) {
             Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
                 0f to ink, .27f to ink.copy(.90f), .55f to ink.copy(.06f), 1f to ink.copy(.22f)

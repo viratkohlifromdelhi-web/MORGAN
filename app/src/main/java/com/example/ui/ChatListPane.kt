@@ -251,7 +251,7 @@ fun ChatListPane(
             tabOffset = 0,
             bottomFadeColor = colors.canvas,
             selectedTabIndex = selectedTabIndex,
-            height = 215.dp,
+            height = 158.dp,
             extraFadeTail = 0.dp,
             isDarkSurface = colors.isDark,
             enableGyroParallax = true,

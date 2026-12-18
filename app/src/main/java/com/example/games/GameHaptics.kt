@@ -132,21 +132,46 @@ object GameHaptics {
         predefined: VibrationEffect?
     ) {
         if (!FeedbackManager.hapticsEnabled.value) return
+        if (!FeedbackManager.isSystemTouchHapticsEnabled()) return
         if (!vibratorResolved && view != null) {
             warmUp(view.context)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && cachedHasVibrator && predefined != null) {
+        val strength = FeedbackManager.preferencesState.value.hapticStrength
+        val effectivePredefined = when (strength) {
+            com.example.data.feedback.HapticStrength.LIGHT -> effectTick
+            com.example.data.feedback.HapticStrength.GENTLE -> predefined
+            com.example.data.feedback.HapticStrength.FIRM -> predefined
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && cachedHasVibrator && effectivePredefined != null) {
             val vib = cachedVibrator
             if (vib != null) {
                 val ok = runCatching {
-                    vib.vibrate(predefined)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val attrs = android.os.VibrationAttributes.createForUsage(
+                            android.os.VibrationAttributes.USAGE_TOUCH
+                        )
+                        vib.vibrate(effectivePredefined, attrs)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val attrs = android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                        @Suppress("DEPRECATION")
+                        vib.vibrate(effectivePredefined, attrs)
+                    }
                     true
                 }.getOrDefault(false)
                 if (ok) return
             }
         }
+        val effectiveConstant = if (strength == com.example.data.feedback.HapticStrength.LIGHT) {
+            HapticFeedbackConstants.CLOCK_TICK
+        } else {
+            viewConstant
+        }
         view?.let { v ->
-            runCatching { v.performHapticFeedback(viewConstant) }
+            runCatching { v.performHapticFeedback(effectiveConstant) }
         }
     }
 }

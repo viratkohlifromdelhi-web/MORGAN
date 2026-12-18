@@ -38,7 +38,7 @@ import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -125,8 +125,8 @@ fun VoiceAvatarMuteBadge(
     val isLocallyMuted = uid in locallyMuted
     if (!isHostMuted && !isLocallyMuted) return
 
-    val bgColor = if (isHostMuted) Color(0xFFDC2626) else Color(0xFF334155)
-    val icon = if (isHostMuted) Icons.Rounded.MicOff else Icons.Rounded.VolumeOff
+    val bgColor = if (isHostMuted) MorganTheme.colors.danger else MorganTheme.colors.surfaceElevated
+    val icon = if (isHostMuted) Icons.Rounded.MicOff else Icons.AutoMirrored.Rounded.VolumeOff
     val desc = if (isHostMuted) "Muted by host for everyone" else "Muted for you"
 
     Box(
@@ -134,7 +134,7 @@ fun VoiceAvatarMuteBadge(
             .size(badgeSize)
             .clip(CircleShape)
             .background(bgColor)
-            .border(1.2.dp, Color(0xFF14110F), CircleShape)
+            .border(1.2.dp, MorganTheme.colors.canvas, CircleShape)
             .testTag("voice_avatar_mute_badge_$uid"),
         contentAlignment = Alignment.Center
     ) {
@@ -219,11 +219,12 @@ fun GameVoiceControlSheet(
         activePlayers.filter { !it.isSelf }
     }
 
-    val sheetBg = if (colors.isDark) Color(0xFF161210) else Color(0xFFF7F1E8)
-    val cardBg = if (colors.isDark) Color.White.copy(alpha = 0.055f) else Color.White.copy(alpha = 0.85f)
-    val accent = Color(0xFF34D399)
-    val warmAccent = Color(0xFFE85D2A)
-    val crimson = Color(0xFFEF4444)
+    val sheetBg = colors.surface
+    val cardBg = if (colors.isDark) colors.textPrimary.copy(alpha = 0.055f) else colors.surfaceElevated
+    val accent = if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)
+    val warmAccent = if (colors.isDark) Color(0xFFE85D2A) else Color(0xFFC2410C)
+    val crimson = colors.danger
+    val amber = if (colors.isDark) Color(0xFFF59E0B) else Color(0xFFB45309)
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -296,18 +297,22 @@ fun GameVoiceControlSheet(
 
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(cardBg)
-                        .testTag("voice_sheet_close")
+                    modifier = Modifier.testTag("voice_sheet_close")
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close voice controls",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(cardBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close voice controls",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
@@ -706,7 +711,7 @@ fun GameVoiceControlSheet(
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                     color = when {
                                         isHostMuted -> crimson
-                                        isLocallyMuted -> Color(0xFFF59E0B)
+                                        isLocallyMuted -> amber
                                         else -> colors.textSecondary
                                     },
                                     maxLines = 1,
@@ -723,7 +728,7 @@ fun GameVoiceControlSheet(
                                     },
                                     shape = CircleShape,
                                     color = if (isLocallyMuted) {
-                                        Color(0xFFF59E0B).copy(alpha = 0.22f)
+                                        amber.copy(alpha = 0.22f)
                                     } else {
                                         colors.textPrimary.copy(alpha = 0.08f)
                                     },
@@ -734,7 +739,7 @@ fun GameVoiceControlSheet(
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = if (isLocallyMuted) {
-                                                Icons.Rounded.VolumeOff
+                                                Icons.AutoMirrored.Rounded.VolumeOff
                                             } else {
                                                 Icons.AutoMirrored.Rounded.VolumeUp
                                             },
@@ -743,7 +748,7 @@ fun GameVoiceControlSheet(
                                             } else {
                                                 "Mute ${player.name} for me"
                                             },
-                                            tint = if (isLocallyMuted) Color(0xFFF59E0B) else colors.textPrimary,
+                                            tint = if (isLocallyMuted) amber else colors.textPrimary,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -847,11 +852,12 @@ fun GamePlayerActionSheet(
     val isHostMuted = player.uid in hostMutedUids
     val isSpeakingOnlyToPlayer = speakTargetUids.size == 1 && player.uid in speakTargetUids
 
-    val sheetBg = if (colors.isDark) Color(0xFF161210) else Color(0xFFF7F1E8)
-    val cardBg = if (colors.isDark) Color.White.copy(alpha = 0.055f) else Color.White.copy(alpha = 0.88f)
-    val accent = Color(0xFF34D399)
-    val warmAccent = Color(0xFFE85D2A)
-    val crimson = Color(0xFFEF4444)
+    val sheetBg = colors.surface
+    val cardBg = if (colors.isDark) colors.textPrimary.copy(alpha = 0.055f) else colors.surfaceElevated
+    val accent = if (colors.isDark) Color(0xFF34D399) else Color(0xFF047857)
+    val warmAccent = if (colors.isDark) Color(0xFFE85D2A) else Color(0xFFC2410C)
+    val crimson = colors.danger
+    val amber = if (colors.isDark) Color(0xFFF59E0B) else Color(0xFFB45309)
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -914,10 +920,10 @@ fun GamePlayerActionSheet(
             if (!player.isSelf && !player.isBot) {
                 if (isInVoice && channelId != null) {
                     PlayerActionRow(
-                        icon = if (isLocallyMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                        icon = if (isLocallyMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
                         title = if (isLocallyMuted) "Unmute for Me" else "Mute for Me",
                         subtitle = if (isLocallyMuted) "Hear ${player.name} again on your device" else "Silence ${player.name} on your device only",
-                        tint = if (isLocallyMuted) accent else Color(0xFFF59E0B),
+                        tint = if (isLocallyMuted) accent else amber,
                         cardBg = cardBg,
                         testTag = "player_action_mute_for_me",
                         onClick = {
@@ -1081,7 +1087,7 @@ private fun AudioQualitySelectorSection(
 ) {
     val colors = MorganTheme.colors
     val isWeak = networkStatusLabel.contains("Weak", ignoreCase = true)
-    val amber = Color(0xFFF59E0B)
+    val amber = if (colors.isDark) Color(0xFFF59E0B) else Color(0xFFB45309)
     val statusColor = when {
         isWeak -> amber
         selectedMode == AudioQualityMode.STANDARD -> colors.textSecondary

@@ -43,10 +43,12 @@ class SnakesViewModel(
     val uiState: StateFlow<SnakesUiState> = _uiState.asStateFlow()
 
     private var roomObserverJob: Job? = null
+    private var serverOffsetJob: Job? = null
     private var botTurnJob: Job? = null
     private var botWatchdogJob: Job? = null
     private var offlineAiJob: Job? = null
     private var watchdogJob: Job? = null
+    private var serverTimeOffsetMs: Long = 0L
     private var lastCompletedRollId: String? = null
     private var pendingAnimationRollId: String? = null
     private var lastObservedTurnNumber: Int = -1
@@ -56,6 +58,8 @@ class SnakesViewModel(
     private var trackedTurnLocalStartMs: Long = 0L
     private var lastSeenChatMessageId: String? = null
     private var previousOnlineByUid: Map<String, Boolean> = emptyMap()
+
+    private fun serverNowMs(): Long = System.currentTimeMillis() + serverTimeOffsetMs
 
     fun ensureDiceEngineListening() {
         SnakesLaddersDiceEngine.ensureListening()
@@ -310,7 +314,39 @@ class SnakesViewModel(
                         rollerUsername = actorUsername,
                         diceValue = rolledValue,
                         preset = preset
-                    ).onFailure { err ->
+                    ).onSuccess { res ->
+                        // Apply committed roll directly on transaction onComplete — zero post-write echo wait!
+                        val nextTurnNum = room.game.turnNumber + 1
+                        val immediateRoom = room.copy(
+                            meta = room.meta.copy(status = res.nextStatus, lastActivityAt = res.lastRoll.timestamp),
+                            positions = res.updatedPositions,
+                            game = SnakesGameState(
+                                turnUid = res.nextTurnUid,
+                                phase = res.nextPhase,
+                                diceValue = rolledValue,
+                                consecutiveSixes = res.nextConsecutiveSixes,
+                                turnStartPos = res.nextTurnStartPos,
+                                winnerUid = res.winnerUid,
+                                finishOrder = res.finishOrder,
+                                statusText = res.statusText,
+                                turnStartedAt = res.lastRoll.timestamp,
+                                turnNumber = nextTurnNum,
+                                lastRoll = res.lastRoll
+                            )
+                        )
+                        _uiState.update { cur ->
+                            val curRoom = cur.room
+                            if (curRoom != null && curRoom.game.turnNumber < nextTurnNum) {
+                                cur.copy(
+                                    room = immediateRoom,
+                                    isSubmittingRoll = false,
+                                    isLocalRollPending = false
+                                )
+                            } else {
+                                cur.copy(isSubmittingRoll = false, isLocalRollPending = false)
+                            }
+                        }
+                    }.onFailure { err ->
                         lastRollLockTurnNumber = null
                         if (err !is NonRetryableRoomConflict) {
                             _uiState.update { it.copy(roomError = err.localizedMessage ?: "Roll failed to sync.") }
@@ -452,7 +488,7 @@ class SnakesViewModel(
         val latestRollId = room.game.lastRoll?.rollId.orEmpty()
         val waitingForRollAnimation = latestRollId.isNotBlank() &&
             (lastCompletedRollId != latestRollId || pendingAnimationRollId == latestRollId)
-        val initialDelayMs = if (waitingForRollAnimation) 3_500L else OFFLINE_TAKEOVER_MS
+        val initialDelayMs = if (waitingForRollAnimation) 4_800L else OFFLINE_TAKEOVER_MS
 
         offlineAiJob?.cancel()
         offlineAiJob = viewModelScope.launch {
@@ -474,13 +510,13 @@ class SnakesViewModel(
                 if (state.isSubmittingRoll) continue
 
                 val turnNumber = room.game.turnNumber
-                val nowMs = System.currentTimeMillis()
+                val nowMs = serverNowMs()
                 if (trackedTurnNumberForStall != turnNumber) {
                     trackedTurnNumberForStall = turnNumber
                     trackedTurnLocalStartMs = if (room.game.turnStartedAt > 0L) room.game.turnStartedAt else nowMs
                 }
                 val turnStartedAt = if (room.game.turnStartedAt > 0L) room.game.turnStartedAt else trackedTurnLocalStartMs
-                val elapsedMs = nowMs - turnStartedAt
+                val elapsedMs = (nowMs - turnStartedAt).coerceAtLeast(0L)
 
                 val activePlayer = room.players[room.game.turnUid] ?: continue
                 if (activePlayer.isLeft || activePlayer.removedByHost || activePlayer.isBot) continue
@@ -488,7 +524,7 @@ class SnakesViewModel(
                 val latestRollId = room.game.lastRoll?.rollId.orEmpty()
                 val waitingAnim = latestRollId.isNotBlank() &&
                     (lastCompletedRollId != latestRollId || pendingAnimationRollId == latestRollId) &&
-                    elapsedMs < 4_200L
+                    elapsedMs < 5_200L
                 if (waitingAnim) continue
 
                 val shouldOfflineTakeover = !activePlayer.isOnline && elapsedMs >= OFFLINE_TAKEOVER_MS
@@ -700,6 +736,12 @@ class SnakesViewModel(
             isLoadingRoom = true,
             isSoloMode = false
         )
+        serverOffsetJob = viewModelScope.launch {
+            repository.observeServerTimeOffset().collect { offset ->
+                serverTimeOffsetMs = offset
+                _uiState.update { it.copy(serverTimeOffsetMs = offset) }
+            }
+        }
         roomObserverJob = viewModelScope.launch {
             repository.observeRoom(normalized).collect { result ->
                 result.onSuccess { room ->
@@ -735,7 +777,7 @@ class SnakesViewModel(
                             trackedTurnLocalStartMs = if (room.game.turnStartedAt > 0L) {
                                 room.game.turnStartedAt
                             } else {
-                                System.currentTimeMillis()
+                                serverNowMs()
                             }
                         }
 
@@ -790,6 +832,8 @@ class SnakesViewModel(
     private fun stopObservers() {
         roomObserverJob?.cancel()
         roomObserverJob = null
+        serverOffsetJob?.cancel()
+        serverOffsetJob = null
         botTurnJob?.cancel()
         botTurnJob = null
         botWatchdogJob?.cancel()

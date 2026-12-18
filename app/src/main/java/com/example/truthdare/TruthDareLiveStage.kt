@@ -57,7 +57,7 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -1340,7 +1340,7 @@ private fun Step3AskerPromptingBody(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Uploading…", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                     } else {
-                        Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(5.dp))
                         Text("Send ${round.choice.label}", fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp, maxLines = 1)
                     }

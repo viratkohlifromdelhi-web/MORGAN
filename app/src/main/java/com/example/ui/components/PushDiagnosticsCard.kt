@@ -16,11 +16,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Button
@@ -303,13 +303,13 @@ fun PushDiagnosticsCard(
                     }
                 }
                 DiagLine(
-                    icon = Icons.Rounded.Send,
+                    icon = Icons.AutoMirrored.Rounded.Send,
                     label = "Last Outgoing Push",
                     value = outgoingSummary,
                     accent = when {
                         diag.lastPushAt <= 0L -> null
                         diag.lastPushHttpCode in 200..299 -> colors.secondary
-                        else -> Color(0xFFFF646E)
+                        else -> colors.danger
                     }
                 )
                 val incomingSummary = if (diag.lastFcmReceivedAt <= 0L) {
@@ -427,7 +427,7 @@ fun PushDiagnosticsCard(
                         Text("Sending...", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     } else {
                         Icon(
-                            imageVector = Icons.Rounded.Send,
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
                             contentDescription = null,
                             modifier = Modifier.size(15.dp)
                         )

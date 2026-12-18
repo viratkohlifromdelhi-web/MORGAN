@@ -1,7 +1,9 @@
 package com.example.chess
 
-import com.example.data.commitSeat
+import com.example.data.MAX_ROOM_CHAT_MESSAGES
 import com.example.data.commitIfCurrent
+import com.example.data.commitSeat
+import com.example.data.pruneRoomChat
 
 import android.util.Log
 import com.example.data.AppAuditLogger
@@ -718,8 +720,9 @@ class ChessRepository {
                 payload["replyToSenderName"] = replyToSenderName.trim().take(48)
                 payload["replyToText"] = replyToText.trim().take(120)
             }
-            rtdb().reference.child(ROOT_ROOMS).child(roomCode).child("chat").child(msgId)
-                .setValue(payload).await()
+            val roomChatRef = rtdb().reference.child(ROOT_ROOMS).child(roomCode).child("chat")
+            roomChatRef.child(msgId).setValue(payload).await()
+            pruneRoomChat(roomChatRef)
         }
     }
 
@@ -932,7 +935,7 @@ class ChessRepository {
                 isSystem = mChild.child("isSystem").value == true,
                 timestamp = (mChild.child("timestamp").value as? Number)?.toLong() ?: 0L
             )
-        }.sortedBy { it.timestamp }.takeLast(80)
+        }.sortedBy { it.timestamp }.takeLast(MAX_ROOM_CHAT_MESSAGES)
 
         return ChessRoom(
             meta = meta,

@@ -58,6 +58,18 @@ object LudoEngine {
     val SEAT_START_OFFSETS: IntArray = intArrayOf(0, 13, 26, 39)
 
     /**
+     * Defensive sanity check verifying the 4P outer track has exactly 52 unique tiles,
+     * including all 4 home-entry approach squares: (0,7), (7,14), (14,7), and (7,0).
+     */
+    fun isOuterLoopGeometryValid(): Boolean =
+        OUTER_LOOP.size == 52 &&
+            OUTER_LOOP.toSet().size == 52 &&
+            GridCoord(0, 7) in OUTER_LOOP &&
+            GridCoord(7, 14) in OUTER_LOOP &&
+            GridCoord(14, 7) in OUTER_LOOP &&
+            GridCoord(7, 0) in OUTER_LOOP
+
+    /**
      * 5-tile colored home lanes (steps 51..55) per seat.
      */
     val HOME_LANES: Map<Int, List<GridCoord>> = mapOf(
@@ -556,8 +568,8 @@ object LudoEngine {
             phase = LudoGamePhase.MOVE,
             diceValue = dice,
             consecutiveSixes = nextSixes,
-            turnStartedAt = nowMs,
-            turnExpiresAt = nowMs + TURN_DURATION_MS,
+            turnStartedAt = if (game.turnStartedAt > 0L) game.turnStartedAt else nowMs,
+            turnExpiresAt = if (game.turnExpiresAt > 0L) game.turnExpiresAt else if (game.turnStartedAt > 0L) game.turnStartedAt + TURN_DURATION_MS else nowMs + TURN_DURATION_MS,
             sixes = updatedSixesMap,
             lastAction = LudoLastAction(
                 seq = nextSeq,

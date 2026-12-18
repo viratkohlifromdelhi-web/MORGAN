@@ -222,7 +222,7 @@ class GifRepository(
         private val memoryCache = ConcurrentHashMap<String, CacheEntry>()
 
         private val sharedClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            MorganHttpClient.base.newBuilder()
                 .connectTimeout(12, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)

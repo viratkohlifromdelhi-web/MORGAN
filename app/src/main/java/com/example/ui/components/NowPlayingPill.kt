@@ -509,12 +509,12 @@ fun GameMusicMicroPill(
 
     val rawTitle = when {
         isLocalVoiceDj -> localDj.activeTrack?.title.orEmpty()
-        isRemoteVoiceDj -> roomDjState?.title.orEmpty()
+        isRemoteVoiceDj -> roomDjState.title
         else -> soloState.activeTrack?.title.orEmpty()
     }
     val activeSourceType = when {
         isLocalVoiceDj -> localDj.activeTrack?.sourceType
-        isRemoteVoiceDj -> roomDjState?.sourceType
+        isRemoteVoiceDj -> roomDjState.sourceType
         else -> soloState.activeTrack?.sourceType
     }
     val title = if (activeSourceType == DjSourceType.VAULT) {
@@ -526,12 +526,12 @@ fun GameMusicMicroPill(
 
     val isPlaying = when {
         isLocalVoiceDj -> localDj.status == DjPlaybackStatus.PLAYING
-        isRemoteVoiceDj -> roomDjState?.isPlaying == true
+        isRemoteVoiceDj -> roomDjState.isPlaying
         else -> soloState.isPlaying
     }
     val isBuffering = when {
         isLocalVoiceDj -> localDj.status == DjPlaybackStatus.BUFFERING
-        isRemoteVoiceDj -> roomDjState?.isBuffering == true
+        isRemoteVoiceDj -> roomDjState.isBuffering
         else -> soloState.isBuffering
     }
     val canTogglePlayPause = isLocalVoiceDj || isRemoteVoiceDj || isSoloActive
@@ -907,9 +907,7 @@ fun SoloMiniPlayerBar(
                 IconButton(
                     onClick = onTogglePauseResume,
                     enabled = !soloState.isBuffering,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("solo_mini_play_pause")
+                    modifier = Modifier.testTag("solo_mini_play_pause")
                 ) {
                     if (soloState.isBuffering) {
                         CircularProgressIndicator(
@@ -937,9 +935,7 @@ fun SoloMiniPlayerBar(
 
                 IconButton(
                     onClick = onStop,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .testTag("solo_mini_stop")
+                    modifier = Modifier.testTag("solo_mini_stop")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,

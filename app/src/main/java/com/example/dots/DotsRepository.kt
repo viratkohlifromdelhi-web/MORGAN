@@ -1,9 +1,11 @@
 package com.example.dots
 
+import com.example.data.MAX_ROOM_CHAT_MESSAGES
 import com.example.data.RoomTxOutcome
 import com.example.data.applyPathUpdates
 import com.example.data.commitRoomTransactionWithRetry
 import com.example.data.commitSeat
+import com.example.data.pruneRoomChat
 
 import android.util.Log
 import com.example.data.AppAuditLogger
@@ -562,7 +564,8 @@ class DotsRepository {
         runCatching {
             val nowMs = System.currentTimeMillis()
             val msgId = "${nowMs}_${UUID.randomUUID().toString().take(6)}"
-            rtdb().reference.child(ROOT_ROOMS).child(roomCode).child("chat").child(msgId)
+            val roomChatRef = rtdb().reference.child(ROOT_ROOMS).child(roomCode).child("chat")
+            roomChatRef.child(msgId)
                 .setValue(
                     mapOf(
                         "senderUid" to myUid,
@@ -573,6 +576,7 @@ class DotsRepository {
                         "timestamp" to nowMs
                     )
                 ).await()
+            pruneRoomChat(roomChatRef)
         }
     }
 
@@ -812,7 +816,7 @@ class DotsRepository {
                 isSystem = mChild.child("isSystem").value == true,
                 timestamp = (mChild.child("timestamp").value as? Number)?.toLong() ?: 0L
             )
-        }.sortedBy { it.timestamp }.takeLast(80)
+        }.sortedBy { it.timestamp }.takeLast(MAX_ROOM_CHAT_MESSAGES)
 
         return DotsRoom(
             meta = meta,

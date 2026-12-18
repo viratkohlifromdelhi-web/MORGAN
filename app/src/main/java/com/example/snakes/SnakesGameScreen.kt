@@ -14,9 +14,11 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -82,8 +84,6 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Vibration
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -141,6 +141,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -563,9 +565,10 @@ fun SnakesGameScreen(
             turnRemainingFraction = 1f
             return@LaunchedEffect
         }
-        val startAt = if (game.turnStartedAt > 0L) game.turnStartedAt else System.currentTimeMillis()
+        val offsetMs = uiState.serverTimeOffsetMs
+        val startAt = if (game.turnStartedAt > 0L) game.turnStartedAt else (System.currentTimeMillis() + offsetMs)
         while (true) {
-            val elapsed = (System.currentTimeMillis() - startAt).coerceAtLeast(0L)
+            val elapsed = ((System.currentTimeMillis() + offsetMs) - startAt).coerceAtLeast(0L)
             turnRemainingFraction = (1f - elapsed.toFloat() / TURN_TIMER_MS.toFloat()).coerceIn(0f, 1f)
             if (turnRemainingFraction <= 0f) break
             delay(120L)
@@ -696,15 +699,12 @@ fun SnakesGameScreen(
         displayedTickerText = "${myPlayer?.bestName ?: "You"} is rolling..."
         displayedEventType = SnakesEventType.NORMAL
         optimisticSpinJobRef.value = diceScope.launch {
-            val schedule = listOf(45L, 65L, 95L, 130L)
             val seed = System.nanoTime()
             var stepIdx = 0
+            var lastDecoyAtMs = spinStartMs
             while (true) {
-                displayedDiceValue = nextDistinctDecoyFace(displayedDiceValue, stepIdx, seed)
-                val stepDelay = schedule.getOrElse(stepIdx) { 130L }
-                stepIdx++
-                delay(stepDelay)
-                val elapsed = SystemClock.elapsedRealtime() - spinStartMs
+                val nowMs = SystemClock.elapsedRealtime()
+                val elapsed = nowMs - spinStartMs
                 val rollNow = latestRoom.game.lastRoll
                 val hasNewRoll = rollNow != null && rollNow.rollId.isNotBlank() && rollNow.rollId != lastAnimatedRollId
                 if (!latestIsLocalRollPending && !hasNewRoll && elapsed >= 180L) {
@@ -714,6 +714,12 @@ fun SnakesGameScreen(
                     displayedTickerText = if (isMyTurn) "Your Turn • Tap Dice" else displayedTickerText
                     break
                 }
+                if (nowMs - lastDecoyAtMs >= com.example.ludo.LUDO_DICE_DECOY_INTERVAL_MS) {
+                    lastDecoyAtMs = nowMs
+                    displayedDiceValue = nextDistinctDecoyFace(displayedDiceValue, stepIdx, seed)
+                    stepIdx++
+                }
+                delay(16L)
             }
         }
     }
@@ -762,7 +768,8 @@ fun SnakesGameScreen(
 
         val rollerName = latestRoom.players[roll.rollerUid]?.bestName ?: "Player"
         val isMyRoll = roll.rollerUid == currentUserId
-        val fourDpPx = with(density) { 4.dp.toPx() }
+        val tenDpPx = with(density) { 10.dp.toPx() }
+        val fourteenDpPx = with(density) { 14.dp.toPx() }
 
         if (reducedMotion) {
             optimisticSpinJobRef.value?.cancel()
@@ -779,10 +786,22 @@ fun SnakesGameScreen(
             GameSoundEngine.play(GameSoundEngine.GameSfxCue.DICE_LAND, isRemote = !isMyRoll)
             if (isMyRoll) GameHaptics.onDiceLand(latestView, isSpecial = roll.value == 1)
             when {
-                roll.bumpedVictimUid.isNotBlank() -> GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_CAPTURE, isRemote = !isMyRoll)
-                roll.eventType == SnakesEventType.LADDER -> GameSoundEngine.play(GameSoundEngine.GameSfxCue.LADDER_CLIMB, isRemote = !isMyRoll)
-                roll.eventType == SnakesEventType.SNAKE -> GameSoundEngine.play(GameSoundEngine.GameSfxCue.SNAKE_SLIDE, isRemote = !isMyRoll)
-                roll.finalPos == 100 -> GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_HOME, isRemote = !isMyRoll)
+                roll.bumpedVictimUid.isNotBlank() -> {
+                    GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_CAPTURE, isRemote = !isMyRoll)
+                    if (isMyRoll) GameHaptics.onMajorEvent(latestView)
+                }
+                roll.eventType == SnakesEventType.LADDER -> {
+                    GameSoundEngine.play(GameSoundEngine.GameSfxCue.LADDER_CLIMB, isRemote = !isMyRoll)
+                    if (isMyRoll) GameHaptics.onMajorEvent(latestView)
+                }
+                roll.eventType == SnakesEventType.SNAKE -> {
+                    GameSoundEngine.play(GameSoundEngine.GameSfxCue.SNAKE_SLIDE, isRemote = !isMyRoll)
+                    if (isMyRoll) GameHaptics.onMajorEvent(latestView)
+                }
+                roll.finalPos == 100 -> {
+                    GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_HOME, isRemote = !isMyRoll)
+                    if (isMyRoll) GameHaptics.onMajorEvent(latestView)
+                }
             }
             isAnimatingTurn = false
             latestOnTurnAnimFinished(roll.rollId)
@@ -832,16 +851,24 @@ fun SnakesGameScreen(
                 isDiceRolling = true
                 val startedAt = optimisticSpinStartMsRef.longValue
                 optimisticSpinStartMsRef.longValue = 0L
-                val schedule = listOf(45L, 65L, 95L, 130L)
+                val minSpinMs = if (isRollerOfflineAi) {
+                    com.example.ludo.LUDO_DICE_AI_MIN_SPIN_MS
+                } else {
+                    LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS
+                }
                 val seed = roll.rollId.hashCode().toLong()
                 var stepIdx = 0
-                while ((SystemClock.elapsedRealtime() - startedAt) < LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS) {
-                    displayedDiceValue = nextDistinctDecoyFace(displayedDiceValue, stepIdx, seed)
-                    val remaining = LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS - (SystemClock.elapsedRealtime() - startedAt)
+                var lastDecoyAtMs = SystemClock.elapsedRealtime()
+                while ((SystemClock.elapsedRealtime() - startedAt) < minSpinMs) {
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (nowMs - lastDecoyAtMs >= com.example.ludo.LUDO_DICE_DECOY_INTERVAL_MS) {
+                        lastDecoyAtMs = nowMs
+                        displayedDiceValue = nextDistinctDecoyFace(displayedDiceValue, stepIdx, seed)
+                        stepIdx++
+                    }
+                    val remaining = minSpinMs - (nowMs - startedAt)
                     if (remaining <= 0L) break
-                    val stepDelay = minOf(remaining, schedule.getOrElse(stepIdx) { 130L })
-                    stepIdx++
-                    delay(stepDelay)
+                    delay(minOf(remaining, 16L))
                 }
             } else {
                 if (!isMyRoll) {
@@ -869,7 +896,7 @@ fun SnakesGameScreen(
                 }
             }
 
-            // Reveal authoritative face ONLY on landing frame!
+            // Stage B: Reveal authoritative face IMMEDIATELY on landing frame with zero post-land dead stall!
             displayedDiceValue = roll.value.coerceIn(1, 6)
             isDiceRolling = false
             isDiceRollingFast = false
@@ -877,7 +904,6 @@ fun SnakesGameScreen(
             if (isMyRoll) {
                 GameHaptics.onDiceLand(latestView, isSpecial = roll.value == 1)
             }
-            delay(85L)
 
             // Announce rolled face BEFORE walking begins
             displayedTickerText = "$rollerName rolled ${roll.value}"
@@ -921,6 +947,9 @@ fun SnakesGameScreen(
                 val startEntryPt = Offset(cellPx * 0.5f, boardF - cellPx * 0.08f)
                 var (currPt, currScale) = slotForSquare(roll.fromPos, roll.rollerUid)
 
+                val walkHopDurationMs = if (isRollerOfflineAi) 145 else 210
+                val walkHopCadenceMs = if (isRollerOfflineAi) 15L else 22L
+                val isUnlockFirstStep = roll.fromPos == 0 && roll.walkEndPos == 1
                 walkSteps.forEachIndexed { stepIdx, targetSq ->
                     val isFinalWalkStep = stepIdx == walkSteps.lastIndex
                     val (endPt, endScale) = if (isFinalWalkStep && !hasFollowUpSlideOrClimb) {
@@ -928,6 +957,12 @@ fun SnakesGameScreen(
                     } else {
                         SnakesBoardGeometry.squareCenterPx(targetSq, boardF) to 1.0f
                     }
+                    val stepDurationMs = if (isUnlockFirstStep && stepIdx == 0) {
+                        if (isRollerOfflineAi) 175 else 270
+                    } else {
+                        walkHopDurationMs
+                    }
+                    val stepLiftPx = if (isUnlockFirstStep && stepIdx == 0) fourteenDpPx else tenDpPx
                     // Frame-accurate synchronous SFX + haptic right at hop launch
                     GameSoundEngine.playTokenHop(stepIdx, isRemote = !isMyRoll)
                     if (isMyRoll) GameHaptics.onTileHop(latestView)
@@ -938,13 +973,13 @@ fun SnakesGameScreen(
                         endPt = endPt,
                         startScale = currScale,
                         endScale = endScale,
-                        liftPeakPx = fourDpPx,
+                        liftPeakPx = stepLiftPx,
                         showSharedHaloAtEnd = isFinalWalkStep && !hasFollowUpSlideOrClimb && endScale < 0.95f
                     )
                     motionAnim.snapTo(0f)
                     motionAnim.animateTo(
                         targetValue = 1f,
-                        animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = stepDurationMs, easing = FastOutSlowInEasing)
                     )
                     displayedPositions[roll.rollerUid] = targetSq
 
@@ -955,6 +990,8 @@ fun SnakesGameScreen(
                         } else if (roll.fromPos == 0 && roll.finalPos == 1) {
                             if (isMyRoll) GameHaptics.onMajorEvent(latestView)
                         }
+                    } else if (!isFinalWalkStep) {
+                        delay(walkHopCadenceMs)
                     }
                     currPt = endPt
                     currScale = endScale
@@ -1011,18 +1048,20 @@ fun SnakesGameScreen(
                             showSharedHaloAtEnd = finalScale < 0.95f
                         )
                         activeSparkleSpec = LadderSparkleSpec(startSq = roll.walkEndPos, endSq = roll.finalPos)
+                        val easeInOutCubic = androidx.compose.animation.core.CubicBezierEasing(0.65f, 0f, 0.35f, 1f)
                         coroutineScope {
                             launch {
                                 motionAnim.snapTo(0f)
-                                motionAnim.animateTo(1f, tween(durationMillis = 520, easing = MorganMotion.ArriveEasing))
+                                motionAnim.animateTo(1f, tween(durationMillis = 520, easing = easeInOutCubic))
                             }
                             launch {
                                 sparkleAnim.snapTo(0f)
-                                sparkleAnim.animateTo(1f, tween(durationMillis = 520, easing = MorganMotion.ArriveEasing))
+                                sparkleAnim.animateTo(1f, tween(durationMillis = 520, easing = easeInOutCubic))
                             }
                         }
                         if (roll.finalPos == 100) {
                             GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_HOME, isRemote = !isMyRoll)
+                            if (isMyRoll) GameHaptics.onMajorEvent(latestView)
                         }
                         activeMotionSegment = SnakesMotionSegment.ArrivalPop(
                             uid = roll.rollerUid,
@@ -1039,8 +1078,28 @@ fun SnakesGameScreen(
                     }
 
                     SnakesEventType.SNAKE -> {
+                        val snakeHeadCenter = SnakesBoardGeometry.squareCenterPx(roll.walkEndPos, boardF)
                         val (finalPt, finalScale) = slotForSquare(roll.finalPos, roll.rollerUid)
                         val finalOffsetFromCenter = finalPt - SnakesBoardGeometry.squareCenterPx(roll.finalPos, boardF)
+
+                        // Brief 180ms pause at snake head so players register the bite before sliding
+                        activeMotionSegment = SnakesMotionSegment.LadderBaseWait(
+                            uid = roll.rollerUid,
+                            center = snakeHeadCenter,
+                            liftPeakPx = cellPx * 0.08f
+                        )
+                        activeBurstSpec = TileBurstSpec(square = roll.walkEndPos, isLadder = false)
+                        coroutineScope {
+                            launch {
+                                motionAnim.snapTo(0f)
+                                motionAnim.animateTo(1f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
+                            }
+                            launch {
+                                burstAnim.snapTo(0f)
+                                burstAnim.animateTo(1f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
+                            }
+                        }
+                        activeBurstSpec = null
 
                         displayedTickerText = "🐍 Ouch! $rollerName slid ${roll.walkEndPos} → ${roll.finalPos}"
                         displayedEventType = SnakesEventType.SNAKE
@@ -1057,8 +1116,9 @@ fun SnakesGameScreen(
                             liftBasePx = cellPx * 0.08f,
                             showSharedHaloAtEnd = finalScale < 0.95f
                         )
+                        val easeInOutCubic = androidx.compose.animation.core.CubicBezierEasing(0.65f, 0f, 0.35f, 1f)
                         motionAnim.snapTo(0f)
-                        motionAnim.animateTo(1f, tween(durationMillis = 580, easing = MorganMotion.ArriveEasing))
+                        motionAnim.animateTo(1f, tween(durationMillis = 520, easing = easeInOutCubic))
 
                         activeMotionSegment = SnakesMotionSegment.ArrivalPop(
                             uid = roll.rollerUid,
@@ -1573,10 +1633,10 @@ fun SnakesGameScreen(
                                     is SnakesMotionSegment.WalkHop -> {
                                         val x = seg.startPt.x + (seg.endPt.x - seg.startPt.x) * t
                                         val y = seg.startPt.y + (seg.endPt.y - seg.startPt.y) * t
-                                        val parabolic = (4f * t * (1f - t)).coerceIn(0f, 1f)
-                                        val lift = parabolic * seg.liftPeakPx
+                                        val arc = sin(t * PI).toFloat().coerceIn(0f, 1f)
+                                        val lift = arc * seg.liftPeakPx
                                         val baseScale = seg.startScale + (seg.endScale - seg.startScale) * t
-                                        val bounceScale = 1f + 0.18f * parabolic
+                                        val bounceScale = 1f + 0.22f * arc
                                         val (stretchX, stretchY) = if (t > 0.85f) {
                                             val u = (t - 0.85f) / 0.15f
                                             (1f + 0.035f * (1f - u)) to (1f - 0.035f * (1f - u))
@@ -2226,11 +2286,13 @@ private fun DrawScope.drawSculptedSnakesPawn(
         )
     }
 
-    // Grounded elliptical shadow shrinks dynamically with jump lift height
-    val shadowScale = (1f - (liftPx / (cellSizePx * 1.35f))).coerceIn(0.42f, 1f) * avgScale
+    // Grounded elliptical shadow stays on board plane, softens 0.34f -> 0.16f and shrinks slightly at hop peak
+    val liftFrac = (liftPx / (cellSizePx * 0.40f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val shadowScale = (1f - 0.24f * liftFrac).coerceIn(0.76f, 1f) * avgScale
     if (liftPx > 0.5f || showSharedHalo) {
+        val shadowAlpha = if (liftPx > 0.5f) 0.34f - 0.18f * liftFrac else 0.34f
         drawOval(
-            color = Color(if (showSharedHalo) 0x62000000 else 0x52000000),
+            color = Color.Black.copy(alpha = shadowAlpha),
             topLeft = Offset(
                 center.x - cellSizePx * 0.29f * shadowScale,
                 center.y + cellSizePx * 0.13f - cellSizePx * 0.08f * shadowScale
@@ -2604,52 +2666,81 @@ private fun Snakes3DDiceButton(
     val rotY = remember { Animatable(0f) }
     val rotZ = remember { Animatable(0f) }
     val bounceY = remember { Animatable(0f) }
-    val squashX = remember { Animatable(1f) }
-    val squashY = remember { Animatable(1f) }
+    val scaleAnim = remember { Animatable(1f) }
+    var wasRolling by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isRolling, if (isRolling) null else value, reducedMotion, tumbleDurationMs) {
-        if (isRolling && !reducedMotion) {
-            val totalMs = tumbleDurationMs.coerceIn(160, 700)
-            val hop1 = (totalMs * 0.27f).toInt().coerceAtLeast(45)
-            val hop2 = (totalMs * 0.25f).toInt().coerceAtLeast(40)
-            val hop3 = (totalMs * 0.21f).toInt().coerceAtLeast(35)
-            val hop4 = (totalMs - hop1 - hop2 - hop3).coerceAtLeast(35)
-            kotlinx.coroutines.coroutineScope {
-                launch {
-                    rotZ.animateTo(rotZ.value + 540f, tween(totalMs, easing = FastOutSlowInEasing))
-                }
-                launch {
-                    rotX.animateTo(rotX.value + 360f, tween(totalMs, easing = FastOutSlowInEasing))
-                }
-                launch {
-                    rotY.animateTo(rotY.value + 360f, tween(totalMs, easing = FastOutSlowInEasing))
-                }
-                launch {
-                    bounceY.animateTo(-14f, tween(hop1, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(0f, tween(hop2, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(-6f, tween(hop3, easing = FastOutSlowInEasing))
-                    bounceY.animateTo(0f, tween(hop4, easing = FastOutSlowInEasing))
+    LaunchedEffect(isRolling, if (isRolling) null else value, reducedMotion) {
+        if (isRolling) {
+            wasRolling = true
+            if (!reducedMotion) {
+                kotlinx.coroutines.coroutineScope {
+                    // Stage A: Continuous frame-driven spin with clamped ±26° wobble (zero 90° vertical sliver!)
+                    launch {
+                        val startNanos = withFrameNanos { it }
+                        var prevNanos = startNanos
+                        var accumZ = rotZ.value % 360f
+                        while (true) {
+                            val nowNanos = withFrameNanos { it }
+                            val dtMs = ((nowNanos - prevNanos) / 1_000_000f).coerceIn(0f, 34f)
+                            prevNanos = nowNanos
+                            val elapsedSec = (nowNanos - startNanos) / 1_000_000_000f
+                            accumZ += dtMs * 0.76f
+                            rotZ.snapTo(accumZ)
+                            rotX.snapTo((sin(elapsedSec * 15.5) * 24.0).toFloat().coerceIn(-26f, 26f))
+                            rotY.snapTo((kotlin.math.cos(elapsedSec * 13.0) * 26.0).toFloat().coerceIn(-26f, 26f))
+                        }
+                    }
+                    launch {
+                        scaleAnim.animateTo(1.14f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                    }
+                    launch {
+                        bounceY.animateTo(-10f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                    }
                 }
             }
         } else {
-            rotX.snapTo(0f)
-            rotY.snapTo(0f)
-            rotZ.snapTo(0f)
-            bounceY.snapTo(0f)
-            if (!isRolling && value in 1..6 && !reducedMotion) {
+            val landedFromSpin = wasRolling
+            wasRolling = false
+            if (landedFromSpin && value in 1..6 && !reducedMotion) {
+                // Stage B: Forward-only snap to exact next 360° multiple + crisp 130ms spring settle (stiffness 620f)
+                val currentZ = rotZ.value
+                val modZ = ((currentZ % 360f) + 360f) % 360f
+                val remainingZ = if (modZ < 2f || modZ > 358f) 0f else (360f - modZ)
+                val targetZ = currentZ + remainingZ
+                val settleMs = com.example.ludo.LUDO_DICE_SETTLE_MS.toInt()
                 kotlinx.coroutines.coroutineScope {
                     launch {
-                        squashX.animateTo(1.035f, tween(40))
-                        squashX.animateTo(1f, tween(90))
+                        if (targetZ != currentZ) {
+                            rotZ.animateTo(targetZ, tween(durationMillis = settleMs, easing = FastOutSlowInEasing))
+                        }
+                        rotZ.snapTo(0f)
                     }
                     launch {
-                        squashY.animateTo(0.965f, tween(40))
-                        squashY.animateTo(1f, tween(90))
+                        rotX.animateTo(0f, tween(durationMillis = 100, easing = FastOutSlowInEasing))
+                    }
+                    launch {
+                        rotY.animateTo(0f, tween(durationMillis = 100, easing = FastOutSlowInEasing))
+                    }
+                    launch {
+                        bounceY.animateTo(0f, tween(durationMillis = 110, easing = FastOutSlowInEasing))
+                    }
+                    launch {
+                        scaleAnim.snapTo(1.14f)
+                        scaleAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = 620f
+                            )
+                        )
                     }
                 }
             } else {
-                squashX.snapTo(1f)
-                squashY.snapTo(1f)
+                rotX.snapTo(0f)
+                rotY.snapTo(0f)
+                rotZ.snapTo(0f)
+                bounceY.snapTo(0f)
+                scaleAnim.snapTo(1f)
             }
         }
     }
@@ -2660,10 +2751,11 @@ private fun Snakes3DDiceButton(
             .graphicsLayer {
                 cameraDistance = 12f * density
                 val readyMul = if (canRoll && !isRolling) pulseScaleState.value else 1f
-                scaleX = (readyMul * squashX.value).coerceIn(0.84f, 1.16f)
-                scaleY = (readyMul * squashY.value).coerceIn(0.84f, 1.16f)
-                rotationX = rotX.value
-                rotationY = rotY.value
+                val totalScale = (readyMul * scaleAnim.value).coerceIn(0.84f, 1.18f)
+                scaleX = totalScale
+                scaleY = totalScale
+                rotationX = rotX.value.coerceIn(-28f, 28f)
+                rotationY = rotY.value.coerceIn(-28f, 28f)
                 rotationZ = rotZ.value
                 translationY = bounceY.value
             }
@@ -2684,12 +2776,19 @@ private fun Snakes3DDiceButton(
                 color = if (canRoll) accentColor else Color(0x558B7355),
                 shape = RoundedCornerShape(14.dp)
             )
-            .clickable {
-                if (canRoll && !isRolling) {
-                    GameHaptics.onDiceTap(view)
-                    GameSoundEngine.play(GameSoundEngine.GameSfxCue.DICE_SHAKE)
-                }
+            .clickable(enabled = canRoll && !isRolling) {
+                GameHaptics.onDiceTap(view)
+                GameSoundEngine.play(GameSoundEngine.GameSfxCue.DICE_SHAKE)
                 onClick()
+            }
+            .semantics {
+                contentDescription = when {
+                    isRolling -> "Rolling dice"
+                    canRoll && value !in 1..6 -> "Roll Snakes and Ladders dice"
+                    canRoll -> "Roll Snakes and Ladders dice, last roll $value"
+                    value in 1..6 -> "Dice showing $value"
+                    else -> "Waiting for turn"
+                }
             }
             .testTag("snakes_roll_dice_button"),
         contentAlignment = Alignment.Center

@@ -43,12 +43,16 @@ import androidx.compose.material.icons.rounded.Search
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -143,11 +147,19 @@ internal fun AdminUsersDataTab(
     val colors = MorganTheme.colors
     var expandedUserUid by remember { mutableStateOf<String?>(null) }
     var pendingDeleteUser by remember { mutableStateOf<UserProfile?>(null) }
+    var userFilter by remember { mutableStateOf("ALL") }
 
-    val filtered = remember(users, searchQuery) {
+    val filtered = remember(users, searchQuery, userFilter, onlineUserIds) {
+        val bySegment = when (userFilter) {
+            "ONLINE" -> users.filter { it.uid in onlineUserIds }
+            "INCOMPLETE" -> users.filterNot { it.accountSetupCompleted }
+            "LOCATION" -> users.filter { it.city.isNotBlank() || (it.latitude != null && it.longitude != null) }
+            "HIDDEN" -> users.filter { it.hiddenFromWorld }
+            else -> users
+        }
         val q = searchQuery.trim().lowercase().removePrefix("@")
-        if (q.isEmpty()) users
-        else users.filter { u ->
+        if (q.isEmpty()) bySegment
+        else bySegment.filter { u ->
             u.username.lowercase().contains(q) ||
                 u.displayName.lowercase().contains(q) ||
                 u.city.lowercase().contains(q) ||
@@ -159,48 +171,35 @@ internal fun AdminUsersDataTab(
     val onlineCount = remember(users, onlineUserIds) {
         users.count { it.uid in onlineUserIds }
     }
+    val incompleteCount = remember(users) { users.count { !it.accountSetupCompleted } }
+    val withLocationCount = remember(users) {
+        users.count { it.city.isNotBlank() || (it.latitude != null && it.longitude != null) }
+    }
+    val hiddenCount = remember(users) { users.count { it.hiddenFromWorld } }
 
     Column(modifier = modifier.padding(horizontal = MorganSpacing.md)) {
-        // Summary strip
+        // Quick segment filters
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 4.dp, bottom = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .horizontalScroll(rememberScrollState())
+                .padding(top = 4.dp, bottom = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = CircleShape,
-                color = colors.surfaceElevated
-            ) {
-                Text(
-                    text = "Live: ${users.size} users",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            listOf(
+                "ALL" to "All (${users.size})",
+                "ONLINE" to "Online ($onlineCount)",
+                "LOCATION" to "Location ($withLocationCount)",
+                "INCOMPLETE" to "Incomplete ($incompleteCount)",
+                "HIDDEN" to "Hidden ($hiddenCount)"
+            ).forEach { (key, label) ->
+                MorganFilterChip(
+                    selected = userFilter == key,
+                    onClick = { userFilter = key },
+                    label = label,
+                    modifier = Modifier.testTag("admin_users_filter_${key.lowercase()}")
                 )
-            }
-            Surface(
-                shape = CircleShape,
-                color = colors.secondaryContainer
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(colors.secondary)
-                    )
-                    Text(
-                        text = "$onlineCount online now",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.secondary
-                    )
-                }
             }
         }
 
@@ -396,6 +395,9 @@ internal fun AdminUsersDataTab(
                                         Text(
                                             text = "Email: ${user.contactEmail.ifBlank { "—" }} • Phone: ${user.phoneNumber.ifBlank { "—" }}\n" +
                                                 "DOB: ${user.dateOfBirth.ifBlank { "—" }} • Gender: ${user.gender.ifBlank { "—" }} • City: ${user.city.ifBlank { "—" }}\n" +
+                                                (if (user.latitude != null && user.longitude != null) {
+                                                    "GPS: ${String.format(Locale.US, "%.5f, %.5f", user.latitude, user.longitude)}\n"
+                                                } else "") +
                                                 "Bio: ${user.bio.ifBlank { "—" }}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface
@@ -737,13 +739,117 @@ internal fun AdminUserInspectionSheet(
                 val gender = profile.gender.ifBlank { priv?.gender.orEmpty() }
                 val city = profile.city.ifBlank { priv?.city.orEmpty() }
 
+                val lat = priv?.latitude ?: profile.latitude
+                val lng = priv?.longitude ?: profile.longitude
+                val locUpdatedMs = priv?.locationUpdatedAt ?: profile.locationUpdatedAt
+                val locationsHistory = bundle?.locations.orEmpty()
+
+                MorganCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocationOn,
+                                contentDescription = null,
+                                tint = AdminGoldAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "LOCATION & HISTORY (${locationsHistory.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = AdminGoldAccent,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        if (lat != null && lng != null) {
+                            val coordText = String.format(Locale.US, "%.5f, %.5f", lat, lng)
+                            val updatedLabel = locUpdatedMs?.let { exactFmt.format(Date(it)) } ?: "—"
+                            Text(
+                                text = "City: ${city.ifBlank { "—" }}\nLatest GPS: $coordText\nUpdated: $updatedLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Location Coordinates", coordText))
+                                        onCopyFeedback("Copied $coordText")
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Copy GPS", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val mapUri = Uri.parse("geo:$lat,$lng?q=$lat,$lng(${Uri.encode(city.ifBlank { profile.handleLabel })})")
+                                        val intent = Intent(Intent.ACTION_VIEW, mapUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        runCatching { context.startActivity(intent) }
+                                            .onFailure {
+                                                val fallback = Intent(
+                                                    Intent.ACTION_VIEW,
+                                                    Uri.parse("https://maps.google.com/?q=$lat,$lng")
+                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                runCatching { context.startActivity(fallback) }
+                                                    .onFailure { onCopyFeedback("No map app available") }
+                                            }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Open Map", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = if (city.isNotBlank()) "City: $city • No GPS fix saved yet (requires user location permission)."
+                                else "No location saved yet (requires user location permission).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (locationsHistory.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            locationsHistory.take(12).forEach { loc ->
+                                val whenStr = (loc.recordedAt?.toDate() ?: loc.recordedAtMs.takeIf { it > 0L }?.let { Date(it) })
+                                    ?.let { exactFmt.format(it) } ?: "—"
+                                val coords = String.format(Locale.US, "%.4f, %.4f", loc.latitude, loc.longitude)
+                                val place = loc.city.ifBlank { coords }
+                                Text(
+                                    text = "• $whenStr — $place ($coords) [${loc.source}]",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
                 MorganCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Column(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "SET UP ACCOUNT & DEVICE DETAILS",
+                            text = "ACCOUNT & DEVICE DETAILS",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = AdminGoldAccent
                         )

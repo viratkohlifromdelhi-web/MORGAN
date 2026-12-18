@@ -283,14 +283,15 @@ fun TabHeaderArtwork(
     tabOffset: Int,
     bottomFadeColor: Color,
     selectedTabIndex: Int = tabOffset,
-    height: Dp = 215.dp,
+    height: Dp = 158.dp,
     extraFadeTail: Dp = 0.dp,
     isDarkSurface: Boolean = true,
-    fadeStartFraction: Float = 0.52f,
-    fadeMidFraction: Float = 0.78f,
+    fadeStartFraction: Float = 0.50f,
+    fadeMidFraction: Float = 0.72f,
     topScrimScale: Float = 1f,
     horizontalScrimScale: Float = 1f,
     enableGyroParallax: Boolean = true,
+    isProfileHeader: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -455,10 +456,11 @@ fun TabHeaderArtwork(
                     val tiltX = gyro.x.coerceIn(-1f, 1f)
                     val tiltY = gyro.y.coerceIn(-1f, 1f)
                     val tabParallaxPx = (animatedTabIndexState.value - 1.5f) * (-4.5.dp.toPx())
+                    val maxShiftY = 4.dp.toPx()
                     val rawTransX = tabParallaxPx + dragX.value + tiltX * 9.dp.toPx()
-                    val rawTransY = dragY.value + tiltY * 6.dp.toPx()
+                    val rawTransY = (dragY.value + tiltY * maxShiftY).coerceIn(-maxShiftY, maxShiftY)
                     val safeMaxX = (size.width * 0.044f - 1.dp.toPx()).coerceAtLeast(0f)
-                    val safeMaxY = (size.height * 0.044f - 1.dp.toPx()).coerceAtLeast(0f)
+                    val safeMaxY = minOf(maxShiftY, (size.height * 0.044f - 1.dp.toPx()).coerceAtLeast(0f))
 
                     scaleX = 1.09f
                     scaleY = 1.09f
@@ -482,7 +484,7 @@ fun TabHeaderArtwork(
                                 replay = replayTrigger,
                                 page = { animatedTabIndexState.value.coerceIn(0f, 3f) * 0.45f },
                                 topInsetPx = safeTopPx,
-                                moonCenterXFraction = 0.56f
+                                moonCenterXFraction = 0.46f
                             )
                         )
                     }
@@ -494,6 +496,9 @@ fun TabHeaderArtwork(
                             artworkResOverride = theme.drawableRes,
                             moteColorOverride = theme.accentColor,
                             applyInternalScrims = false,
+                            isDoomsday = theme == BuiltInHeaderTheme.DOOMSDAY,
+                            isProfileHeader = isProfileHeader,
+                            topInsetDp = rawSafeTop,
                             modifier = backdropModifier
                         )
                     }
@@ -507,10 +512,11 @@ fun TabHeaderArtwork(
                             val gyro = if (enableGyroParallax) gyroTiltState.value else Offset.Zero
                             val tiltX = gyro.x.coerceIn(-1f, 1f)
                             val tiltY = gyro.y.coerceIn(-1f, 1f)
+                            val maxShiftY = 4.dp.toPx()
                             scaleX = 1.09f
                             scaleY = 1.09f
                             translationX = tiltX * 16.dp.toPx() + dragX.value * 1.25f
-                            translationY = tiltY * 10.dp.toPx() + dragY.value * 1.25f
+                            translationY = (tiltY * maxShiftY + dragY.value * 0.5f).coerceIn(-maxShiftY, maxShiftY)
                         }
                 ) {
                     val w = size.width
@@ -573,45 +579,84 @@ fun TabHeaderArtwork(
             }
         }
 
-        // Scrims & multi-stop borderless bottom feather into bottomFadeColor
-        val scrimBase = if (isDarkSurface) HeaderBackdropDark else bottomFadeColor
+        // Stationary scrims & mode-aware multi-stop bottom feather pinned OVER the tilted layer
+        val isMountainTheme = activeEntry.theme == BuiltInHeaderTheme.CRESCENT_SKY
         val topScale = topScrimScale.coerceIn(0f, 1.5f)
         val horizScale = horizontalScrimScale.coerceIn(0f, 1.5f)
-        val safeFadeStart = fadeStartFraction.coerceIn(0.25f, 0.90f)
-        val safeFadeMid = fadeMidFraction.coerceIn(safeFadeStart + 0.05f, 0.97f)
+        val bgFade = bottomFadeColor
+        val topScrimBase = if (isMountainTheme) bgFade else if (isDarkSurface) HeaderBackdropDark else bgFade
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to scrimBase.copy(alpha = ((if (isDarkSurface) 0.62f else 0.72f) * topScale).coerceIn(0f, 1f)),
-                        0.32f to scrimBase.copy(alpha = ((if (isDarkSurface) 0.20f else 0.32f) * topScale).coerceIn(0f, 1f)),
-                        0.60f to Color.Transparent
+                        0.0f to topScrimBase.copy(alpha = ((if (isDarkSurface) 0.54f else 0.50f) * topScale).coerceIn(0f, 1f)),
+                        0.28f to topScrimBase.copy(alpha = ((if (isDarkSurface) 0.16f else 0.18f) * topScale).coerceIn(0f, 1f)),
+                        0.55f to Color.Transparent
                     )
                 )
         )
+        // Smooth horizontal left vignette keeping titles, MORGAN badge, and quote razor-sharp
+        val leftAlpha = if (isMountainTheme && !isDarkSurface) {
+            (0.60f * horizScale).coerceIn(0f, 1f)
+        } else {
+            (0.92f * horizScale.coerceAtLeast(1f)).coerceIn(0f, 0.94f)
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
-                        0.0f to scrimBase.copy(alpha = ((if (isDarkSurface) 0.60f else 0.78f) * horizScale).coerceIn(0f, 1f)),
-                        0.42f to scrimBase.copy(alpha = ((if (isDarkSurface) 0.20f else 0.34f) * horizScale).coerceIn(0f, 1f)),
-                        0.80f to Color.Transparent
+                        0.00f to bgFade.copy(alpha = leftAlpha),
+                        0.34f to bgFade.copy(alpha = leftAlpha * 0.88f),
+                        0.58f to Color.Transparent
                     )
                 )
         )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        safeFadeStart to Color.Transparent,
-                        safeFadeMid to bottomFadeColor.copy(alpha = 0.72f),
-                        1.0f to bottomFadeColor
+        if (isMountainTheme) {
+            // Strict safeTop-anchored fade for Light & Dark Mountain theme:
+            // Begins at safeTop + 88.dp and reaches 100% solid bgColor at safeTop + 132.dp.
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val fadeStartY = (safeTopPx + 88.dp.toPx()).coerceAtMost(size.height)
+                val fadeEndY = (safeTopPx + 132.dp.toPx()).coerceAtMost(size.height)
+                if (fadeEndY > fadeStartY) {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.42f to bgFade.copy(alpha = 0.52f),
+                            0.78f to bgFade.copy(alpha = 0.92f),
+                            1.00f to bgFade,
+                            startY = fadeStartY,
+                            endY = fadeEndY
+                        ),
+                        topLeft = Offset(0f, fadeStartY),
+                        size = androidx.compose.ui.geometry.Size(size.width, fadeEndY - fadeStartY)
                     )
-                )
-        )
+                }
+                if (size.height > fadeEndY) {
+                    drawRect(
+                        color = bgFade,
+                        topLeft = Offset(0f, fadeEndY),
+                        size = androidx.compose.ui.geometry.Size(size.width, size.height - fadeEndY)
+                    )
+                }
+            }
+        } else {
+            // Seamless 5-stop bottom fade into 100% solid background for Doom & cinematic artwork
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.50f to bgFade.copy(alpha = 0.12f),
+                            0.72f to bgFade.copy(alpha = 0.68f),
+                            0.90f to bgFade.copy(alpha = 0.96f),
+                            1.00f to bgFade
+                        )
+                    )
+            )
+        }
 
         // Brief transient theme badge on double-tap cycle (non-blocking)
         AnimatedVisibility(

@@ -337,7 +337,7 @@ fun MagazineProfileScreen(
                 .padding(bottom = 124.dp + com.example.ui.components.LocalBottomMiniPlayerPadding.current)
                 .testTag("magazine_profile_screen")
         ) {
-            // 1. Open Header Backdrop Stage (safeTop + 296.dp) showcasing the wallpaper cleanly above & behind the frosted Profile/Followers card
+            // 1. Open Header Backdrop Stage (safeTop + 178.dp) ending cleanly ABOVE the rounded Profile card
             Box(
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -345,14 +345,13 @@ fun MagazineProfileScreen(
                     tabOffset = 3,
                     bottomFadeColor = colors.canvas,
                     selectedTabIndex = selectedTabIndex,
-                    height = 296.dp,
+                    height = 178.dp,
                     extraFadeTail = 0.dp,
                     isDarkSurface = colors.isDark,
-                    fadeStartFraction = 0.72f,
-                    fadeMidFraction = 0.91f,
-                    topScrimScale = 0.65f,
-                    horizontalScrimScale = 0.55f,
+                    topScrimScale = 0.70f,
+                    horizontalScrimScale = 1.0f,
                     enableGyroParallax = true,
+                    isProfileHeader = true,
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
                 Column(
@@ -477,15 +476,28 @@ fun MagazineProfileScreen(
                         }
                     }
                     }
-                    Spacer(modifier = Modifier.height(52.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    // Editorial theme-matched quote nestled into the left scenic vignette of the stage
-                    val isLightCrescent = !colors.isDark && activeHeaderEntry.theme == BuiltInHeaderTheme.CRESCENT_SKY
-                    val quoteInk = if (isLightCrescent) colors.textPrimary else Color(0xFFF5F0E6)
-                    val quoteShadow = if (isLightCrescent) {
-                        Shadow(color = colors.canvas.copy(alpha = 0.85f), offset = Offset(0f, 1f), blurRadius = 4f)
+                    // Editorial theme-matched quote kept strictly left-aligned away from Doom & crisp over Light/Dark mountains
+                    val isLightMode = !colors.isDark
+                    val isLightMountain = isLightMode && activeHeaderEntry.theme == BuiltInHeaderTheme.CRESCENT_SKY
+                    val quoteInk = if (isLightMode) Color(0xFF1F2421) else Color(0xFFF2EFEA)
+                    val quoteTagColor = if (isLightMountain) {
+                        Color(0xFF7A4E24)
+                    } else if (isLightMode) {
+                        Color(0xFF6B421E)
+                    } else {
+                        activeHeaderEntry.accentColor
+                    }
+                    val quoteShadow = if (isLightMode) {
+                        Shadow(color = colors.canvas.copy(alpha = 0.90f), offset = Offset(0f, 1f), blurRadius = 4f)
                     } else {
                         Shadow(color = Color(0xD9000000), offset = Offset(0f, 1.5f), blurRadius = 8f)
+                    }
+                    val quoteScrimColor = if (isLightMode) {
+                        colors.canvas.copy(alpha = 0.55f)
+                    } else {
+                        Color(0xFF0E0D0D).copy(alpha = 0.36f)
                     }
                     AnimatedContent(
                         targetState = activeHeaderEntry,
@@ -496,32 +508,44 @@ fun MagazineProfileScreen(
                             .padding(horizontal = 20.dp)
                             .testTag("profile_theme_quote")
                     ) { entry ->
+                        val entryTagColor = if (isLightMode) Color(0xFF7A4E24) else entry.accentColor
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth(0.74f)
-                                .padding(end = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                .fillMaxWidth(0.58f)
+                                .background(
+                                    brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                        0.0f to quoteScrimColor,
+                                        0.78f to quoteScrimColor.copy(alpha = quoteScrimColor.alpha * 0.55f),
+                                        1.0f to Color.Transparent
+                                    ),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .padding(start = 2.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
                                     .width(2.5.dp)
-                                    .height(48.dp)
+                                    .height(44.dp)
                                     .clip(CircleShape)
-                                    .background(entry.accentColor.copy(alpha = 0.9f))
+                                    .background(entryTagColor.copy(alpha = 0.92f))
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(
+                                horizontalAlignment = Alignment.Start,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
                                 Text(
                                     text = "“${entry.quote}”",
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontFamily = com.example.ui.theme.MorganEditorial,
                                         fontStyle = FontStyle.Italic,
                                         fontWeight = FontWeight.Medium,
-                                        fontSize = 13.5.sp,
-                                        lineHeight = 19.sp,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
                                         shadow = quoteShadow
                                     ),
-                                    color = quoteInk.copy(alpha = 0.94f),
+                                    color = quoteInk,
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -533,14 +557,14 @@ fun MagazineProfileScreen(
                                         letterSpacing = 1.1.sp,
                                         shadow = quoteShadow
                                     ),
-                                    color = entry.accentColor,
+                                    color = if (entry.id == activeHeaderEntry.id) quoteTagColor else entryTagColor,
                                     maxLines = 1
                                 )
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(22.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     // Profile Body Cards (starts cleanly below scenic stage; translucent hero card blends over wallpaper fade)
                     Column(
@@ -1157,7 +1181,7 @@ fun MagazineProfileScreen(
                                         text = "!! ${chessStats.brilliantMoves}",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold)
                                             .withTabularDigits(),
-                                        color = Color(0xFF22D3EE)
+                                        color = if (colors.isDark) Color(0xFF22D3EE) else Color(0xFF0E7490)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
@@ -1183,7 +1207,7 @@ fun MagazineProfileScreen(
                                         text = "! ${chessStats.greatMoves}",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold)
                                             .withTabularDigits(),
-                                        color = Color(0xFF60A5FA)
+                                        color = if (colors.isDark) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
@@ -1209,7 +1233,7 @@ fun MagazineProfileScreen(
                                         text = "★ ${chessStats.bestMoves}",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold)
                                             .withTabularDigits(),
-                                        color = Color(0xFF4ADE80)
+                                        color = if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
@@ -1236,9 +1260,9 @@ fun MagazineProfileScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 chessStats.recentMatches.take(4).forEachIndexed { idx, match ->
                                     val resultColor = when (match.result.uppercase()) {
-                                        "WIN" -> Color(0xFF4ADE80)
+                                        "WIN" -> if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
                                         "DRAW" -> colors.accentGold
-                                        else -> Color(0xFFFF6B6B)
+                                        else -> colors.danger
                                     }
                                     val deltaText = when {
                                         match.eloDelta > 0 -> "+${match.eloDelta}"
@@ -1367,7 +1391,7 @@ fun MagazineProfileScreen(
                             ProfileMetricTile(
                                 value = "${strikeStats.wins}W·${strikeStats.losses}L",
                                 label = "Record",
-                                accentColor = Color(0xFF4ADE80),
+                                accentColor = if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
                                 modifier = Modifier.weight(1f)
                             )
                             ProfileMetricTile(
@@ -1415,7 +1439,11 @@ fun MagazineProfileScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 strikeStats.recentMatches.take(4).forEachIndexed { idx, match ->
                                     val didWin = match.result.equals("WIN", ignoreCase = true)
-                                    val resColor = if (didWin) Color(0xFF4ADE80) else Color(0xFFFF6B6B)
+                                    val resColor = if (didWin) {
+                                        if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+                                    } else {
+                                        colors.danger
+                                    }
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
                                         color = colors.surfaceElevated,
@@ -1479,68 +1507,70 @@ fun MagazineProfileScreen(
 
             }
 
-            // 4. Guided Set Up Account Progress Card
-            MorganTonalCard(
-                containerColor = if (accountSetupCompleted) colors.surface else colors.primaryContainer.copy(alpha = if (colors.isDark) 0.55f else 0.72f),
-                cornerRadius = 20.dp,
-                onClick = {
-                    onClearAccountSetupError()
-                    showAccountSetupDialog = true
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("profile_account_setup_card")
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+            // 4. Guided Set Up Account Progress Card (hidden once completed; users can still use Edit Profile above)
+            if (!accountSetupCompleted) {
+                MorganTonalCard(
+                    containerColor = colors.primaryContainer.copy(alpha = if (colors.isDark) 0.55f else 0.72f),
+                    cornerRadius = 20.dp,
+                    onClick = {
+                        onClearAccountSetupError()
+                        showAccountSetupDialog = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_account_setup_card")
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        SettingsSquircleIcon(
-                            icon = Icons.Rounded.Badge,
-                            tint = colors.primary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (accountSetupCompleted) "Account Details Complete" else "Set Up Account",
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontFamily = DisplayFontFamily,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = "$setupFilledCount of 6 details added",
-                                style = MaterialTheme.typography.labelMedium.withTabularDigits(),
-                                color = colors.textSecondary
-                            )
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = if (accountSetupCompleted) colors.surfaceElevated else colors.primary
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(
-                                text = if (accountSetupCompleted) "Edit" else "Continue",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = if (accountSetupCompleted) colors.textPrimary else colors.onPrimary,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            SettingsSquircleIcon(
+                                icon = Icons.Rounded.Badge,
+                                tint = colors.primary
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Set Up Account",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontFamily = DisplayFontFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "$setupFilledCount of 6 details added",
+                                    style = MaterialTheme.typography.labelMedium.withTabularDigits(),
+                                    color = colors.textSecondary
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.primary
+                            ) {
+                                Text(
+                                    text = "Continue",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
                         }
-                    }
 
-                    LinearProgressIndicator(
-                        progress = { (setupFilledCount / 6f).coerceIn(0.08f, 1f) },
-                        color = if (accountSetupCompleted) colors.secondary else colors.primary,
-                        trackColor = colors.surfaceElevated,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(CircleShape)
-                    )
+                        LinearProgressIndicator(
+                            progress = { (setupFilledCount / 6f).coerceIn(0.08f, 1f) },
+                            color = colors.primary,
+                            trackColor = colors.surfaceElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(CircleShape)
+                        )
+                    }
                 }
             }
 
@@ -1846,7 +1876,7 @@ fun MagazineProfileScreen(
                     val blockedCount = blockedUsers.size
                     SettingsActionRow(
                         icon = Icons.Outlined.Block,
-                        iconTint = if (blockedCount > 0) Color(0xFFFF646E) else colors.textSecondary,
+                        iconTint = if (blockedCount > 0) colors.danger else colors.textSecondary,
                         title = "Blocked Users ($blockedCount)",
                         subtitle = if (blockedCount == 0) {
                             "Manage people you've blocked"
@@ -1854,8 +1884,8 @@ fun MagazineProfileScreen(
                             "$blockedCount ${if (blockedCount == 1) "account" else "accounts"} blocked — tap to manage"
                         },
                         badgeText = if (blockedCount > 0) blockedCount.toString() else null,
-                        badgeContainerColor = Color(0xFFFF646E).copy(alpha = 0.16f),
-                        badgeContentColor = Color(0xFFFF646E),
+                        badgeContainerColor = colors.danger.copy(alpha = 0.16f),
+                        badgeContentColor = colors.danger,
                         onClick = { showBlockedUsersSheet = true },
                         modifier = Modifier.testTag("profile_blocked_users_row")
                     )
@@ -2419,875 +2449,3 @@ fun MagazineProfileScreen(
         }
     }
 }
-
-@Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text = text.uppercase(),
-        style = MaterialTheme.typography.labelSmall.copy(
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.8.sp
-        ),
-        color = MorganTheme.colors.textSecondary,
-        modifier = Modifier.padding(start = 6.dp)
-    )
-}
-
-@Composable
-private fun InsetHairlineDivider() {
-    HorizontalDivider(
-        color = MorganTheme.colors.hairline,
-        thickness = 0.6.dp,
-        modifier = Modifier.padding(start = 62.dp, end = 16.dp)
-    )
-}
-
-@Composable
-private fun SettingsSquircleIcon(
-    icon: ImageVector,
-    tint: Color
-) {
-    Box(
-        modifier = Modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(tint.copy(alpha = 0.16f)),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
-
-@Composable
-private fun ProfileMetricTile(
-    value: String,
-    label: String,
-    accentColor: Color,
-    modifier: Modifier = Modifier
-) {
-    val colors = MorganTheme.colors
-    MorganTonalCard(
-        containerColor = colors.surface,
-        cornerRadius = 18.dp,
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 15.dp, horizontal = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.headlineSmall.copy(
-                    fontFamily = DisplayFontFamily,
-                    fontWeight = FontWeight.Bold
-                ).withTabularDigits(),
-                color = accentColor
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun AppearancePillCard(
-    title: String,
-    subtitle: String,
-    swatchBg: Color,
-    swatchAccent: Color,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = MorganTheme.colors
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = if (selected) colors.primaryContainer else colors.surface,
-        border = if (selected) BorderStroke(1.5.dp, colors.primary) else null,
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(swatchBg)
-                            .border(1.5.dp, colors.hairline, CircleShape)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(swatchAccent)
-                            .border(1.5.dp, colors.surface, CircleShape)
-                    )
-                }
-                if (selected) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = "Active theme",
-                        tint = colors.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontFamily = DisplayFontFamily,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsActionRow(
-    icon: ImageVector,
-    iconTint: Color,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    titleColor: Color = MorganTheme.colors.textPrimary,
-    badgeText: String? = null,
-    badgeAccent: Boolean = false,
-    badgeContainerColor: Color? = null,
-    badgeContentColor: Color? = null
-) {
-    val colors = MorganTheme.colors
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable {
-                FeedbackManager.playUiTap()
-                onClick()
-            }
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        SettingsSquircleIcon(icon = icon, tint = iconTint)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = titleColor
-                )
-                if (!badgeText.isNullOrBlank()) {
-                    Surface(
-                        shape = CircleShape,
-                        color = badgeContainerColor ?: if (badgeAccent) colors.primaryContainer else colors.surfaceElevated
-                    ) {
-                        Text(
-                            text = badgeText,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = badgeContentColor ?: if (badgeAccent) colors.primary else colors.textSecondary,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            }
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-            contentDescription = null,
-            tint = colors.textSecondary.copy(alpha = 0.7f),
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
-
-@Composable
-private fun SettingsDisclosureRow(
-    title: String,
-    subtitle: String,
-    expanded: Boolean,
-    onClick: () -> Unit,
-    tag: String
-) {
-    val colors = MorganTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp)
-            .testTag(tag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.textPrimary)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        Text(
-            text = if (expanded) "Hide" else "Show",
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-            color = colors.primary
-        )
-    }
-}
-
-@Composable
-private fun SettingsSwitchRow(
-    icon: ImageVector,
-    iconTint: Color,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    switchTag: String
-) {
-    val colors = MorganTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        SettingsSquircleIcon(icon = icon, tint = iconTint)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.textPrimary
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary
-            )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onPrimary,
-                checkedTrackColor = colors.primary,
-                uncheckedThumbColor = colors.textSecondary,
-                uncheckedTrackColor = colors.surfaceElevated,
-                uncheckedBorderColor = Color.Transparent
-            ),
-            modifier = Modifier.testTag(switchTag)
-        )
-    }
-}
-
-@Composable
-private fun PrivateDetailRow(
-    icon: ImageVector,
-    label: String,
-    value: String
-) {
-    val colors = MorganTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = colors.textSecondary,
-            modifier = Modifier.size(16.dp)
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary
-            )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun UpdatePasswordDialog(
-    isSaving: Boolean,
-    serverError: String?,
-    onClearError: () -> Unit,
-    onDismiss: () -> Unit,
-    onSave: (currentPassword: String, newPassword: String, confirmNewPassword: String) -> Unit
-) {
-    val colors = MorganTheme.colors
-    var currentPassword by remember { mutableStateOf("") }
-    var newPassword by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
-    var showPasswords by remember { mutableStateOf(false) }
-    var localError by remember { mutableStateOf<String?>(null) }
-
-    val displayedError = localError ?: serverError
-    val transformation = if (showPasswords) VisualTransformation.None else PasswordVisualTransformation()
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = colors.surface,
-            shadowElevation = 12.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 20.dp)
-                .widthIn(max = 520.dp)
-                .imePadding()
-                .testTag("update_password_dialog")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        SettingsSquircleIcon(icon = Icons.Rounded.Key, tint = colors.primary)
-                        Column {
-                            Text(
-                                text = "Update Password",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontFamily = DisplayFontFamily,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = "Re-authenticates and syncs your new password.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
-                            )
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = { showPasswords = !showPasswords },
-                            enabled = !isSaving
-                        ) {
-                            Icon(
-                                imageVector = if (showPasswords) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = "Toggle password visibility",
-                                tint = colors.textSecondary
-                            )
-                        }
-                        IconButton(
-                            onClick = onDismiss,
-                            enabled = !isSaving,
-                            modifier = Modifier.testTag("update_password_close_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = stringResource(R.string.close_desc),
-                                tint = colors.textSecondary
-                            )
-                        }
-                    }
-                }
-
-                MorganTonalTextField(
-                    value = currentPassword,
-                    onValueChange = {
-                        currentPassword = it
-                        localError = null
-                        onClearError()
-                    },
-                    label = "Current Password",
-                    placeholder = "Enter current password",
-                    enabled = !isSaving,
-                    visualTransformation = transformation,
-                    modifier = Modifier.testTag("profile_current_password_input")
-                )
-
-                MorganTonalTextField(
-                    value = newPassword,
-                    onValueChange = {
-                        newPassword = it
-                        localError = null
-                        onClearError()
-                    },
-                    label = "New Password (min ${ChatSchemaConstants.MIN_PASSWORD_LENGTH} chars)",
-                    placeholder = "Enter new password",
-                    enabled = !isSaving,
-                    visualTransformation = transformation,
-                    modifier = Modifier.testTag("profile_new_password_input")
-                )
-
-                MorganTonalTextField(
-                    value = confirmPassword,
-                    onValueChange = {
-                        confirmPassword = it
-                        localError = null
-                        onClearError()
-                    },
-                    label = "Confirm New Password",
-                    placeholder = "Re-enter new password",
-                    enabled = !isSaving,
-                    visualTransformation = transformation,
-                    modifier = Modifier.testTag("profile_confirm_password_input")
-                )
-
-                if (!displayedError.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.dangerContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = displayedError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        enabled = !isSaving,
-                        modifier = Modifier.testTag("update_password_cancel_button")
-                    ) {
-                        Text("Cancel", color = colors.textSecondary)
-                    }
-                    MorganPillButton(
-                        text = if (isSaving) "Updating…" else "Update Password",
-                        onClick = {
-                            when {
-                                currentPassword.isEmpty() ->
-                                    localError = "Enter your current password."
-                                newPassword.length < ChatSchemaConstants.MIN_PASSWORD_LENGTH ->
-                                    localError = "New password must be at least ${ChatSchemaConstants.MIN_PASSWORD_LENGTH} characters."
-                                newPassword != confirmPassword ->
-                                    localError = "New password and confirmation do not match."
-                                newPassword == currentPassword ->
-                                    localError = "Choose a new password different from your current password."
-                                else -> {
-                                    localError = null
-                                    onSave(currentPassword, newPassword, confirmPassword)
-                                }
-                            }
-                        },
-                        isLoading = isSaving,
-                        enabled = !isSaving,
-                        height = 46.dp,
-                        modifier = Modifier.testTag("update_password_save_button")
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AccountSetupDialog(
-    initialDisplayName: String,
-    initialContactEmail: String,
-    initialPhoneNumber: String,
-    initialDateOfBirth: String,
-    initialGender: String,
-    initialCity: String,
-    initialBio: String,
-    isSaving: Boolean,
-    serverError: String?,
-    onClearError: () -> Unit,
-    onDismiss: () -> Unit,
-    onSave: (
-        displayName: String,
-        contactEmail: String,
-        phoneNumber: String,
-        dateOfBirth: String,
-        gender: String,
-        city: String,
-        bio: String
-    ) -> Unit
-) {
-    val context = LocalContext.current
-    val colors = MorganTheme.colors
-
-    var displayName by remember { mutableStateOf(initialDisplayName) }
-    var contactEmail by remember { mutableStateOf(initialContactEmail) }
-    var phoneNumber by remember { mutableStateOf(initialPhoneNumber) }
-    var dateOfBirth by remember { mutableStateOf(initialDateOfBirth) }
-    var gender by remember { mutableStateOf(initialGender) }
-    var city by remember { mutableStateOf(initialCity) }
-    var bio by remember { mutableStateOf(initialBio) }
-    var localError by remember { mutableStateOf<String?>(null) }
-
-    val genderOptions = remember { listOf("Male", "Female", "Other", "Prefer not to say") }
-    val displayedError = localError ?: serverError
-
-    fun openDatePicker() {
-        val cal = Calendar.getInstance()
-        val parts = dateOfBirth.split("/", "-")
-        val initYear = parts.getOrNull(2)?.toIntOrNull()
-            ?: parts.getOrNull(0)?.takeIf { it.length == 4 }?.toIntOrNull()
-            ?: 2000
-        val initMonth = ((parts.getOrNull(1)?.toIntOrNull() ?: 1) - 1).coerceIn(0, 11)
-        val initDay = (parts.getOrNull(0)?.takeIf { it.length <= 2 }?.toIntOrNull()
-            ?: parts.getOrNull(2)?.takeIf { it.length <= 2 }?.toIntOrNull()
-            ?: 1).coerceIn(1, 31)
-        DatePickerDialog(
-            context,
-            { _, year, month, dayOfMonth ->
-                dateOfBirth = String.format(Locale.US, "%02d/%02d/%04d", dayOfMonth, month + 1, year)
-                localError = null
-                onClearError()
-            },
-            initYear.coerceIn(1920, cal.get(Calendar.YEAR)),
-            initMonth,
-            initDay
-        ).show()
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = colors.surface,
-            shadowElevation = 12.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 20.dp)
-                .widthIn(max = 520.dp)
-                .imePadding()
-                .testTag("account_setup_dialog")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        SettingsSquircleIcon(icon = Icons.Rounded.Badge, tint = colors.primary)
-                        Column {
-                            Text(
-                                text = "Set Up Account",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontFamily = DisplayFontFamily,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = "Saved directly to Morgan — no OTP needed.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        enabled = !isSaving,
-                        modifier = Modifier.testTag("account_setup_close_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = stringResource(R.string.close_desc),
-                            tint = colors.textSecondary
-                        )
-                    }
-                }
-
-                MorganTonalTextField(
-                    value = contactEmail,
-                    onValueChange = {
-                        contactEmail = it.take(120)
-                        localError = null
-                        onClearError()
-                    },
-                    label = "Email Address",
-                    placeholder = "you@example.com",
-                    leadingIcon = Icons.Rounded.Email,
-                    enabled = !isSaving,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    modifier = Modifier.testTag("account_setup_email_input")
-                )
-
-                MorganTonalTextField(
-                    value = phoneNumber,
-                    onValueChange = {
-                        phoneNumber = it.take(30)
-                        localError = null
-                        onClearError()
-                    },
-                    label = "Phone Number",
-                    placeholder = "+91 98765 43210",
-                    leadingIcon = Icons.Rounded.Phone,
-                    enabled = !isSaving,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    modifier = Modifier.testTag("account_setup_phone_input")
-                )
-
-                MorganTonalTextField(
-                    value = dateOfBirth,
-                    onValueChange = {
-                        dateOfBirth = it.take(24)
-                        localError = null
-                        onClearError()
-                    },
-                    label = "Date of Birth (DD/MM/YYYY)",
-                    placeholder = "15/08/2000",
-                    leadingIcon = Icons.Rounded.Cake,
-                    trailingContent = {
-                        IconButton(
-                            onClick = { openDatePicker() },
-                            enabled = !isSaving
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CalendarMonth,
-                                contentDescription = "Pick date of birth",
-                                tint = colors.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    },
-                    enabled = !isSaving,
-                    modifier = Modifier.testTag("account_setup_dob_input")
-                )
-
-                MorganTonalTextField(
-                    value = displayName,
-                    onValueChange = {
-                        displayName = it.take(ChatSchemaConstants.MAX_DISPLAY_NAME_LENGTH)
-                        localError = null
-                        onClearError()
-                    },
-                    label = "Display Name",
-                    placeholder = "How friends see your name",
-                    leadingIcon = Icons.Rounded.Badge,
-                    enabled = !isSaving,
-                    modifier = Modifier.testTag("account_setup_displayname_input")
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Gender",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.textSecondary,
-                        modifier = Modifier.padding(start = 4.dp)
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        genderOptions.forEach { option ->
-                            val selected = gender.equals(option, ignoreCase = true)
-                            Surface(
-                                onClick = {
-                                    if (!isSaving) {
-                                        FeedbackManager.playUiTap()
-                                        gender = if (selected) "" else option
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = if (selected) colors.primary else colors.surfaceElevated
-                            ) {
-                                Text(
-                                    text = option,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    ),
-                                    color = if (selected) colors.onPrimary else colors.textPrimary,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                MorganTonalTextField(
-                    value = city,
-                    onValueChange = {
-                        city = it.take(80)
-                        localError = null
-                        onClearError()
-                    },
-                    label = "City / Location",
-                    placeholder = "e.g. Mumbai, Delhi, London",
-                    leadingIcon = Icons.Rounded.LocationCity,
-                    enabled = !isSaving,
-                    modifier = Modifier.testTag("account_setup_city_input")
-                )
-
-                MorganTonalTextField(
-                    value = bio,
-                    onValueChange = {
-                        bio = it.take(ChatSchemaConstants.MAX_BIO_LENGTH)
-                        localError = null
-                        onClearError()
-                    },
-                    label = "Short Bio",
-                    placeholder = "Tell people a bit about yourself",
-                    singleLine = false,
-                    maxLines = 4,
-                    enabled = !isSaving,
-                    modifier = Modifier.testTag("account_setup_bio_input")
-                )
-
-                if (!displayedError.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.dangerContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = displayedError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        enabled = !isSaving,
-                        modifier = Modifier.testTag("account_setup_cancel_button")
-                    ) {
-                        Text("Cancel", color = colors.textSecondary)
-                    }
-                    MorganPillButton(
-                        text = if (isSaving) "Saving…" else "Save Details",
-                        onClick = {
-                            val cleanEmail = contactEmail.trim()
-                            if (cleanEmail.isNotBlank() && (!cleanEmail.contains("@") || !cleanEmail.contains("."))) {
-                                localError = "Enter a valid email address or leave it blank."
-                                return@MorganPillButton
-                            }
-                            localError = null
-                            onSave(
-                                displayName.trim(),
-                                cleanEmail,
-                                phoneNumber.trim(),
-                                dateOfBirth.trim(),
-                                gender.trim(),
-                                city.trim(),
-                                bio.trim()
-                            )
-                        },
-                        isLoading = isSaving,
-                        enabled = !isSaving,
-                        height = 46.dp,
-                        modifier = Modifier.testTag("account_setup_save_button")
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HeaderArtworkChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    val colors = MorganTheme.colors
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = if (selected) colors.primary else colors.surfaceElevated,
-        border = if (selected) null else BorderStroke(1.dp, colors.hairline),
-        modifier = Modifier.testTag(testTag)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-            ),
-            color = if (selected) colors.onPrimary else colors.textPrimary,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-        )
-    }
-}
-

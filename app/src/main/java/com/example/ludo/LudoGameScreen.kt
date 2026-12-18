@@ -100,6 +100,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
@@ -336,6 +337,36 @@ fun LudoGameScreen(
     val latestView by rememberUpdatedState(view)
 
     val isUiTurnAnimating = boardMoving || isDiceBusy
+    // Dynamic visual turn-handoff gate: hold displayedTurnSeat while piece hops & capture/home choreography finishes
+    var visualTurnSeat by remember(diceRoomKey) { mutableIntStateOf(game.turnSeat) }
+    LaunchedEffect(diceRoomKey, game.turnSeat, boardMoving) {
+        if (game.turnSeat == visualTurnSeat) return@LaunchedEffect
+        if (!boardMoving) {
+            visualTurnSeat = game.turnSeat
+        } else {
+            val action = latestLastAction
+            val stepCount = when {
+                action.fromStep == LudoEngine.BASE_STEP && action.toStep >= LudoEngine.START_STEP ->
+                    (action.toStep - LudoEngine.START_STEP + 1).coerceAtLeast(1)
+                action.toStep > action.fromStep ->
+                    (action.toStep - action.fromStep).coerceAtLeast(1)
+                else -> game.diceValue.coerceIn(1, 6)
+            }
+            val captureBonusMs = if (action.capturedSeat in 0..5) 750L else 0L
+            val maxAnimGateMs = (stepCount * 260L + 500L).coerceAtLeast(1_600L) + captureBonusMs
+            val gateStartMs = SystemClock.elapsedRealtime()
+            while (boardMoving && SystemClock.elapsedRealtime() - gateStartMs < maxAnimGateMs) {
+                delay(24L)
+            }
+            visualTurnSeat = game.turnSeat
+        }
+    }
+    LaunchedEffect(diceRoomKey, game.turnSeat) {
+        // Clear previous seat's orange 6 callout glow cleanly on turn change
+        if (rollCalloutBySeat.isNotEmpty() && game.phase == LudoGamePhase.ROLL) {
+            rollCalloutBySeat = rollCalloutBySeat.filterKeys { it == game.turnSeat }
+        }
+    }
     LaunchedEffect(isUiTurnAnimating) {
         latestOnUiTurnAnimatingChanged(isUiTurnAnimating)
     }
@@ -354,7 +385,7 @@ fun LudoGameScreen(
         }
     }
 
-    // 0ms Instant Optimistic Local Dice Spin: fires the exact frame player taps Roll (no waiting on RTDB!)
+    // 0ms Instant Optimistic Local Dice Spin: fires the exact frame player taps Roll (zero RTDB stall)
     LaunchedEffect(diceRoomKey, boardState.isDiceRollingOptimistic) {
         val nowOptimistic = boardState.isDiceRollingOptimistic
         if (nowOptimistic && !prevOptimisticRolling) {
@@ -363,9 +394,9 @@ fun LudoGameScreen(
             optimisticSpinJobRef.value = diceCalloutScope.launch {
                 val spinStartMs = SystemClock.elapsedRealtime()
                 val spinSeat = latestMySeat ?: latestTurnSeat
-                val schedule = listOf(45L, 65L, 95L, 130L)
                 val seed = System.nanoTime()
                 var stepIdx = 0
+                var lastDecoyAtMs = spinStartMs
 
                 if (!reducedMotion) {
                     tumblingIsFast = false
@@ -376,7 +407,8 @@ fun LudoGameScreen(
 
                 while (true) {
                     val rollNow = latestLastRoll
-                    val elapsed = SystemClock.elapsedRealtime() - spinStartMs
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val elapsed = nowMs - spinStartMs
                     val committedNewRoll = rollNow.rollId > lastAnimatedRollId && rollNow.value in 1..6
                     val minElapsedMet = if (reducedMotion) true else elapsed >= LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS
 
@@ -424,13 +456,13 @@ fun LudoGameScreen(
                         break
                     }
 
-                    if (!reducedMotion) {
+                    if (!reducedMotion && nowMs - lastDecoyAtMs >= LUDO_DICE_DECOY_INTERVAL_MS) {
+                        lastDecoyAtMs = nowMs
                         tumblingDisplayFace = nextDistinctDecoyFace(tumblingDisplayFace, stepIdx, seed)
                         stepIdx++
-                        delay(schedule.getOrElse(stepIdx - 1) { 130L })
-                    } else {
-                        delay(24L)
                     }
+                    // Tight 16ms polling eliminates end-of-roll overshoot stall once committed result lands
+                    delay(16L)
                 }
             }
         } else if (!nowOptimistic) {
@@ -914,7 +946,7 @@ fun LudoGameScreen(
                             lastAnimatedRollId = lastAnimatedRollId,
                             lastRolledFaceBySeat = lastRolledFaceBySeat,
                             diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
-                            diceTumbleDurationMs = if (tumblingIsFast) 220 else 440,
+                            diceTumbleDurationMs = if (tumblingIsFast) 240 else 480,
                             pauseIdleAnimations = isChatExpanded,
                             maxHudWidth = 660.dp,
                             onMotionChanged = { boardMoving = it },
@@ -928,6 +960,7 @@ fun LudoGameScreen(
                                     boardTheme = boardTheme,
                                     game = game,
                                     mySeat = effectiveSeat,
+                                    visualTurnSeat = visualTurnSeat,
                                     isMyRollPhase = isMyRollPhase,
                                     isMyMovePhase = isMyMovePhase,
                                     validTokenIndices = validTokenIndices,
@@ -974,7 +1007,8 @@ fun LudoGameScreen(
                             lastRolledFaceBySeat = lastRolledFaceBySeat,
                             rollCalloutBySeat = rollCalloutBySeat,
                             diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
-                            diceTumbleDurationMs = if (tumblingIsFast) 220 else 440,
+                            diceTumbleDurationMs = if (tumblingIsFast) 240 else 480,
+                            visualTurnSeat = visualTurnSeat,
                             onMotionChanged = { boardMoving = it },
                             isNoirDark = chatColors.isNoirDark,
                             pauseIdleAnimations = isChatExpanded,
@@ -1169,7 +1203,7 @@ fun LudoGameScreen(
                     lastRolledFaceBySeat = lastRolledFaceBySeat,
                     rollCalloutBySeat = rollCalloutBySeat,
                     diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
-                    diceTumbleDurationMs = if (tumblingIsFast) 220 else 440,
+                    diceTumbleDurationMs = if (tumblingIsFast) 240 else 480,
                     onMotionChanged = { boardMoving = it },
                     onRollDice = { onRollDice(null) },
                     onTokenTapped = onTokenTapped,
@@ -1188,6 +1222,7 @@ fun LudoGameScreen(
                             boardTheme = boardTheme,
                             game = game,
                             mySeat = effectiveSeat,
+                            visualTurnSeat = visualTurnSeat,
                             isMyRollPhase = isMyRollPhase,
                             isMyMovePhase = isMyMovePhase,
                             validTokenIndices = validTokenIndices,
@@ -1426,7 +1461,7 @@ fun LudoGameScreen(
                         lastAnimatedRollId = lastAnimatedRollId,
                         lastRolledFaceBySeat = lastRolledFaceBySeat,
                         diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
-                        diceTumbleDurationMs = if (tumblingIsFast) 220 else 440,
+                        diceTumbleDurationMs = if (tumblingIsFast) 240 else 480,
                         pauseIdleAnimations = isChatExpanded,
                         maxHudWidth = 580.dp,
                         onMotionChanged = { boardMoving = it },
@@ -1440,6 +1475,7 @@ fun LudoGameScreen(
                                 boardTheme = boardTheme,
                                 game = game,
                                 mySeat = effectiveSeat,
+                                visualTurnSeat = visualTurnSeat,
                                 isMyRollPhase = isMyRollPhase,
                                 isMyMovePhase = isMyMovePhase,
                                 validTokenIndices = validTokenIndices,
@@ -1485,7 +1521,8 @@ fun LudoGameScreen(
                         lastRolledFaceBySeat = lastRolledFaceBySeat,
                         rollCalloutBySeat = rollCalloutBySeat,
                         diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
-                        diceTumbleDurationMs = if (tumblingIsFast) 220 else 440,
+                        diceTumbleDurationMs = if (tumblingIsFast) 240 else 480,
+                        visualTurnSeat = visualTurnSeat,
                         onMotionChanged = { boardMoving = it },
                         isNoirDark = chatColors.isNoirDark,
                         pauseIdleAnimations = isChatExpanded,
@@ -1950,7 +1987,8 @@ private fun LudoArenaContent(
     lastRolledFaceBySeat: Map<Int, Int> = emptyMap(),
     rollCalloutBySeat: Map<Int, LudoDiceCallout> = emptyMap(),
     diceTumbleUntilElapsedMs: Long = 0L,
-    diceTumbleDurationMs: Int = 440,
+    diceTumbleDurationMs: Int = 480,
+    visualTurnSeat: Int = game.turnSeat,
     onMotionChanged: (Boolean) -> Unit,
     isNoirDark: Boolean,
     pauseIdleAnimations: Boolean = false,
@@ -1992,6 +2030,7 @@ private fun LudoArenaContent(
             boardTheme = boardTheme,
             game = game,
             mySeat = mySeat,
+            visualTurnSeat = visualTurnSeat,
             isMyRollPhase = isMyRollPhase,
             isMyMovePhase = isMyMovePhase,
             validTokenIndices = validTokenIndices,
@@ -2081,7 +2120,7 @@ private fun LudoArenaContent(
                 player = topLeftPlayer,
                 homeCount = game.tokensForSeat(topLeftSeatIdx).count { it == LudoEngine.HOME_STEP },
                 tokensToWin = tokensToWin,
-                isActiveTurn = game.turnSeat == topLeftSeatIdx && !isMatchFinished,
+                isActiveTurn = visualTurnSeat == topLeftSeatIdx && !isMatchFinished,
                 isMe = mySeat == topLeftSeatIdx,
                 isInVoice = isInVoice,
                 isVoiceMuted = mySeat == topLeftSeatIdx && isLocalVoiceMuted,
@@ -2124,7 +2163,7 @@ private fun LudoArenaContent(
                 player = topRightPlayer,
                 homeCount = game.tokensForSeat(topRightSeatIdx).count { it == LudoEngine.HOME_STEP },
                 tokensToWin = tokensToWin,
-                isActiveTurn = game.turnSeat == topRightSeatIdx && !isMatchFinished,
+                isActiveTurn = visualTurnSeat == topRightSeatIdx && !isMatchFinished,
                 isMe = mySeat == topRightSeatIdx,
                 isInVoice = isInVoice,
                 isVoiceMuted = mySeat == topRightSeatIdx && isLocalVoiceMuted,
@@ -2176,6 +2215,7 @@ private fun LudoArenaContent(
                 roomKey = "${boardState.activeRoomCode.orEmpty()}_${game.matchId}",
                 diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
                 optimisticMoveKey = boardState.optimisticMoveKey,
+                offlineAiSeats = boardState.players.values.filter { !it.isLeft && !it.isEffectivelyOnline }.map { it.seat }.toSet(),
                 onMotionChanged = onMotionChanged,
                 pauseIdleAnimations = pauseIdleAnimations,
                 modifier = Modifier.size(boardSize)
@@ -2210,7 +2250,7 @@ private fun LudoArenaContent(
                 player = bottomLeftPlayer,
                 homeCount = game.tokensForSeat(bottomLeftSeatIdx).count { it == LudoEngine.HOME_STEP },
                 tokensToWin = tokensToWin,
-                isActiveTurn = game.turnSeat == bottomLeftSeatIdx && !isMatchFinished,
+                isActiveTurn = visualTurnSeat == bottomLeftSeatIdx && !isMatchFinished,
                 isMe = mySeat == bottomLeftSeatIdx,
                 isInVoice = isInVoice,
                 isVoiceMuted = mySeat == bottomLeftSeatIdx && isLocalVoiceMuted,
@@ -2251,7 +2291,7 @@ private fun LudoArenaContent(
                 player = bottomRightPlayer,
                 homeCount = game.tokensForSeat(bottomRightSeatIdx).count { it == LudoEngine.HOME_STEP },
                 tokensToWin = tokensToWin,
-                isActiveTurn = game.turnSeat == bottomRightSeatIdx && !isMatchFinished,
+                isActiveTurn = visualTurnSeat == bottomRightSeatIdx && !isMatchFinished,
                 isMe = mySeat == bottomRightSeatIdx,
                 isInVoice = isInVoice,
                 isVoiceMuted = mySeat == bottomRightSeatIdx && isLocalVoiceMuted,
@@ -2319,14 +2359,16 @@ private fun LudoOutOfBoardStatusTicker(
     firstBaseUnlockIdx: Int?,
     onRetryDice: () -> Unit,
     onQuickUnlock: (Int) -> Unit,
+    visualTurnSeat: Int = game.turnSeat,
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = LocalReducedMotion.current
-    val activeSeatColor = boardTheme.seatPalette(game.turnSeat).primary
-    val activePlayerName = boardState.playerBySeat(game.turnSeat)?.let {
+    val shownSeat = visualTurnSeat.coerceIn(0, 5)
+    val activeSeatColor = boardTheme.seatPalette(shownSeat).primary
+    val activePlayerName = boardState.playerBySeat(shownSeat)?.let {
         it.displayName.ifBlank { it.handle }
-    } ?: LudoSeat.fromIndex(game.turnSeat).label
-    val isMineNow = mySeat != null && game.turnSeat == mySeat
+    } ?: LudoSeat.fromIndex(shownSeat).label
+    val isMineNow = mySeat != null && shownSeat == mySeat
     val showRetryPill = boardState.showRetryDicePill && isMyRollPhase
 
     val bannerMsg = boardState.bannerMessage
@@ -2438,11 +2480,9 @@ private fun LudoOutOfBoardStatusTicker(
         isMyMovePhase && game.diceValue in 1..6 -> {
             val promptText = when {
                 game.diceValue == 6 && firstBaseUnlockIdx != null ->
-                    "Rolled 6 • Tap a piece to unlock or move"
-                validTokenIndices.size == 1 ->
-                    "Rolled ${game.diceValue} • Tap your glowing piece"
+                    "Tap to unlock or move"
                 else ->
-                    "Rolled ${game.diceValue} • Tap a glowing piece"
+                    "Tap a piece"
             }
             LudoTickerDisplayState(
                 text = promptText,
@@ -2467,6 +2507,7 @@ private fun LudoOutOfBoardStatusTicker(
         modifier = modifier
             .height(36.dp)
             .padding(horizontal = 6.dp)
+            .clipToBounds()
             .testTag("ludo_status_ticker_bar"),
         contentAlignment = Alignment.Center
     ) {
@@ -2476,8 +2517,8 @@ private fun LudoOutOfBoardStatusTicker(
                 if (reducedMotion) {
                     EnterTransition.None togetherWith ExitTransition.None
                 } else {
-                    (fadeIn(tween(150)) + slideInVertically(tween(160)) { it / 4 }) togetherWith
-                        (fadeOut(tween(110)) + slideOutVertically(tween(120)) { -it / 4 })
+                    fadeIn(tween(durationMillis = 140, delayMillis = 80)) togetherWith
+                        fadeOut(tween(durationMillis = 80))
                 }
             },
             contentKey = { "${it.text}_${it.bgColor.value}_${it.unlockTokenIdx}" },
@@ -2568,7 +2609,7 @@ private fun PlayerCornerHudCard(
     hasRolled: Boolean = diceValue in 1..6,
     rollId: Long = 0L,
     isLocalRollPending: Boolean = false,
-    diceTumbleDurationMs: Int = 440,
+    diceTumbleDurationMs: Int = 480,
     rollCallout: LudoDiceCallout? = null,
     timerFraction: Float,
     timerSeconds: Int,
@@ -2770,7 +2811,8 @@ private fun PlayerCornerHudCard(
                 .wrapContentSize(align = anchorAlign, unbounded = true)
                 .offset(
                     x = if (alignEnd) (-2).dp else 2.dp,
-                    y = if (isTopRow) 60.dp else (-60).dp
+                    // Anchor top-row quick-chat toasts UP into the status gap instead of covering Green's yard top edge
+                    y = if (isTopRow) (-44).dp else (-60).dp
                 )
                 .zIndex(30f)
         ) {
@@ -3179,16 +3221,22 @@ private fun PlayerHudMetaText(
                     )
                 }
                 else -> {
-                    Text(
-                        text = when {
-                            isMe -> "You"
-                            else -> seat.label
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFB6C0D4),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (isMe) {
+                        Text(
+                            text = "You",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFB6C0D4),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(seatColor)
+                        )
+                    }
                 }
             }
             if (alignEnd) {
@@ -3234,7 +3282,7 @@ private fun TumblingDiceBox(
     hasRolled: Boolean = diceValue in 1..6,
     rollId: Long = 0L,
     isLocalRollPending: Boolean = false,
-    tumbleDurationMs: Int = 440,
+    tumbleDurationMs: Int = 480,
     onRoll: () -> Unit
 ) {
     val visualSize = if (isProminent || canRoll) 43.dp else 34.dp

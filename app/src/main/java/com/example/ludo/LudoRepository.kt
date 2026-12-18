@@ -647,10 +647,18 @@ class LudoRepository(
         }
     }
 
+    data class LudoRollCommitResult(
+        val rollId: Long,
+        val diceValue: Int,
+        val nextState: LudoGameState,
+        val wasTripleSixBurn: Boolean
+    )
+
     /**
      * Unified dice roll path executed identically by Admin, Host, and Guest.
      * Operates on latest in-memory [currentSnapshot] when available and commits ONE atomic
-     * multi-path `updateChildren` call (no 5-step .get() waterfall and no `runTransaction` null-cache abort).
+     * RTDB transaction, returning the committed `(rollId, diceValue, nextState)` immediately
+     * on `onComplete` so the UI never stalls waiting for a second ValueEventListener echo.
      */
     suspend fun rollDice(
         roomCode: String,
@@ -662,7 +670,7 @@ class LudoRepository(
         currentSnapshot: LudoRoomSnapshot? = null,
         serverNowMs: Long = System.currentTimeMillis(),
         cachedAdminOverrides: LudoAdminOverrides? = null
-    ): Result<Int?> = transactionMutex.withLock {
+    ): Result<LudoRollCommitResult?> = transactionMutex.withLock {
         return try {
             val targetRef = roomRef(roomCode)
             val resolved = currentSnapshot?.takeIf { it.players.isNotEmpty() }
@@ -785,7 +793,8 @@ class LudoRepository(
             // ONE atomic multi-path updateChildren call (including one-shot clearing of consumed admin override!)
             val roomUpdates = LinkedHashMap<String, Any?>()
             roomUpdates["meta/lastActivityAt"] = System.currentTimeMillis()
-            gameStateToWireMap(nextState, useServerTurnTimestamp = true).forEach { (k, v) ->
+            val shouldResetTurnTimer = outcome.wasTripleSix || game.turnStartedAt <= 0L
+            gameStateToWireMap(nextState, useServerTurnTimestamp = shouldResetTurnTimer).forEach { (k, v) ->
                 roomUpdates["game/$k"] = v
             }
             if (shouldConsumeOverride) {
@@ -818,7 +827,14 @@ class LudoRepository(
                     RoomTxOutcome.Applied
                 }
             }
-            Result.success(effectiveDice)
+            Result.success(
+                LudoRollCommitResult(
+                    rollId = nextLastRoll.rollId,
+                    diceValue = effectiveDice,
+                    nextState = nextState,
+                    wasTripleSixBurn = outcome.wasTripleSix
+                )
+            )
         } catch (_: NonRetryableRoomConflict) {
             Result.success(null)
         } catch (t: Throwable) {
@@ -2449,7 +2465,7 @@ class LudoRepository(
             "diceValue" to game.diceValue,
             "consecutiveSixes" to game.consecutiveSixes,
             "turnStartedAt" to if (useServerTurnTimestamp) ServerValue.TIMESTAMP else game.turnStartedAt,
-            "turnExpiresAt" to game.turnExpiresAt,
+            "turnExpiresAt" to if (useServerTurnTimestamp) 0L else game.turnExpiresAt,
             "tokens" to tokenWire,
             "lastAction" to lastActionWire,
             "lastRoll" to lastRollWire,
@@ -2862,8 +2878,7 @@ class LudoRepository(
             withTimeout(RTDB_OP_TIMEOUT_MS) {
                 roomRef(cleanCode).child("soundboard").setValue(payload).await()
             }
-            Unit
-        }
+        }.map { }
     }
 
     fun observeSoundboard(roomCode: String): Flow<LudoSoundboardEvent?> = callbackFlow {
@@ -2943,8 +2958,7 @@ class LudoRepository(
                 recipientUids = listOf(cleanTarget),
                 preview = "Jump straight into Ludo room #$normalizedCode (${mode.wire})"
             )
-            Unit
-        }
+        }.map { }
     }
 
     private fun friendlyRtdbError(t: Throwable): String {

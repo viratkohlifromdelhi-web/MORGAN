@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -14,9 +17,7 @@ import android.os.PowerManager
 import android.view.Display
 import android.view.Surface
 import android.view.WindowManager
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.spring
+import android.view.animation.DecelerateInterpolator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
@@ -34,7 +35,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -117,7 +117,7 @@ object GyroParallaxController : SensorEventListener {
     private var baselinePitchRad = 0f
     private var smoothedX = 0f
     private var smoothedY = 0f
-    private var settleJob: Job? = null
+    private var settleAnimator: ValueAnimator? = null
 
     private val powerSaveReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -247,8 +247,7 @@ object GyroParallaxController : SensorEventListener {
         if (registeredSensor != null) return
         val manager = sensorManager ?: return
         val chosen = selectBestSensor(manager) ?: return
-        settleJob?.cancel()
-        settleJob = null
+        cancelSettleAnimator()
         hasBaseline = false
 
         val ok = runCatching {
@@ -273,33 +272,69 @@ object GyroParallaxController : SensorEventListener {
         hasBaseline = false
     }
 
+    private fun cancelSettleAnimator() {
+        val current = settleAnimator ?: return
+        settleAnimator = null
+        runCatching { current.cancel() }
+    }
+
     private fun smoothSettleToZero(immediate: Boolean) {
-        settleJob?.cancel()
-        if (immediate) {
+        cancelSettleAnimator()
+        val animatorsEnabled = runCatching { ValueAnimator.areAnimatorsEnabled() }.getOrDefault(false)
+        if (immediate || !animatorsEnabled) {
             smoothedX = 0f
             smoothedY = 0f
             _tiltState.value = Offset.Zero
-            settleJob = null
             return
         }
-        val startOffset = Offset(smoothedX, smoothedY)
-        if (startOffset == Offset.Zero) {
+        val startX = smoothedX
+        val startY = smoothedY
+        if (startX == 0f && startY == 0f) {
             _tiltState.value = Offset.Zero
             return
         }
-        settleJob = mainScope.launch {
-            val anim = Animatable(startOffset, Offset.VectorConverter)
-            anim.animateTo(
-                targetValue = Offset.Zero,
-                animationSpec = spring(dampingRatio = 0.80f, stiffness = 220f)
-            ) {
-                smoothedX = value.x
-                smoothedY = value.y
-                _tiltState.value = value
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 320L
+            interpolator = DecelerateInterpolator(2.0f)
+            addUpdateListener { va ->
+                val f = (va.animatedValue as? Float) ?: 1f
+                val nx = startX * (1f - f)
+                val ny = startY * (1f - f)
+                smoothedX = nx
+                smoothedY = ny
+                _tiltState.value = Offset(nx, ny)
             }
-            smoothedX = 0f
-            smoothedY = 0f
-            _tiltState.value = Offset.Zero
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (settleAnimator === animation) {
+                        settleAnimator = null
+                    }
+                    if (!cancelled) {
+                        smoothedX = 0f
+                        smoothedY = 0f
+                        _tiltState.value = Offset.Zero
+                    }
+                }
+            })
+        }
+        settleAnimator = animator
+        mainScope.launch {
+            if (settleAnimator === animator) {
+                runCatching { animator.start() }.onFailure {
+                    if (settleAnimator === animator) {
+                        settleAnimator = null
+                    }
+                    smoothedX = 0f
+                    smoothedY = 0f
+                    _tiltState.value = Offset.Zero
+                }
+            }
         }
     }
 

@@ -139,7 +139,7 @@ object RoomDjRepository {
     private val cache = ConcurrentHashMap<String, CacheEntry>()
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        MorganHttpClient.base.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)

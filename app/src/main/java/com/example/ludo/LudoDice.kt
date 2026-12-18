@@ -47,14 +47,17 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Strictly decelerating pip-swap delays (ms) for a crisp physical 3D dice tumble (`sum == 550ms`):
- * rapid blur at lift-off (`45 -> 65 -> 95 -> 130 -> 215`) right before locking onto the rolled value.
+ * Strictly decelerating pip-swap delays (ms) for a crisp physical 2.5D dice spin (`sum == 480ms`):
+ * rapid blur at lift-off (`45 -> 65 -> 85 -> 120 -> 165`) right before locking onto the rolled value.
  */
-internal val LUDO_DICE_TUMBLE_DELAYS_MS: List<Long> = listOf(45L, 65L, 95L, 130L, 215L)
-internal const val LUDO_DICE_TUMBLE_TOTAL_MS: Long = 550L
-internal const val LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS: Long = 420L
-internal val LUDO_DICE_FAST_TUMBLE_DELAYS_MS: List<Long> = listOf(35L, 45L, 60L, 80L)
-internal const val LUDO_DICE_FAST_TUMBLE_TOTAL_MS: Long = 220L
+internal val LUDO_DICE_TUMBLE_DELAYS_MS: List<Long> = listOf(65L, 65L, 65L, 65L, 65L, 35L)
+internal const val LUDO_DICE_TUMBLE_TOTAL_MS: Long = 360L
+internal const val LUDO_DICE_MIN_OPTIMISTIC_SPIN_MS: Long = 360L
+internal const val LUDO_DICE_AI_MIN_SPIN_MS: Long = 200L
+internal const val LUDO_DICE_SETTLE_MS: Long = 130L
+internal const val LUDO_DICE_DECOY_INTERVAL_MS: Long = 65L
+internal val LUDO_DICE_FAST_TUMBLE_DELAYS_MS: List<Long> = listOf(65L, 65L, 70L)
+internal const val LUDO_DICE_FAST_TUMBLE_TOTAL_MS: Long = 200L
 
 private val TERRACOTTA_SIX_PIP = Color(0xFFE4582E)
 private val GOLD_SIX_BORDER = Color(0xFFF59E0B)
@@ -95,10 +98,12 @@ internal fun buildDeceleratingTumbleSequence(
 }
 
 /**
- * Shared 3-phase physical 3D-tumble Ludo die with strict anti-spoiler `displayedFace` separation:
- * 1. Never renders incoming `diceValue` until spinning finishes and the landing settle (`>= 0.88f`) triggers.
- * 2. On click at `0ms`, fires immediate hardware haptic + SoundPool dice shake while starting 3D tumble.
- * 3. Before tap on a fresh turn (`!hasRolled && !spinning`), displays a clean neutral ready state.
+ * Shared 2-stage physical 2.5D Ludo die with strict anti-spoiler `displayedFace` separation:
+ * - Stage A (`spinning == true`): continuous frame-driven tumble (`rotZ` advances smoothly,
+ *   clamped `±26°` `rotX`/`rotY` wobble, decoy faces cycling every `65ms`) with zero mid-air stalls.
+ * - Stage B (`spinning -> false`): locks `displayedFace = diceValue` instantly, snaps `rotZ`
+ *   forward to the nearest `360°` multiple (never unwinds backwards), and settles with a crisp
+ *   `130ms` spring (`stiffness = 620f`, scale `1.14f -> 1.0f`).
  */
 @Composable
 fun Ludo3DTumbleDice(
@@ -113,7 +118,7 @@ fun Ludo3DTumbleDice(
     isProminent: Boolean = true,
     tintBody: Boolean = false,
     pauseIdleAnimations: Boolean = false,
-    tumbleDurationMs: Int = 440,
+    tumbleDurationMs: Int = 360,
     hasRolled: Boolean = diceValue in 1..6,
     rollId: Long = 0L,
     isLocalRollPending: Boolean = false,
@@ -154,7 +159,7 @@ fun Ludo3DTumbleDice(
         mutableIntStateOf(if (!spinning && hasRolled && diceValue in 1..6) diceValue else 0)
     }
 
-    LaunchedEffect(spinning, if (spinning) null else rollId, if (spinning) null else diceValue, hasRolled, reducedMotion, isProminent, tumbleDurationMs) {
+    LaunchedEffect(spinning, if (spinning) null else rollId, if (spinning) null else diceValue, hasRolled, reducedMotion, isProminent) {
         if (spinning) {
             wasSpinning = true
             settleProgress.snapTo(0f)
@@ -163,58 +168,39 @@ fun Ludo3DTumbleDice(
             }
             if (!reducedMotion) {
                 sixGlowAlpha.snapTo(0f)
-                val totalMs = tumbleDurationMs.coerceIn(180, 680)
-                val rotZ1 = (totalMs * 0.34f).toInt().coerceAtLeast(50)
-                val rotZ2 = (totalMs * 0.36f).toInt().coerceAtLeast(50)
-                val rotZ3 = (totalMs - rotZ1 - rotZ2).coerceAtLeast(50)
-                val hopUpMs = (totalMs * 0.38f).toInt().coerceAtLeast(60)
-                val hopDownMs = (totalMs * 0.41f).toInt().coerceAtLeast(60)
                 coroutineScope {
+                    // Stage A: Continuous frame-driven spin — never stops/freezes while awaiting RTDB!
                     launch {
-                        rotX.animateTo(
-                            targetValue = rotX.value + 360f,
-                            animationSpec = tween(durationMillis = totalMs, easing = FastOutSlowInEasing)
-                        )
+                        val spinStartNanos = androidx.compose.runtime.withFrameNanos { it }
+                        val baseRotZ = rotZ.value % 360f
+                        var prevNanos = spinStartNanos
+                        var accumZ = baseRotZ
+                        while (isActive) {
+                            val nowNanos = androidx.compose.runtime.withFrameNanos { it }
+                            val dtMs = ((nowNanos - prevNanos) / 1_000_000f).coerceIn(0f, 34f)
+                            prevNanos = nowNanos
+                            val elapsedSec = (nowNanos - spinStartNanos) / 1_000_000_000f
+                            // Steady 760 deg/s spin + smooth clamped ±26° 2.5D wobble (never hits 90° sliver)
+                            accumZ += dtMs * 0.76f
+                            rotZ.snapTo(accumZ)
+                            rotX.snapTo((kotlin.math.sin(elapsedSec * 15.5) * 24.0).toFloat().coerceIn(-26f, 26f))
+                            rotY.snapTo((kotlin.math.cos(elapsedSec * 13.0) * 26.0).toFloat().coerceIn(-26f, 26f))
+                        }
                     }
                     launch {
-                        rotY.animateTo(
-                            targetValue = rotY.value + 420f,
-                            animationSpec = tween(durationMillis = totalMs, easing = FastOutSlowInEasing)
-                        )
+                        hopScale.animateTo(1.14f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
                     }
                     launch {
-                        rotZ.animateTo(18f, tween(rotZ1, easing = FastOutSlowInEasing))
-                        rotZ.animateTo(-14f, tween(rotZ2, easing = FastOutSlowInEasing))
-                        rotZ.animateTo(0f, tween(rotZ3, easing = FastOutSlowInEasing))
+                        shadowLift.animateTo(1f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
                     }
                     launch {
-                        hopScale.animateTo(1.24f, tween(hopUpMs, easing = FastOutSlowInEasing))
-                        hopScale.animateTo(0.94f, tween(hopDownMs, easing = FastOutSlowInEasing))
-                        hopScale.animateTo(
-                            targetValue = 1f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        )
-                    }
-                    launch {
-                        shadowLift.animateTo(1f, tween(hopUpMs, easing = FastOutSlowInEasing))
-                        shadowLift.animateTo(0f, tween(hopDownMs, easing = FastOutSlowInEasing))
-                    }
-                    launch {
-                        settleProgress.animateTo(0.88f, tween(durationMillis = totalMs, easing = FastOutSlowInEasing))
-                    }
-                    launch {
-                        // Cycle strictly through non-repeating decoy faces on decelerating schedule
-                        val schedule = listOf(45L, 65L, 95L, 130L)
+                        // Cycle strictly through non-repeating decoy faces every 65ms
                         var idx = 0
                         val spinSeed = System.nanoTime() xor rollId
                         while (isActive) {
                             internalDisplayedFace = nextDistinctDecoyFace(internalDisplayedFace, idx, spinSeed)
-                            val waitMs = schedule.getOrElse(idx) { 130L }
                             idx++
-                            delay(waitMs)
+                            delay(LUDO_DICE_DECOY_INTERVAL_MS)
                         }
                     }
                 }
@@ -222,13 +208,9 @@ fun Ludo3DTumbleDice(
         } else {
             val landedFromSpin = wasSpinning
             wasSpinning = false
-            rotX.snapTo(0f)
-            rotY.snapTo(0f)
-            rotZ.snapTo(0f)
-            shadowLift.snapTo(0f)
 
             if (hasRolled && diceValue in 1..6) {
-                // Reveal authoritative dice face ONLY on landing (>= 0.88f / settle)
+                // Stage B: Lock authoritative face IMMEDIATELY on landing frame
                 settleProgress.snapTo(1f)
                 internalDisplayedFace = diceValue
                 if (diceValue == 6 && isProminent) {
@@ -237,14 +219,35 @@ fun Ludo3DTumbleDice(
                     sixGlowAlpha.snapTo(0f)
                 }
                 if (!reducedMotion && landedFromSpin) {
+                    // Forward-only snap target to exact next 360° multiple so die NEVER unwinds backwards or jumps
+                    val currentZ = rotZ.value
+                    val modZ = ((currentZ % 360f) + 360f) % 360f
+                    val remainingZ = if (modZ < 2f || modZ > 358f) 0f else (360f - modZ)
+                    val targetZ = currentZ + remainingZ
+                    val settleMs = LUDO_DICE_SETTLE_MS.toInt()
                     coroutineScope {
                         launch {
-                            hopScale.snapTo(0.92f)
+                            if (targetZ != currentZ) {
+                                rotZ.animateTo(targetZ, tween(durationMillis = settleMs, easing = FastOutSlowInEasing))
+                            }
+                            rotZ.snapTo(0f)
+                        }
+                        launch {
+                            rotX.animateTo(0f, tween(durationMillis = 100, easing = FastOutSlowInEasing))
+                        }
+                        launch {
+                            rotY.animateTo(0f, tween(durationMillis = 100, easing = FastOutSlowInEasing))
+                        }
+                        launch {
+                            shadowLift.animateTo(0f, tween(durationMillis = 110, easing = FastOutSlowInEasing))
+                        }
+                        launch {
+                            hopScale.snapTo(1.14f)
                             hopScale.animateTo(
                                 targetValue = 1f,
                                 animationSpec = spring(
                                     dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
+                                    stiffness = 620f
                                 )
                             )
                         }
@@ -252,19 +255,27 @@ fun Ludo3DTumbleDice(
                             launch {
                                 sixGlowAlpha.animateTo(
                                     targetValue = 0.45f,
-                                    animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+                                    animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
                                 )
                             }
                         }
                     }
                 } else {
+                    rotX.snapTo(0f)
+                    rotY.snapTo(0f)
+                    rotZ.snapTo(0f)
+                    shadowLift.snapTo(0f)
                     hopScale.snapTo(1f)
                     if (diceValue == 6 && isProminent) {
                         sixGlowAlpha.snapTo(0.45f)
                     }
                 }
             } else {
-                // Pre-roll / waiting turn state: neutral or dimmed previous face, never next turn's number
+                // Pre-roll / waiting turn state: neutral state, never leak next or previous turn's 6 glow
+                rotX.snapTo(0f)
+                rotY.snapTo(0f)
+                rotZ.snapTo(0f)
+                shadowLift.snapTo(0f)
                 settleProgress.snapTo(0f)
                 internalDisplayedFace = if (!hasRolled) 0 else diceValue.coerceIn(1, 6)
                 hopScale.snapTo(1f)
@@ -276,7 +287,7 @@ fun Ludo3DTumbleDice(
     // While spinning, never fall back to authoritative diceValue; only show decoy internalDisplayedFace
     val activeVisualFace = if (spinning) {
         internalDisplayedFace.coerceIn(1, 6)
-    } else if (hasRolled && settleProgress.value >= 0.88f && diceValue in 1..6) {
+    } else if (hasRolled && settleProgress.value >= 0.85f && diceValue in 1..6) {
         diceValue
     } else {
         internalDisplayedFace
@@ -301,10 +312,11 @@ fun Ludo3DTumbleDice(
                 onRoll()
             }
             .semantics {
-                contentDescription = if (showNeutral) {
-                    "Roll Ludo dice"
-                } else {
-                    "Ludo dice showing $face"
+                contentDescription = when {
+                    spinning -> "Rolling Ludo dice"
+                    showNeutral && canRoll -> "Roll Ludo dice"
+                    showNeutral -> "Waiting for turn"
+                    else -> "Ludo dice showing $face"
                 }
             }
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
@@ -339,8 +351,8 @@ fun Ludo3DTumbleDice(
                     val totalScale = readyScale * hopScale.value
                     scaleX = totalScale
                     scaleY = totalScale
-                    rotationX = rotX.value
-                    rotationY = rotY.value
+                    rotationX = rotX.value.coerceIn(-28f, 28f)
+                    rotationY = rotY.value.coerceIn(-28f, 28f)
                     rotationZ = rotZ.value
                     translationY = -shadowLift.value * 5.dp.toPx()
                 }

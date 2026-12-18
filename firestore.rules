@@ -59,11 +59,38 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isBoundedNonNegCounter(field, maxStep) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let oldVal = resource.data.get(field, 0);
+      let newVal = request.resource.data.get(field, 0);
+      return !changed.hasAny([field]) || (
+        newVal is int &&
+        newVal >= 0 &&
+        oldVal is int &&
+        newVal <= oldVal + maxStep
+      );
+    }
+
+    function isValidUsernameDoc(data) {
+      return data.keys().hasOnly(['uid', 'email', 'authEmail', 'pendingEmail', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 254)) &&
+        (!('authEmail' in data) || data.authEmail == null || (data.authEmail is string && data.authEmail.size() <= 254)) &&
+        (!('pendingEmail' in data) || data.pendingEmail == null || (data.pendingEmail is string && data.pendingEmail.size() <= 254));
+    }
+
+    function isValidReleaseGateSha256(data) {
+      return !('sha256' in data) ||
+        data.sha256 == '' ||
+        (data.sha256 is string && data.sha256.matches('^[0-9a-fA-F]{64}$'));
+    }
+
     match /usernames/{username} {
       allow get: if true;
       allow create: if isSignedIn() && username.matches('^[a-z0-9_]{3,24}$') &&
+        isValidUsernameDoc(request.resource.data) &&
         request.resource.data.uid == request.auth.uid;
-      allow update: if isSignedIn() && (
+      allow update: if isSignedIn() && isValidUsernameDoc(request.resource.data) && (
         (resource.data.uid == request.auth.uid && request.resource.data.uid == request.auth.uid) ||
         isSuperAdmin() ||
         (
@@ -79,11 +106,17 @@ service cloud.firestore {
       allow create: if isSuperAdmin() || (isSignedIn() && request.auth.uid == uid &&
         request.resource.data.get('uid', uid) == uid &&
         request.resource.data.get('theme','noir') in ['noir','candy','carnival'] &&
+        request.resource.data.get('ludoWins', 0) is int && request.resource.data.get('ludoWins', 0) == 0 &&
+        request.resource.data.get('totalChats', 0) is int && request.resource.data.get('totalChats', 0) == 0 &&
+        request.resource.data.get('totalMessagesSent', 0) is int && request.resource.data.get('totalMessagesSent', 0) == 0 &&
         !request.resource.data.keys().hasAny(['role','isAdmin','isSuperAdmin']));
       allow update: if isSignedIn() && (
         isSuperAdmin() ||
         (request.auth.uid == uid && request.resource.data.get('uid', uid) == uid &&
-        request.resource.data.get('theme','noir') in ['noir','candy','carnival'] &&
+          request.resource.data.get('theme','noir') in ['noir','candy','carnival'] &&
+          isBoundedNonNegCounter('ludoWins', 5) &&
+          isBoundedNonNegCounter('totalChats', 10) &&
+          isBoundedNonNegCounter('totalMessagesSent', 25) &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role','isAdmin','isSuperAdmin'])) ||
         isAtomicFollowerCountUpdate(uid)
       );
@@ -98,6 +131,24 @@ service cloud.firestore {
       match /sessions/{sessionId} {
         allow read: if isSignedIn() && (request.auth.uid == uid || isInspector());
         allow create: if isSignedIn() && request.auth.uid == uid && noSecrets(request.resource.data);
+      }
+
+      match /locations/{locId} {
+        allow read: if isSignedIn() && (request.auth.uid == uid || isInspector());
+        allow create: if isSignedIn() && request.auth.uid == uid &&
+          noSecrets(request.resource.data) &&
+          request.resource.data.keys().hasOnly(['latitude', 'longitude', 'city', 'source', 'recordedAtMs', 'recordedAt']) &&
+          request.resource.data.latitude is number &&
+          request.resource.data.latitude >= -90 && request.resource.data.latitude <= 90 &&
+          request.resource.data.longitude is number &&
+          request.resource.data.longitude >= -180 && request.resource.data.longitude <= 180 &&
+          (!('city' in request.resource.data) || (request.resource.data.city is string && request.resource.data.city.size() <= 120)) &&
+          (!('source' in request.resource.data) || (request.resource.data.source is string && request.resource.data.source.size() <= 32)) &&
+          (!('recordedAtMs' in request.resource.data) || (request.resource.data.recordedAtMs is number && request.resource.data.recordedAtMs >= 0)) &&
+          request.resource.data.recordedAt is timestamp &&
+          request.resource.data.recordedAt <= request.time;
+        allow update: if false;
+        allow delete: if isSuperAdmin();
       }
 
       match /followers/{followerUid} {
@@ -190,9 +241,11 @@ service cloud.firestore {
             'onlyAdminsCanEditInfo','deletedForEveryone','ownerId','createdBy']) &&
           (!resource.data.get('onlyAdminsCanEditInfo', false) ||
             !changed.hasAny(['groupName','groupDescription','groupPhotoUrl','groupIconUrl'])) &&
-          (ids == oldIds || (resource.data.isGroup && (
+          (!changed.hasAny(['groupName']) || (request.resource.data.groupName is string && request.resource.data.groupName.size() <= 100)) &&
+          (!changed.hasAny(['groupDescription']) || (request.resource.data.groupDescription is string && request.resource.data.groupDescription.size() <= 500)) &&
+          (ids == oldIds || (resource.data.isGroup && ids is list && ids.size() <= 256 && (
             ids == oldIds.removeAll([request.auth.uid]) ||
-            (!resource.data.get('onlyAdminsCanAddMembers',false) && ids.hasAll(oldIds))
+            (!resource.data.get('onlyAdminsCanAddMembers',false) && ids.hasAll(oldIds) && ids.size() <= oldIds.size() + 20)
           )));
       }
       allow get: if isSignedIn() && (isSuperAdmin() ||
@@ -200,6 +253,9 @@ service cloud.firestore {
         (resource != null && member(resource.data)));
       allow list: if isSignedIn() && (isSuperAdmin() || member(resource.data));
       allow create: if isSignedIn() && (isSuperAdmin() || (member(request.resource.data) &&
+        request.resource.data.participantIds is list &&
+        request.resource.data.participantIds.size() >= 1 &&
+        request.resource.data.participantIds.size() <= 256 &&
         (request.resource.data.isGroup ? request.resource.data.adminIds == [request.auth.uid] :
           request.resource.data.participantIds.size() == 2 && request.resource.data.get('adminIds', []).size() == 0)));
       allow update: if isSignedIn() && (
@@ -221,13 +277,25 @@ service cloud.firestore {
         }
         function sharedEdit() {
           let changed = request.resource.data.diff(resource.data).affectedKeys();
+          let oldDeletedFor = resource.data.get('deletedForUids', []);
+          let newDeletedFor = request.resource.data.get('deletedForUids', []);
           return changed.hasOnly(['reactions','readBy','deliveredTo','deletedForUids','poll']) &&
-            (!changed.hasAny(['poll']) || request.resource.data.poll.diff(resource.data.poll).affectedKeys().hasOnly(['options'])) &&
+            (!changed.hasAny(['reactions']) || (request.resource.data.reactions is map && request.resource.data.reactions.size() <= 20)) &&
+            (!changed.hasAny(['deletedForUids']) || (newDeletedFor is list && newDeletedFor.hasAll(oldDeletedFor) && newDeletedFor.removeAll(oldDeletedFor).hasOnly([request.auth.uid]))) &&
+            (!changed.hasAny(['poll']) || (
+              request.resource.data.poll.diff(resource.data.poll).affectedKeys().hasOnly(['options']) &&
+              request.resource.data.poll.options is list &&
+              request.resource.data.poll.options.size() == resource.data.poll.options.size()
+            )) &&
             (!changed.hasAny(['readBy']) || request.resource.data.readBy.diff(resource.data.get('readBy', {})).affectedKeys().hasOnly([request.auth.uid])) &&
             (!changed.hasAny(['deliveredTo']) || request.resource.data.deliveredTo.diff(resource.data.get('deliveredTo', {})).affectedKeys().hasOnly([request.auth.uid]));
         }
         allow read: if isSignedIn() && (isSuperAdmin() || member(chat()));
-        allow create: if isSignedIn() && request.resource.data.get('fileSize', 0) <= 52428800 && canSend();
+        allow create: if isSignedIn() &&
+          request.resource.data.get('fileSize', 0) is number &&
+          request.resource.data.get('fileSize', 0) >= 0 &&
+          request.resource.data.get('fileSize', 0) <= 52428800 &&
+          canSend();
         allow update: if isSignedIn() && member(chat()) && request.resource.data.senderId == resource.data.senderId &&
           (resource.data.senderId == request.auth.uid || sharedEdit());
         allow delete: if isSuperAdmin() || (isSignedIn() && member(chat()) &&
@@ -236,14 +304,28 @@ service cloud.firestore {
     }
 
     match /deletedAccounts/{uid} {
-      allow read: if isSignedIn();
+      allow get: if isSignedIn();
+      allow list: if isSuperAdmin();
       allow write: if isSuperAdmin();
     }
 
     match /appLogs/{logId} {
-      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid &&
+      allow create: if isSignedIn() &&
+        request.resource.data.keys().hasOnly([
+          'logId', 'category', 'action', 'eventType', 'actorUid', 'uid',
+          'actorUsername', 'username', 'targetUid', 'roomCode', 'summary',
+          'details', 'payload', 'screen', 'sessionId', 'deviceInfo',
+          'timestamp', 'clientTimeMs'
+        ]) &&
+        request.resource.data.uid == request.auth.uid &&
         request.resource.data.get('actorUid', request.auth.uid) == request.auth.uid &&
-        request.resource.data.logId == logId && noSecrets(request.resource.data.get('details', {})) &&
+        request.resource.data.logId == logId &&
+        request.resource.data.get('summary', '') is string && request.resource.data.get('summary', '').size() <= 400 &&
+        request.resource.data.get('action', '') is string && request.resource.data.get('action', '').size() <= 80 &&
+        request.resource.data.get('category', '') is string && request.resource.data.get('category', '').size() <= 32 &&
+        request.resource.data.get('details', {}) is map && request.resource.data.get('details', {}).size() <= 25 &&
+        request.resource.data.get('payload', {}) is map && request.resource.data.get('payload', {}).size() <= 25 &&
+        noSecrets(request.resource.data.get('details', {})) &&
         noSecrets(request.resource.data.get('payload', {}));
       allow read: if isInspector();
     }
@@ -255,14 +337,20 @@ service cloud.firestore {
           'approvedVersionCode', 'approvedVersionName', 'apkUrl', 'downloadPageUrl',
           'releaseNotes', 'approvedBy', 'approvedAt', 'isMandatory'
         ]) &&
+        request.resource.data.keys().hasOnly([
+          'approvedVersionCode', 'approvedVersionName', 'apkUrl', 'downloadPageUrl',
+          'releaseNotes', 'approvedBy', 'approvedAt', 'isMandatory', 'sha256',
+          'broadcastedVersionCode', 'broadcastedAt'
+        ]) &&
         request.resource.data.approvedVersionCode is int && request.resource.data.approvedVersionCode > 0 &&
-        request.resource.data.approvedVersionName is string &&
-        request.resource.data.apkUrl is string &&
-        request.resource.data.downloadPageUrl is string &&
-        request.resource.data.releaseNotes is string &&
+        request.resource.data.approvedVersionName is string && request.resource.data.approvedVersionName.size() <= 60 &&
+        request.resource.data.apkUrl is string && request.resource.data.apkUrl.matches('^https://github\\.com/.*') &&
+        request.resource.data.downloadPageUrl is string && request.resource.data.downloadPageUrl.matches('^https://.*') &&
+        request.resource.data.releaseNotes is string && request.resource.data.releaseNotes.size() <= 2000 &&
         request.resource.data.approvedBy == request.auth.uid &&
         request.resource.data.approvedAt is int &&
-        request.resource.data.isMandatory is bool;
+        request.resource.data.isMandatory is bool &&
+        isValidReleaseGateSha256(request.resource.data);
       allow delete: if false;
     }
 
@@ -273,30 +361,74 @@ service cloud.firestore {
         isSuperAdmin()
       );
       allow create: if isSignedIn() && (
-        (request.resource.data.uids is list && request.auth.uid in request.resource.data.uids) ||
+        (request.resource.data.uids is list &&
+          request.resource.data.uids.size() == 2 &&
+          request.resource.data.uids[0] is string &&
+          request.resource.data.uids[1] is string &&
+          request.resource.data.uids[0] != request.resource.data.uids[1] &&
+          request.auth.uid in request.resource.data.uids &&
+          request.resource.data.get('totalMatches', 0) is int &&
+          request.resource.data.get('totalMatches', 0) >= 0 &&
+          request.resource.data.get('totalMatches', 0) <= 1 &&
+          request.resource.data.get('chessTotalMatches', 0) is int &&
+          request.resource.data.get('chessTotalMatches', 0) >= 0 &&
+          request.resource.data.get('chessTotalMatches', 0) <= 1 &&
+          request.resource.data.get('chessDraws', 0) is int &&
+          request.resource.data.get('chessDraws', 0) >= 0 &&
+          request.resource.data.get('chessDraws', 0) <= 1) ||
         isSuperAdmin()
       );
       allow update: if isSignedIn() && (
-        (request.auth.uid in resource.data.uids && request.resource.data.uids == resource.data.uids) ||
+        (request.auth.uid in resource.data.uids &&
+          request.resource.data.uids == resource.data.uids &&
+          isBoundedNonNegCounter('totalMatches', 1) &&
+          isBoundedNonNegCounter('chessTotalMatches', 1) &&
+          isBoundedNonNegCounter('chessDraws', 1)) ||
         isSuperAdmin()
       );
       allow delete: if isSuperAdmin();
     }
 
     match /reports/{reportId} {
-      allow create: if isSignedIn() && request.resource.data.reporterUid == request.auth.uid;
+      allow create: if isSignedIn() &&
+        request.resource.data.keys().hasAll(['reportId', 'reporterUid', 'targetUid', 'reason', 'status']) &&
+        request.resource.data.keys().hasOnly([
+          'reportId', 'reporterUid', 'reporterUsername', 'targetUid', 'targetUsername',
+          'reason', 'note', 'chatId', 'status', 'createdAt', 'createdAtMs'
+        ]) &&
+        request.resource.data.reportId == reportId &&
+        request.resource.data.reporterUid == request.auth.uid &&
+        request.resource.data.targetUid is string && request.resource.data.targetUid.size() > 0 && request.resource.data.targetUid.size() <= 128 &&
+        request.resource.data.reason is string && request.resource.data.reason.size() > 0 && request.resource.data.reason.size() <= 80 &&
+        request.resource.data.get('note', '') is string && request.resource.data.get('note', '').size() <= 600 &&
+        request.resource.data.get('chatId', '') is string && request.resource.data.get('chatId', '').size() <= 256 &&
+        request.resource.data.status == 'open';
       allow read, update, delete: if isSuperAdmin();
     }
 
     match /shared_music/{trackId} {
       allow read: if request.auth != null;
-      allow create: if request.auth != null
-        && request.resource.data.uploadedByUid == request.auth.uid
-        && request.resource.data.fileSizeBytes <= 15728640;
-      allow update: if request.auth != null
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['playCount']);
-      allow delete: if request.auth != null
-        && request.auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2';
+      allow create: if request.auth != null &&
+        request.resource.data.uploadedByUid == request.auth.uid &&
+        request.resource.data.fileSizeBytes is int &&
+        request.resource.data.fileSizeBytes > 0 &&
+        request.resource.data.fileSizeBytes <= 15728640 &&
+        request.resource.data.audioUrl is string &&
+        request.resource.data.audioUrl.matches('^https://.*') &&
+        request.resource.data.audioUrl.size() <= 2048 &&
+        request.resource.data.title is string &&
+        request.resource.data.title.size() >= 1 &&
+        request.resource.data.title.size() <= 120 &&
+        request.resource.data.get('artist', '') is string &&
+        request.resource.data.get('artist', '').size() <= 100 &&
+        request.resource.data.playCount is int &&
+        request.resource.data.playCount == 0;
+      allow update: if request.auth != null &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['playCount']) &&
+        request.resource.data.playCount is int &&
+        request.resource.data.playCount == resource.data.get('playCount', 0) + 1;
+      allow delete: if request.auth != null &&
+        request.auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2';
     }
   }
 }

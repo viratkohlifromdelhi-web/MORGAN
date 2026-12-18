@@ -612,6 +612,8 @@ object FeedbackManager {
         )
     }
 
+    fun isSystemTouchHapticsEnabled(): Boolean = systemTouchHapticsEnabled
+
     private fun currentEnvironment(): FeedbackEnvironment {
         return _environment.value.copy(systemTouchHapticsEnabled = systemTouchHapticsEnabled)
     }

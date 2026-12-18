@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 
 private val RTDB_RETRY_BACKOFFS_MS = longArrayOf(150L, 350L, 700L)
@@ -163,3 +164,32 @@ internal suspend fun DatabaseReference.commitSeat(snapshot: DataSnapshot, update
         matches
     }
 
+internal const val MAX_ROOM_CHAT_MESSAGES = 40
+
+/**
+ * Best-effort cap for RTDB game room chat nodes (`chat/`) indexed by `timestamp`.
+ * Keeps the newest [maxKeep] messages and deletes older entries in a single batch update
+ * so room snapshots stay small and fast to parse.
+ */
+internal suspend fun pruneRoomChat(
+    chatRef: DatabaseReference,
+    maxKeep: Int = MAX_ROOM_CHAT_MESSAGES
+) {
+    runCatching {
+        val snap = chatRef.orderByChild("timestamp").get().await()
+        val count = snap.childrenCount.toInt()
+        if (count <= maxKeep) return@runCatching
+        val dropCount = count - maxKeep
+        val removals = hashMapOf<String, Any?>()
+        var dropped = 0
+        for (child in snap.children) {
+            if (dropped >= dropCount) break
+            val key = child.key ?: continue
+            removals[key] = null
+            dropped++
+        }
+        if (removals.isNotEmpty()) {
+            chatRef.updateChildren(removals).await()
+        }
+    }
+}

@@ -444,9 +444,7 @@ fun FloatingPillComposer(
                             }
                             IconButton(
                                 onClick = onCancelEditing,
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .testTag("cancel_edit_button")
+                                modifier = Modifier.testTag("cancel_edit_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
@@ -485,9 +483,7 @@ fun FloatingPillComposer(
                             }
                             IconButton(
                                 onClick = onCancelReply,
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .testTag("cancel_reply_button")
+                                modifier = Modifier.testTag("cancel_reply_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
@@ -594,7 +590,6 @@ fun FloatingPillComposer(
                                     onClick = onOpenAttachments,
                                     enabled = !isUploading,
                                     modifier = Modifier
-                                        .size(42.dp)
                                         .padding(bottom = 2.dp)
                                         .testTag("attach_button")
                                 ) {
@@ -970,9 +965,7 @@ private fun VoiceRecordingPillBody(
     ) {
         IconButton(
             onClick = onCancel,
-            modifier = Modifier
-                .size(44.dp)
-                .testTag("voice_cancel_button")
+            modifier = Modifier.testTag("voice_cancel_button")
         ) {
             Icon(
                 imageVector = Icons.Rounded.Delete,

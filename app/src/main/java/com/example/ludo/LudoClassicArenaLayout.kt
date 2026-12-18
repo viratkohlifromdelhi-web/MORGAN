@@ -295,6 +295,7 @@ internal fun LudoClassicArenaPanel(
                 roomKey = "${boardState.activeRoomCode.orEmpty()}_${game.matchId}",
                 diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
                 optimisticMoveKey = boardState.optimisticMoveKey,
+                offlineAiSeats = boardState.players.values.filter { !it.isLeft && !it.isEffectivelyOnline }.map { it.seat }.toSet(),
                 onMotionChanged = onMotionChanged,
                 pauseIdleAnimations = isChatExpanded,
                 modifier = Modifier.size(boardSize)

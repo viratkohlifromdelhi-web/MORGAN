@@ -308,6 +308,17 @@ class ChatWorkspaceViewModel(
     private val _hasLoadedRemoteProfile = MutableStateFlow(false)
     private val _hasLoadedPrivateDetails = MutableStateFlow(false)
     private val _profileGateTimeoutElapsed = MutableStateFlow(false)
+    private var profileGateFallbackJob: Job? = null
+
+    private fun markRemoteProfileLoaded() {
+        _hasLoadedRemoteProfile.value = true
+        if (profileGateFallbackJob == null && !_profileGateTimeoutElapsed.value) {
+            profileGateFallbackJob = viewModelScope.launch {
+                delay(2_000L)
+                _profileGateTimeoutElapsed.value = true
+            }
+        }
+    }
     private val _optimisticBlockedAdded = MutableStateFlow<Set<String>>(emptySet())
     private val _optimisticBlockedRemoved = MutableStateFlow<Set<String>>(emptySet())
     private val _optimisticShowInWorld = MutableStateFlow<Boolean?>(null)
@@ -329,10 +340,6 @@ class ChatWorkspaceViewModel(
 
     fun startRealtimeSync() {
         if (!_realtimeSyncEnabled.compareAndSet(false, true)) return
-        viewModelScope.launch {
-            delay(900L)
-            _profileGateTimeoutElapsed.value = true
-        }
         viewModelScope.launch(Dispatchers.IO) {
             syncUserProfileOnce()
             repository.startUserPresence(currentUserId)
@@ -534,12 +541,13 @@ class ChatWorkspaceViewModel(
                     flowOf(null)
                 } else {
                     repository.observeUserProfile(currentUserId)
-                        .onEach { _hasLoadedRemoteProfile.value = true }
+                        .onEach {
+                            markRemoteProfileLoaded()
+                        }
                         .catch { error ->
                             val firestoreError = unwrapFirestoreException(error)
                             if (firestoreError == null && error is CancellationException) throw error
-                            Log.w(TAG, "Error observing profile — staying signed in with fallback profile", firestoreError ?: error)
-                            _hasLoadedRemoteProfile.value = true
+                            Log.w(TAG, "Error observing profile — staying signed in without flashing setup screen", firestoreError ?: error)
                             emit(null)
                         }
                 }
@@ -626,7 +634,7 @@ class ChatWorkspaceViewModel(
     ) { profile, priv, loadedRemote, loadedPrivate, timedOut ->
         if (com.example.data.ProfileCompletionValidator.isProfileComplete(profile, priv)) {
             ProfileGateStatus.COMPLETE
-        } else if ((loadedRemote && loadedPrivate) || timedOut) {
+        } else if (loadedRemote && (loadedPrivate || timedOut)) {
             ProfileGateStatus.INCOMPLETE
         } else {
             ProfileGateStatus.CHECKING
@@ -1716,9 +1724,14 @@ class ChatWorkspaceViewModel(
         val firebaseUser = Firebase.auth.currentUser ?: return
         if (firebaseUser.uid != currentUserId) return
         viewModelScope.launch {
-            repository.upsertUserOnLogin(firebaseUser).onFailure { err ->
-                reportExactError("Profile sync warning", err)
-            }
+            repository.upsertUserOnLogin(firebaseUser)
+                .onSuccess { syncedProfile ->
+                    com.example.data.AppPreloader.updateCachedProfile(syncedProfile)
+                    markRemoteProfileLoaded()
+                }
+                .onFailure { err ->
+                    reportExactError("Profile sync warning", err)
+                }
         }
     }
 

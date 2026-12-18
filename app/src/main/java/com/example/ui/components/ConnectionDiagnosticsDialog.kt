@@ -116,9 +116,7 @@ fun CopyableErrorBanner(
                 if (onDismiss != null) {
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("error_banner_dismiss_button")
+                        modifier = Modifier.testTag("error_banner_dismiss_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -257,9 +255,7 @@ fun ConnectionDiagnosticsDialog(
                     }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("diag_close_button")
+                        modifier = Modifier.testTag("diag_close_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,

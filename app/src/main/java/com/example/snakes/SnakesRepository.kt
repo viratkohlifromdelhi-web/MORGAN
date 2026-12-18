@@ -1,10 +1,12 @@
 package com.example.snakes
 
+import com.example.data.MAX_ROOM_CHAT_MESSAGES
 import com.example.data.NonRetryableRoomConflict
 import com.example.data.RoomTxOutcome
 import com.example.data.applyPathUpdates
 import com.example.data.commitRoomTransactionWithRetry
 import com.example.data.commitSeat
+import com.example.data.pruneRoomChat
 
 import android.util.Log
 import com.example.data.AppAuditLogger
@@ -381,6 +383,27 @@ class SnakesRepository(
 
     private fun requireRtdb(): FirebaseDatabase =
         rtdbProvider() ?: throw IllegalStateException("Realtime Database is not available.")
+
+    fun observeServerTimeOffset(): Flow<Long> = callbackFlow {
+        val db = rtdbProvider()
+        if (db == null) {
+            trySend(0L)
+            close()
+            return@callbackFlow
+        }
+        val offsetRef = db.getReference(".info/serverTimeOffset")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                trySend((snapshot.value as? Number)?.toLong() ?: 0L)
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "Snakes server time offset cancelled: ${error.message}")
+            }
+        }
+        offsetRef.addValueEventListener(listener)
+        awaitClose { offsetRef.removeEventListener(listener) }
+    }
 
     private fun generateRoomCode(): String = buildString(6) {
         repeat(6) {
@@ -844,7 +867,8 @@ class SnakesRepository(
         if (clean.isBlank()) return@runCatching
         val db = requireRtdb()
         val nowMs = System.currentTimeMillis()
-        val chatRef = db.getReference(NODE_SNAKES_ROOMS).child(roomCode).child("chat").push()
+        val roomChatRef = db.getReference(NODE_SNAKES_ROOMS).child(roomCode).child("chat")
+        val chatRef = roomChatRef.push()
         chatRef.setValue(
             mapOf(
                 "senderUid" to senderUid,
@@ -855,6 +879,7 @@ class SnakesRepository(
                 "timestamp" to nowMs
             )
         ).await()
+        pruneRoomChat(roomChatRef)
     }
 
     suspend fun sendInvites(
@@ -1210,7 +1235,7 @@ class SnakesRepository(
                 isSticker = child.child("isSticker").value as? Boolean ?: false,
                 timestamp = (child.child("timestamp").value as? Number)?.toLong() ?: 0L
             )
-        }.sortedBy { it.timestamp }.takeLast(60)
+        }.sortedBy { it.timestamp }.takeLast(MAX_ROOM_CHAT_MESSAGES)
 
         return SnakesRoom(
             meta = meta,

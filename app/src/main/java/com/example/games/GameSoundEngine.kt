@@ -62,8 +62,18 @@ object GameSoundEngine {
     @Volatile
     private var soundPool: SoundPool? = null
 
+    private data class PendingCue(
+        val cue: GameSfxCue,
+        val rate: Float,
+        val volumeScale: Float,
+        val isRemote: Boolean,
+        val queuedAtMs: Long
+    )
+
     private val cueToSampleId = ConcurrentHashMap<GameSfxCue, Int>()
     private val loadedSampleIds = ConcurrentHashMap<Int, Boolean>()
+    private val pendingCuesLock = Any()
+    private val pendingCues = ArrayDeque<PendingCue>()
 
     fun warmUp(context: Context) {
         val app = context.applicationContext
@@ -94,6 +104,7 @@ object GameSoundEngine {
             pool.setOnLoadCompleteListener { _, sampleId, status ->
                 if (status == 0) {
                     loadedSampleIds[sampleId] = true
+                    drainPendingCues(sampleId)
                 } else {
                     Log.d(TAG, "Failed loading sampleId=$sampleId status=$status")
                 }
@@ -126,11 +137,18 @@ object GameSoundEngine {
     ) {
         if (!isPlaybackAllowed()) return
         val pool = soundPool ?: run {
+            enqueuePendingCue(cue, rate, volumeScale, isRemote)
             appContext?.let { warmUp(it) }
             return
         }
-        val sampleId = cueToSampleId[cue] ?: return
-        if (loadedSampleIds[sampleId] != true) return
+        val sampleId = cueToSampleId[cue] ?: run {
+            enqueuePendingCue(cue, rate, volumeScale, isRemote)
+            return
+        }
+        if (loadedSampleIds[sampleId] != true) {
+            enqueuePendingCue(cue, rate, volumeScale, isRemote)
+            return
+        }
 
         val gain = computeGain(cue.baseVolume, volumeScale, isRemote)
         if (gain <= 0.001f) return
@@ -162,7 +180,7 @@ object GameSoundEngine {
     }
 
     fun hopPlaybackRate(stepIndex: Int): Float =
-        (1.0f + stepIndex.coerceAtLeast(0) * 0.04f).coerceIn(1.0f, 1.48f)
+        (1.0f + stepIndex.coerceAtLeast(0) * 0.03f).coerceIn(1.0f, 1.48f)
 
     fun stopAllStreams() {
         val pool = soundPool ?: return
@@ -187,9 +205,44 @@ object GameSoundEngine {
             FeedbackLevel.SOFT -> 0.85f
             FeedbackLevel.CLEAR -> 1.0f
         }
-        val voiceDuck = if (env.inLiveVoiceCall) 0.36f else 1.0f
+        val voiceDuck = if (env.inLiveVoiceCall) 0.20f else 1.0f
         val originScale = if (isRemote) 0.65f else 1.0f
         return (baseVolume * volumeScale * levelScale * voiceDuck * originScale).coerceIn(0f, 1f)
+    }
+
+    private fun enqueuePendingCue(
+        cue: GameSfxCue,
+        rate: Float,
+        volumeScale: Float,
+        isRemote: Boolean
+    ) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(pendingCuesLock) {
+            while (pendingCues.size >= 4) {
+                pendingCues.removeFirst()
+            }
+            pendingCues.addLast(PendingCue(cue, rate, volumeScale, isRemote, now))
+        }
+    }
+
+    private fun drainPendingCues(loadedSampleId: Int) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val readyToPlay = mutableListOf<PendingCue>()
+        synchronized(pendingCuesLock) {
+            val iter = pendingCues.iterator()
+            while (iter.hasNext()) {
+                val pending = iter.next()
+                if (now - pending.queuedAtMs > 400L) {
+                    iter.remove()
+                } else if (cueToSampleId[pending.cue] == loadedSampleId) {
+                    readyToPlay.add(pending)
+                    iter.remove()
+                }
+            }
+        }
+        readyToPlay.forEach { p ->
+            play(cue = p.cue, rate = p.rate, volumeScale = p.volumeScale, isRemote = p.isRemote)
+        }
     }
 
     // -------------------------------------------------------------------------

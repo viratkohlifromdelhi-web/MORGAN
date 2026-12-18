@@ -39,7 +39,7 @@
             }
           }
         },
-        ".validate": "newData.hasChildren(['meta', 'game']) && (!data.exists() || newData.child('meta/hostUid').val() == data.child('meta/hostUid').val() || data.child('meta/hostUid').val() == auth.uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')"
+        ".validate": "newData.hasChildren(['meta', 'game']) && newData.child('meta/hostUid').isString() && newData.child('meta/hostUid').val().length > 0 && newData.child('meta/hostUid').val().length <= 128 && (!newData.child('meta/status').exists() || newData.child('meta/status').val() == 'waiting' || newData.child('meta/status').val() == 'playing' || newData.child('meta/status').val() == 'finished' || newData.child('meta/status').val() == 'closed') && (!newData.child('game/moveSeq').exists() || (newData.child('game/moveSeq').isNumber() && newData.child('game/moveSeq').val() >= 0)) && (!data.exists() || newData.child('meta/hostUid').val() == data.child('meta/hostUid').val() || data.child('meta/hostUid').val() == auth.uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')"
       },
       ".indexOn": [
         "meta/status"
@@ -77,7 +77,8 @@
       "$targetUid": {
         ".read": "auth != null && auth.uid == $targetUid",
         "$inviteId": {
-          ".write": "auth != null && (auth.uid == $targetUid || !data.exists())"
+          ".write": "auth != null && (auth.uid == $targetUid || (!data.exists() && newData.child('fromUid').val() == auth.uid))",
+          ".validate": "!newData.exists() || (newData.hasChildren(['roomCode', 'fromUid', 'fromName', 'timestamp']) && newData.child('roomCode').isString() && newData.child('roomCode').val().length > 0 && newData.child('roomCode').val().length <= 16 && newData.child('fromUid').isString() && newData.child('fromUid').val().length > 0 && newData.child('fromUid').val().length <= 128 && newData.child('fromName').isString() && newData.child('fromName').val().length <= 80 && newData.child('timestamp').isNumber())"
         }
       }
     },
@@ -91,7 +92,7 @@
             "timestamp"
           ]
         },
-        ".validate": "newData.hasChildren(['meta', 'game']) && (!data.exists() || newData.child('meta/hostUid').val() == data.child('meta/hostUid').val() || data.child('meta/hostUid').val() == auth.uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')"
+        ".validate": "newData.hasChildren(['meta', 'game']) && newData.child('meta/hostUid').isString() && newData.child('meta/hostUid').val().length > 0 && newData.child('meta/hostUid').val().length <= 128 && (!newData.child('meta/status').exists() || newData.child('meta/status').val() == 'waiting' || newData.child('meta/status').val() == 'playing' || newData.child('meta/status').val() == 'finished' || newData.child('meta/status').val() == 'closed') && (!newData.child('game/moveSeq').exists() || (newData.child('game/moveSeq').isNumber() && newData.child('game/moveSeq').val() >= 0)) && (!data.exists() || newData.child('meta/hostUid').val() == data.child('meta/hostUid').val() || data.child('meta/hostUid').val() == auth.uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')"
       },
       ".indexOn": [
         "meta/status"
@@ -101,7 +102,8 @@
       "$targetUid": {
         ".read": "auth != null && auth.uid == $targetUid",
         "$inviteId": {
-          ".write": "auth != null && (auth.uid == $targetUid || !data.exists())"
+          ".write": "auth != null && (auth.uid == $targetUid || (!data.exists() && newData.child('fromUid').val() == auth.uid))",
+          ".validate": "!newData.exists() || (newData.hasChildren(['roomCode', 'fromUid', 'fromName', 'timestamp']) && newData.child('roomCode').isString() && newData.child('roomCode').val().length > 0 && newData.child('roomCode').val().length <= 16 && newData.child('fromUid').isString() && newData.child('fromUid').val().length > 0 && newData.child('fromUid').val().length <= 128 && newData.child('fromName').isString() && newData.child('fromName').val().length <= 80 && newData.child('timestamp').isNumber())"
         }
       }
     },
@@ -115,7 +117,7 @@
             "timestamp"
           ]
         },
-        ".validate": "newData.hasChildren(['meta', 'game']) && (!data.exists() || newData.child('meta/hostUid').val() == data.child('meta/hostUid').val() || data.child('meta/hostUid').val() == auth.uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')"
+        ".validate": "newData.hasChildren(['meta', 'game']) && newData.child('meta/hostUid').isString() && newData.child('meta/hostUid').val().length > 0 && newData.child('meta/hostUid').val().length <= 128 && (!newData.child('meta/status').exists() || newData.child('meta/status').val() == 'waiting' || newData.child('meta/status').val() == 'playing' || newData.child('meta/status').val() == 'finished' || newData.child('meta/status').val() == 'closed') && (!newData.child('game/moveSeq').exists() || (newData.child('game/moveSeq').isNumber() && newData.child('game/moveSeq').val() >= 0)) && (!data.exists() || newData.child('meta/hostUid').val() == data.child('meta/hostUid').val() || data.child('meta/hostUid').val() == auth.uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')"
       },
       ".indexOn": [
         "meta/status"
@@ -125,7 +127,8 @@
       "$targetUid": {
         ".read": "auth != null && auth.uid == $targetUid",
         "$inviteId": {
-          ".write": "auth != null && (auth.uid == $targetUid || !data.exists())"
+          ".write": "auth != null && (auth.uid == $targetUid || (!data.exists() && newData.child('fromUid').val() == auth.uid))",
+          ".validate": "!newData.exists() || (newData.hasChildren(['roomCode', 'fromUid', 'fromName', 'timestamp']) && newData.child('roomCode').isString() && newData.child('roomCode').val().length > 0 && newData.child('roomCode').val().length <= 16 && newData.child('fromUid').isString() && newData.child('fromUid').val().length > 0 && newData.child('fromUid').val().length <= 128 && newData.child('fromName').isString() && newData.child('fromName').val().length <= 80 && newData.child('timestamp').isNumber())"
         }
       }
     },
@@ -139,7 +142,7 @@
             "timestamp"
           ]
         },
-        ".validate": "newData.hasChildren(['meta', 'game']) && (!data.exists() || newData.child('meta/hostUid').val() == data.child('meta/hostUid').val() || data.child('meta/hostUid').val() == auth.uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')"
+        ".validate": "newData.hasChildren(['meta', 'game']) && newData.child('meta/hostUid').isString() && newData.child('meta/hostUid').val().length > 0 && newData.child('meta/hostUid').val().length <= 128 && (!newData.child('meta/status').exists() || newData.child('meta/status').val() == 'waiting' || newData.child('meta/status').val() == 'playing' || newData.child('meta/status').val() == 'finished' || newData.child('meta/status').val() == 'closed') && (!newData.child('game/moveSeq').exists() || (newData.child('game/moveSeq').isNumber() && newData.child('game/moveSeq').val() >= 0)) && (!data.exists() || newData.child('meta/hostUid').val() == data.child('meta/hostUid').val() || data.child('meta/hostUid').val() == auth.uid || auth.uid == 'jbycNE0K3rT07ZJvW8fksmkRyUz2')"
       },
       ".indexOn": [
         "meta/status"
@@ -149,7 +152,8 @@
       "$targetUid": {
         ".read": "auth != null && auth.uid == $targetUid",
         "$inviteId": {
-          ".write": "auth != null && (auth.uid == $targetUid || !data.exists())"
+          ".write": "auth != null && (auth.uid == $targetUid || (!data.exists() && newData.child('fromUid').val() == auth.uid))",
+          ".validate": "!newData.exists() || (newData.hasChildren(['roomCode', 'fromUid', 'fromName', 'timestamp']) && newData.child('roomCode').isString() && newData.child('roomCode').val().length > 0 && newData.child('roomCode').val().length <= 16 && newData.child('fromUid').isString() && newData.child('fromUid').val().length > 0 && newData.child('fromUid').val().length <= 128 && newData.child('fromName').isString() && newData.child('fromName').val().length <= 80 && newData.child('timestamp').isNumber())"
         }
       }
     },

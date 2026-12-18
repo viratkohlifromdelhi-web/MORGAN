@@ -1293,7 +1293,7 @@ fun ConversationPane(
                                             fontWeight = FontWeight.Medium,
                                             letterSpacing = 0.sp
                                         ),
-                                        color = Color(0xFFFF646E).copy(alpha = 0.85f),
+                                        color = MorganTheme.colors.danger.copy(alpha = 0.85f),
                                         maxLines = 1
                                     )
                                 }
@@ -2450,7 +2450,7 @@ fun ConversationPane(
                                 Icon(
                                     imageVector = Icons.Outlined.Block,
                                     contentDescription = null,
-                                    tint = Color(0xFFFF646E),
+                                    tint = MorganTheme.colors.danger,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(

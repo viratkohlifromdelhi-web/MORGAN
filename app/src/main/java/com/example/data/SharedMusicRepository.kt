@@ -331,11 +331,19 @@ object SharedMusicRepository {
                 .delete()
                 .await()
 
-            // Remove backing file from Supabase Storage if stored there
+            // Remove backing file from Supabase Storage or Backblaze B2
             val supabasePath = storageService.extractStoragePathFromUrl(track.audioUrl)
                 ?: track.storagePath.takeIf { track.storageProvider.equals("supabase", ignoreCase = true) && it.isNotBlank() }
             if (!supabasePath.isNullOrBlank()) {
                 runCatching { storageService.deleteMediaFiles(listOf(supabasePath)) }
+            } else if (track.storageProvider.equals("b2", ignoreCase = true) && track.storagePath.isNotBlank()) {
+                val b2Delete = storageService.deleteVaultTrackFromBackblaze(
+                    objectPath = track.storagePath,
+                    publicUrl = track.audioUrl
+                )
+                if (b2Delete.isFailure) {
+                    Log.w(TAG, "Vault B2 object cleanup pending/unsupported for ${track.storagePath}: ${b2Delete.exceptionOrNull()?.message}")
+                }
             }
 
             // Evict any locally cached MP3 copy

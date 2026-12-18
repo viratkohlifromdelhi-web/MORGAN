@@ -89,6 +89,7 @@ import com.example.data.SoloMusicPlayer
 import com.example.data.SoloPlaybackState
 import com.example.data.VaultUploadProgress
 import com.example.data.VoiceCallManager
+import com.example.ui.theme.MorganTheme
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -250,8 +251,7 @@ fun MusicVaultTab(
                     }
                     if (searchQuery.isNotEmpty()) {
                         IconButton(
-                            onClick = { searchQuery = "" },
-                            modifier = Modifier.size(28.dp)
+                            onClick = { searchQuery = "" }
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
@@ -1040,14 +1040,12 @@ private fun VaultTrackRowCard(
                 Spacer(modifier = Modifier.width(2.dp))
                 IconButton(
                     onClick = onAdminDeleteClick,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("vault_admin_delete_${track.id}")
+                    modifier = Modifier.testTag("vault_admin_delete_${track.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = "Delete track (Admin only)",
-                        tint = Color(0xFFEF4444),
+                        tint = MorganTheme.colors.danger,
                         modifier = Modifier.size(19.dp)
                     )
                 }

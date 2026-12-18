@@ -202,6 +202,10 @@ internal fun LudoSixPlayerArenaContent(
                 roomKey = "${boardState.activeRoomCode.orEmpty()}_${game.matchId}",
                 diceTumbleUntilElapsedMs = diceTumbleUntilElapsedMs,
                 optimisticMoveKey = boardState.optimisticMoveKey,
+                offlineAiSeats = boardState.players.values
+                    .filter { !it.isLeft && !it.isEffectivelyOnline }
+                    .map { it.seat }
+                    .toSet(),
                 onMotionChanged = onMotionChanged,
                 pauseIdleAnimations = pauseIdleAnimations,
                 modifier = Modifier.size(boardSize)

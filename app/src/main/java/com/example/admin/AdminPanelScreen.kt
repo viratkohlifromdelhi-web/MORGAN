@@ -790,15 +790,83 @@ fun AdminPanelScreen(
                 )
             } else {
                 AdminUpdateApprovalCard(updates)
-                val liveRoomsCount = remember(ludoRooms) { ludoRooms.count { it.isLiveNow() } }
+                val liveLudoCount = remember(ludoRooms) { ludoRooms.count { it.isLiveNow() } }
+                val liveSnakesCount = remember(snakesRooms) {
+                    snakesRooms.count {
+                        it.meta.status == com.example.snakes.SnakesRoomStatus.WAITING ||
+                            it.meta.status == com.example.snakes.SnakesRoomStatus.PLAYING
+                    }
+                }
+                val liveChessCount = remember(chessRooms) {
+                    chessRooms.count {
+                        it.meta.status.equals(com.example.chess.ChessRoomStatus.WAITING.wire, ignoreCase = true) ||
+                            it.meta.status.equals(com.example.chess.ChessRoomStatus.PLAYING.wire, ignoreCase = true)
+                    }
+                }
+                val liveDotsCount = remember(dotsRooms) {
+                    dotsRooms.count {
+                        it.meta.status.equals(com.example.dots.DotsRoomStatus.WAITING.wire, ignoreCase = true) ||
+                            it.meta.status.equals(com.example.dots.DotsRoomStatus.PLAYING.wire, ignoreCase = true)
+                    }
+                }
+                val totalLiveGames = liveLudoCount + liveSnakesCount + liveChessCount + liveDotsCount
+                val totalAllGames = ludoRooms.size + snakesRooms.size + chessRooms.size + dotsRooms.size
+                val onlineCount = remember(adminUsers, onlineUserIds) {
+                    adminUsers.count { it.uid in onlineUserIds }
+                }
+
+                // Quick-Jump Live Overview Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MorganSpacing.md, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AdminOverviewKpiPill(
+                        label = "Users",
+                        value = "${adminUsers.size}",
+                        meta = "$onlineCount on",
+                        accent = colors.secondary,
+                        selected = selectedTab == AdminSectionTab.USERS,
+                        onClick = { selectedTab = AdminSectionTab.USERS },
+                        modifier = Modifier.weight(1f).testTag("admin_kpi_users")
+                    )
+                    AdminOverviewKpiPill(
+                        label = "Chats",
+                        value = "${allChats.size}",
+                        meta = "threads",
+                        accent = colors.primary,
+                        selected = selectedTab == AdminSectionTab.CHATS,
+                        onClick = { selectedTab = AdminSectionTab.CHATS },
+                        modifier = Modifier.weight(1f).testTag("admin_kpi_chats")
+                    )
+                    AdminOverviewKpiPill(
+                        label = "Games",
+                        value = "$totalLiveGames",
+                        meta = "of $totalAllGames",
+                        accent = colors.accentGold,
+                        selected = selectedTab == AdminSectionTab.GAMES,
+                        onClick = { selectedTab = AdminSectionTab.GAMES },
+                        modifier = Modifier.weight(1f).testTag("admin_kpi_games")
+                    )
+                    AdminOverviewKpiPill(
+                        label = "Logs",
+                        value = "${logs.size}",
+                        meta = "events",
+                        accent = colors.textSecondary,
+                        selected = selectedTab == AdminSectionTab.LOGS,
+                        onClick = { selectedTab = AdminSectionTab.LOGS },
+                        modifier = Modifier.weight(1f).testTag("admin_kpi_logs")
+                    )
+                }
 
                 // 5-Tab Horizontal Scrollable Switcher with GentleDeckSpring sliding base
                 val controlsLabel = stringResource(R.string.admin_tab_controls)
-                val adminTabs = remember(adminUsers.size, allChats.size, liveRoomsCount, ludoRooms.size, logs.size, controlsLabel) {
+                val adminTabs = remember(adminUsers.size, allChats.size, totalLiveGames, totalAllGames, logs.size, controlsLabel) {
                     listOf(
                         SlidingFilterPillItem("users", "Users (${adminUsers.size})", testTag = "admin_tab_users"),
                         SlidingFilterPillItem("chats", "Chats (${allChats.size})", testTag = "admin_tab_chats"),
-                        SlidingFilterPillItem("games", "Ludo ($liveRoomsCount/${ludoRooms.size})", testTag = "admin_tab_games"),
+                        SlidingFilterPillItem("games", "Games ($totalLiveGames/$totalAllGames)", testTag = "admin_tab_games"),
                         SlidingFilterPillItem("logs", "Logs (${logs.size})", testTag = "admin_tab_logs"),
                         SlidingFilterPillItem("controls", controlsLabel, testTag = "admin_tab_controls")
                     )
@@ -1019,6 +1087,55 @@ private fun exportAdminJson(
 }
 
 @Composable
+private fun AdminOverviewKpiPill(
+    label: String,
+    value: String,
+    meta: String,
+    accent: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MorganTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) accent.copy(alpha = 0.16f) else colors.surfaceElevated,
+        border = if (selected) BorderStroke(1.dp, accent.copy(alpha = 0.55f)) else BorderStroke(0.5.dp, colors.hairline),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontFamily = DisplayFontFamily,
+                    fontWeight = FontWeight.ExtraBold
+                ),
+                color = if (selected) accent else colors.textPrimary,
+                maxLines = 1
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = colors.textPrimary,
+                maxLines = 1
+            )
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun AdminControlsAndSecurityTab(
     uid: String,
     adminHandle: String,
@@ -1055,20 +1172,13 @@ private fun AdminControlsAndSecurityTab(
             .widthIn(max = 640.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 00. Live Notifications & Push Health Diagnostics (with 1-tap self-test)
-        com.example.ui.components.PushDiagnosticsCard(
-            uid = uid,
-            displayName = adminHandle,
-            onOpenStartupPermissions = { showStartupPermissionsSheet = true },
-            onFeedback = onShowSnackbar
+        // Section 1: Match Control & Sandbox (most-used controls first)
+        Text(
+            text = "MATCH & SANDBOX",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = colors.textSecondary,
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
-
-        if (showStartupPermissionsSheet) {
-            com.example.ui.components.StartupPermissionsSheet(
-                onDismiss = { showStartupPermissionsSheet = false },
-                onMaybeLater = { showStartupPermissionsSheet = false }
-            )
-        }
 
         // 0. Instant Solo / Sandbox Ludo Tester CTA
         MorganCard(
@@ -1449,7 +1559,29 @@ private fun AdminControlsAndSecurityTab(
             }
         }
 
-        // 5. Stealth Hint
+        // 5. Diagnostics & Push Health
+        Text(
+            text = "DIAGNOSTICS & PERMISSIONS",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = colors.textSecondary,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+
+        com.example.ui.components.PushDiagnosticsCard(
+            uid = uid,
+            displayName = adminHandle,
+            onOpenStartupPermissions = { showStartupPermissionsSheet = true },
+            onFeedback = onShowSnackbar
+        )
+
+        if (showStartupPermissionsSheet) {
+            com.example.ui.components.StartupPermissionsSheet(
+                onDismiss = { showStartupPermissionsSheet = false },
+                onMaybeLater = { showStartupPermissionsSheet = false }
+            )
+        }
+
+        // 6. Stealth Hint
         MorganCard(
             containerColor = colors.surfaceElevated,
             modifier = Modifier.fillMaxWidth()

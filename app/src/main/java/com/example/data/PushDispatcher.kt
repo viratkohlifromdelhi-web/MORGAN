@@ -2,7 +2,6 @@ package com.example.data
 
 import android.content.Context
 import android.util.Log
-import com.example.BuildConfig
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.tasks.Tasks
@@ -21,7 +20,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -55,22 +53,14 @@ object PushDispatcher {
     private const val TAG = "PushDispatcher"
     private const val LEGACY_PREFS_NAME = "morgan_fcm_prefs"
     private const val KEY_LAST_TOKEN = "last_fcm_token"
-    private const val DEFAULT_DISPATCH_URL =
-        "https://tjzgdzsasqrqukgmacho.supabase.co/functions/v1/send-push"
-    private const val PLACEHOLDER_SUPABASE_KEY = "YOUR_SUPABASE_PUBLISHABLE_KEY"
-    private const val DEFAULT_SUPABASE_PUBLISHABLE_KEY =
-        "sb_publishable_GiLSel7MhyJbEk4JqFGGnQ_hWskzdod"
-
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        MorganHttpClient.base.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(8, TimeUnit.SECONDS)
-            .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
-            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -87,23 +77,9 @@ object PushDispatcher {
         appContextRef = context.applicationContext
     }
 
-    private fun resolveDispatchUrl(): String {
-        val configured = runCatching { BuildConfig.PUSH_DISPATCH_URL }.getOrNull()?.trim().orEmpty()
-        return if (configured.startsWith("http://") || configured.startsWith("https://")) {
-            configured
-        } else {
-            DEFAULT_DISPATCH_URL
-        }
-    }
+    private fun resolveDispatchUrl(): String = SupabaseConfig.pushDispatchUrl()
 
-    private fun resolveSupabaseKey(): String {
-        val fromConfig = runCatching { BuildConfig.SUPABASE_PUBLISHABLE_KEY }.getOrNull()?.trim().orEmpty()
-        return if (fromConfig.isBlank() || fromConfig == PLACEHOLDER_SUPABASE_KEY) {
-            DEFAULT_SUPABASE_PUBLISHABLE_KEY
-        } else {
-            fromConfig
-        }
-    }
+    private fun resolveSupabaseKey(): String = SupabaseConfig.publishableKey()
 
     fun syncFcmToken(context: Context, uid: String, displayName: String = "") {
         val cleanUid = uid.trim()

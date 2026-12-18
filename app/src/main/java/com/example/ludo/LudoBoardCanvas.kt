@@ -96,6 +96,17 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+internal const val LUDO_HOP_DURATION_MS: Int = 210
+internal const val LUDO_HOP_CADENCE_MS: Long = 22L
+internal const val LUDO_AI_HOP_DURATION_MS: Int = 145
+internal const val LUDO_AI_HOP_CADENCE_MS: Long = 15L
+internal const val LUDO_UNLOCK_HOP_MS: Int = 270
+internal const val LUDO_AI_UNLOCK_HOP_MS: Int = 175
+internal const val LUDO_HOME_HOP_MS: Int = 280
+internal const val LUDO_AI_HOME_HOP_MS: Int = 190
+internal const val LUDO_CAPTURE_IMPACT_PAUSE_MS: Long = 120L
+internal const val LUDO_CAPTURE_RETURN_MS: Int = 420
+
 private data class SingleStepHop(
     val seat: Int,
     val tokenIdx: Int,
@@ -252,6 +263,7 @@ fun LudoBoardCanvas(
     roomKey: String = game.matchId,
     diceTumbleUntilElapsedMs: Long = 0L,
     optimisticMoveKey: String? = null,
+    offlineAiSeats: Set<Int> = emptySet(),
     onMotionChanged: (Boolean) -> Unit = {},
     pauseIdleAnimations: Boolean = false,
     modifier: Modifier = Modifier
@@ -378,15 +390,6 @@ fun LudoBoardCanvas(
         val origin = originForSeat(attackerSeat)
         GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_CAPTURE, isRemote = origin != FeedbackOrigin.LOCAL)
         if (origin == FeedbackOrigin.LOCAL) GameHaptics.onMajorEvent(latestView)
-        FeedbackManager.dispatch(
-            FeedbackEvent(
-                id = "ludo_capture_${sparkSeed}",
-                kind = FeedbackEventKind.GAME_CAPTURE,
-                origin = origin,
-                roomId = roomKey,
-                revision = sparkSeed
-            )
-        )
         contactSquashToken = ActiveStompToken(attackerSeat, attackerTokenIdx)
         contactSquash.pulse()
 
@@ -414,11 +417,11 @@ fun LudoBoardCanvas(
                     animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
                 )
             }
-            // 125 ms fade to 0.25 alpha & shrink to 0.88 scale before smooth base return
+            // 120 ms impact pause (fade to 0.25 alpha & shrink to 0.88 scale) before smooth 420ms arc glide to yard
             launch {
                 victimFlashProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 125, easing = FastOutSlowInEasing)
+                    animationSpec = tween(durationMillis = LUDO_CAPTURE_IMPACT_PAUSE_MS.toInt(), easing = FastOutSlowInEasing)
                 )
                 activeVictimFlash = null
                 activeCaptureReturn = ActiveCaptureReturn(
@@ -428,7 +431,7 @@ fun LudoBoardCanvas(
                 )
                 captureReturnProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                    animationSpec = tween(durationMillis = LUDO_CAPTURE_RETURN_MS, easing = FastOutSlowInEasing)
                 )
                 onVictimLanded()
                 activeCaptureReturn = null
@@ -557,9 +560,13 @@ fun LudoBoardCanvas(
                         return@launch
                     }
 
-                    // Wait for any active ~550ms remote/local dice tumble to land before hopping tile-by-tile
-                    val waitForDiceMs = (latestDiceTumbleUntilMs - android.os.SystemClock.elapsedRealtime())
-                        .coerceIn(0L, 620L)
+                    // Wait briefly for any active dice tumble to finish before hopping (never stall local optimistic taps!)
+                    val waitForDiceMs = if (moveOrigin == FeedbackOrigin.LOCAL && !optKey.isNullOrBlank()) {
+                        0L
+                    } else {
+                        (latestDiceTumbleUntilMs - android.os.SystemClock.elapsedRealtime())
+                            .coerceIn(0L, 480L)
+                    }
                     if (waitForDiceMs > 0L) {
                         kotlinx.coroutines.delay(waitForDiceMs)
                     }
@@ -593,7 +600,12 @@ fun LudoBoardCanvas(
                     }
                     displayedTokens = workingTokens
 
-                    // 1. Animate attacker: unlock leap OR tile hops with 4.dp arc & instant SoundPool/haptics
+                    // 1. Animate attacker: high-arc yard unlock (270ms/14dp) OR smooth weighty tile hops (210ms + 22ms cadence)
+                    val isSeatOfflineAi = action.seat in offlineAiSeats
+                    val unlockDurationMs = if (isSeatOfflineAi) LUDO_AI_UNLOCK_HOP_MS else LUDO_UNLOCK_HOP_MS
+                    val hopDurationMs = if (isSeatOfflineAi) LUDO_AI_HOP_DURATION_MS else LUDO_HOP_DURATION_MS
+                    val hopCadenceMs = if (isSeatOfflineAi) LUDO_AI_HOP_CADENCE_MS else LUDO_HOP_CADENCE_MS
+                    val homeHopDurationMs = if (isSeatOfflineAi) LUDO_AI_HOME_HOP_MS else LUDO_HOME_HOP_MS
                     if (isUnlock) {
                         activeHop = SingleStepHop(
                             seat = action.seat,
@@ -607,7 +619,7 @@ fun LudoBoardCanvas(
                         if (moveOrigin == FeedbackOrigin.LOCAL) GameHaptics.onTileHop(latestView)
                         hopProgress.animateTo(
                             targetValue = 1f,
-                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                            animationSpec = tween(durationMillis = unlockDurationMs, easing = FastOutSlowInEasing)
                         )
                         workingTokens = updateDisplayedTokenStep(
                             workingTokens,
@@ -620,15 +632,6 @@ fun LudoBoardCanvas(
                         contactSquashToken = ActiveStompToken(action.seat, action.tokenIdx)
                         contactSquash.pulse()
                         if (moveOrigin == FeedbackOrigin.LOCAL) GameHaptics.onMajorEvent(latestView)
-                        FeedbackManager.dispatch(
-                            FeedbackEvent(
-                                id = "ludo_unlock_${action.seq}",
-                                kind = FeedbackEventKind.GAME_SPECIAL_LAND,
-                                origin = moveOrigin,
-                                roomId = roomKey,
-                                revision = action.seq
-                            )
-                        )
                     } else {
                         val path = LudoEngine.computeStepPath(action.fromStep, action.toStep)
                         val totalHops = (path.size - 1).coerceAtLeast(1)
@@ -636,6 +639,11 @@ fun LudoBoardCanvas(
                             val stepFrom = path[hopIdx]
                             val stepTo = path[hopIdx + 1]
                             val isFinalHop = hopIdx == totalHops - 1
+                            val stepDurationMs = if (isFinalHop && stepTo == LudoEngine.HOME_STEP) {
+                                homeHopDurationMs
+                            } else {
+                                hopDurationMs
+                            }
                             activeHop = SingleStepHop(
                                 seat = action.seat,
                                 tokenIdx = action.tokenIdx,
@@ -648,7 +656,7 @@ fun LudoBoardCanvas(
                             if (moveOrigin == FeedbackOrigin.LOCAL) GameHaptics.onTileHop(latestView)
                             hopProgress.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)
+                                animationSpec = tween(durationMillis = stepDurationMs, easing = FastOutSlowInEasing)
                             )
                             workingTokens = updateDisplayedTokenStep(
                                 workingTokens,
@@ -657,17 +665,9 @@ fun LudoBoardCanvas(
                                 stepTo
                             )
                             displayedTokens = workingTokens
-                            // Soft step tick on each intermediate tile hop; final hop belongs to landing contact
+                            // Tactile 22ms landing cadence between hops
                             if (!isFinalHop) {
-                                FeedbackManager.dispatch(
-                                    FeedbackEvent(
-                                        id = "ludo_hop_${action.seq}_$hopIdx",
-                                        kind = FeedbackEventKind.GAME_HOP_GRAIN,
-                                        origin = moveOrigin,
-                                        roomId = roomKey,
-                                        revision = action.seq
-                                    )
-                                )
+                                delay(hopCadenceMs)
                             }
                         }
                         activeHop = null
@@ -699,15 +699,6 @@ fun LudoBoardCanvas(
                         if (phase != LudoGamePhase.FINISHED) {
                             GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_HOME, isRemote = moveOrigin != FeedbackOrigin.LOCAL)
                             if (moveOrigin == FeedbackOrigin.LOCAL) GameHaptics.onMajorEvent(latestView)
-                            FeedbackManager.dispatch(
-                                FeedbackEvent(
-                                    id = "ludo_home_${action.seq}",
-                                    kind = FeedbackEventKind.GAME_SPECIAL_LAND,
-                                    origin = moveOrigin,
-                                    roomId = roomKey,
-                                    revision = action.seq
-                                )
-                            )
                         }
                         homeBurstAccent = boardTheme.seatPalette(action.seat).primary
                         homeBurstJob?.cancel()
@@ -724,28 +715,10 @@ fun LudoBoardCanvas(
                         contactSquashToken = ActiveStompToken(action.seat, action.tokenIdx)
                         contactSquash.pulse()
                         if (moveOrigin == FeedbackOrigin.LOCAL) GameHaptics.onLineOrMove(latestView)
-                        FeedbackManager.dispatch(
-                            FeedbackEvent(
-                                id = "ludo_safe_${action.seq}",
-                                kind = FeedbackEventKind.GAME_SPECIAL_LAND,
-                                origin = moveOrigin,
-                                roomId = roomKey,
-                                revision = action.seq
-                            )
-                        )
                     } else if (!isUnlock) {
                         contactSquashToken = ActiveStompToken(action.seat, action.tokenIdx)
                         contactSquash.pulse()
                         if (moveOrigin == FeedbackOrigin.LOCAL) GameHaptics.onLineOrMove(latestView)
-                        FeedbackManager.dispatch(
-                            FeedbackEvent(
-                                id = "ludo_land_${action.seq}",
-                                kind = FeedbackEventKind.GAME_BOARD_LAND,
-                                origin = moveOrigin,
-                                roomId = roomKey,
-                                revision = action.seq
-                            )
-                        )
                     }
                 } else {
                     // Fallback diff animation (handles compacted updates while still staging forward moves BEFORE captures)
@@ -772,13 +745,18 @@ fun LudoBoardCanvas(
                         val (oldS, newS) = range
                         val isCapturer = captureDiffs.isNotEmpty()
                             val seatOrigin = originForSeat(seat)
+                            val fbIsAi = seat in offlineAiSeats
+                            val fbUnlockMs = if (fbIsAi) LUDO_AI_UNLOCK_HOP_MS else LUDO_UNLOCK_HOP_MS
+                            val fbHopMs = if (fbIsAi) LUDO_AI_HOP_DURATION_MS else LUDO_HOP_DURATION_MS
+                            val fbCadenceMs = if (fbIsAi) LUDO_AI_HOP_CADENCE_MS else LUDO_HOP_CADENCE_MS
+                            val fbHomeMs = if (fbIsAi) LUDO_AI_HOME_HOP_MS else LUDO_HOME_HOP_MS
                             if (oldS == LudoEngine.BASE_STEP && newS == LudoEngine.START_STEP) {
                                 activeHop = SingleStepHop(seat, idx, oldS, newS, isUnlock = true)
                                 hopProgress.snapTo(0f)
                                 if (!reducedMotion) {
                                     GameSoundEngine.playTokenHop(0, isRemote = seatOrigin != FeedbackOrigin.LOCAL)
                                     if (seatOrigin == FeedbackOrigin.LOCAL) GameHaptics.onTileHop(latestView)
-                                    hopProgress.animateTo(1f, tween(durationMillis = 200, easing = FastOutSlowInEasing))
+                                    hopProgress.animateTo(1f, tween(durationMillis = fbUnlockMs, easing = FastOutSlowInEasing))
                                 }
                                 working = updateDisplayedTokenStep(working, seat, idx, newS)
                                 displayedTokens = working
@@ -786,40 +764,41 @@ fun LudoBoardCanvas(
                                 contactSquashToken = ActiveStompToken(seat, idx)
                                 contactSquash.pulse()
                                 if (seatOrigin == FeedbackOrigin.LOCAL) GameHaptics.onMajorEvent(latestView)
-                                FeedbackManager.dispatch(
-                                    FeedbackEvent(
-                                        id = "ludo_fb_unlock_$canonicalActionSeq",
-                                        kind = FeedbackEventKind.GAME_SPECIAL_LAND,
-                                        origin = seatOrigin,
-                                        roomId = roomKey,
-                                        revision = canonicalActionSeq
-                                    )
-                                )
-                            } else if (oldS >= LudoEngine.START_STEP && newS > oldS && (newS - oldS) <= 6) {
+                            } else if ((oldS == LudoEngine.BASE_STEP && newS in (LudoEngine.START_STEP + 1)..12) ||
+                                (oldS >= LudoEngine.START_STEP && newS > oldS && (newS - oldS) <= 12)
+                            ) {
+                                val hopStart = if (oldS == LudoEngine.BASE_STEP) LudoEngine.START_STEP else oldS
                                 if (!reducedMotion) {
-                                    for (s in oldS until newS) {
-                                        val fbHopIdx = s - oldS
+                                    if (oldS == LudoEngine.BASE_STEP) {
+                                        activeHop = SingleStepHop(seat, idx, oldS, LudoEngine.START_STEP, isUnlock = true)
+                                        hopProgress.snapTo(0f)
+                                        GameSoundEngine.playTokenHop(0, isRemote = seatOrigin != FeedbackOrigin.LOCAL)
+                                        if (seatOrigin == FeedbackOrigin.LOCAL) GameHaptics.onTileHop(latestView)
+                                        hopProgress.animateTo(1f, tween(durationMillis = fbUnlockMs, easing = FastOutSlowInEasing))
+                                        working = updateDisplayedTokenStep(working, seat, idx, LudoEngine.START_STEP)
+                                        displayedTokens = working
+                                        delay(fbCadenceMs)
+                                    }
+                                    for (s in hopStart until newS) {
+                                        val fbHopIdx = s - hopStart
+                                        val isFinalFallbackHop = s == newS - 1
+                                        val stepMs = if (isFinalFallbackHop && s + 1 == LudoEngine.HOME_STEP) {
+                                            fbHomeMs
+                                        } else {
+                                            fbHopMs
+                                        }
                                         activeHop = SingleStepHop(seat, idx, s, s + 1, isUnlock = false)
                                         hopProgress.snapTo(0f)
                                         GameSoundEngine.playTokenHop(fbHopIdx, isRemote = seatOrigin != FeedbackOrigin.LOCAL)
                                         if (seatOrigin == FeedbackOrigin.LOCAL) GameHaptics.onTileHop(latestView)
                                         hopProgress.animateTo(
                                             targetValue = 1f,
-                                            animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)
+                                            animationSpec = tween(durationMillis = stepMs, easing = FastOutSlowInEasing)
                                         )
                                         working = updateDisplayedTokenStep(working, seat, idx, s + 1)
                                         displayedTokens = working
-                                        val isFinalFallbackHop = s == newS - 1
                                         if (!isFinalFallbackHop) {
-                                            FeedbackManager.dispatch(
-                                                FeedbackEvent(
-                                                    id = "ludo_fb_hop_${canonicalActionSeq}_$s",
-                                                    kind = FeedbackEventKind.GAME_HOP_GRAIN,
-                                                    origin = seatOrigin,
-                                                    roomId = roomKey,
-                                                    revision = canonicalActionSeq
-                                                )
-                                            )
+                                            delay(fbCadenceMs)
                                         }
                                     }
                                     activeHop = null
@@ -833,15 +812,6 @@ fun LudoBoardCanvas(
                                     if (phase != LudoGamePhase.FINISHED) {
                                         GameSoundEngine.play(GameSoundEngine.GameSfxCue.TOKEN_HOME, isRemote = seatOrigin != FeedbackOrigin.LOCAL)
                                         if (seatOrigin == FeedbackOrigin.LOCAL) GameHaptics.onMajorEvent(latestView)
-                                        FeedbackManager.dispatch(
-                                            FeedbackEvent(
-                                                id = "ludo_fb_home_$canonicalActionSeq",
-                                                kind = FeedbackEventKind.GAME_SPECIAL_LAND,
-                                                origin = seatOrigin,
-                                                roomId = roomKey,
-                                                revision = canonicalActionSeq
-                                            )
-                                        )
                                     }
                                     homeBurstAccent = boardTheme.seatPalette(seat).primary
                                     homeBurstJob?.cancel()
@@ -858,17 +828,6 @@ fun LudoBoardCanvas(
                                     contactSquashToken = ActiveStompToken(seat, idx)
                                     contactSquash.pulse()
                                     if (seatOrigin == FeedbackOrigin.LOCAL) GameHaptics.onLineOrMove(latestView)
-                                    val landedGlobal = LudoEngine.toGlobalOuterIndex(seat, newS)
-                                    val isStar = landedGlobal != null && landedGlobal in LudoEngine.STAR_GLOBAL_INDICES
-                                    FeedbackManager.dispatch(
-                                        FeedbackEvent(
-                                            id = "ludo_fb_land_$canonicalActionSeq",
-                                            kind = if (isStar) FeedbackEventKind.GAME_SPECIAL_LAND else FeedbackEventKind.GAME_BOARD_LAND,
-                                            origin = seatOrigin,
-                                            roomId = roomKey,
-                                            revision = canonicalActionSeq
-                                        )
-                                    )
                                 }
                             }
                     }
@@ -1015,7 +974,8 @@ fun LudoBoardCanvas(
                 }
             }
 
-            val fourDpPx = with(density) { 4.dp.toPx() }
+            val hopArcHeightPx = with(density) { 10.dp.toPx() }
+            val unlockArcHeightPx = with(density) { 14.dp.toPx() }
             val stationaryPlacements = remember(
                 displayedTokens,
                 seatsToRender,
@@ -1046,7 +1006,7 @@ fun LudoBoardCanvas(
                         contactShadowScale = 1f,
                         cellPx = cellPx,
                         isClassicArena = isClassicArena,
-                        fourDpPx = fourDpPx,
+                        fourDpPx = hopArcHeightPx,
                         includeDynamicOverlays = false
                     )
                 } else {
@@ -1096,7 +1056,6 @@ fun LudoBoardCanvas(
                             }
                             if (bestTokenIdx != null) {
                                 GameHaptics.onLineOrMove(latestView)
-                                FeedbackManager.dispatchUi(FeedbackEventKind.GAME_TOKEN_SELECT)
                                 latestOnTokenTapped(bestTokenIdx)
                                 return@detectTapGestures
                             }
@@ -1111,7 +1070,6 @@ fun LudoBoardCanvas(
                                     }
                                     if (firstBaseIdx != null) {
                                         GameHaptics.onLineOrMove(latestView)
-                                        FeedbackManager.dispatchUi(FeedbackEventKind.GAME_TOKEN_SELECT)
                                         latestOnTokenTapped(firstBaseIdx)
                                     }
                                 } else if (latestDiceValue in 1..5) {
@@ -1628,7 +1586,6 @@ fun LudoBoardCanvas(
                                         indication = null
                                     ) {
                                         GameHaptics.onLineOrMove(latestView)
-                                        FeedbackManager.dispatchUi(FeedbackEventKind.GAME_TOKEN_SELECT)
                                         latestOnTokenTapped(tokenIdx)
                                     }
                                     .semantics {
@@ -1655,9 +1612,9 @@ fun LudoBoardCanvas(
                             0f
                         }
                         val tokenZ = when {
-                            isSelectable -> 20f + yDepthBias * 0.5f
-                            isSquashTarget || isVictimFlashTarget -> 16f + yDepthBias * 0.3f
-                            else -> 6f + yDepthBias + placement.stackOrder * 0.1f
+                            isSelectable -> 24f + yDepthBias * 0.5f
+                            isSquashTarget || isVictimFlashTarget -> 18f + yDepthBias * 0.3f
+                            else -> 10f + yDepthBias + placement.stackOrder * 0.1f
                         }
                         val tokenInteraction = remember { MutableInteractionSource() }
                         val tokenModifier = Modifier
@@ -1685,7 +1642,6 @@ fun LudoBoardCanvas(
                             ) {
                                 if (isSelectable) {
                                     GameHaptics.onLineOrMove(latestView)
-                                    FeedbackManager.dispatchUi(FeedbackEventKind.GAME_TOKEN_SELECT)
                                 }
                                 latestOnTokenTapped(placement.tokenIdx)
                             }
@@ -1767,14 +1723,15 @@ fun LudoBoardCanvas(
                         val tiltSign = if (toOffset.x >= fromOffset.x) 1f else -1f
                         fun hopScaleNow(): Float {
                             val t = hopProgress.value.coerceIn(0f, 1f)
-                            val p = (4f * t * (1f - t)).coerceIn(0f, 1f)
-                            return 1.0f + 0.18f * p
+                            val arc = sin(t * PI).toFloat().coerceIn(0f, 1f)
+                            return 1.0f + 0.22f * arc
                         }
                         fun hopLiftFracNow(): Float {
                             val t = hopProgress.value.coerceIn(0f, 1f)
-                            return (4f * t * (1f - t)).coerceIn(0f, 1f)
+                            return sin(t * PI).toFloat().coerceIn(0f, 1f)
                         }
-                        fun hopLiftPxNow(): Float = hopLiftFracNow() * fourDpPx
+                        val peakArcPx = if (hop.isUnlock) unlockArcHeightPx else hopArcHeightPx
+                        fun hopLiftPxNow(): Float = hopLiftFracNow() * peakArcPx
                         fun hopTiltNow(): Float = hopLiftFracNow() * 3f * tiltSign
 
                         val movingModifier = Modifier
@@ -1785,7 +1742,7 @@ fun LudoBoardCanvas(
                                 IntOffset((cx - halfTouchPx).roundToInt(), (cy - halfTouchPx).roundToInt())
                             }
                             .size(tokenTouchDp)
-                            .zIndex(22f)
+                            .zIndex(28f)
 
                         if (isClassicArena) {
                             ClassicArenaPawnPiece(
@@ -1851,6 +1808,8 @@ fun LudoBoardCanvas(
                             transformGridOffset(toPt.colF, toPt.rowF, rotationSteps, cellPx)
                         }
                         fun retreatAlphaNow(): Float = 0.25f + 0.75f * captureReturnProgress.value.coerceIn(0f, 1f)
+                        fun retreatLiftFracNow(): Float = sin(captureReturnProgress.value.coerceIn(0f, 1f) * PI).toFloat().coerceIn(0f, 1f)
+                        fun retreatLiftPxNow(): Float = retreatLiftFracNow() * unlockArcHeightPx
 
                         val retreatModifier = Modifier
                             .offset {
@@ -1860,7 +1819,7 @@ fun LudoBoardCanvas(
                                 IntOffset((cx - halfTouchPx).roundToInt(), (cy - halfTouchPx).roundToInt())
                             }
                             .size(tokenTouchDp)
-                            .zIndex(28f)
+                            .zIndex(32f)
 
                         if (isClassicArena) {
                             ClassicArenaPawnPiece(
@@ -1881,7 +1840,9 @@ fun LudoBoardCanvas(
                                 shimmerProgress = shimmerProgress,
                                 hoverBobMaxPx = classicHoverBobMaxPx,
                                 modifier = retreatModifier,
-                                alphaProvider = ::retreatAlphaNow
+                                alphaProvider = ::retreatAlphaNow,
+                                liftPxProvider = ::retreatLiftPxNow,
+                                liftFractionProvider = ::retreatLiftFracNow
                             )
                         } else {
                             LudoPawnPiece(
@@ -1903,7 +1864,9 @@ fun LudoBoardCanvas(
                                 ringRotationDeg = ringRotationDeg,
                                 hoverBobMaxPx = hoverBobMaxPx,
                                 modifier = retreatModifier,
-                                alphaProvider = ::retreatAlphaNow
+                                alphaProvider = ::retreatAlphaNow,
+                                liftPxProvider = ::retreatLiftPxNow,
+                                liftFractionProvider = ::retreatLiftFracNow
                             )
                         }
                     }
@@ -1934,7 +1897,7 @@ fun LudoBoardCanvas(
                                 val clampedY = (center.y - floatUpPx).coerceIn(8f, (boardWidthPx - 48f).coerceAtLeast(8f))
                                 IntOffset(clampedX.roundToInt(), clampedY.roundToInt())
                             }
-                            .zIndex(32f)
+                            .zIndex(36f)
                             .graphicsLayer {
                                 val p = impactProgress.value.coerceIn(0f, 1f)
                                 alpha = when {
@@ -2107,14 +2070,15 @@ private fun LudoPawnPiece(
                 }
             }
 
-            // Dynamic Ground Shadow: tightens 20% at contact & shrinks/softens when lifted
-            val shadowScale = (1.0f - 0.35f * effectiveLiftFraction()).coerceIn(0.65f, 1f) * sMult
-            val shadowAlphaMul = ((1.0f - 0.56f * effectiveLiftFraction()).coerceIn(0.32f, 1f)) * a
-            val shadowShiftY = (totalLiftPx() * 0.14f).coerceAtMost(cellPx * 0.26f)
+            // Dynamic Ground Shadow: stays grounded on board plane, softens 0.34f -> 0.16f and shrinks slightly at peak
+            val liftFrac = effectiveLiftFraction().coerceIn(0f, 1f)
+            val shadowScale = (1.0f - 0.24f * liftFrac).coerceIn(0.76f, 1f) * sMult
+            val groundShadowAlpha = (0.34f - 0.18f * liftFrac) * a
+            val shadowShiftY = (totalLiftPx() * 0.10f).coerceAtMost(cellPx * 0.22f)
 
             if (isClassicArena) {
                 drawOval(
-                    color = Color.Black.copy(alpha = 0.36f * shadowAlphaMul),
+                    color = Color.Black.copy(alpha = groundShadowAlpha),
                     topLeft = Offset(
                         center.x - radius * 0.84f * shadowScale,
                         center.y + radius * 0.44f + shadowShiftY
@@ -2122,6 +2086,7 @@ private fun LudoPawnPiece(
                     size = Size(radius * 1.68f * shadowScale, radius * 0.54f * shadowScale)
                 )
             } else {
+                val shadowAlphaMul = (groundShadowAlpha / 0.34f).coerceIn(0.32f, 1f)
                 // Soft ambient oval shadow
                 drawOval(
                     color = Color.Black.copy(alpha = 0.28f * shadowAlphaMul),
@@ -2727,6 +2692,15 @@ private fun DrawScope.drawStaticBoardGeometry(
         )
         drawPath(
             path = arrowPath,
+            color = Color.Black.copy(alpha = 0.28f),
+            style = Stroke(
+                width = cell * 0.165f,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+        drawPath(
+            path = arrowPath,
             color = Color.White,
             style = Stroke(
                 width = cell * 0.118f,
@@ -2754,7 +2728,16 @@ private fun DrawScope.drawStaticBoardGeometry(
         )
         drawPath(
             path = entryArrow,
-            color = pal.primary.copy(alpha = if (theme.isDarkBoard) 0.92f else 0.88f),
+            color = Color.Black.copy(alpha = if (theme.isDarkBoard) 0.45f else 0.22f),
+            style = Stroke(
+                width = cell * 0.155f,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+        drawPath(
+            path = entryArrow,
+            color = pal.primary.copy(alpha = if (theme.isDarkBoard) 0.94f else 0.92f),
             style = Stroke(
                 width = cell * 0.105f,
                 cap = StrokeCap.Round,
@@ -3049,7 +3032,7 @@ private fun computeTokenVisualPlacements(
         val toOffset = transformGridOffset(toPt.colF, toPt.rowF, rotationSteps, cellPx)
         val x = fromOffset.x + (toOffset.x - fromOffset.x) * t
         val y = fromOffset.y + (toOffset.y - fromOffset.y) * t
-        val parabolic = (4f * t * (1f - t)).coerceIn(0f, 1f)
+        val parabolic = sin(t * PI).toFloat().coerceIn(0f, 1f)
         val arcHeight = fourDpPx
         val tiltSign = if (toOffset.x >= fromOffset.x) 1f else -1f
         result.add(
@@ -3057,7 +3040,7 @@ private fun computeTokenVisualPlacements(
                 seat = hop.seat,
                 tokenIdx = hop.tokenIdx,
                 center = Offset(x, y),
-                scale = 1.0f + 0.18f * parabolic,
+                scale = 1.0f + 0.22f * parabolic,
                 liftPx = parabolic * arcHeight,
                 liftFraction = parabolic,
                 hopTiltDeg = parabolic * 3f * tiltSign,

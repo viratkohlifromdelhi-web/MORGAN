@@ -1076,3 +1076,35 @@ test("Only the super admin publishes approved releases and members can read them
   await assertFails(member.update({ isMandatory: true }));
   await assertFails(testEnv.unauthenticatedContext().firestore().doc(path).get());
 });
+
+test("Location history entries are private to owner/inspector, validated, and immutable", async () => {
+  const superAdminUid = "jbycNE0K3rT07ZJvW8fksmkRyUz2";
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(superAdminUid).firestore();
+  const locPath = `users/${ALICE_UID}/locations/loc_1`;
+  const validEntry = {
+    latitude: 19.076,
+    longitude: 72.8777,
+    city: "Mumbai",
+    source: "foreground",
+    recordedAtMs: Date.now() - 1000,
+    recordedAt: pastDate(1000),
+  };
+
+  // Alice can write her own valid entry
+  await assertSucceeds(aliceDb.doc(locPath).set(validEntry));
+  // Owner and super admin can read it; Bob cannot
+  await assertSucceeds(aliceDb.doc(locPath).get());
+  await assertSucceeds(adminDb.doc(locPath).get());
+  await assertFails(bobDb.doc(locPath).get());
+  // Bob cannot write into Alice's locations
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/locations/loc_bob`).set(validEntry));
+  // Reject invalid coordinates, secrets, and extra fields
+  await assertFails(aliceDb.doc(`users/${ALICE_UID}/locations/loc_bad_lat`).set({ ...validEntry, latitude: 120 }));
+  await assertFails(aliceDb.doc(`users/${ALICE_UID}/locations/loc_secret`).set({ ...validEntry, password: "nope" }));
+  // Entries are immutable to regular users
+  await assertFails(aliceDb.doc(locPath).update({ city: "Tampered" }));
+  await assertFails(aliceDb.doc(locPath).delete());
+});
+

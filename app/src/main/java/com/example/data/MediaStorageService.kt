@@ -10,7 +10,6 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -44,35 +43,31 @@ data class GifItem(
 }
 
 class MediaStorageService {
-    private suspend fun storageToken(): String = if (!BuildConfig.FIREBASE_STORAGE_AUTH) supabasePublishableKey else FirebaseProvider.getAuth().getOrThrow()
-        .currentUser?.getIdToken(false)?.await()?.token?.takeIf { it.isNotBlank() }
-        ?: error("Sign in to manage media")
+    private suspend fun storageToken(): String {
+        if (!BuildConfig.FIREBASE_STORAGE_AUTH) return supabasePublishableKey
+        return FirebaseProvider.getAuth().getOrThrow()
+            .currentUser?.getIdToken(false)?.await()?.token?.trim()?.takeIf { it.isNotBlank() }
+            ?: error("Sign in to manage media")
+    }
+
+    fun storageAuthModeLabel(): String =
+        if (BuildConfig.FIREBASE_STORAGE_AUTH) "firebase_jwt" else "supabase_publishable_key"
 
     private fun ownerFolder(): String = FirebaseProvider.getAuth().getOrThrow().currentUser?.uid
         ?: error("Sign in to upload media")
 
 
-    private val client = OkHttpClient.Builder()
+    private val client = MorganHttpClient.base.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
     private val supabaseUrl: String
-        get() = BuildConfig.SUPABASE_URL
-            .trim()
-            .trimEnd('/')
-            .let { if (it.isBlank() || it == "YOUR_SUPABASE_URL") DEFAULT_SUPABASE_URL else it }
+        get() = SupabaseConfig.url()
 
     private val supabasePublishableKey: String
-        get() {
-            val fromConfig = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim()
-            return if (fromConfig.isBlank() || fromConfig == PLACEHOLDER_SUPABASE_KEY) {
-                DEFAULT_SUPABASE_PUBLISHABLE_KEY
-            } else {
-                fromConfig
-            }
-        }
+        get() = SupabaseConfig.publishableKey()
 
     val b2PresignUrl: String
         get() = BuildConfig.B2_PRESIGN_URL.trim().let { raw ->
@@ -347,6 +342,62 @@ class MediaStorageService {
     }
 
     /**
+     * Requests deletion of a Backblaze B2 object through the configured `B2_PRESIGN_URL` backend
+     * (`POST { action: "delete", objectPath, publicUrl }` with Firebase ID token).
+     * Returns failure gracefully when `B2_PRESIGN_URL` is unset or does not implement deletes yet.
+     */
+    suspend fun deleteVaultTrackFromBackblaze(
+        objectPath: String,
+        publicUrl: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            if (!isBackblazeConfigured) {
+                return@withContext Result.failure(IllegalStateException("Backblaze B2 presign endpoint not configured"))
+            }
+            val cleanPath = objectPath.trim().trimStart('/')
+            if (cleanPath.isBlank() || cleanPath.split('/').any { it == ".." || it == "." }) {
+                return@withContext Result.failure(IllegalArgumentException("Invalid Backblaze object path"))
+            }
+            val authUser = FirebaseProvider.getAuth().getOrNull()?.currentUser ?: Firebase.auth.currentUser
+                ?: return@withContext Result.failure(IllegalStateException("Sign in to delete Backblaze media"))
+            val idToken = authUser.getIdToken(false).await()?.token?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: return@withContext Result.failure(IllegalStateException("Missing Firebase auth token"))
+
+            val payload = JSONObject().apply {
+                put("action", "delete")
+                put("objectPath", cleanPath)
+                if (publicUrl.startsWith("https://", ignoreCase = true)) {
+                    put("publicUrl", publicUrl.trim())
+                }
+                put("chatId", "music_vault")
+            }.toString()
+
+            val req = Request.Builder()
+                .url(b2PresignUrl)
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                .addHeader("Authorization", "Bearer $idToken")
+                .addHeader("Content-Type", "application/json")
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful || resp.code == 404) {
+                    Result.success(Unit)
+                } else {
+                    val body = resp.body?.string()?.take(200).orEmpty()
+                    Log.w(TAG, "Backblaze B2 delete HTTP ${resp.code} for $cleanPath: $body")
+                    Result.failure(IllegalStateException("Backblaze B2 delete HTTP ${resp.code}"))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Backblaze B2 delete failed for $objectPath: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Uploads a compressed group icon directly to Supabase Storage (`bucket = "chat"`)
      * at `group_icons/${chatId}_${timestamp}.jpg`.
      */
@@ -418,9 +469,13 @@ class MediaStorageService {
                 val afterMarker = raw.substring(idx + marker.length)
                 val withoutQuery = afterMarker.substringBefore("?").substringBefore("#").trim('/')
                 if (withoutQuery.isNotBlank()) {
-                    return runCatching {
+                    val decoded = runCatching {
                         java.net.URLDecoder.decode(withoutQuery, "UTF-8")
-                    }.getOrDefault(withoutQuery)
+                    }.getOrDefault(withoutQuery).trimStart('/')
+                    if (decoded.isBlank() || decoded.split('/').any { it == ".." || it == "." }) {
+                        return null
+                    }
+                    return decoded
                 }
             }
         }
@@ -525,12 +580,12 @@ class MediaStorageService {
                 if (response.isSuccessful) {
                     SupabaseCheckResult(
                         isReachable = true,
-                        detail = "HTTP ${response.code} OK | bucket='$SUPABASE_BUCKET' @ $supabaseUrl"
+                        detail = "HTTP ${response.code} OK | bucket='$SUPABASE_BUCKET' | auth=${storageAuthModeLabel()} @ $supabaseUrl"
                     )
                 } else {
                     SupabaseCheckResult(
                         isReachable = false,
-                        detail = "HTTP ${response.code} on $listEndpoint | body=$rawBody"
+                        detail = "HTTP ${response.code} on $listEndpoint (auth=${storageAuthModeLabel()}) | body=$rawBody"
                     )
                 }
             }
@@ -700,12 +755,8 @@ class MediaStorageService {
     companion object {
         private const val TAG = "MediaStorageService"
         private const val SUPABASE_BUCKET = "chat"
-        private const val DEFAULT_SUPABASE_URL = "https://tjzgdzsasqrqukgmacho.supabase.co"
-        private const val PLACEHOLDER_SUPABASE_KEY = "YOUR_SUPABASE_PUBLISHABLE_KEY"
         private const val PLACEHOLDER_B2_PRESIGN_URL = "YOUR_B2_PRESIGN_URL"
         private const val PLACEHOLDER_GIPHY_KEY = "YOUR_GIPHY_API_KEY"
-        private const val DEFAULT_SUPABASE_PUBLISHABLE_KEY =
-            "sb_publishable_GiLSel7MhyJbEk4JqFGGnQ_hWskzdod"
 
         const val HEAVY_FILE_THRESHOLD_BYTES = 5L * 1024L * 1024L // 5 MB
         const val MAX_SUPABASE_VIDEO_BYTES = 25L * 1024L * 1024L // 25 MB

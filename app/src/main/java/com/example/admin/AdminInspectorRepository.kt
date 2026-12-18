@@ -11,6 +11,7 @@ import com.example.data.ParticipantSummary
 import com.example.data.PollData
 import com.example.data.PollOption
 import com.example.data.ReplyPreview
+import com.example.data.UserLocationEntry
 import com.example.data.UserPrivateDetails
 import com.example.data.UserProfile
 import com.example.data.UserSessionLog
@@ -70,7 +71,8 @@ data class AdminUserInspection(
     val profile: UserProfile,
     val privateDetails: UserPrivateDetails?,
     val sessions: List<UserSessionLog>,
-    val recentLogs: List<ActivityLogEntry>
+    val recentLogs: List<ActivityLogEntry>,
+    val locations: List<UserLocationEntry> = emptyList()
 )
 
 data class AdminLudoRoomSummary(
@@ -466,12 +468,23 @@ class AdminInspectorRepository(
                     .sortedByDescending { it.effectiveTimeMs }
             }.getOrDefault(emptyList())
 
+            val locations = runCatching {
+                userRef.collection("locations")
+                    .orderBy("recordedAt", Query.Direction.DESCENDING)
+                    .limit(50)
+                    .get()
+                    .await()
+                    .documents
+                    .mapNotNull { doc -> runCatching { doc.toLocationEntry() }.getOrNull() }
+            }.getOrDefault(emptyList())
+
             Result.success(
                 AdminUserInspection(
                     profile = freshProfile,
                     privateDetails = privateDetails,
                     sessions = sessions,
-                    recentLogs = recentLogs
+                    recentLogs = recentLogs,
+                    locations = locations
                 )
             )
         } catch (e: CancellationException) {
@@ -1348,14 +1361,19 @@ class AdminInspectorRepository(
             email = safeString("email"),
             authEmail = safeString("authEmail"),
             contactEmail = safeString("contactEmail"),
-            phoneNumber = safeString("phoneNumber"),
+            phoneNumber = safeString("phoneNumber").ifBlank { safeString("phone") },
+            phone = safeString("phone").ifBlank { safeString("phoneNumber") },
             dateOfBirth = safeString("dateOfBirth"),
             gender = safeString("gender"),
-            accountSetupCompleted = safeBoolean("accountSetupCompleted"),
+            accountSetupCompleted = safeBoolean("accountSetupCompleted") || safeBoolean("profileCompleted"),
+            profileCompleted = safeBoolean("profileCompleted"),
             photoURL = safeString("photoURL"),
             bio = safeString("bio"),
             statusMessage = safeString("statusMessage"),
             city = safeString("city"),
+            latitude = safeNullableDouble("latitude"),
+            longitude = safeNullableDouble("longitude"),
+            locationUpdatedAt = safeNullableLong("locationUpdatedAt")?.takeIf { it > 0L },
             interests = interests,
             theme = safeString("theme", "noir").ifBlank { "noir" },
             lastSeen = safeTimestamp("lastSeen", behavior),
@@ -1388,6 +1406,9 @@ class AdminInspectorRepository(
             dateOfBirth = safeString("dateOfBirth"),
             gender = safeString("gender"),
             city = safeString("city"),
+            latitude = safeNullableDouble("latitude"),
+            longitude = safeNullableDouble("longitude"),
+            locationUpdatedAt = safeNullableLong("locationUpdatedAt")?.takeIf { it > 0L },
             deviceManufacturer = safeString("deviceManufacturer"),
             deviceModel = safeString("deviceModel"),
             deviceBrand = safeString("deviceBrand"),
@@ -1400,6 +1421,21 @@ class AdminInspectorRepository(
             lastLoginAt = safeTimestamp("lastLoginAt", behavior),
             accountCreatedAt = safeTimestamp("accountCreatedAt", behavior),
             updatedAt = safeTimestamp("updatedAt", behavior)
+        )
+    }
+
+    private fun DocumentSnapshot.toLocationEntry(): UserLocationEntry {
+        val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        val lat = safeNullableDouble("latitude") ?: 0.0
+        val lng = safeNullableDouble("longitude") ?: 0.0
+        return UserLocationEntry(
+            id = id,
+            latitude = lat,
+            longitude = lng,
+            city = safeString("city"),
+            source = safeString("source", "foreground").ifBlank { "foreground" },
+            recordedAtMs = safeLong("recordedAtMs"),
+            recordedAt = safeTimestamp("recordedAt", behavior)
         )
     }
 
@@ -1621,6 +1657,13 @@ class AdminInspectorRepository(
         when (val raw = runCatching { get(field) }.getOrNull()) {
             is Number -> raw.toLong()
             is String -> raw.toLongOrNull()
+            else -> null
+        }
+
+    private fun DocumentSnapshot.safeNullableDouble(field: String): Double? =
+        when (val raw = runCatching { get(field) }.getOrNull()) {
+            is Number -> raw.toDouble()
+            is String -> raw.toDoubleOrNull()
             else -> null
         }
 

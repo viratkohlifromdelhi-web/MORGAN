@@ -412,7 +412,8 @@ data class SnakesUiState(
     val isChatOpen: Boolean = false,
     val unreadChatCount: Int = 0,
     val localThemeOverride: SnakesBoardTheme? = null,
-    val toastMessage: String? = null
+    val toastMessage: String? = null,
+    val serverTimeOffsetMs: Long = 0L
 ) {
     val effectiveTheme: SnakesBoardTheme
         get() = localThemeOverride ?: room?.meta?.boardTheme ?: SnakesBoardTheme.CLASSIC_MINT

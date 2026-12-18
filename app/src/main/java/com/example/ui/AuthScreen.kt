@@ -37,9 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -73,7 +71,6 @@ import com.example.data.AuthOutcome
 import com.example.data.ChatSchemaConstants
 import com.example.data.FeedbackManager
 import com.example.data.FirebaseProvider
-import com.example.data.ThemeMode
 import com.example.data.UserIdAuthService
 import com.example.ui.components.MorganLogoBadge
 import com.example.ui.components.MorganPillButton
@@ -89,8 +86,6 @@ private enum class AuthTab {
 
 @Composable
 fun AuthScreen(
-    themeMode: ThemeMode,
-    onCycleTheme: () -> Unit,
     forcedSignOutMessage: String? = null,
     onDismissForcedMessage: () -> Unit = {},
     onAuthSuccess: (uid: String, isNewSignup: Boolean) -> Unit,
@@ -190,10 +185,10 @@ fun AuthScreen(
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
-            // Top bar: Real Morgan adaptive app icon badge on left + Espresso/Oat theme pill on right
+            // Top bar: Real Morgan adaptive app icon badge on left
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
@@ -210,34 +205,6 @@ fun AuthScreen(
                         ),
                         color = colors.textSecondary
                     )
-                }
-
-                Surface(
-                    onClick = {
-                        FeedbackManager.playUiTap()
-                        onCycleTheme()
-                    },
-                    shape = CircleShape,
-                    color = colors.surfaceElevated,
-                    modifier = Modifier.testTag("auth_theme_toggle")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (colors.isDark) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                            contentDescription = "Switch appearance",
-                            tint = colors.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = themeMode.displayLabel,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.textPrimary
-                        )
-                    }
                 }
             }
 
