@@ -1,14 +1,23 @@
 {
-  "versionCode": 134,
+  "versionCode": 143,
   "versionName": "2.17",
-  "fileName": "Morgan-v2.17-b134.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-134/Morgan-v2.17-b134.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-134/Morgan-v2.17-b134.apk",
+  "fileName": "Morgan-v2.17-b143.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-143/Morgan-v2.17-b143.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-143/Morgan-v2.17-b143.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(ui): add gyro parallax and enhance media preview overlays\n\nRefine edge-to-edge window setup, enable gyro parallax effects across UI panes and headers, and integrate media preview overlays into the conversation workflow.",
-  "publishedAt": "2026-12-18T15:25:44Z",
-  "publishedAtIst": "18 Dec 2026, 08:55 PM IST",
+  "releaseNotes": "feat(admin): add location inspection and live game overview\n\nOptimize auth token validation on startup and integrate location tracking entries into the admin inspector repository along with a comprehensive live games overview in the admin panel.",
+  "publishedAt": "2026-12-18T21:46:49Z",
+  "publishedAtIst": "19 Dec 2026, 03:16 AM IST",
   "history": [
+    {
+      "versionName": "2.17",
+      "versionCode": 143,
+      "fileName": "Morgan-v2.17-b143.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-143/Morgan-v2.17-b143.apk",
+      "timestampIso": "2026-12-18T21:46:49Z",
+      "timestampIst": "19 Dec 2026, 03:16 AM IST",
+      "summary": "feat(admin): add location inspection and live game overview\n\nOptimize auth token validation on startup and integrate location tracking entries into the admin inspector repository along with a comprehensive live games overview in the admin panel."
+    },
     {
       "versionName": "2.17",
       "versionCode": 134,
