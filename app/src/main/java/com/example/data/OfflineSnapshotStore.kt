@@ -920,15 +920,23 @@ object OfflineSnapshotStore {
                 "chessStats",
                 JSONObject().apply {
                     put("elo", cs.eloRating)
+                    put("rd", cs.ratingDeviation)
+                    put("vol", cs.ratingVolatility)
+                    put("pk", cs.peakElo)
                     put("gp", cs.gamesPlayed)
                     put("w", cs.wins)
                     put("d", cs.draws)
                     put("l", cs.losses)
                     put("aa", cs.avgAccuracyPercent)
                     put("tas", cs.totalAccuracySum)
+                    put("acl", cs.avgCentipawnLoss)
                     put("br", cs.brilliantMoves)
                     put("gr", cs.greatMoves)
                     put("be", cs.bestMoves)
+                    put("in", cs.inaccuracies)
+                    put("ms", cs.mistakes)
+                    put("mi", cs.misses)
+                    put("bl", cs.blunders)
                     put("lm", cs.lastRecordedMatchId)
                     put(
                         "rm",
@@ -944,12 +952,25 @@ object OfflineSnapshotStore {
                                         put("sd", m.mySide)
                                         put("tc", m.timeControl)
                                         put("ac", m.accuracyPercent)
+                                        put("oac", m.opponentAccuracyPercent)
                                         put("br", m.brilliantMoves)
                                         put("gr", m.greatMoves)
                                         put("be", m.bestMoves)
+                                        put("gd", m.goodMoves)
+                                        put("in", m.inaccuracies)
+                                        put("ms", m.mistakes)
+                                        put("mi", m.misses)
+                                        put("bl", m.blunders)
+                                        put("acl", m.avgCentipawnLoss)
+                                        put("eco", m.openingEco)
+                                        put("op", m.openingName)
+                                        put("src", m.analysisSource)
+                                        put("rd", m.ratingDeviationAfter)
                                         put("ed", m.eloDelta)
                                         put("ea", m.eloAfter)
                                         put("mc", m.moveCount)
+                                        put("mv", JSONArray(m.movesSan.take(160)))
+                                        put("ec", JSONArray(m.evalCurveWhiteWinPct.take(161)))
                                         put("at", m.playedAtMs)
                                     }
                                 )
@@ -1030,6 +1051,22 @@ object OfflineSnapshotStore {
                 if (rmArr != null) {
                     for (i in 0 until rmArr.length()) {
                         val m = rmArr.optJSONObject(i) ?: continue
+                        val mvArr = m.optJSONArray("mv")
+                        val mvList = buildList {
+                            if (mvArr != null) {
+                                for (j in 0 until mvArr.length().coerceAtMost(160)) {
+                                    mvArr.optString(j).takeIf { it.isNotBlank() }?.let { add(it) }
+                                }
+                            }
+                        }
+                        val ecArr = m.optJSONArray("ec")
+                        val ecList = buildList {
+                            if (ecArr != null) {
+                                for (j in 0 until ecArr.length().coerceAtMost(161)) {
+                                    add(ecArr.optInt(j, 50))
+                                }
+                            }
+                        }
                         add(
                             ChessMatchSummary(
                                 matchId = m.optString("id"),
@@ -1040,29 +1077,51 @@ object OfflineSnapshotStore {
                                 mySide = m.optString("sd", "WHITE"),
                                 timeControl = m.optString("tc", "5 min"),
                                 accuracyPercent = m.optInt("ac", 0),
+                                opponentAccuracyPercent = m.optInt("oac", 0),
                                 brilliantMoves = m.optInt("br", 0),
                                 greatMoves = m.optInt("gr", 0),
                                 bestMoves = m.optInt("be", 0),
+                                goodMoves = m.optInt("gd", 0),
+                                inaccuracies = m.optInt("in", 0),
+                                mistakes = m.optInt("ms", 0),
+                                misses = m.optInt("mi", 0),
+                                blunders = m.optInt("bl", 0),
+                                avgCentipawnLoss = m.optInt("acl", 0),
+                                openingEco = m.optString("eco"),
+                                openingName = m.optString("op"),
+                                analysisSource = m.optString("src"),
+                                ratingDeviationAfter = m.optDouble("rd", 350.0),
                                 eloDelta = m.optInt("ed", 0),
                                 eloAfter = m.optInt("ea", 1000),
                                 moveCount = m.optInt("mc", 0),
+                                movesSan = mvList,
+                                evalCurveWhiteWinPct = ecList,
                                 playedAtMs = m.optLong("at", 0L)
                             )
                         )
                     }
                 }
             }.take(10)
+            val eloVal = csObj.optInt("elo", 1000).coerceAtLeast(100)
             ChessProfileStats(
-                eloRating = csObj.optInt("elo", 1000).coerceAtLeast(100),
+                eloRating = eloVal,
+                ratingDeviation = csObj.optDouble("rd", 350.0).coerceIn(30.0, 350.0),
+                ratingVolatility = csObj.optDouble("vol", 0.06).coerceIn(0.01, 0.15),
+                peakElo = csObj.optInt("pk", eloVal).coerceAtLeast(eloVal),
                 gamesPlayed = csObj.optInt("gp", 0),
                 wins = csObj.optInt("w", 0),
                 draws = csObj.optInt("d", 0),
                 losses = csObj.optInt("l", 0),
                 avgAccuracyPercent = csObj.optInt("aa", 0),
                 totalAccuracySum = csObj.optInt("tas", 0),
+                avgCentipawnLoss = csObj.optInt("acl", 0),
                 brilliantMoves = csObj.optInt("br", 0),
                 greatMoves = csObj.optInt("gr", 0),
                 bestMoves = csObj.optInt("be", 0),
+                inaccuracies = csObj.optInt("in", 0),
+                mistakes = csObj.optInt("ms", 0),
+                misses = csObj.optInt("mi", 0),
+                blunders = csObj.optInt("bl", 0),
                 lastRecordedMatchId = csObj.optString("lm"),
                 recentMatches = recentMatches
             )

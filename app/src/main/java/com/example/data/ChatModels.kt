@@ -77,12 +77,25 @@ data class ChessMatchSummary(
     val mySide: String = "WHITE",
     val timeControl: String = "5 min",
     val accuracyPercent: Int = 0,
+    val opponentAccuracyPercent: Int = 0,
     val brilliantMoves: Int = 0,
     val greatMoves: Int = 0,
     val bestMoves: Int = 0,
+    val goodMoves: Int = 0,
+    val inaccuracies: Int = 0,
+    val mistakes: Int = 0,
+    val misses: Int = 0,
+    val blunders: Int = 0,
+    val avgCentipawnLoss: Int = 0,
+    val openingEco: String = "",
+    val openingName: String = "",
+    val analysisSource: String = "",
+    val ratingDeviationAfter: Double = 350.0,
     val eloDelta: Int = 0,
     val eloAfter: Int = 1000,
     val moveCount: Int = 0,
+    val movesSan: List<String> = emptyList(),
+    val evalCurveWhiteWinPct: List<Int> = emptyList(),
     val playedAtMs: Long = 0L
 )
 
@@ -91,21 +104,33 @@ data class ChessMatchSummary(
 @Immutable
 data class ChessProfileStats(
     val eloRating: Int = 1000,
+    val ratingDeviation: Double = 350.0,
+    val ratingVolatility: Double = 0.06,
+    val peakElo: Int = 1000,
     val gamesPlayed: Int = 0,
     val wins: Int = 0,
     val draws: Int = 0,
     val losses: Int = 0,
     val avgAccuracyPercent: Int = 0,
     val totalAccuracySum: Int = 0,
+    val avgCentipawnLoss: Int = 0,
     val brilliantMoves: Int = 0,
     val greatMoves: Int = 0,
     val bestMoves: Int = 0,
+    val inaccuracies: Int = 0,
+    val mistakes: Int = 0,
+    val misses: Int = 0,
+    val blunders: Int = 0,
     val lastRecordedMatchId: String = "",
     val recentMatches: List<ChessMatchSummary> = emptyList()
 ) {
     @get:Exclude
     val winPercent: Int
         get() = if (gamesPlayed <= 0) 0 else ((wins * 100f) / gamesPlayed.toFloat()).toInt().coerceIn(0, 100)
+
+    @get:Exclude
+    val isProvisional: Boolean
+        get() = gamesPlayed < 5 || ratingDeviation >= 110.0
 }
 
 @Keep

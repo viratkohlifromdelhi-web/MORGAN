@@ -3355,30 +3355,52 @@ class ChatRepository(
                             mySide = m["mySide"]?.toString().orEmpty().ifBlank { "WHITE" },
                             timeControl = m["timeControl"]?.toString().orEmpty().ifBlank { "5 min" },
                             accuracyPercent = (m["accuracyPercent"] as? Number)?.toInt() ?: 0,
+                            opponentAccuracyPercent = (m["opponentAccuracyPercent"] as? Number)?.toInt() ?: 0,
                             brilliantMoves = (m["brilliantMoves"] as? Number)?.toInt() ?: 0,
                             greatMoves = (m["greatMoves"] as? Number)?.toInt() ?: 0,
                             bestMoves = (m["bestMoves"] as? Number)?.toInt() ?: 0,
+                            goodMoves = (m["goodMoves"] as? Number)?.toInt() ?: 0,
+                            inaccuracies = (m["inaccuracies"] as? Number)?.toInt() ?: 0,
+                            mistakes = (m["mistakes"] as? Number)?.toInt() ?: 0,
+                            misses = (m["misses"] as? Number)?.toInt() ?: 0,
+                            blunders = (m["blunders"] as? Number)?.toInt() ?: 0,
+                            avgCentipawnLoss = (m["avgCentipawnLoss"] as? Number)?.toInt() ?: 0,
+                            openingEco = m["openingEco"]?.toString().orEmpty(),
+                            openingName = m["openingName"]?.toString().orEmpty(),
+                            analysisSource = m["analysisSource"]?.toString().orEmpty(),
+                            ratingDeviationAfter = (m["ratingDeviationAfter"] as? Number)?.toDouble() ?: 350.0,
                             eloDelta = (m["eloDelta"] as? Number)?.toInt() ?: 0,
                             eloAfter = (m["eloAfter"] as? Number)?.toInt() ?: 1000,
                             moveCount = (m["moveCount"] as? Number)?.toInt() ?: 0,
+                            movesSan = (m["movesSan"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty().take(160),
+                            evalCurveWhiteWinPct = (m["evalCurveWhiteWinPct"] as? List<*>)?.mapNotNull { (it as? Number)?.toInt() }.orEmpty().take(161),
                             playedAtMs = (m["playedAtMs"] as? Number)?.toLong() ?: 0L
                         )
                     }.orEmpty().take(10)
                     val gamesPlayed = (rawChess["gamesPlayed"] as? Number)?.toInt() ?: 0
+                    val eloVal = ((rawChess["eloRating"] as? Number)?.toInt() ?: 1000).coerceAtLeast(100)
                     val totalAcc = (rawChess["totalAccuracySum"] as? Number)?.toInt() ?: 0
                     val avgAcc = (rawChess["avgAccuracyPercent"] as? Number)?.toInt()
                         ?: if (gamesPlayed > 0) (totalAcc / gamesPlayed).coerceIn(0, 100) else 0
                     ChessProfileStats(
-                        eloRating = ((rawChess["eloRating"] as? Number)?.toInt() ?: 1000).coerceAtLeast(100),
+                        eloRating = eloVal,
+                        ratingDeviation = ((rawChess["ratingDeviation"] as? Number)?.toDouble() ?: 350.0).coerceIn(30.0, 350.0),
+                        ratingVolatility = ((rawChess["ratingVolatility"] as? Number)?.toDouble() ?: 0.06).coerceIn(0.01, 0.15),
+                        peakElo = ((rawChess["peakElo"] as? Number)?.toInt() ?: eloVal).coerceAtLeast(eloVal),
                         gamesPlayed = gamesPlayed,
                         wins = (rawChess["wins"] as? Number)?.toInt() ?: 0,
                         draws = (rawChess["draws"] as? Number)?.toInt() ?: 0,
                         losses = (rawChess["losses"] as? Number)?.toInt() ?: 0,
                         avgAccuracyPercent = avgAcc.coerceIn(0, 100),
                         totalAccuracySum = totalAcc.coerceAtLeast(0),
+                        avgCentipawnLoss = (rawChess["avgCentipawnLoss"] as? Number)?.toInt() ?: 0,
                         brilliantMoves = (rawChess["brilliantMoves"] as? Number)?.toInt() ?: 0,
                         greatMoves = (rawChess["greatMoves"] as? Number)?.toInt() ?: 0,
                         bestMoves = (rawChess["bestMoves"] as? Number)?.toInt() ?: 0,
+                        inaccuracies = (rawChess["inaccuracies"] as? Number)?.toInt() ?: 0,
+                        mistakes = (rawChess["mistakes"] as? Number)?.toInt() ?: 0,
+                        misses = (rawChess["misses"] as? Number)?.toInt() ?: 0,
+                        blunders = (rawChess["blunders"] as? Number)?.toInt() ?: 0,
                         lastRecordedMatchId = rawChess["lastRecordedMatchId"]?.toString().orEmpty(),
                         recentMatches = recent
                     )

@@ -9,101 +9,88 @@ import com.example.ludo.LudoRivalryRecord
 import com.example.ludo.LudoStatsRepository
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.SetOptions
-import kotlin.math.pow
-import kotlin.math.roundToInt
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 
 /**
  * Firestore persistence layer for Chess Career stats & pairwise Chess head-to-head rivalries.
  *
- * Uses existing zero-trust Firestore rules with zero schema/rule changes:
- * - Self-written `users/{myUid}.chessStats` (ELO starting at 1000 with K=32, W/D/L, average
- *   accuracy %, Brilliant/Great/Best move counts, and last 10 match summaries).
- * - Participant-scoped `rivalries/{sortedUid1_sortedUid2}` optional Chess H2H fields
- *   (`chessWinsByUid`, `chessDraws`, `chessTotalMatches`, `lastChessMatchId`), leaving all
- *   existing Ludo rivalry fields untouched.
+ * Powered by:
+ * - **Mark Glickman's Glicko-2** rating engine (`ChessRatingEngine`) with Rating Deviation (`RD`)
+ *   and volatility (`σ`) tracking.
+ * - **Real position-by-position Game Analyzer** (`ChessGameAnalyzer`) using Ronald Friederich's
+ *   PeSTO tapered alpha-beta evaluator + Lichess open-source `WinPercent` / `AccuracyPercent`
+ *   formulas + ECO opening book + optional Lichess Cloud Stockfish enrichment.
  */
 object ChessStatsRepository {
     private const val TAG = "ChessStatsRepository"
     private const val OP_TIMEOUT_MS = 8_000L
-    private const val K_FACTOR = 32.0
     private const val DEFAULT_ELO = 1000
+    private const val DEFAULT_RD = 350.0
+    private const val DEFAULT_VOLATILITY = 0.06
     private const val MAX_RECENT_MATCHES = 10
+    private const val MAX_SAVED_MOVES = 140
 
     data class MoveQualitySummary(
         val accuracyPercent: Int,
+        val opponentAccuracyPercent: Int = 0,
         val brilliantMoves: Int,
         val greatMoves: Int,
-        val bestMoves: Int
+        val bestMoves: Int,
+        val goodMoves: Int = 0,
+        val inaccuracies: Int = 0,
+        val mistakes: Int = 0,
+        val misses: Int = 0,
+        val blunders: Int = 0,
+        val avgCentipawnLoss: Int = 0,
+        val openingEco: String = "",
+        val openingName: String = "",
+        val analysisSource: String = ChessEvaluator.SOURCE_LOCAL,
+        val evalCurveWhiteWinPct: List<Int> = emptyList()
     )
 
     /**
-     * Derives deterministic move quality & accuracy metrics from the completed game's SAN history
-     * for the given player side so both players get consistent post-match review analytics.
+     * Real position-evaluating move quality analyzer replacing the legacy SAN regex heuristic.
+     * Runs synchronously on the calling background coroutine using `ChessGameAnalyzer` (fast
+     * local PeSTO alpha-beta + Lichess Win%/Accuracy% math; optional Stockfish cloud enrichment).
      */
-    fun analyzeMoveQuality(
+    suspend fun analyzeMoveQuality(
         moveHistorySan: List<String>,
         mySide: ChessSide,
-        outcome: String
+        useCloud: Boolean = true
     ): MoveQualitySummary {
-        val myMoves = moveHistorySan.filterIndexed { idx, _ ->
-            (idx % 2 == 0) == (mySide == ChessSide.WHITE)
-        }
-        if (myMoves.isEmpty()) {
-            val baseAcc = when (outcome) {
-                "WIN" -> 82
-                "DRAW" -> 76
-                else -> 68
-            }
-            return MoveQualitySummary(baseAcc, 0, 0, 0)
-        }
-
-        var brilliant = 0
-        var great = 0
-        var best = 0
-        myMoves.forEachIndexed { idx, rawSan ->
-            val san = rawSan.trim()
-            val isMate = san.endsWith("#")
-            val isCheck = san.endsWith("+")
-            val isCapture = san.contains("x")
-            val isPromotion = san.contains("=")
-            val isCastle = san.startsWith("O-O")
-            val isMajorPiece = san.startsWith("Q") || san.startsWith("R") || san.startsWith("N") || san.startsWith("B")
-
-            when {
-                isMate || (isPromotion && isCheck) || (isCapture && isCheck && isMajorPiece) -> {
-                    brilliant++
-                }
-                isCheck || isPromotion || isCastle || (isCapture && isMajorPiece) -> {
-                    great++
-                }
-                isCapture || (idx < 6 && isMajorPiece) || (idx % 3 == 1) -> {
-                    best++
-                }
-            }
-        }
-
-        val total = myMoves.size.coerceAtLeast(1)
-        val weightedQuality = ((brilliant * 1.15f) + (great * 1.0f) + (best * 0.85f)) / total.toFloat()
-        val outcomeBonus = when (outcome) {
-            "WIN" -> 11f
-            "DRAW" -> 5f
-            else -> -4f
-        }
-        val accuracy = (66f + (weightedQuality * 28f) + outcomeBonus).roundToInt().coerceIn(45, 99)
+        val report = ChessGameAnalyzer.analyzeGame(
+            moveHistorySan = moveHistorySan,
+            useCloud = useCloud,
+            localDepth = 2,
+            localTimeMs = 60L,
+            maxPlies = MAX_SAVED_MOVES
+        )
+        val mine = report.statsForSide(mySide)
+        val opp = report.statsForSide(mySide.opposite)
         return MoveQualitySummary(
-            accuracyPercent = accuracy,
-            brilliantMoves = brilliant.coerceAtMost(total),
-            greatMoves = great.coerceAtMost(total),
-            bestMoves = best.coerceAtMost(total)
+            accuracyPercent = mine.accuracyPercent,
+            opponentAccuracyPercent = opp.accuracyPercent,
+            brilliantMoves = mine.brilliantMoves,
+            greatMoves = mine.greatMoves,
+            bestMoves = mine.bestMoves,
+            goodMoves = mine.goodMoves + mine.excellentMoves,
+            inaccuracies = mine.inaccuracies,
+            mistakes = mine.mistakes,
+            misses = mine.misses,
+            blunders = mine.blunders,
+            avgCentipawnLoss = mine.avgCentipawnLoss,
+            openingEco = report.opening?.eco.orEmpty(),
+            openingName = report.opening?.name.orEmpty(),
+            analysisSource = report.analysisSource,
+            evalCurveWhiteWinPct = report.evalCurveWhiteWinPct
         )
     }
 
     /**
      * Records a completed online Chess match into:
-     * 1) `users/{myUid}.chessStats` (idempotent via `lastRecordedMatchId`)
-     * 2) `rivalries/{pairId}` Chess H2H fields (idempotent via `lastChessMatchId`)
+     * 1) `users/{myUid}.chessStats` (idempotent via `lastRecordedMatchId`) using Glicko-2 + real engine review.
+     * 2) `rivalries/{pairId}` Chess H2H fields (idempotent via `lastChessMatchId`).
      */
     suspend fun recordCompletedMatch(
         room: ChessRoom,
@@ -143,31 +130,45 @@ object ChessStatsRepository {
             else -> 0.0
         }
 
-        val moveQuality = analyzeMoveQuality(
-            moveHistorySan = room.game.moveHistorySan,
-            mySide = me.sideEnum,
-            outcome = outcome
-        )
+        // Run real board-position analysis (PeSTO alpha-beta + Lichess Cloud Stockfish enrichment)
+        val moveQuality = runCatching {
+            analyzeMoveQuality(
+                moveHistorySan = room.game.moveHistorySan,
+                mySide = me.sideEnum,
+                useCloud = true
+            )
+        }.getOrElse {
+            MoveQualitySummary(
+                accuracyPercent = 0,
+                brilliantMoves = 0,
+                greatMoves = 0,
+                bestMoves = 0,
+                analysisSource = ChessEvaluator.SOURCE_LOCAL
+            )
+        }
 
         return runCatching {
             val firestore = FirebaseProvider.getFirestore().getOrThrow()
 
-            // Best-effort lookup of opponent ELO (cached first, then Firestore) for accurate K=32 math
-            val opponentElo = runCatching {
-                val cachedOpp = AppPreloader.usersById.value[opponentUid]?.effectiveChessStats?.eloRating
-                if (cachedOpp != null && cachedOpp >= 100) {
-                    cachedOpp
+            // Best-effort lookup of opponent rating & Glicko-2 RD (cached first, then Firestore)
+            val (opponentElo, opponentRd) = runCatching {
+                val cachedOpp = AppPreloader.usersById.value[opponentUid]?.effectiveChessStats
+                if (cachedOpp != null && cachedOpp.eloRating >= 100) {
+                    cachedOpp.eloRating to cachedOpp.ratingDeviation.coerceIn(30.0, 350.0)
                 } else if (opponentUid.isNotBlank()) {
                     val oppSnap = withTimeout(4_000L) {
                         firestore.collection("users").document(opponentUid).get().await()
                     }
                     val rawOppChess = oppSnap.get("chessStats") as? Map<*, *>
-                    ((rawOppChess?.get("eloRating") as? Number)?.toInt() ?: DEFAULT_ELO).coerceAtLeast(100)
+                    val oppElo = ((rawOppChess?.get("eloRating") as? Number)?.toInt() ?: DEFAULT_ELO).coerceAtLeast(100)
+                    val oppRd = ((rawOppChess?.get("ratingDeviation") as? Number)?.toDouble() ?: DEFAULT_RD).coerceIn(30.0, 350.0)
+                    oppElo to oppRd
                 } else {
-                    DEFAULT_ELO
+                    DEFAULT_ELO to DEFAULT_RD
                 }
-            }.getOrDefault(DEFAULT_ELO)
+            }.getOrDefault(DEFAULT_ELO to DEFAULT_RD)
 
+            val savedMovesSan = room.game.moveHistorySan.take(MAX_SAVED_MOVES)
             val userRef = firestore.collection("users").document(cleanUid)
             val nowMs = System.currentTimeMillis()
             val updatedStats = withTimeout(OP_TIMEOUT_MS) {
@@ -176,6 +177,9 @@ object ChessStatsRepository {
                     val existing = snap.get("chessStats") as? Map<*, *>
                     val lastRecorded = existing?.get("lastRecordedMatchId")?.toString().orEmpty()
                     val curElo = ((existing?.get("eloRating") as? Number)?.toInt() ?: DEFAULT_ELO).coerceAtLeast(100)
+                    val curRd = ((existing?.get("ratingDeviation") as? Number)?.toDouble() ?: DEFAULT_RD).coerceIn(30.0, 350.0)
+                    val curVol = ((existing?.get("ratingVolatility") as? Number)?.toDouble() ?: DEFAULT_VOLATILITY).coerceIn(0.01, 0.15)
+                    val curPeak = ((existing?.get("peakElo") as? Number)?.toInt() ?: curElo).coerceAtLeast(curElo)
                     val curPlayed = (existing?.get("gamesPlayed") as? Number)?.toInt() ?: 0
                     val curWins = (existing?.get("wins") as? Number)?.toInt() ?: 0
                     val curDraws = (existing?.get("draws") as? Number)?.toInt() ?: 0
@@ -183,67 +187,77 @@ object ChessStatsRepository {
                     val curTotalAcc = (existing?.get("totalAccuracySum") as? Number)?.toInt() ?: 0
                     val curAvgAcc = (existing?.get("avgAccuracyPercent") as? Number)?.toInt()
                         ?: if (curPlayed > 0) (curTotalAcc / curPlayed).coerceIn(0, 100) else 0
+                    val curAcpl = (existing?.get("avgCentipawnLoss") as? Number)?.toInt() ?: 0
                     val curBrilliant = (existing?.get("brilliantMoves") as? Number)?.toInt() ?: 0
                     val curGreat = (existing?.get("greatMoves") as? Number)?.toInt() ?: 0
                     val curBest = (existing?.get("bestMoves") as? Number)?.toInt() ?: 0
+                    val curInacc = (existing?.get("inaccuracies") as? Number)?.toInt() ?: 0
+                    val curMistakes = (existing?.get("mistakes") as? Number)?.toInt() ?: 0
+                    val curMisses = (existing?.get("misses") as? Number)?.toInt() ?: 0
+                    val curBlunders = (existing?.get("blunders") as? Number)?.toInt() ?: 0
                     val curRecentRaw = (existing?.get("recentMatches") as? List<*>)
                         ?.mapNotNull { it as? Map<*, *> }
                         .orEmpty()
 
                     val parsedExistingRecent = curRecentRaw.map { m ->
-                        ChessMatchSummary(
-                            matchId = m["matchId"]?.toString().orEmpty(),
-                            opponentUid = m["opponentUid"]?.toString().orEmpty(),
-                            opponentName = m["opponentName"]?.toString().orEmpty(),
-                            result = m["result"]?.toString().orEmpty().ifBlank { "DRAW" },
-                            reason = m["reason"]?.toString().orEmpty(),
-                            mySide = m["mySide"]?.toString().orEmpty().ifBlank { "WHITE" },
-                            timeControl = m["timeControl"]?.toString().orEmpty().ifBlank { "5 min" },
-                            accuracyPercent = (m["accuracyPercent"] as? Number)?.toInt() ?: 0,
-                            brilliantMoves = (m["brilliantMoves"] as? Number)?.toInt() ?: 0,
-                            greatMoves = (m["greatMoves"] as? Number)?.toInt() ?: 0,
-                            bestMoves = (m["bestMoves"] as? Number)?.toInt() ?: 0,
-                            eloDelta = (m["eloDelta"] as? Number)?.toInt() ?: 0,
-                            eloAfter = (m["eloAfter"] as? Number)?.toInt() ?: curElo,
-                            moveCount = (m["moveCount"] as? Number)?.toInt() ?: 0,
-                            playedAtMs = (m["playedAtMs"] as? Number)?.toLong() ?: 0L
-                        )
+                        parseMatchSummary(m, curElo)
                     }.take(MAX_RECENT_MATCHES)
 
                     if (lastRecorded == matchSessionId || parsedExistingRecent.any { it.matchId == matchSessionId }) {
                         return@runTransaction ChessProfileStats(
                             eloRating = curElo,
+                            ratingDeviation = curRd,
+                            ratingVolatility = curVol,
+                            peakElo = curPeak,
                             gamesPlayed = curPlayed,
                             wins = curWins,
                             draws = curDraws,
                             losses = curLosses,
                             avgAccuracyPercent = curAvgAcc,
                             totalAccuracySum = curTotalAcc,
+                            avgCentipawnLoss = curAcpl,
                             brilliantMoves = curBrilliant,
                             greatMoves = curGreat,
                             bestMoves = curBest,
+                            inaccuracies = curInacc,
+                            mistakes = curMistakes,
+                            misses = curMisses,
+                            blunders = curBlunders,
                             lastRecordedMatchId = lastRecorded,
                             recentMatches = parsedExistingRecent
                         )
                     }
 
-                    val expectedScore = 1.0 / (1.0 + 10.0.pow((opponentElo - curElo) / 400.0))
-                    val rawDelta = (K_FACTOR * (scoreActual - expectedScore)).roundToInt()
-                    val eloDelta = when {
-                        outcome == "WIN" && rawDelta < 4 -> 4
-                        outcome == "LOSS" && rawDelta > -4 -> -4
-                        else -> rawDelta
-                    }
-                    val nextElo = (curElo + eloDelta).coerceAtLeast(100)
+                    // Mark Glickman's Glicko-2 update (replaces fixed K=32 + artificial ±4 clamp)
+                    val glicko = ChessRatingEngine.updateRating(
+                        playerRating = curElo.toDouble(),
+                        playerRd = curRd,
+                        playerVolatility = curVol,
+                        opponentRating = opponentElo.toDouble(),
+                        opponentRd = opponentRd,
+                        score = scoreActual
+                    )
+                    val nextElo = glicko.newRating
+                    val eloDelta = glicko.ratingDelta
+                    val nextPeak = maxOf(curPeak, nextElo)
                     val nextPlayed = curPlayed + 1
                     val nextWins = curWins + if (outcome == "WIN") 1 else 0
                     val nextDraws = curDraws + if (outcome == "DRAW") 1 else 0
                     val nextLosses = curLosses + if (outcome == "LOSS") 1 else 0
                     val nextTotalAcc = curTotalAcc + moveQuality.accuracyPercent
                     val nextAvgAcc = (nextTotalAcc / nextPlayed).coerceIn(0, 100)
+                    val nextAvgAcpl = if (curPlayed <= 0) {
+                        moveQuality.avgCentipawnLoss
+                    } else {
+                        ((curAcpl * curPlayed) + moveQuality.avgCentipawnLoss) / nextPlayed
+                    }
                     val nextBrilliant = curBrilliant + moveQuality.brilliantMoves
                     val nextGreat = curGreat + moveQuality.greatMoves
                     val nextBest = curBest + moveQuality.bestMoves
+                    val nextInacc = curInacc + moveQuality.inaccuracies
+                    val nextMistakes = curMistakes + moveQuality.mistakes
+                    val nextMisses = curMisses + moveQuality.misses
+                    val nextBlunders = curBlunders + moveQuality.blunders
 
                     val newSummary = ChessMatchSummary(
                         matchId = matchSessionId,
@@ -260,47 +274,50 @@ object ChessStatsRepository {
                         mySide = me.sideEnum.wire,
                         timeControl = room.meta.timeControlEnum.label,
                         accuracyPercent = moveQuality.accuracyPercent,
+                        opponentAccuracyPercent = moveQuality.opponentAccuracyPercent,
                         brilliantMoves = moveQuality.brilliantMoves,
                         greatMoves = moveQuality.greatMoves,
                         bestMoves = moveQuality.bestMoves,
+                        goodMoves = moveQuality.goodMoves,
+                        inaccuracies = moveQuality.inaccuracies,
+                        mistakes = moveQuality.mistakes,
+                        misses = moveQuality.misses,
+                        blunders = moveQuality.blunders,
+                        avgCentipawnLoss = moveQuality.avgCentipawnLoss,
+                        openingEco = moveQuality.openingEco,
+                        openingName = moveQuality.openingName,
+                        analysisSource = moveQuality.analysisSource,
+                        ratingDeviationAfter = glicko.newRd,
                         eloDelta = eloDelta,
                         eloAfter = nextElo,
                         moveCount = room.game.moveHistorySan.size,
+                        movesSan = savedMovesSan,
+                        evalCurveWhiteWinPct = moveQuality.evalCurveWhiteWinPct.take(MAX_SAVED_MOVES + 1),
                         playedAtMs = nowMs
                     )
 
                     val nextRecent = (listOf(newSummary) + parsedExistingRecent).take(MAX_RECENT_MATCHES)
-                    val recentMaps = nextRecent.map { s ->
-                        mapOf(
-                            "matchId" to s.matchId,
-                            "opponentUid" to s.opponentUid,
-                            "opponentName" to s.opponentName,
-                            "result" to s.result,
-                            "reason" to s.reason,
-                            "mySide" to s.mySide,
-                            "timeControl" to s.timeControl,
-                            "accuracyPercent" to s.accuracyPercent,
-                            "brilliantMoves" to s.brilliantMoves,
-                            "greatMoves" to s.greatMoves,
-                            "bestMoves" to s.bestMoves,
-                            "eloDelta" to s.eloDelta,
-                            "eloAfter" to s.eloAfter,
-                            "moveCount" to s.moveCount,
-                            "playedAtMs" to s.playedAtMs
-                        )
-                    }
+                    val recentMaps = nextRecent.map { s -> matchSummaryToMap(s) }
 
                     val statsMap = mapOf(
                         "eloRating" to nextElo,
+                        "ratingDeviation" to glicko.newRd,
+                        "ratingVolatility" to glicko.newVolatility,
+                        "peakElo" to nextPeak,
                         "gamesPlayed" to nextPlayed,
                         "wins" to nextWins,
                         "draws" to nextDraws,
                         "losses" to nextLosses,
                         "avgAccuracyPercent" to nextAvgAcc,
                         "totalAccuracySum" to nextTotalAcc,
+                        "avgCentipawnLoss" to nextAvgAcpl,
                         "brilliantMoves" to nextBrilliant,
                         "greatMoves" to nextGreat,
                         "bestMoves" to nextBest,
+                        "inaccuracies" to nextInacc,
+                        "mistakes" to nextMistakes,
+                        "misses" to nextMisses,
+                        "blunders" to nextBlunders,
                         "lastRecordedMatchId" to matchSessionId,
                         "recentMatches" to recentMaps
                     )
@@ -316,22 +333,30 @@ object ChessStatsRepository {
 
                     ChessProfileStats(
                         eloRating = nextElo,
+                        ratingDeviation = glicko.newRd,
+                        ratingVolatility = glicko.newVolatility,
+                        peakElo = nextPeak,
                         gamesPlayed = nextPlayed,
                         wins = nextWins,
                         draws = nextDraws,
                         losses = nextLosses,
                         avgAccuracyPercent = nextAvgAcc,
                         totalAccuracySum = nextTotalAcc,
+                        avgCentipawnLoss = nextAvgAcpl,
                         brilliantMoves = nextBrilliant,
                         greatMoves = nextGreat,
                         bestMoves = nextBest,
+                        inaccuracies = nextInacc,
+                        mistakes = nextMistakes,
+                        misses = nextMisses,
+                        blunders = nextBlunders,
                         lastRecordedMatchId = matchSessionId,
                         recentMatches = nextRecent
                     )
                 }.await()
             }
 
-            // Update local cached profile immediately so Profile screen reflects new ELO right away
+            // Update local cached profile immediately so Profile screen reflects new rating right away
             AppPreloader.cachedCurrentUserProfile.value?.let { cached ->
                 if (cached.uid == cleanUid || cached.id == cleanUid) {
                     AppPreloader.updateCachedProfile(cached.copy(chessStats = updatedStats))
@@ -359,6 +384,69 @@ object ChessStatsRepository {
             Log.w(TAG, "recordCompletedMatch failed: ${err.message}")
         }
     }
+
+    private fun parseMatchSummary(m: Map<*, *>, fallbackElo: Int): ChessMatchSummary =
+        ChessMatchSummary(
+            matchId = m["matchId"]?.toString().orEmpty(),
+            opponentUid = m["opponentUid"]?.toString().orEmpty(),
+            opponentName = m["opponentName"]?.toString().orEmpty(),
+            result = m["result"]?.toString().orEmpty().ifBlank { "DRAW" },
+            reason = m["reason"]?.toString().orEmpty(),
+            mySide = m["mySide"]?.toString().orEmpty().ifBlank { "WHITE" },
+            timeControl = m["timeControl"]?.toString().orEmpty().ifBlank { "5 min" },
+            accuracyPercent = (m["accuracyPercent"] as? Number)?.toInt() ?: 0,
+            opponentAccuracyPercent = (m["opponentAccuracyPercent"] as? Number)?.toInt() ?: 0,
+            brilliantMoves = (m["brilliantMoves"] as? Number)?.toInt() ?: 0,
+            greatMoves = (m["greatMoves"] as? Number)?.toInt() ?: 0,
+            bestMoves = (m["bestMoves"] as? Number)?.toInt() ?: 0,
+            goodMoves = (m["goodMoves"] as? Number)?.toInt() ?: 0,
+            inaccuracies = (m["inaccuracies"] as? Number)?.toInt() ?: 0,
+            mistakes = (m["mistakes"] as? Number)?.toInt() ?: 0,
+            misses = (m["misses"] as? Number)?.toInt() ?: 0,
+            blunders = (m["blunders"] as? Number)?.toInt() ?: 0,
+            avgCentipawnLoss = (m["avgCentipawnLoss"] as? Number)?.toInt() ?: 0,
+            openingEco = m["openingEco"]?.toString().orEmpty(),
+            openingName = m["openingName"]?.toString().orEmpty(),
+            analysisSource = m["analysisSource"]?.toString().orEmpty(),
+            ratingDeviationAfter = (m["ratingDeviationAfter"] as? Number)?.toDouble() ?: DEFAULT_RD,
+            eloDelta = (m["eloDelta"] as? Number)?.toInt() ?: 0,
+            eloAfter = (m["eloAfter"] as? Number)?.toInt() ?: fallbackElo,
+            moveCount = (m["moveCount"] as? Number)?.toInt() ?: 0,
+            movesSan = (m["movesSan"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty().take(MAX_SAVED_MOVES),
+            evalCurveWhiteWinPct = (m["evalCurveWhiteWinPct"] as? List<*>)?.mapNotNull { (it as? Number)?.toInt() }.orEmpty().take(MAX_SAVED_MOVES + 1),
+            playedAtMs = (m["playedAtMs"] as? Number)?.toLong() ?: 0L
+        )
+
+    private fun matchSummaryToMap(s: ChessMatchSummary): Map<String, Any> = mapOf(
+        "matchId" to s.matchId,
+        "opponentUid" to s.opponentUid,
+        "opponentName" to s.opponentName,
+        "result" to s.result,
+        "reason" to s.reason,
+        "mySide" to s.mySide,
+        "timeControl" to s.timeControl,
+        "accuracyPercent" to s.accuracyPercent,
+        "opponentAccuracyPercent" to s.opponentAccuracyPercent,
+        "brilliantMoves" to s.brilliantMoves,
+        "greatMoves" to s.greatMoves,
+        "bestMoves" to s.bestMoves,
+        "goodMoves" to s.goodMoves,
+        "inaccuracies" to s.inaccuracies,
+        "mistakes" to s.mistakes,
+        "misses" to s.misses,
+        "blunders" to s.blunders,
+        "avgCentipawnLoss" to s.avgCentipawnLoss,
+        "openingEco" to s.openingEco,
+        "openingName" to s.openingName,
+        "analysisSource" to s.analysisSource,
+        "ratingDeviationAfter" to s.ratingDeviationAfter,
+        "eloDelta" to s.eloDelta,
+        "eloAfter" to s.eloAfter,
+        "moveCount" to s.moveCount,
+        "movesSan" to s.movesSan.take(MAX_SAVED_MOVES),
+        "evalCurveWhiteWinPct" to s.evalCurveWhiteWinPct.take(MAX_SAVED_MOVES + 1),
+        "playedAtMs" to s.playedAtMs
+    )
 
     private suspend fun recordChessHeadToHeadRivalry(
         uidA: String,

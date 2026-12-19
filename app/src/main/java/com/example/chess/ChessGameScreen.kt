@@ -543,6 +543,26 @@ fun ChessGameScreen(
 
     val boardPieces = remember(displayedFen) { ChessEngineHelper.getBoardPieces(displayedFen) }
     val materialSummary = remember(displayedFen) { ChessEngineHelper.computeCapturedAndMaterial(displayedFen) }
+    val detectedOpening = remember(game.moveHistorySan) { ChessOpeningBook.identify(game.moveHistorySan) }
+
+    // Fair-play guarantee: engine evaluation runs ONLY after the match is finished!
+    var reviewPositionEval by remember(roomCode, displayedFen, isFinished) { mutableStateOf<PositionEval?>(null) }
+    var isReviewEvaluating by remember(roomCode, displayedFen, isFinished) { mutableStateOf(false) }
+    LaunchedEffect(displayedFen, isFinished) {
+        if (!isFinished) {
+            reviewPositionEval = null
+            isReviewEvaluating = false
+            return@LaunchedEffect
+        }
+        isReviewEvaluating = true
+        reviewPositionEval = ChessCloudAnalyzer.evaluateWithCloudFallback(
+            fen = displayedFen,
+            allowChessApi = true,
+            localDepth = 3,
+            localTimeMs = 150L
+        )
+        isReviewEvaluating = false
+    }
 
     // Track incoming chat messages for 4s floating preview pill & crisp unread count badge
     LaunchedEffect(room.chat) {
@@ -1097,6 +1117,19 @@ fun ChessGameScreen(
                         }
                     }
                 }
+            }
+
+            // Fair-play post-game evaluation bar & best-move continuation (hidden during live matches)
+            AnimatedVisibility(
+                visible = isFinished,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                ChessPostGameReviewStrip(
+                    eval = reviewPositionEval,
+                    isEvaluating = isReviewEvaluating,
+                    opening = detectedOpening
+                )
             }
 
             // Conditional Incoming Draw Offer Banner (zero vertical waste during normal moves!)
