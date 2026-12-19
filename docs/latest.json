@@ -1,14 +1,23 @@
 {
-  "versionCode": 144,
+  "versionCode": 145,
   "versionName": "2.17",
-  "fileName": "Morgan-v2.17-b144.apk",
-  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-144/Morgan-v2.17-b144.apk",
-  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-144/Morgan-v2.17-b144.apk",
+  "fileName": "Morgan-v2.17-b145.apk",
+  "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-145/Morgan-v2.17-b145.apk",
+  "apkUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-145/Morgan-v2.17-b145.apk",
   "downloadPageUrl": "https://viratkohlifromdelhi-web.github.io/MORGAN/",
-  "releaseNotes": "feat(chess): add cloud analysis, PeSTO evaluator, and review screen\n\nImplement a robust chess analysis suite featuring Lichess and Chess-API cloud evaluation clients, a pure-Kotlin PeSTO-based local engine fallback, game review metrics, and opening book integration. Post-game analysis features are securely hidden during active matches to ensure fair play.",
-  "publishedAt": "2026-12-19T01:30:35Z",
-  "publishedAtIst": "19 Dec 2026, 07:00 AM IST",
+  "releaseNotes": "feat(chess): add local pass-and-play mode and improve move evaluation\n\nIntroduce local pass-and-play support with auto-flip options and UI controls. Enhance chess evaluation algorithms, improve move classification for sacrifices, and update search documentation.",
+  "publishedAt": "2026-12-19T11:14:06Z",
+  "publishedAtIst": "19 Dec 2026, 04:44 PM IST",
   "history": [
+    {
+      "versionName": "2.17",
+      "versionCode": 145,
+      "fileName": "Morgan-v2.17-b145.apk",
+      "downloadUrl": "https://github.com/viratkohlifromdelhi-web/MORGAN/releases/download/v2.17-145/Morgan-v2.17-b145.apk",
+      "timestampIso": "2026-12-19T11:14:06Z",
+      "timestampIst": "19 Dec 2026, 04:44 PM IST",
+      "summary": "feat(chess): add local pass-and-play mode and improve move evaluation\n\nIntroduce local pass-and-play support with auto-flip options and UI controls. Enhance chess evaluation algorithms, improve move classification for sacrifices, and update search documentation."
+    },
     {
       "versionName": "2.17",
       "versionCode": 144,
