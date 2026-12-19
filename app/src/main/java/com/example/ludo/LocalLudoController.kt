@@ -15,6 +15,7 @@ import kotlin.random.Random
 
 enum class LocalLudoMode {
     SOLO_VS_BOTS,
+    PASS_AND_PLAY,
     FULL_SANDBOX
 }
 
@@ -177,17 +178,17 @@ class LocalLudoController(
                 )
             } else {
                 val botUid = "bot_seat_$seat"
-                val label = if (normalized.mode == LocalLudoMode.FULL_SANDBOX) {
-                    "Sandbox ${seatEnum.label}"
-                } else {
-                    "Bot ${seatEnum.label}"
+                val label = when (normalized.mode) {
+                    LocalLudoMode.FULL_SANDBOX -> "Sandbox ${seatEnum.label}"
+                    LocalLudoMode.PASS_AND_PLAY -> "Player ${seats.indexOf(seat) + 1}"
+                    LocalLudoMode.SOLO_VS_BOTS -> "Bot ${seatEnum.label}"
                 }
                 players[botUid] = LudoPlayer(
-                    uid = botUid,
-                    username = if (normalized.mode == LocalLudoMode.FULL_SANDBOX) {
-                        "seat_${seatEnum.label.lowercase()}"
-                    } else {
-                        "bot_${seatEnum.label.lowercase()}"
+                    uid = if (normalized.mode == LocalLudoMode.PASS_AND_PLAY) "local_p${seats.indexOf(seat) + 1}" else botUid,
+                    username = when (normalized.mode) {
+                        LocalLudoMode.FULL_SANDBOX -> "seat_${seatEnum.label.lowercase()}"
+                        LocalLudoMode.PASS_AND_PLAY -> "player_${seats.indexOf(seat) + 1}"
+                        LocalLudoMode.SOLO_VS_BOTS -> "bot_${seatEnum.label.lowercase()}"
                     },
                     displayName = label,
                     photoUrl = "",
@@ -199,7 +200,11 @@ class LocalLudoController(
         }
 
         val now = System.currentTimeMillis()
-        val roomLabel = if (normalized.mode == LocalLudoMode.FULL_SANDBOX) "SANDBOX" else "SOLO"
+        val roomLabel = when (normalized.mode) {
+            LocalLudoMode.FULL_SANDBOX -> "SANDBOX"
+            LocalLudoMode.PASS_AND_PLAY -> "LOCAL"
+            LocalLudoMode.SOLO_VS_BOTS -> "SOLO"
+        }
         val initialGame = LudoGameState(
             seq = 1L,
             matchId = "${roomLabel}_$now",
@@ -219,7 +224,7 @@ class LocalLudoController(
 
         _queuedDice.value = null
         _adminOverrides.value = LudoAdminOverrides(
-            shieldedSeats = if (isAdminUser && adminSettings.masterEnabled && adminSettings.tokenShieldEnabled) {
+            shieldedSeats = if (isAdminUser && adminSettings.masterEnabled && adminSettings.tokenShieldEnabled && normalized.mode != LocalLudoMode.PASS_AND_PLAY) {
                 setOf(normalized.humanSeat)
             } else {
                 emptySet()
@@ -229,12 +234,16 @@ class LocalLudoController(
             LudoChatMessage(
                 id = "local_welcome_${++msgCounter}",
                 senderUid = "system",
-                senderName = if (normalized.mode == LocalLudoMode.FULL_SANDBOX) "Sandbox" else "Solo Arena",
+                senderName = when (normalized.mode) {
+                    LocalLudoMode.FULL_SANDBOX -> "Sandbox"
+                    LocalLudoMode.PASS_AND_PLAY -> "Local Table"
+                    LocalLudoMode.SOLO_VS_BOTS -> "Solo Arena"
+                },
                 seat = normalized.humanSeat,
-                text = if (normalized.mode == LocalLudoMode.FULL_SANDBOX) {
-                    "Full Sandbox ready — control all ${normalized.maxPlayers} seats & pick any dice 1–6!"
-                } else {
-                    "Solo vs Smart Bots (${if (normalized.gameMode == LudoGameMode.QUICK) "Quick" else "Classic"}) ready! Roll to start."
+                text = when (normalized.mode) {
+                    LocalLudoMode.FULL_SANDBOX -> "Full Sandbox ready — control all ${normalized.maxPlayers} seats & pick any dice 1–6!"
+                    LocalLudoMode.PASS_AND_PLAY -> "Pass & Play (${normalized.maxPlayers} players, ${if (normalized.gameMode == LudoGameMode.QUICK) "Quick" else "Classic"}) ready! Pass the phone each turn."
+                    LocalLudoMode.SOLO_VS_BOTS -> "Solo vs Smart Bots (${if (normalized.gameMode == LudoGameMode.QUICK) "Quick" else "Classic"}) ready! Roll to start."
                 },
                 isQuickEmoji = false,
                 ts = now
@@ -332,7 +341,7 @@ class LocalLudoController(
         val clean = trimmed.take(maxLen)
         if (clean.isEmpty()) return
         val cfg = _config.value
-        val activeSeat = if (cfg.mode == LocalLudoMode.FULL_SANDBOX) {
+        val activeSeat = if (cfg.mode != LocalLudoMode.SOLO_VS_BOTS) {
             _boardState.value.game.turnSeat
         } else {
             cfg.humanSeat
@@ -381,7 +390,7 @@ class LocalLudoController(
         val clean = text.trim().take(40)
         if (clean.isEmpty()) return
         val cfg = _config.value
-        val activeSeat = if (cfg.mode == LocalLudoMode.FULL_SANDBOX) {
+        val activeSeat = if (cfg.mode != LocalLudoMode.SOLO_VS_BOTS) {
             _boardState.value.game.turnSeat
         } else {
             cfg.humanSeat

@@ -1716,6 +1716,14 @@ fun MorganWorkspaceScreen(
                         photoUrl = profile?.photoURL.orEmpty()
                     )
                 },
+                onSnakesStartLocalPassAndPlay = {
+                    val profile = currentUser
+                    snakesViewModel.startLocalPassAndPlay(
+                        username = profile?.username.orEmpty(),
+                        displayName = profile?.displayName.orEmpty(),
+                        photoUrl = profile?.photoURL.orEmpty()
+                    )
+                },
                 onSnakesStartMatch = {
                     snakesViewModel.startOnlineMatch(currentUser?.username.orEmpty())
                 },
@@ -1748,6 +1756,7 @@ fun MorganWorkspaceScreen(
                 onChessSelectPreferredSide = chessViewModel::selectPreferredSide,
                 onChessJoinCodeChanged = chessViewModel::onJoinCodeChanged,
                 onChessCreateRoom = { chessViewModel.createRoom(currentUser) },
+                onChessStartLocalPassAndPlay = { chessViewModel.startLocalPassAndPlay(currentUser) },
                 onChessJoinRoom = { code -> chessViewModel.joinRoom(code, currentUser) },
                 onChessDismissError = chessViewModel::clearError,
                 dotsLobbyState = dotsLobbyState,
@@ -1756,6 +1765,7 @@ fun MorganWorkspaceScreen(
                 onDotsSelectTheme = dotsViewModel::selectTheme,
                 onDotsJoinCodeChanged = dotsViewModel::onJoinCodeChanged,
                 onDotsCreateRoom = { dotsViewModel.createRoom(currentUser) },
+                onDotsStartLocalPassAndPlay = { dotsViewModel.startLocalPassAndPlay(currentUser) },
                 onDotsJoinRoom = { code -> dotsViewModel.joinRoom(code, currentUser) },
                 onDotsDismissError = dotsViewModel::clearError,
                 strikePitchLobbyState = strikePitchLobbyState,

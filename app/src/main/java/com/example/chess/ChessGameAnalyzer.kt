@@ -372,7 +372,18 @@ object ChessGameAnalyzer {
                 r.uci.equals(beforeEval.bestMoveUci, ignoreCase = true)) ||
                 (beforeEval.bestMoveSan.isNotBlank() && normalizeSan(r.san) == normalizeSan(beforeEval.bestMoveSan))
 
-            val isSacrifice = r.whiteMaterialDelta <= -100 && !r.san.contains("=")
+            // Genuine sacrifice: moving side drops >= 100cp of material immediately AND stays
+            // down material after opponent's reply (or forces mate), avoiding normal trade recaptures.
+            val netAfterNextPly = if (i + 1 < replayed.size) {
+                val replyMatAfter = materialScoreForSide(replayed[i + 1].fenAfter, r.side)
+                val beforeMat = materialScoreForSide(r.fenBefore, r.side)
+                replyMatAfter - beforeMat
+            } else {
+                r.whiteMaterialDelta
+            }
+            val isSacrifice = r.whiteMaterialDelta <= -100 &&
+                netAfterNextPly <= -100 &&
+                !r.san.contains("=")
             val classification = classifyMove(
                 isBook = r.ply <= bookPlyCount,
                 isMatePlayed = r.san.endsWith("#"),

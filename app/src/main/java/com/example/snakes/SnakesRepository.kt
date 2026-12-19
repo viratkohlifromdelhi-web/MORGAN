@@ -377,7 +377,7 @@ class SnakesRepository(
         private const val TAG = "SnakesRepository"
         const val NODE_SNAKES_ROOMS = "snakesRooms"
         const val NODE_SNAKES_INVITES = "snakesInvites"
-        private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        private const val CODE_ALPHABET = "0123456789"
         private val codeRng = SecureRandom()
     }
 
@@ -405,8 +405,8 @@ class SnakesRepository(
         awaitClose { offsetRef.removeEventListener(listener) }
     }
 
-    private fun generateRoomCode(): String = buildString(6) {
-        repeat(6) {
+    private fun generateRoomCode(): String = buildString(4) {
+        repeat(4) {
             append(CODE_ALPHABET[codeRng.nextInt(CODE_ALPHABET.length)])
         }
     }
@@ -502,9 +502,9 @@ class SnakesRepository(
         displayName: String,
         photoUrl: String
     ): Result<String> {
-        val roomCode = rawCode.trim().uppercase()
-        if (roomCode.length < 4) {
-            return Result.failure(IllegalArgumentException("Enter a valid room code."))
+        val roomCode = rawCode.trim().filter { it.isDigit() }.take(4)
+        if (roomCode.length != 4) {
+            return Result.failure(IllegalArgumentException("Enter a valid 4-digit room code."))
         }
         return try {
             val db = requireRtdb()

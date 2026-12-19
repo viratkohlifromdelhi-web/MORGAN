@@ -244,7 +244,9 @@ data class ChessRoomMeta(
     val boardTheme: String = ChessBoardTheme.TOURNAMENT_GREEN.wire,
     val createdAt: Long = 0L,
     val lastActivityAt: Long = 0L,
-    val closedReason: String = ""
+    val closedReason: String = "",
+    val isLocalPassAndPlay: Boolean = false,
+    val autoFlipLocal: Boolean = true
 ) {
     val statusEnum: ChessRoomStatus get() = ChessRoomStatus.fromWire(status)
     val timeControlEnum: ChessTimeControl get() = ChessTimeControl.fromWire(timeControl)

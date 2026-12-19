@@ -548,7 +548,7 @@ fun AuthScreen(
             Spacer(modifier = Modifier.height(4.dp))
 
             Text(
-                text = "You can complete your email, phone, and profile details anytime in Profile after signing in.",
+                text = "Phone and email are optional — you can add them anytime in Profile after signing in.",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textSecondary
             )

@@ -186,7 +186,7 @@
     <string name="ludo_select_players_label">Choose room size</string>
     <string name="ludo_create_room_cta">Create Ludo Room</string>
     <string name="ludo_join_room_title">Join with Room Code</string>
-    <string name="ludo_room_code_label">6-character Room Code</string>
+    <string name="ludo_room_code_label">4-digit Room Code</string>
     <string name="ludo_join_room_cta">Join Room</string>
     <string name="ludo_waiting_room_code_label">ROOM CODE</string>
     <string name="ludo_copy_code">Copy Code</string>

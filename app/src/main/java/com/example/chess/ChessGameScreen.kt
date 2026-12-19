@@ -518,15 +518,21 @@ fun ChessGameScreen(
 
     // Active / Finished Match State
     val game = room.game
+    val isLocalPassAndPlay = room.meta.isLocalPassAndPlay
     val mySide = room.mySide(currentUserId)
-    val oppSide = mySide.opposite
-    val isFlipped = (mySide == ChessSide.BLACK) xor manualFlipBoard
+    val activeSide = if (isLocalPassAndPlay) game.turnSideEnum else mySide
+    val oppSide = activeSide.opposite
+    val isFlipped = if (isLocalPassAndPlay && room.meta.autoFlipLocal) {
+        (game.turnSideEnum == ChessSide.BLACK) xor manualFlipBoard
+    } else {
+        (mySide == ChessSide.BLACK) xor manualFlipBoard
+    }
     val topSide = if (isFlipped) ChessSide.WHITE else ChessSide.BLACK
     val bottomSide = topSide.opposite
     val topPlayer = room.playerForSide(topSide)
     val bottomPlayer = room.playerForSide(bottomSide)
     val oppPlayer = room.playerForSide(oppSide)
-    val isMyTurn = game.phaseEnum == ChessRoomStatus.PLAYING && game.turnSideEnum == mySide
+    val isMyTurn = game.phaseEnum == ChessRoomStatus.PLAYING && (isLocalPassAndPlay || game.turnSideEnum == mySide)
     val isFinished = game.phaseEnum == ChessRoomStatus.FINISHED
 
     // Optional Move History Review Step-Back (null = Live position)
@@ -937,7 +943,7 @@ fun ChessGameScreen(
     }
 
     val incomingDrawOffer = game.drawOfferByUid.isNotBlank() &&
-        game.drawOfferByUid != currentUserId &&
+        (isLocalPassAndPlay || game.drawOfferByUid != currentUserId) &&
         game.phaseEnum == ChessRoomStatus.PLAYING
 
     val isRoomHost = currentUserId == room.meta.hostUid
@@ -971,7 +977,12 @@ fun ChessGameScreen(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             // 1. Unified 48.dp Zero-Clutter Top Utility Bar
-            val chessTitleLabel = if (clockSnapshot.isUnlimited) "CHESS · ∞" else "CHESS · ${tc.label}"
+            val chessTitleLabel = when {
+                isLocalPassAndPlay && clockSnapshot.isUnlimited -> "CHESS · LOCAL ∞"
+                isLocalPassAndPlay -> "CHESS · LOCAL ${tc.label}"
+                clockSnapshot.isUnlimited -> "CHESS · ∞"
+                else -> "CHESS · ${tc.label}"
+            }
             val chessOverflowActions = remember(manualFlipBoard, selectedTheme) {
                 listOf(
                     GameOverflowAction(
@@ -984,9 +995,9 @@ fun ChessGameScreen(
             }
             GameTopBar(
                 titleLabel = chessTitleLabel,
-                voiceChannelId = voiceChannelId,
+                voiceChannelId = if (isLocalPassAndPlay) null else voiceChannelId,
                 voicePlayers = voicePlayers,
-                isSoloMode = false,
+                isSoloMode = isLocalPassAndPlay,
                 roomDjState = roomDjState,
                 djPalette = djPalette,
                 soundEnabled = soundEnabled,
@@ -1029,8 +1040,11 @@ fun ChessGameScreen(
             ) {
                 if (game.moveHistorySan.isEmpty()) {
                     Text(
-                        text = if (isMyTurn) "Your move (${mySide.label}) · Room #$roomCode"
-                        else "Waiting for ${oppPlayer?.bestName ?: oppSide.label} · #$roomCode",
+                        text = when {
+                            isLocalPassAndPlay -> "Local Pass & Play · ${activeSide.label} to move"
+                            isMyTurn -> "Your move (${mySide.label}) · Room #$roomCode"
+                            else -> "Waiting for ${oppPlayer?.bestName ?: oppSide.label} · #$roomCode"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -1253,7 +1267,7 @@ fun ChessGameScreen(
                                         }
                                     }
 
-                                    if (tappedPiece != null && tappedPiece.side == mySide) {
+                                    if (tappedPiece != null && tappedPiece.side == activeSide) {
                                         GameHaptics.onTileHop(view)
                                         FeedbackManager.dispatchUi(FeedbackEventKind.GAME_PIECE_PICKUP)
                                         selectedSquare = tappedSq
@@ -1275,7 +1289,7 @@ fun ChessGameScreen(
                                         val row = (startOffset.y / cellPx).toInt().coerceIn(0, 7)
                                         val sq = ChessBoardGeometry.visualCellToSquare(row, col, isFlipped) ?: return@detectDragGestures
                                         val piece = boardPieces[sq]
-                                        if (piece != null && piece.side == mySide) {
+                                        if (piece != null && piece.side == activeSide) {
                                             GameHaptics.onTileHop(view)
                                             FeedbackManager.dispatchUi(FeedbackEventKind.GAME_PIECE_PICKUP)
                                             draggingSquare = sq
@@ -1603,10 +1617,10 @@ fun ChessGameScreen(
                                                 ChessPieceType.BISHOP to "b",
                                                 ChessPieceType.KNIGHT to "n"
                                             ).forEach { (pieceType, uciCode) ->
-                                                val sprite = remember(pieceType, mySide) {
-                                                    ChessPieceSpriteCache.getSprite(pieceType, mySide, 256)
+                                                val sprite = remember(pieceType, activeSide) {
+                                                    ChessPieceSpriteCache.getSprite(pieceType, activeSide, 256)
                                                 }
-                                                val tileBg = if (mySide == ChessSide.WHITE) {
+                                                val tileBg = if (activeSide == ChessSide.WHITE) {
                                                     selectedTheme.darkSquare
                                                 } else {
                                                     selectedTheme.lightSquare
@@ -1673,7 +1687,11 @@ fun ChessGameScreen(
             }
 
             // 6. Slim Single-Row Bottom Action Dock (Draw, Resign, Quick Emoji Tray)
-            val alreadyOfferedDraw = game.drawOfferByUid == currentUserId
+            val alreadyOfferedDraw = if (isLocalPassAndPlay) {
+                game.drawOfferByUid.isNotBlank() && game.drawOfferByUid == room.playerForSide(activeSide)?.uid
+            } else {
+                game.drawOfferByUid == currentUserId
+            }
             Column(modifier = Modifier.fillMaxWidth()) {
                 AnimatedVisibility(
                     visible = showEmojiTray,
@@ -1855,9 +1873,7 @@ fun ChessGameScreen(
         if (isFinished) {
             val iWon = game.winnerUid == currentUserId
             val isDraw = game.winnerUid.isBlank()
-            if (iWon && !reducedMotion) {
-                ChessConfettiOverlay(modifier = Modifier.fillMaxSize())
-            }
+            val celebrateBig = !isDraw && (iWon || room.meta.isLocalPassAndPlay)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1993,6 +2009,13 @@ fun ChessGameScreen(
                     }
                 }
             }
+            // Non-blocking lively particle confetti bursting above the finished match card
+            com.example.games.VictoryConfettiCannon(
+                triggerKey = "chess_${room.meta.roomCode}_${game.moveSeq}_${game.winnerUid}",
+                style = if (isDraw) com.example.games.ConfettiStyle.COMPLETION else com.example.games.ConfettiStyle.CHESS,
+                isBigWin = celebrateBig,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         // Non-Blocking Half-Height In-Game Chat Sheet with Swipe/Tap Quote-Reply & imePadding()

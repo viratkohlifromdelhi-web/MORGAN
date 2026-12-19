@@ -8,6 +8,7 @@ enum class StrikePitchMode(
     val subtitle: String
 ) {
     SOLO_AI("1p", "1P vs AI", "Climb the table"),
+    LOCAL_2P("local2p", "2P Local", "Same phone · split screen"),
     TWO_PLAYER("2p", "2P Online", "Two phones · live room")
 }
 

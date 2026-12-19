@@ -411,7 +411,7 @@ data class LudoChampionEntry(
 
 object LudoInviteCodec {
     private const val PREFIX = "🎲 Join my Ludo Room: "
-    private val CODE_REGEX = Regex("""Join my Ludo Room:\s*\[?([A-HJ-NP-Z2-9]{6})\]?""", RegexOption.IGNORE_CASE)
+    private val CODE_REGEX = Regex("""Join my Ludo Room:\s*\[?#?(\d{4}|[A-HJ-NP-Z2-9]{6})\]?""", RegexOption.IGNORE_CASE)
 
     fun formatInviteMessage(roomCode: String): String =
         "$PREFIX${roomCode.trim().uppercase()}"

@@ -35,7 +35,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,6 +58,7 @@ fun DotsLobbySection(
     onSelectTheme: (DotsBoardTheme) -> Unit,
     onJoinCodeChanged: (String) -> Unit,
     onCreateRoom: () -> Unit,
+    onStartLocalPassAndPlay: () -> Unit = {},
     onJoinRoom: (String) -> Unit,
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
@@ -318,6 +319,42 @@ fun DotsLobbySection(
                 .testTag("dots_create_room_button")
         )
 
+        // 3b. Offline Local Pass & Play (2–4 friends on one phone)
+        Surface(
+            onClick = {
+                FeedbackManager.playUiTap()
+                onStartLocalPassAndPlay()
+            },
+            shape = RoundedCornerShape(26.dp),
+            color = colors.primaryContainer.copy(alpha = 0.65f),
+            border = BorderStroke(1.2.dp, colors.primary.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("dots_local_pass_play_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Groups,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text(
+                    text = "Pass & Play Offline (${lobbyState.selectedMaxPlayers}P · Same Phone)",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                    color = colors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
         // 4. Join by Code Card
         MorganTonalCard(modifier = Modifier.fillMaxWidth()) {
             Column(
@@ -340,20 +377,21 @@ fun DotsLobbySection(
                     OutlinedTextField(
                         value = lobbyState.joinCodeInput,
                         onValueChange = onJoinCodeChanged,
-                        placeholder = { Text("Enter 6-char code") },
+                        placeholder = { Text("4-digit code (e.g. 4829)") },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        textStyle = MaterialTheme.typography.titleMedium.copy(
                             fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 6.sp
                         ),
                         keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Characters,
+                            keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Go
                         ),
                         keyboardActions = KeyboardActions(
                             onGo = {
-                                if (lobbyState.joinCodeInput.length >= 4) onJoinRoom(lobbyState.joinCodeInput)
+                                if (lobbyState.joinCodeInput.length == 4) onJoinRoom(lobbyState.joinCodeInput)
                             }
                         ),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -366,7 +404,7 @@ fun DotsLobbySection(
                     )
                     MorganPillButton(
                         text = "Join",
-                        enabled = !lobbyState.isBusy && lobbyState.joinCodeInput.length >= 4,
+                        enabled = !lobbyState.isBusy && lobbyState.joinCodeInput.length == 4,
                         onClick = { onJoinRoom(lobbyState.joinCodeInput) },
                         height = 52.dp,
                         modifier = Modifier.testTag("dots_join_room_button")

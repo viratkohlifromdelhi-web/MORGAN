@@ -735,7 +735,7 @@ internal fun AccountSetupDialog(
                         localError = null
                         onClearError()
                     },
-                    label = "Email Address",
+                    label = "Email Address (Optional)",
                     placeholder = "you@example.com",
                     leadingIcon = Icons.Rounded.Email,
                     enabled = !isSaving,
@@ -750,7 +750,7 @@ internal fun AccountSetupDialog(
                         localError = null
                         onClearError()
                     },
-                    label = "Phone Number",
+                    label = "Phone Number (Optional)",
                     placeholder = "+91 98765 43210",
                     leadingIcon = Icons.Rounded.Phone,
                     enabled = !isSaving,

@@ -33,12 +33,13 @@ class StrikePitchRepository {
         const val ROOT_INVITES = "dotsInvites"
         const val KEY_PREFIX = "SP_"
         private const val WRITE_TIMEOUT_MS = 15_000L
-        private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        private const val CODE_ALPHABET = "0123456789"
         private val secureRandom = SecureRandom()
 
         fun normalizeCode(raw: String): String {
             val cleaned = raw.trim().uppercase()
-            return if (cleaned.startsWith(KEY_PREFIX)) cleaned.removePrefix(KEY_PREFIX) else cleaned
+            val stripped = if (cleaned.startsWith(KEY_PREFIX)) cleaned.removePrefix(KEY_PREFIX) else cleaned
+            return stripped.filter { it.isDigit() }.take(4)
         }
 
         fun roomKey(rawCode: String): String = "$KEY_PREFIX${normalizeCode(rawCode)}"
@@ -46,8 +47,8 @@ class StrikePitchRepository {
 
     private fun rtdb(): FirebaseDatabase = FirebaseProvider.getRealtimeDatabase().getOrThrow()
 
-    private fun generateRoomCode(): String = buildString(6) {
-        repeat(6) { append(CODE_ALPHABET[secureRandom.nextInt(CODE_ALPHABET.length)]) }
+    private fun generateRoomCode(): String = buildString(4) {
+        repeat(4) { append(CODE_ALPHABET[secureRandom.nextInt(CODE_ALPHABET.length)]) }
     }
 
     private fun buildInitials(displayName: String, username: String): String {
@@ -189,7 +190,7 @@ class StrikePitchRepository {
     ): Result<String> {
         return try {
             val roomCode = normalizeCode(rawRoomCode)
-            if (roomCode.length < 4) return Result.failure(IllegalArgumentException("Enter a valid room code."))
+            if (roomCode.length != 4) return Result.failure(IllegalArgumentException("Enter a valid 4-digit room code."))
 
             val db = rtdb()
             db.goOnline()

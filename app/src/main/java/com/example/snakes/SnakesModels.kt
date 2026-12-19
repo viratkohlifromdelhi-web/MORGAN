@@ -328,7 +328,8 @@ data class SnakesRoomMeta(
     val lastActivityAt: Long = 0L,
     val closedAt: Long = 0L,
     val closedReason: String = "",
-    val isSoloBot: Boolean = false
+    val isSoloBot: Boolean = false,
+    val isLocalPassAndPlay: Boolean = false
 )
 
 @Immutable

@@ -238,9 +238,9 @@ class LudoEngineTest {
         )
         assertNull(LudoEngine.findAutoMoveTokenIndex(multiOption, seat = 0, dice = 6))
 
-        val invite = LudoInviteCodec.formatInviteMessage("K7M9QP")
-        assertEquals("🎲 Join my Ludo Room: K7M9QP", invite)
-        assertEquals("K7M9QP", LudoInviteCodec.extractRoomCode(invite))
+        val invite = LudoInviteCodec.formatInviteMessage("4829")
+        assertEquals("🎲 Join my Ludo Room: 4829", invite)
+        assertEquals("4829", LudoInviteCodec.extractRoomCode(invite))
         assertNull(LudoInviteCodec.extractRoomCode("Hello world"))
     }
 

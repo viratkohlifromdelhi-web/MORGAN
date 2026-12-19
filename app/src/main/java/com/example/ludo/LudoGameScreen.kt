@@ -1735,11 +1735,12 @@ fun LudoGameScreen(
             }
         }
 
-        // Non-blocking 2-Wave Physics-Based Canvas Victory Confetti Cannon (ZERO pointer consumption!)
-        if (victoryWaveStage >= 1) {
-            LudoConfettiOverlay(
-                waveStage = victoryWaveStage,
-                isMatchFinished = isMatchFinished,
+        // Non-blocking 3-wave physics-based Victory Confetti Cannon (ZERO pointer consumption!)
+        if (victoryWaveStage >= 1 && isMatchFinished) {
+            com.example.games.VictoryConfettiCannon(
+                triggerKey = "ludo_${diceRoomKey}_${game.finishOrder.joinToString(",")}",
+                style = com.example.games.ConfettiStyle.LUDO,
+                isBigWin = isLocalWinner || isLocalTestMode,
                 modifier = Modifier.fillMaxSize()
             )
         }

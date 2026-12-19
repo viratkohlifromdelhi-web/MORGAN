@@ -62,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
@@ -70,7 +71,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -132,6 +133,7 @@ fun LudoLobbyScreen(
     onSnakesCreateRoom: () -> Unit = {},
     onSnakesJoinRoom: () -> Unit = {},
     onSnakesStartSoloVsBot: () -> Unit = {},
+    onSnakesStartLocalPassAndPlay: () -> Unit = {},
     onSnakesStartMatch: () -> Unit = {},
     onSnakesLeaveRoom: () -> Unit = {},
     onSnakesSendInviteToChat: (chatId: String, roomCode: String) -> Unit = { _, _ -> },
@@ -144,6 +146,7 @@ fun LudoLobbyScreen(
     onChessSelectPreferredSide: (com.example.chess.ChessPreferredSide) -> Unit = {},
     onChessJoinCodeChanged: (String) -> Unit = {},
     onChessCreateRoom: () -> Unit = {},
+    onChessStartLocalPassAndPlay: () -> Unit = {},
     onChessJoinRoom: (String) -> Unit = {},
     onChessDismissError: () -> Unit = {},
     dotsLobbyState: com.example.dots.DotsLobbyUiState = com.example.dots.DotsLobbyUiState(),
@@ -152,6 +155,7 @@ fun LudoLobbyScreen(
     onDotsSelectTheme: (com.example.dots.DotsBoardTheme) -> Unit = {},
     onDotsJoinCodeChanged: (String) -> Unit = {},
     onDotsCreateRoom: () -> Unit = {},
+    onDotsStartLocalPassAndPlay: () -> Unit = {},
     onDotsJoinRoom: (String) -> Unit = {},
     onDotsDismissError: () -> Unit = {},
     strikePitchLobbyState: com.example.strikepitch.StrikePitchLobbyUiState = com.example.strikepitch.StrikePitchLobbyUiState(),
@@ -422,6 +426,7 @@ fun LudoLobbyScreen(
                         onCreateRoom = onSnakesCreateRoom,
                         onJoinRoom = onSnakesJoinRoom,
                         onStartSoloVsBot = onSnakesStartSoloVsBot,
+                        onStartLocalPassAndPlay = onSnakesStartLocalPassAndPlay,
                         onStartMatch = onSnakesStartMatch,
                         onLeaveRoom = onSnakesLeaveRoom,
                         onSendInviteToChat = onSnakesSendInviteToChat,
@@ -435,6 +440,7 @@ fun LudoLobbyScreen(
                         onSelectPreferredSide = onChessSelectPreferredSide,
                         onJoinCodeChanged = onChessJoinCodeChanged,
                         onCreateRoom = onChessCreateRoom,
+                        onStartLocalPassAndPlay = onChessStartLocalPassAndPlay,
                         onJoinRoom = onChessJoinRoom,
                         onDismissError = onChessDismissError
                     )
@@ -446,6 +452,7 @@ fun LudoLobbyScreen(
                         onSelectTheme = onDotsSelectTheme,
                         onJoinCodeChanged = onDotsJoinCodeChanged,
                         onCreateRoom = onDotsCreateRoom,
+                        onStartLocalPassAndPlay = onDotsStartLocalPassAndPlay,
                         onJoinRoom = onDotsJoinRoom,
                         onDismissError = onDotsDismissError
                     )
@@ -563,49 +570,84 @@ fun LudoLobbyScreen(
                             .fillMaxWidth()
                             .testTag("ludo_solo_test_card")
                     ) {
-                        Row(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            colors.primary.copy(alpha = 0.14f),
+                                            colors.accentGold.copy(alpha = 0.06f),
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = colors.primaryContainer,
-                                modifier = Modifier.size(46.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.SmartToy,
-                                        contentDescription = null,
-                                        tint = colors.primary,
-                                        modifier = Modifier.size(24.dp)
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.primary.copy(alpha = 0.2f),
+                                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.42f)),
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SmartToy,
+                                            contentDescription = null,
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "OFFLINE & AI",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                letterSpacing = 1.sp
+                                            ),
+                                            color = colors.primary
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.ludo_solo_card_title),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.ludo_solo_card_sub),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary
                                     )
                                 }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.ludo_solo_card_title),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.textPrimary
-                                )
-                                Text(
-                                    text = stringResource(R.string.ludo_solo_card_sub),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary
-                                )
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.primary
-                            ) {
-                                Text(
-                                    text = "PLAY",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = colors.onPrimary,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.primary
+                                ) {
+                                    Text(
+                                        text = "PLAY",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 0.8.sp
+                                        ),
+                                        color = colors.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -894,16 +936,17 @@ fun LudoLobbyScreen(
                                     value = lobbyState.joinCodeInput,
                                     onValueChange = onJoinCodeChanged,
                                     label = { Text(stringResource(R.string.ludo_room_code_label)) },
-                                    placeholder = { Text("e.g. K7M9QP") },
+                                    placeholder = { Text("e.g. 4829") },
                                     singleLine = true,
-                                    textStyle = MaterialTheme.typography.titleMedium.copy(
+                                    textStyle = MaterialTheme.typography.headlineSmall.copy(
                                         fontFamily = FontFamily.Monospace,
-                                        letterSpacing = 4.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        textAlign = TextAlign.Center,
                                         color = colors.textPrimary
                                     ),
                                     keyboardOptions = KeyboardOptions(
-                                        capitalization = KeyboardCapitalization.Characters,
+                                        keyboardType = KeyboardType.Number,
                                         imeAction = ImeAction.Go
                                     ),
                                     keyboardActions = KeyboardActions(onGo = { onJoinRoom() }),
@@ -912,7 +955,7 @@ fun LudoLobbyScreen(
                                         focusedContainerColor = colors.surfaceElevated,
                                         unfocusedContainerColor = colors.surfaceElevated,
                                         focusedBorderColor = colors.primary,
-                                        unfocusedBorderColor = Color.Transparent,
+                                        unfocusedBorderColor = colors.hairline.copy(alpha = 0.55f),
                                         focusedLabelColor = colors.primary,
                                         unfocusedLabelColor = colors.textSecondary,
                                         cursorColor = colors.primary

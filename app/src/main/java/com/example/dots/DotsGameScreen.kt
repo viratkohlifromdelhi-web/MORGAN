@@ -493,7 +493,8 @@ fun DotsGameScreen(
     val grid = room.meta.gridSizeEnum
     val orderedPlayers = room.orderedPlayers
     val myPlayer = room.players[currentUserId]
-    val isMyTurn = game.phaseEnum == DotsRoomStatus.PLAYING && game.currentTurnUid == currentUserId
+    val isLocalPassAndPlay = room.meta.isLocalPassAndPlay
+    val isMyTurn = game.phaseEnum == DotsRoomStatus.PLAYING && (isLocalPassAndPlay || game.currentTurnUid == currentUserId)
     val isFinished = game.phaseEnum == DotsRoomStatus.FINISHED
     val turnPlayer = room.players[game.currentTurnUid]
 
@@ -703,10 +704,10 @@ fun DotsGameScreen(
         ) {
             // 1. Unified 48.dp Zero-Clutter Top Utility Bar
             GameTopBar(
-                titleLabel = "DOTS · ${grid.shortBadge}",
-                voiceChannelId = voiceChannelId,
+                titleLabel = if (isLocalPassAndPlay) "DOTS · LOCAL ${grid.shortBadge}" else "DOTS · ${grid.shortBadge}",
+                voiceChannelId = if (isLocalPassAndPlay) null else voiceChannelId,
                 voicePlayers = voicePlayers,
-                isSoloMode = false,
+                isSoloMode = isLocalPassAndPlay,
                 roomDjState = roomDjState,
                 djPalette = djPalette,
                 soundEnabled = soundEnabled,
@@ -736,17 +737,20 @@ fun DotsGameScreen(
             )
 
             // 2. Fixed 36dp Out-of-Board Status Ticker
-            val statusMessage = remember(game.phase, isMyTurn, turnPlayer, game.lastClaimedBoxes, game.currentChainCount, game.lastMoveUid) {
+            val statusMessage = remember(game.phase, isMyTurn, isLocalPassAndPlay, turnPlayer, game.lastClaimedBoxes, game.currentChainCount, game.lastMoveUid) {
+                val activeName = turnPlayer?.bestName ?: "Player"
+                val isLastActor = isLocalPassAndPlay || game.lastMoveUid == currentUserId
                 when {
                     isFinished -> "Match complete! ${game.boxes.size}/${grid.totalBoxes} boxes claimed"
-                    game.lastClaimedBoxes.size >= 2 && game.lastMoveUid == currentUserId ->
-                        "🔥 DOUBLE BOX! Bonus Turn!"
-                    game.currentChainCount >= 3 && game.lastMoveUid == currentUserId ->
-                        "⚡ CHAIN ×${game.currentChainCount}! Keep going!"
-                    game.lastClaimedBoxes.isNotEmpty() && game.lastMoveUid == currentUserId ->
-                        "✨ Box Claimed! Bonus Turn!"
+                    game.lastClaimedBoxes.size >= 2 && isLastActor ->
+                        "🔥 DOUBLE BOX! $activeName's Bonus Turn!"
+                    game.currentChainCount >= 3 && isLastActor ->
+                        "⚡ CHAIN ×${game.currentChainCount}! $activeName keeps going!"
+                    game.lastClaimedBoxes.isNotEmpty() && isLastActor ->
+                        "✨ Box Claimed! $activeName's Bonus Turn!"
+                    isLocalPassAndPlay -> "$activeName's Turn · Draw a line"
                     isMyTurn -> "Your Turn · Draw a line"
-                    else -> "${turnPlayer?.bestName ?: "Friend"}'s Turn"
+                    else -> "$activeName's Turn"
                 }
             }
 
@@ -989,9 +993,6 @@ fun DotsGameScreen(
         // Victory Confetti & Ranked Podium Overlay
         if (isFinished && resultReady) {
             val isLocalWinner = game.winnerUids.size == 1 && currentUserId in game.winnerUids
-            if (isLocalWinner && !reducedMotion) {
-                DotsConfettiOverlay(modifier = Modifier.fillMaxSize())
-            }
             val ranked = remember(orderedPlayers, game.scores) {
                 orderedPlayers.sortedByDescending { game.scores[it.uid] ?: 0 }
             }
@@ -1143,6 +1144,13 @@ fun DotsGameScreen(
                     }
                 }
             }
+            // Non-blocking lively particle confetti bursting above the finished match card
+            com.example.games.VictoryConfettiCannon(
+                triggerKey = "dots_${room.meta.roomCode}_${game.roundNumber}_${game.winnerUids.joinToString(",")}",
+                style = if (isTie) com.example.games.ConfettiStyle.COMPLETION else com.example.games.ConfettiStyle.DOTS,
+                isBigWin = !isTie && (isLocalWinner || room.meta.isLocalPassAndPlay),
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         // Isolated In-Game Chat Scrim Drawer

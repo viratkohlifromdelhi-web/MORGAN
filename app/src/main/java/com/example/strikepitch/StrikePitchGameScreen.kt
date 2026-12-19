@@ -156,6 +156,7 @@ fun StrikePitchGameScreen(
     val colors = MorganTheme.colors
     val context = LocalContext.current
     val latestOnExit by rememberUpdatedState(onExit)
+    val isLocal2P = launchConfig.mode == StrikePitchMode.LOCAL_2P
     val isSoloMode = launchConfig.onlineRole == StrikePitchOnlineRole.NONE
     val isGuest = launchConfig.onlineRole == StrikePitchOnlineRole.GUEST
     val isHost = launchConfig.onlineRole == StrikePitchOnlineRole.HOST
@@ -289,8 +290,16 @@ fun StrikePitchGameScreen(
     // Kits & names oriented to local user's perspective (bottom = local player, top = opponent/AI)
     val bottomKit = if (isGuest) launchConfig.p2Kit else launchConfig.p1Kit
     val topKit = if (isGuest) launchConfig.p1Kit else launchConfig.p2Kit
-    val bottomName = if (isSoloMode) "You (${bottomKit.tag})" else currentUserName.ifBlank { bottomKit.tag }
-    val topName = if (isSoloMode) "${launchConfig.difficulty.label} AI" else opponentPlayer?.bestName ?: topKit.tag
+    val bottomName = when {
+        isLocal2P -> "P1 (${bottomKit.tag})"
+        isSoloMode -> "You (${bottomKit.tag})"
+        else -> currentUserName.ifBlank { bottomKit.tag }
+    }
+    val topName = when {
+        isLocal2P -> "P2 (${topKit.tag})"
+        isSoloMode -> "${launchConfig.difficulty.label} AI"
+        else -> opponentPlayer?.bestName ?: topKit.tag
+    }
 
     // Native Physics Engine (runs on 1P Solo and 2P Host; Guest interpolates Host state)
     val engine = remember(launchConfig, localStadium, matchSeq, soloRoundNonce) {
@@ -441,7 +450,7 @@ fun StrikePitchGameScreen(
         } else {
             "sp_${roomCode}_${matchSeq}_${p1Score}_${p2Score}"
         }
-        if (recordedMatchId != matchKey) {
+        if (!isLocal2P && recordedMatchId != matchKey) {
             recordedMatchId = matchKey
             val myScore = if (isGuest) p2Score else p1Score
             val oppScore = if (isGuest) p1Score else p2Score
@@ -535,7 +544,7 @@ fun StrikePitchGameScreen(
         ) {
             // 1. Unified GameTopBar (Voice, Room DJ, Chat, Stadium Theme, Sound, Haptics, Leave)
             GameTopBar(
-                titleLabel = "PITCH · ${launchConfig.matchFormat.shortBadge}",
+                titleLabel = if (isLocal2P) "PITCH · 2P LOCAL" else "PITCH · ${launchConfig.matchFormat.shortBadge}",
                 voiceChannelId = voiceChannelId.ifBlank { null },
                 voicePlayers = voicePlayers,
                 isSoloMode = isSoloMode,
@@ -799,7 +808,13 @@ fun StrikePitchGameScreen(
                             engine.setP1Input(cx, cy, active)
                         }
                     },
-                    onDoubleTapDash = { triggerLocalDash() }
+                    onDoubleTapDash = { triggerLocalDash() },
+                    onTopPointerUpdate = if (isLocal2P) {
+                        { cx, cy, active -> engine.setP2Input(cx, cy, active) }
+                    } else null,
+                    onTopDoubleTapDash = if (isLocal2P) {
+                        { engine.triggerDash(isP1 = false) }
+                    } else null
                 )
             }
 
@@ -850,6 +865,43 @@ fun StrikePitchGameScreen(
                                     .width(64.dp)
                                     .height(3.dp)
                                     .clip(CircleShape)
+                            )
+                        }
+                    }
+                }
+
+                if (isLocal2P) {
+                    val p2DashReady = snapshot.p2DashCharge >= 1f
+                    Surface(
+                        onClick = { engine.triggerDash(isP1 = false) },
+                        shape = RoundedCornerShape(24.dp),
+                        color = if (p2DashReady) Color(topKit.primaryHex) else colors.surface,
+                        border = BorderStroke(
+                            1.2.dp,
+                            if (p2DashReady) Color.White.copy(alpha = 0.6f) else colors.hairline.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("strike_pitch_p2_dash_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = "P2 Power Dash",
+                                tint = if (p2DashReady) Color(0xFF04130C) else Color(topKit.primaryHex),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (p2DashReady) "P2 DASH" else "P2",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 10.sp
+                                ),
+                                color = if (p2DashReady) Color(0xFF04130C) else colors.textPrimary
                             )
                         }
                     }

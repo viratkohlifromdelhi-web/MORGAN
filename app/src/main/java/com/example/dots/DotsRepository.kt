@@ -34,7 +34,7 @@ class DotsRepository {
         const val ROOT_ROOMS = "dotsRooms"
         const val ROOT_INVITES = "dotsInvites"
         const val TURN_DURATION_MS = 45_000L
-        private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        private const val CODE_ALPHABET = "0123456789"
         private const val OPEN_ROOM_STALE_MS = 45 * 60_000L
         private val secureRandom = SecureRandom()
     }
@@ -45,8 +45,8 @@ class DotsRepository {
 
     private fun rtdb(): FirebaseDatabase = FirebaseProvider.getRealtimeDatabase().getOrThrow()
 
-    private fun generateRoomCode(): String = buildString(6) {
-        repeat(6) { append(CODE_ALPHABET[secureRandom.nextInt(CODE_ALPHABET.length)]) }
+    private fun generateRoomCode(): String = buildString(4) {
+        repeat(4) { append(CODE_ALPHABET[secureRandom.nextInt(CODE_ALPHABET.length)]) }
     }
 
     private fun buildInitials(displayName: String, username: String): String {
@@ -162,8 +162,8 @@ class DotsRepository {
         avatarUrl: String
     ): Result<String> {
         return try {
-            val roomCode = rawRoomCode.trim().uppercase()
-            if (roomCode.length < 4) return Result.failure(IllegalArgumentException("Enter a valid room code."))
+            val roomCode = rawRoomCode.filter { it.isDigit() }.take(4)
+            if (roomCode.length != 4) return Result.failure(IllegalArgumentException("Enter a valid 4-digit room code."))
 
             val db = rtdb()
             val roomRef = db.reference.child(ROOT_ROOMS).child(roomCode)

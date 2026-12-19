@@ -158,7 +158,8 @@ data class DotsRoomMeta(
     val maxPlayers: Int = 2,
     val createdAt: Long = 0L,
     val lastActivityAt: Long = 0L,
-    val closedReason: String = ""
+    val closedReason: String = "",
+    val isLocalPassAndPlay: Boolean = false
 ) {
     val statusEnum: DotsRoomStatus get() = DotsRoomStatus.fromWire(status)
     val gridSizeEnum: DotsGridSize get() = DotsGridSize.fromWire(gridSize)

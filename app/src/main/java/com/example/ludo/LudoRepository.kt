@@ -344,7 +344,7 @@ class LudoRepository(
     ): Result<String> {
         val roomCode = LudoEngine.normalizeRoomCode(rawCode)
         if (!LudoEngine.isValidRoomCode(roomCode)) {
-            return Result.failure(IllegalArgumentException("Enter a valid 6-character room code."))
+            return Result.failure(IllegalArgumentException("Enter a valid 4-digit room code."))
         }
         val activeUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
         if (activeUser == null) {

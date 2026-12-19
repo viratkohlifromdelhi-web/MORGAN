@@ -361,7 +361,7 @@ fun GameWaitingRoomView(
 
                 extraHeaderContent?.invoke()
 
-                // Prominent 6-char Room Code + Copy + Invite Friend Row
+                // Prominent 4-digit Room Code + Copy + Invite Friend Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -380,20 +380,20 @@ fun GameWaitingRoomView(
                         ) {
                             Column {
                                 Text(
-                                    text = "ROOM CODE",
+                                    text = "4-DIGIT CODE",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 9.5.sp,
-                                        letterSpacing = 0.9.sp,
+                                        letterSpacing = 1.0.sp,
                                         fontWeight = FontWeight.Bold
                                     ),
                                     color = colors.textSecondary
                                 )
                                 Text(
                                     text = roomCode,
-                                    style = MaterialTheme.typography.titleMedium.copy(
+                                    style = MaterialTheme.typography.titleLarge.copy(
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 2.4.sp
+                                        letterSpacing = 5.sp
                                     ),
                                     color = colors.accentGold
                                 )

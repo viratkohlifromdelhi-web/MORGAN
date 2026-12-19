@@ -61,7 +61,7 @@ class ChessViewModel(
     }
 
     fun onJoinCodeChanged(raw: String) {
-        val filtered = raw.uppercase().filter { it.isLetterOrDigit() }.take(6)
+        val filtered = raw.filter { it.isDigit() }.take(4)
         _lobbyState.update { it.copy(joinCodeInput = filtered, errorMessage = null) }
     }
 
@@ -99,15 +99,98 @@ class ChessViewModel(
         }
     }
 
+    /**
+     * Starts a 100% offline local 2-player Pass & Play Chess match on one phone.
+     * Zero Firebase / RTDB / Firestore writes.
+     */
+    fun startLocalPassAndPlay(user: UserProfile?, autoFlip: Boolean = true) {
+        roomObserverJob?.cancel()
+        roomObserverJob = null
+        val state = _lobbyState.value
+        val tc = state.selectedTimeControl
+        val nowMs = ChessClockEngine.nowServerMs()
+        val roomCode = "LOC${(100..999).random()}"
+        val p1Uid = currentUserId.ifBlank { "local_p1" }
+        val p2Uid = "local_p2"
+        val p1Name = user?.displayName?.ifBlank { user.username.ifBlank { "White" } } ?: "Player 1"
+        val p1IsBlack = state.preferredSide == ChessPreferredSide.BLACK
+        val p1Side = if (p1IsBlack) ChessSide.BLACK else ChessSide.WHITE
+        val p2Side = p1Side.opposite
+
+        val players = linkedMapOf(
+            p1Uid to ChessPlayer(
+                uid = p1Uid,
+                displayName = if (p1IsBlack) p1Name else p1Name,
+                username = user?.username.orEmpty().ifBlank { "player_1" },
+                avatarUrl = user?.photoURL.orEmpty(),
+                side = p1Side.wire,
+                joinedAt = nowMs
+            ),
+            p2Uid to ChessPlayer(
+                uid = p2Uid,
+                displayName = "Friend (${p2Side.label})",
+                username = "player_2",
+                avatarUrl = "",
+                side = p2Side.wire,
+                joinedAt = nowMs + 1L
+            )
+        )
+
+        val localRoom = ChessRoom(
+            meta = ChessRoomMeta(
+                roomCode = roomCode,
+                hostUid = p1Uid,
+                status = ChessRoomStatus.PLAYING.wire,
+                timeControl = tc.wire,
+                boardTheme = state.selectedTheme.wire,
+                createdAt = nowMs,
+                lastActivityAt = nowMs,
+                isLocalPassAndPlay = true,
+                autoFlipLocal = autoFlip
+            ),
+            players = players,
+            connected = mapOf(p1Uid to true, p2Uid to true),
+            game = ChessGameState(
+                phase = ChessRoomStatus.PLAYING.wire,
+                fen = ChessEngineHelper.INITIAL_FEN,
+                turnSide = ChessSide.WHITE.wire,
+                moveSeq = 0,
+                fenHistory = listOf(ChessEngineHelper.INITIAL_FEN),
+                whiteTimeMs = tc.initialMs,
+                blackTimeMs = tc.initialMs,
+                incrementMs = tc.incrementMs,
+                isUnlimited = tc.isUnlimited,
+                timeControlLabel = tc.label,
+                turnStartedAt = nowMs,
+                lastTurnStartedAt = nowMs
+            )
+        )
+        _uiState.value = ChessUiState(
+            activeRoomCode = roomCode,
+            room = localRoom,
+            isLoadingRoom = false,
+            roomMissingConfirmed = false,
+            errorMessage = null
+        )
+    }
+
+    fun toggleLocalAutoFlip() {
+        _uiState.update { state ->
+            val r = state.room ?: return@update state
+            if (!r.meta.isLocalPassAndPlay) return@update state
+            state.copy(room = r.copy(meta = r.meta.copy(autoFlipLocal = !r.meta.autoFlipLocal)))
+        }
+    }
+
     fun joinRoom(
         rawCode: String,
         user: UserProfile?,
         onResult: (Result<String>) -> Unit = {}
     ) {
         ensureRealtimeConnected()
-        val code = rawCode.trim().uppercase()
-        if (code.length < 4) {
-            val msg = "Enter a valid 6-character room code."
+        val code = rawCode.filter { it.isDigit() }.take(4)
+        if (code.length != 4) {
+            val msg = "Enter a valid 4-digit room code."
             _lobbyState.update { it.copy(errorMessage = msg) }
             onResult(Result.failure(IllegalArgumentException(msg)))
             return
@@ -171,7 +254,7 @@ class ChessViewModel(
                             roomMissingConfirmed = false
                         )
                     }
-                    if (room.game.phaseEnum == ChessRoomStatus.FINISHED && room.players.containsKey(currentUserId)) {
+                    if (!room.meta.isLocalPassAndPlay && room.game.phaseEnum == ChessRoomStatus.FINISHED && room.players.containsKey(currentUserId)) {
                         val matchKey = "${room.meta.roomCode}_${room.meta.createdAt}_${room.game.moveSeq}"
                         if (recordedMatchKeys.add(matchKey)) {
                             viewModelScope.launch {
@@ -196,8 +279,15 @@ class ChessViewModel(
     fun makeMove(fromSquare: String, toSquare: String, promotionPiece: String? = null) {
         val room = _uiState.value.room ?: return
         val game = room.game
-        val me = room.players[currentUserId] ?: return
-        if (game.phaseEnum != ChessRoomStatus.PLAYING || me.sideEnum != game.turnSideEnum) return
+        val isLocal = room.meta.isLocalPassAndPlay
+        val actingSide = if (isLocal) {
+            game.turnSideEnum
+        } else {
+            val me = room.players[currentUserId] ?: return
+            if (me.sideEnum != game.turnSideEnum) return
+            me.sideEnum
+        }
+        if (game.phaseEnum != ChessRoomStatus.PLAYING) return
 
         val optimistic = ChessEngineHelper.applyMove(
             fen = game.fen,
@@ -214,19 +304,37 @@ class ChessViewModel(
         val incrementMs = if (game.incrementMs > 0L) game.incrementMs else tc.incrementMs
         var nextWhiteMs = game.whiteTimeMs
         var nextBlackMs = game.blackTimeMs
-        if (!isUnlimited && game.effectiveTurnStartedAt > 0L) {
+        if (!isUnlimited && game.effectiveTurnStartedAt > 0L && (!isLocal || game.moveSeq > 0)) {
             val elapsed = (nowServerMs - game.effectiveTurnStartedAt).coerceAtLeast(0L)
-            if (me.sideEnum == ChessSide.WHITE) {
+            if (actingSide == ChessSide.WHITE) {
                 nextWhiteMs = ((nextWhiteMs - elapsed).coerceAtLeast(0L)) + incrementMs
             } else {
                 nextBlackMs = ((nextBlackMs - elapsed).coerceAtLeast(0L)) + incrementMs
             }
         }
 
+        val isTerminal = optimistic.eventType in setOf("CHECKMATE", "STALEMATE", "DRAW", "THREEFOLD", "FIFTY_MOVE", "INSUFFICIENT")
+        val nextPhase = if (isTerminal) ChessRoomStatus.FINISHED.wire else ChessRoomStatus.PLAYING.wire
+        val nextWinnerSide = if (optimistic.eventType == "CHECKMATE") actingSide.wire else ""
+        val nextWinnerUid = if (optimistic.eventType == "CHECKMATE") {
+            room.playerForSide(actingSide)?.uid.orEmpty()
+        } else ""
+        val nextReason = when (optimistic.eventType) {
+            "CHECKMATE" -> "Checkmate"
+            "STALEMATE" -> "Stalemate"
+            "THREEFOLD" -> "Threefold repetition"
+            "FIFTY_MOVE" -> "50-move rule"
+            "INSUFFICIENT" -> "Insufficient material"
+            "DRAW" -> "Draw"
+            else -> ""
+        }
+
         val nextRoom = room.copy(
+            meta = if (isTerminal) room.meta.copy(status = ChessRoomStatus.FINISHED.wire, lastActivityAt = nowServerMs) else room.meta,
             game = game.copy(
+                phase = nextPhase,
                 fen = optimistic.newFen,
-                turnSide = me.sideEnum.opposite.wire,
+                turnSide = actingSide.opposite.wire,
                 moveSeq = game.moveSeq + 1,
                 lastMoveUci = optimistic.uci,
                 lastMoveSan = optimistic.san,
@@ -238,21 +346,47 @@ class ChessViewModel(
                 blackTimeMs = nextBlackMs,
                 turnStartedAt = nowServerMs,
                 lastTurnStartedAt = nowServerMs,
-                drawOfferByUid = ""
+                drawOfferByUid = "",
+                winnerUid = nextWinnerUid,
+                winnerSide = nextWinnerSide,
+                resultReason = nextReason
             )
         )
         _uiState.update { it.copy(room = nextRoom, errorMessage = null) }
 
-        viewModelScope.launch {
-            val res = repository.makeMove(room, currentUserId, fromSquare, toSquare, promotionPiece)
-            res.onFailure { err ->
-                _uiState.update { it.copy(room = room, errorMessage = err.message) }
+        if (!isLocal) {
+            viewModelScope.launch {
+                val res = repository.makeMove(room, currentUserId, fromSquare, toSquare, promotionPiece)
+                res.onFailure { err ->
+                    _uiState.update { it.copy(room = room, errorMessage = err.message) }
+                }
             }
         }
     }
 
     fun claimTimeout(timedOutSide: ChessSide) {
         val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) {
+            if (room.game.phaseEnum != ChessRoomStatus.PLAYING) return
+            val winnerSide = timedOutSide.opposite
+            val winnerUid = room.playerForSide(winnerSide)?.uid.orEmpty()
+            _uiState.update {
+                it.copy(
+                    room = room.copy(
+                        meta = room.meta.copy(status = ChessRoomStatus.FINISHED.wire),
+                        game = room.game.copy(
+                            phase = ChessRoomStatus.FINISHED.wire,
+                            winnerUid = winnerUid,
+                            winnerSide = winnerSide.wire,
+                            resultReason = "Time out",
+                            whiteTimeMs = if (timedOutSide == ChessSide.WHITE) 0L else room.game.whiteTimeMs,
+                            blackTimeMs = if (timedOutSide == ChessSide.BLACK) 0L else room.game.blackTimeMs
+                        )
+                    )
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             repository.claimTimeout(room, timedOutSide)
         }
@@ -273,32 +407,123 @@ class ChessViewModel(
                 )
             )
         }
-        viewModelScope.launch {
-            repository.resetTurnClockAfterPrep(room.meta.roomCode)
+        if (!room.meta.isLocalPassAndPlay) {
+            viewModelScope.launch {
+                repository.resetTurnClockAfterPrep(room.meta.roomCode)
+            }
         }
     }
 
     fun offerDraw() {
+        val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) {
+            if (room.game.phaseEnum != ChessRoomStatus.PLAYING) return
+            val nextOffer = room.playerForSide(room.game.turnSideEnum)?.uid ?: currentUserId
+            _uiState.update {
+                it.copy(room = room.copy(game = room.game.copy(drawOfferByUid = nextOffer)))
+            }
+            return
+        }
         val code = _uiState.value.activeRoomCode ?: return
         viewModelScope.launch { repository.offerDraw(code, currentUserId) }
     }
 
     fun respondToDraw(accept: Boolean) {
         val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) {
+            _uiState.update {
+                it.copy(
+                    room = if (accept) {
+                        room.copy(
+                            meta = room.meta.copy(status = ChessRoomStatus.FINISHED.wire),
+                            game = room.game.copy(
+                                phase = ChessRoomStatus.FINISHED.wire,
+                                drawOfferByUid = "",
+                                winnerUid = "",
+                                winnerSide = "",
+                                resultReason = "Draw by agreement"
+                            )
+                        )
+                    } else {
+                        room.copy(game = room.game.copy(drawOfferByUid = ""))
+                    }
+                )
+            }
+            return
+        }
         viewModelScope.launch { repository.respondToDraw(room, currentUserId, accept) }
     }
 
     fun resign() {
         val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) {
+            if (room.game.phaseEnum != ChessRoomStatus.PLAYING) return
+            val winnerSide = room.game.turnSideEnum.opposite
+            val winnerUid = room.playerForSide(winnerSide)?.uid.orEmpty()
+            _uiState.update {
+                it.copy(
+                    room = room.copy(
+                        meta = room.meta.copy(status = ChessRoomStatus.FINISHED.wire),
+                        game = room.game.copy(
+                            phase = ChessRoomStatus.FINISHED.wire,
+                            winnerUid = winnerUid,
+                            winnerSide = winnerSide.wire,
+                            resultReason = "Resignation"
+                        )
+                    )
+                )
+            }
+            return
+        }
         viewModelScope.launch { repository.resign(room, currentUserId) }
     }
 
     fun requestRematch() {
         val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) {
+            val tc = room.meta.timeControlEnum
+            val nowMs = ChessClockEngine.nowServerMs()
+            val swappedPlayers = room.players.mapValues { (_, p) ->
+                val newSide = p.sideEnum.opposite
+                val newName = if (p.uid == "local_p2") "Friend (${newSide.label})" else p.displayName
+                p.copy(side = newSide.wire, displayName = newName)
+            }
+            _uiState.update {
+                it.copy(
+                    room = room.copy(
+                        meta = room.meta.copy(status = ChessRoomStatus.PLAYING.wire, lastActivityAt = nowMs),
+                        players = swappedPlayers,
+                        game = ChessGameState(
+                            phase = ChessRoomStatus.PLAYING.wire,
+                            fen = ChessEngineHelper.INITIAL_FEN,
+                            turnSide = ChessSide.WHITE.wire,
+                            moveSeq = 0,
+                            fenHistory = listOf(ChessEngineHelper.INITIAL_FEN),
+                            whiteTimeMs = tc.initialMs,
+                            blackTimeMs = tc.initialMs,
+                            incrementMs = tc.incrementMs,
+                            isUnlimited = tc.isUnlimited,
+                            timeControlLabel = tc.label,
+                            turnStartedAt = nowMs,
+                            lastTurnStartedAt = nowMs
+                        )
+                    )
+                )
+            }
+            return
+        }
         viewModelScope.launch { repository.requestRematch(room, currentUserId) }
     }
 
     fun sendReaction(emoji: String) {
+        val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) {
+            val actorUid = room.playerForSide(room.game.turnSideEnum)?.uid ?: currentUserId
+            val updated = room.reactions.toMutableMap()
+            updated[actorUid] = ChessReaction(uid = actorUid, emoji = emoji, timestamp = System.currentTimeMillis())
+            _uiState.update { it.copy(room = room.copy(reactions = updated)) }
+            return
+        }
         val code = _uiState.value.activeRoomCode ?: return
         viewModelScope.launch { repository.sendReaction(code, currentUserId, emoji) }
     }
@@ -309,6 +534,23 @@ class ChessViewModel(
         stickerId: String = "",
         replyTo: ChessChatMessage? = null
     ) {
+        val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) {
+            val actor = room.playerForSide(room.game.turnSideEnum)
+            val msg = ChessChatMessage(
+                id = "loc_${System.nanoTime()}",
+                senderUid = actor?.uid ?: currentUserId,
+                senderName = actor?.bestName ?: senderName,
+                text = text,
+                stickerId = stickerId,
+                replyToMessageId = replyTo?.id.orEmpty(),
+                replyToSenderName = replyTo?.senderName.orEmpty(),
+                replyToText = replyTo?.let { if (it.text.isNotBlank()) it.text else "Sticker" }.orEmpty(),
+                timestamp = System.currentTimeMillis()
+            )
+            _uiState.update { it.copy(room = room.copy(chat = (room.chat + msg).takeLast(60))) }
+            return
+        }
         val code = _uiState.value.activeRoomCode ?: return
         viewModelScope.launch {
             repository.sendChatMessage(
@@ -328,6 +570,7 @@ class ChessViewModel(
 
     fun sendDirectInvite(targetUid: String, fromName: String) {
         val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) return
         viewModelScope.launch {
             repository.sendInvite(
                 targetUid = targetUid,
@@ -340,11 +583,13 @@ class ChessViewModel(
     }
 
     fun leaveRoom(myUsername: String = "Player") {
+        val room = _uiState.value.room
+        val isLocal = room?.meta?.isLocalPassAndPlay == true
         val code = _uiState.value.activeRoomCode
         roomObserverJob?.cancel()
         roomObserverJob = null
         _uiState.value = ChessUiState()
-        if (!code.isNullOrBlank()) {
+        if (!isLocal && !code.isNullOrBlank()) {
             viewModelScope.launch {
                 repository.leaveRoom(code, currentUserId, myUsername)
             }
@@ -352,11 +597,13 @@ class ChessViewModel(
     }
 
     suspend fun leaveRoomAndAwait(myUsername: String = "Player") {
+        val room = _uiState.value.room
+        val isLocal = room?.meta?.isLocalPassAndPlay == true
         val code = _uiState.value.activeRoomCode
         roomObserverJob?.cancel()
         roomObserverJob = null
         _uiState.value = ChessUiState()
-        if (!code.isNullOrBlank()) {
+        if (!isLocal && !code.isNullOrBlank()) {
             runCatching {
                 repository.leaveRoom(code, currentUserId, myUsername)
             }

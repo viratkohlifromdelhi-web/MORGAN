@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Tune
@@ -217,21 +218,21 @@ fun SoloLudoSetupSheet(
                 }
             }
 
-            // 3. Test Mode
+            // 3. Local Mode
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "TEST MODE",
+                    text = "LOCAL MODE",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = colors.textSecondary
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ModeChoiceCard(
                         icon = Icons.Rounded.SmartToy,
-                        title = "Solo vs Bots",
-                        subtitle = "Fast ~600ms AI opponents",
+                        title = "vs Bots",
+                        subtitle = "Solo vs AI",
                         selected = selectedMode == LocalLudoMode.SOLO_VS_BOTS,
                         onClick = { selectedMode = LocalLudoMode.SOLO_VS_BOTS },
                         modifier = Modifier
@@ -239,9 +240,19 @@ fun SoloLudoSetupSheet(
                             .testTag("solo_ludo_mode_bots")
                     )
                     ModeChoiceCard(
+                        icon = Icons.Rounded.Groups,
+                        title = "Pass & Play",
+                        subtitle = "2–6 friends",
+                        selected = selectedMode == LocalLudoMode.PASS_AND_PLAY,
+                        onClick = { selectedMode = LocalLudoMode.PASS_AND_PLAY },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("solo_ludo_mode_pass_and_play")
+                    )
+                    ModeChoiceCard(
                         icon = Icons.Rounded.Tune,
-                        title = "Full Sandbox",
-                        subtitle = "Control all seats + 1–6 dice",
+                        title = "Sandbox",
+                        subtitle = "Pick 1–6 dice",
                         selected = selectedMode == LocalLudoMode.FULL_SANDBOX,
                         onClick = { selectedMode = LocalLudoMode.FULL_SANDBOX },
                         modifier = Modifier
@@ -303,7 +314,11 @@ fun SoloLudoSetupSheet(
             Spacer(modifier = Modifier.height(2.dp))
 
             GradientActionButton(
-                text = if (selectedMode == LocalLudoMode.FULL_SANDBOX) "Launch Full Sandbox" else "Play Solo vs Smart Bots",
+                text = when (selectedMode) {
+                    LocalLudoMode.FULL_SANDBOX -> "Launch Full Sandbox"
+                    LocalLudoMode.PASS_AND_PLAY -> "Start Pass & Play ($maxPlayers Players)"
+                    LocalLudoMode.SOLO_VS_BOTS -> "Play Solo vs Smart Bots"
+                },
                 icon = Icons.Rounded.PlayArrow,
                 onClick = {
                     onLaunch(

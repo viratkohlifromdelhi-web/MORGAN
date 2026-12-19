@@ -65,10 +65,14 @@ fun StrikePitchBoardCanvas(
     isPaused: Boolean,
     onPointerUpdate: (canonicalX: Float, canonicalY: Float, active: Boolean) -> Unit,
     onDoubleTapDash: () -> Unit,
+    onTopPointerUpdate: ((canonicalX: Float, canonicalY: Float, active: Boolean) -> Unit)? = null,
+    onTopDoubleTapDash: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val latestPointerUpdate by rememberUpdatedState(onPointerUpdate)
     val latestDash by rememberUpdatedState(onDoubleTapDash)
+    val latestTopPointerUpdate by rememberUpdatedState(onTopPointerUpdate)
+    val latestTopDash by rememberUpdatedState(onTopDoubleTapDash)
     val latestGuest by rememberUpdatedState(isGuestPerspective)
     val latestPaused by rememberUpdatedState(isPaused)
 
@@ -97,38 +101,92 @@ fun StrikePitchBoardCanvas(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
-                        var lastTapMs = 0L
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            if (latestPaused) return@awaitEachGesture
-                            val now = System.currentTimeMillis()
-                            if (now - lastTapMs <= 260L) {
-                                latestDash()
-                                lastTapMs = 0L
-                            } else {
-                                lastTapMs = now
-                            }
-
-                            fun dispatchTouch(pos: Offset, active: Boolean) {
-                                val sx = (pos.x / size.width.coerceAtLeast(1)) * StrikePitchPhysicsConstants.PITCH_W
-                                val sy = (pos.y / size.height.coerceAtLeast(1)) * StrikePitchPhysicsConstants.PITCH_H
-                                val (cx, cy) = StrikePitchEngine.toHostCoords(sx, sy, latestGuest)
-                                latestPointerUpdate(cx, cy, active)
-                            }
-
-                            dispatchTouch(down.position, true)
-                            down.consume()
-
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                                if (change == null || !change.pressed) {
-                                    if (change != null) dispatchTouch(change.position, false)
-                                    break
+                    .pointerInput(onTopPointerUpdate != null) {
+                        val isSplitLocal = latestTopPointerUpdate != null
+                        if (!isSplitLocal) {
+                            var lastTapMs = 0L
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                if (latestPaused) return@awaitEachGesture
+                                val now = System.currentTimeMillis()
+                                if (now - lastTapMs <= 260L) {
+                                    latestDash()
+                                    lastTapMs = 0L
+                                } else {
+                                    lastTapMs = now
                                 }
-                                dispatchTouch(change.position, true)
-                                change.consume()
+
+                                fun dispatchTouch(pos: Offset, active: Boolean) {
+                                    val sx = (pos.x / size.width.coerceAtLeast(1)) * StrikePitchPhysicsConstants.PITCH_W
+                                    val sy = (pos.y / size.height.coerceAtLeast(1)) * StrikePitchPhysicsConstants.PITCH_H
+                                    val (cx, cy) = StrikePitchEngine.toHostCoords(sx, sy, latestGuest)
+                                    latestPointerUpdate(cx, cy, active)
+                                }
+
+                                dispatchTouch(down.position, true)
+                                down.consume()
+
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                                    if (change == null || !change.pressed) {
+                                        if (change != null) dispatchTouch(change.position, false)
+                                        break
+                                    }
+                                    dispatchTouch(change.position, true)
+                                    change.consume()
+                                }
+                            }
+                        } else {
+                            // True simultaneous multi-touch split-screen: top half -> P2, bottom half -> P1
+                            var lastBottomTapMs = 0L
+                            var lastTopTapMs = 0L
+                            val pointerIsTop = mutableMapOf<Long, Boolean>()
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    if (latestPaused) continue
+                                    val halfY = size.height / 2f
+                                    val w = size.width.coerceAtLeast(1).toFloat()
+                                    val h = size.height.coerceAtLeast(1).toFloat()
+                                    val now = System.currentTimeMillis()
+
+                                    for (change in event.changes) {
+                                        val pid = change.id.value
+                                        val isNewDown = !pointerIsTop.containsKey(pid) && change.pressed
+                                        if (isNewDown) {
+                                            val isTop = change.position.y < halfY
+                                            pointerIsTop[pid] = isTop
+                                            if (isTop) {
+                                                if (now - lastTopTapMs <= 260L) {
+                                                    latestTopDash?.invoke()
+                                                    lastTopTapMs = 0L
+                                                } else {
+                                                    lastTopTapMs = now
+                                                }
+                                            } else {
+                                                if (now - lastBottomTapMs <= 260L) {
+                                                    latestDash()
+                                                    lastBottomTapMs = 0L
+                                                } else {
+                                                    lastBottomTapMs = now
+                                                }
+                                            }
+                                        }
+                                        val isTop = pointerIsTop[pid] ?: (change.position.y < halfY)
+                                        val cx = (change.position.x / w) * StrikePitchPhysicsConstants.PITCH_W
+                                        val cy = (change.position.y / h) * StrikePitchPhysicsConstants.PITCH_H
+                                        if (change.pressed) {
+                                            if (isTop) latestTopPointerUpdate?.invoke(cx, cy, true)
+                                            else latestPointerUpdate(cx, cy, true)
+                                        } else {
+                                            if (isTop) latestTopPointerUpdate?.invoke(cx, cy, false)
+                                            else latestPointerUpdate(cx, cy, false)
+                                            pointerIsTop.remove(pid)
+                                        }
+                                        change.consume()
+                                    }
+                                }
                             }
                         }
                     }

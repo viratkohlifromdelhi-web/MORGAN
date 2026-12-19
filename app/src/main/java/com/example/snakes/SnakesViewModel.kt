@@ -101,7 +101,7 @@ class SnakesViewModel(
     }
 
     fun updateJoinCode(raw: String) {
-        val cleaned = raw.uppercase().filter { it.isLetterOrDigit() }.take(8)
+        val cleaned = raw.filter { it.isDigit() }.take(4)
         _lobbyState.update { it.copy(joinCodeInput = cleaned, errorMessage = null) }
     }
 
@@ -254,6 +254,85 @@ class SnakesViewModel(
         )
     }
 
+    /**
+     * Starts a 100% offline local Pass & Play Snakes & Ladders match for 2–6 friends
+     * sharing one phone. Zero Firebase / RTDB writes.
+     */
+    fun startLocalPassAndPlay(
+        username: String,
+        displayName: String,
+        photoUrl: String,
+        maxPlayers: Int? = null
+    ) {
+        stopObservers()
+        val snap = _lobbyState.value
+        val count = (maxPlayers ?: snap.selectedMaxPlayers).coerceIn(2, 6)
+        val roomCode = "LOC${(100..999).random()}"
+        val nowMs = System.currentTimeMillis()
+        val hostUid = currentUserId.ifBlank { "local_p1" }
+        val p1Name = displayName.ifBlank { username.ifBlank { "Player 1" } }
+        val players = linkedMapOf<String, SnakesPlayer>()
+        val positions = linkedMapOf<String, Int>()
+        val connected = linkedSetOf<String>()
+
+        for (seat in 0 until count) {
+            val isFirst = seat == 0
+            val uid = if (isFirst) hostUid else "local_p${seat + 1}"
+            val name = if (isFirst) p1Name else "Player ${seat + 1}"
+            players[uid] = SnakesPlayer(
+                uid = uid,
+                username = if (isFirst) username.ifBlank { "player_1" } else "player_${seat + 1}",
+                displayName = name,
+                photoUrl = if (isFirst) photoUrl else "",
+                seat = seat,
+                isBot = false,
+                joinedAt = nowMs + seat,
+                isOnline = true,
+                lastSeen = nowMs
+            )
+            positions[uid] = 0
+            connected += uid
+        }
+
+        val localRoom = SnakesRoom(
+            meta = SnakesRoomMeta(
+                roomCode = roomCode,
+                hostUid = hostUid,
+                maxPlayers = count,
+                mode = snap.selectedMode,
+                boardTheme = snap.selectedTheme,
+                status = SnakesRoomStatus.PLAYING,
+                createdAt = nowMs,
+                lastActivityAt = nowMs,
+                isSoloBot = false,
+                isLocalPassAndPlay = true
+            ),
+            players = players,
+            positions = positions,
+            connectedUids = connected,
+            game = SnakesGameState(
+                turnUid = hostUid,
+                phase = SnakesGamePhase.ROLLING,
+                diceValue = 0,
+                consecutiveSixes = 0,
+                turnStartPos = 0,
+                statusText = "$p1Name's turn — roll 1 to unlock!",
+                turnStartedAt = nowMs,
+                turnNumber = 0
+            )
+        )
+        SnakesLaddersDiceEngine.clearRoomState(roomCode)
+        lastCompletedRollId = null
+        lastSeenChatMessageId = null
+        _uiState.value = SnakesUiState(
+            activeRoomCode = roomCode,
+            room = localRoom,
+            isLoadingRoom = false,
+            isSoloMode = true,
+            localThemeOverride = snap.selectedTheme
+        )
+    }
+
     fun startOnlineMatch(actorUsername: String) {
         val room = _uiState.value.room ?: return
         if (_uiState.value.isSoloMode) return
@@ -289,20 +368,22 @@ class SnakesViewModel(
         val room = state.room ?: return
         if (state.isSubmittingRoll || state.isLocalRollPending) return
         if (room.meta.status != SnakesRoomStatus.PLAYING || room.game.phase != SnakesGamePhase.ROLLING) return
-        if (room.game.turnUid != currentUserId) return
+        val isLocalPass = room.meta.isLocalPassAndPlay
+        if (!isLocalPass && room.game.turnUid != currentUserId) return
+        val rollerUid = if (isLocalPass) room.game.turnUid else currentUserId
         val lockTurn = room.game.turnNumber
         if (!state.isSoloMode && lastRollLockTurnNumber == lockTurn) return
 
         val preset = SnakesBoardPresets.forTheme(room.meta.boardTheme)
         val rolledValue = SnakesLaddersDiceEngine.roll(
             roomKey = room.meta.roomCode,
-            rollerUid = currentUserId,
+            rollerUid = rollerUid,
             room = room,
             preset = preset
         )
 
         if (state.isSoloMode) {
-            applySoloRoll(room, currentUserId, rolledValue, preset)
+            applySoloRoll(room, rollerUid, rolledValue, preset)
         } else {
             lastRollLockTurnNumber = lockTurn
             _uiState.update { it.copy(isSubmittingRoll = true, isLocalRollPending = true, roomError = null) }
@@ -403,12 +484,16 @@ class SnakesViewModel(
         // bot can never stall if the composable leaves/re-enters composition mid-turn.
         botTurnJob?.cancel()
         botWatchdogJob?.cancel()
-        if (updatedRoom.meta.status == SnakesRoomStatus.PLAYING && updatedRoom.game.turnUid == BOT_VIPER_UID) {
+        if (!updatedRoom.meta.isLocalPassAndPlay &&
+            updatedRoom.meta.status == SnakesRoomStatus.PLAYING &&
+            updatedRoom.game.turnUid == BOT_VIPER_UID
+        ) {
             val expectedRollId = res.lastRoll.rollId
             botWatchdogJob = viewModelScope.launch {
                 delay(BOT_WATCHDOG_MS)
                 val latest = _uiState.value.room ?: return@launch
                 if (_uiState.value.isSoloMode &&
+                    !latest.meta.isLocalPassAndPlay &&
                     latest.meta.status == SnakesRoomStatus.PLAYING &&
                     latest.game.turnUid == BOT_VIPER_UID &&
                     latest.game.lastRoll?.rollId == expectedRollId &&
@@ -443,7 +528,7 @@ class SnakesViewModel(
         if (room.meta.status != SnakesRoomStatus.PLAYING) return
 
         if (state.isSoloMode) {
-            if (room.game.turnUid == BOT_VIPER_UID) {
+            if (!room.meta.isLocalPassAndPlay && room.game.turnUid == BOT_VIPER_UID) {
                 scheduleBotTurnAfterBreathingGap(expectedTurnNumber = room.game.turnNumber)
             }
         } else {
@@ -612,12 +697,21 @@ class SnakesViewModel(
         val state = _uiState.value
         val room = state.room ?: return
         if (state.isSoloMode) {
-            val human = room.players[currentUserId]
-            startSoloVsBot(
-                username = human?.username.orEmpty(),
-                displayName = human?.displayName.orEmpty(),
-                photoUrl = human?.photoUrl.orEmpty()
-            )
+            val human = room.players[currentUserId] ?: room.orderedPlayers.firstOrNull()
+            if (room.meta.isLocalPassAndPlay) {
+                startLocalPassAndPlay(
+                    username = human?.username.orEmpty(),
+                    displayName = human?.displayName.orEmpty(),
+                    photoUrl = human?.photoUrl.orEmpty(),
+                    maxPlayers = room.meta.maxPlayers
+                )
+            } else {
+                startSoloVsBot(
+                    username = human?.username.orEmpty(),
+                    displayName = human?.displayName.orEmpty(),
+                    photoUrl = human?.photoUrl.orEmpty()
+                )
+            }
         } else {
             startOnlineMatch(actorUsername)
         }
@@ -628,8 +722,9 @@ class SnakesViewModel(
         val room = state.room ?: return
         val nowMs = System.currentTimeMillis()
         if (state.isSoloMode) {
+            val actorUid = if (room.meta.isLocalPassAndPlay) room.game.turnUid else currentUserId
             val updated = room.reactions.toMutableMap()
-            updated[currentUserId] = SnakesReaction(uid = currentUserId, emoji = emoji, timestamp = nowMs)
+            updated[actorUid] = SnakesReaction(uid = actorUid, emoji = emoji, timestamp = nowMs)
             _uiState.update { it.copy(room = it.room?.copy(reactions = updated)) }
         } else {
             viewModelScope.launch {
@@ -649,11 +744,12 @@ class SnakesViewModel(
         val nowMs = System.currentTimeMillis()
 
         if (state.isSoloMode) {
+            val actor = if (room.meta.isLocalPassAndPlay) room.players[room.game.turnUid] ?: me else me
             val msg = SnakesChatMessage(
                 id = UUID.randomUUID().toString(),
-                senderUid = currentUserId,
-                senderName = myName,
-                seat = mySeat,
+                senderUid = actor?.uid ?: currentUserId,
+                senderName = actor?.bestName ?: myName,
+                seat = actor?.seat ?: mySeat,
                 text = clean,
                 isSticker = isSticker,
                 timestamp = nowMs

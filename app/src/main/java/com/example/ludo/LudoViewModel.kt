@@ -474,7 +474,7 @@ class LudoViewModel(
         val code = LudoEngine.normalizeRoomCode(rawCode)
         _lobbyState.update { it.copy(joinCodeInput = code, errorMessage = null) }
         if (!LudoEngine.isValidRoomCode(code)) {
-            val msg = "Enter a valid 6-character room code."
+            val msg = "Enter a valid 4-digit room code."
             _lobbyState.update { it.copy(errorMessage = msg) }
             onResult(Result.failure(IllegalArgumentException(msg)))
             return

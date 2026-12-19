@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material3.Button
@@ -51,9 +52,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -473,18 +476,23 @@ fun StrikePitchLobbySection(
                         singleLine = true,
                         placeholder = {
                             Text(
-                                text = "6-CHAR CODE",
+                                text = "4-DIGIT CODE",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textSecondary.copy(alpha = 0.7f)
                             )
                         },
+                        textStyle = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 6.sp
+                        ),
                         keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Characters,
+                            keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Go
                         ),
                         keyboardActions = KeyboardActions(
                             onGo = {
-                                if (!lobbyState.isLoading && lobbyState.joinCodeInput.length >= 4) {
+                                if (!lobbyState.isLoading && lobbyState.joinCodeInput.length == 4) {
                                     onJoinOnlineRoom(lobbyState.joinCodeInput, p1Club, p1Kit)
                                 }
                             }
@@ -506,7 +514,7 @@ fun StrikePitchLobbySection(
                             FeedbackManager.playUiSelect()
                             onJoinOnlineRoom(lobbyState.joinCodeInput, p1Club, p1Kit)
                         },
-                        enabled = !lobbyState.isLoading && lobbyState.joinCodeInput.length >= 4,
+                        enabled = !lobbyState.isLoading && lobbyState.joinCodeInput.length == 4,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.primary,
@@ -761,5 +769,54 @@ fun StrikePitchLobbySection(
                 .height(52.dp)
                 .testTag("strike_pitch_play_1p_button")
         )
+
+        // 5b. Instant Local 2P Split-Screen Kickoff (Same Phone)
+        Surface(
+            onClick = {
+                FeedbackManager.playUiSelect()
+                onLaunch(
+                    StrikePitchLaunchConfig(
+                        mode = StrikePitchMode.LOCAL_2P,
+                        difficulty = selectedDifficulty,
+                        matchFormat = selectedFormat,
+                        stadium = selectedStadium,
+                        p1Club = p1Club,
+                        p2Club = p2Club,
+                        p1Kit = p1Kit,
+                        p2Kit = p2Kit,
+                        powerUpsEnabled = powerUpsEnabled,
+                        autoStart = true
+                    )
+                )
+            },
+            shape = RoundedCornerShape(26.dp),
+            color = colors.primaryContainer.copy(alpha = 0.65f),
+            border = BorderStroke(1.2.dp, colors.primary.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("strike_pitch_play_local_2p_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Groups,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Play Local 2P · Split Screen (${selectedFormat.shortBadge})",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                    color = colors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }

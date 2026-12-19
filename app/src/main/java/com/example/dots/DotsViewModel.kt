@@ -68,7 +68,7 @@ class DotsViewModel(
     }
 
     fun onJoinCodeChanged(raw: String) {
-        val filtered = raw.uppercase().filter { it.isLetterOrDigit() }.take(6)
+        val filtered = raw.filter { it.isDigit() }.take(4)
         _lobbyState.update { it.copy(joinCodeInput = filtered, errorMessage = null) }
     }
 
@@ -105,14 +105,87 @@ class DotsViewModel(
         }
     }
 
+    /**
+     * Starts a 100% offline local Pass & Play Dots & Boxes match for 2–4 friends
+     * sharing one phone. Zero Firebase / RTDB writes.
+     */
+    fun startLocalPassAndPlay(user: UserProfile?) {
+        roomObserverJob?.cancel()
+        roomObserverJob = null
+        watchdogJob?.cancel()
+        watchdogJob = null
+        repository.detachPresence()
+
+        val state = _lobbyState.value
+        val count = state.selectedMaxPlayers.coerceIn(2, 4)
+        val grid = state.selectedGridSize
+        val theme = state.selectedTheme
+        val nowMs = System.currentTimeMillis()
+        val roomCode = "LOC${(100..999).random()}"
+        val hostUid = currentUserId.ifBlank { "local_p1" }
+        val p1Name = user?.displayName?.ifBlank { user.username.ifBlank { "Player 1" } } ?: "Player 1"
+
+        val players = linkedMapOf<String, DotsPlayer>()
+        val connected = linkedMapOf<String, Boolean>()
+        val scores = linkedMapOf<String, Int>()
+        for (seat in 0 until count) {
+            val isFirst = seat == 0
+            val uid = if (isFirst) hostUid else "local_p${seat + 1}"
+            val name = if (isFirst) p1Name else "Player ${seat + 1}"
+            val initial = if (isFirst) name.firstOrNull()?.uppercase() ?: "1" else "${seat + 1}"
+            players[uid] = DotsPlayer(
+                uid = uid,
+                displayName = name,
+                username = if (isFirst) user?.username.orEmpty().ifBlank { "player_1" } else "player_${seat + 1}",
+                avatarUrl = if (isFirst) user?.photoURL.orEmpty() else "",
+                seatIndex = seat,
+                colorHex = DOTS_SEAT_HEX_PALETTE.getOrElse(seat) { DOTS_SEAT_HEX_PALETTE[0] },
+                initial = initial
+            )
+            connected[uid] = true
+            scores[uid] = 0
+        }
+
+        val localRoom = DotsRoom(
+            meta = DotsRoomMeta(
+                roomCode = roomCode,
+                hostUid = hostUid,
+                status = DotsRoomStatus.PLAYING.wire,
+                gridSize = grid.wire,
+                boardTheme = theme.wire,
+                maxPlayers = count,
+                createdAt = nowMs,
+                lastActivityAt = nowMs,
+                isLocalPassAndPlay = true
+            ),
+            players = players,
+            connected = connected,
+            game = DotsGameState(
+                phase = DotsRoomStatus.PLAYING.wire,
+                currentTurnUid = hostUid,
+                moveSeq = 0,
+                scores = scores,
+                turnStartedAt = nowMs,
+                roundNumber = 1
+            )
+        )
+        _uiState.value = DotsUiState(
+            activeRoomCode = roomCode,
+            room = localRoom,
+            isLoadingRoom = false,
+            roomMissingConfirmed = false,
+            errorMessage = null
+        )
+    }
+
     fun joinRoom(
         rawCode: String,
         user: UserProfile?,
         onResult: (Result<String>) -> Unit = {}
     ) {
-        val code = rawCode.trim().uppercase()
-        if (code.length < 4) {
-            val msg = "Enter a valid 6-character room code."
+        val code = rawCode.filter { it.isDigit() }.take(4)
+        if (code.length != 4) {
+            val msg = "Enter a valid 4-digit room code."
             _lobbyState.update { it.copy(errorMessage = msg) }
             onResult(Result.failure(IllegalArgumentException(msg)))
             return
@@ -283,15 +356,17 @@ class DotsViewModel(
         val room = state.room ?: return
         val game = room.game
         val grid = room.meta.gridSizeEnum
+        val isLocal = room.meta.isLocalPassAndPlay
+        val actorUid = if (isLocal) game.currentTurnUid else currentUserId
         if (game.phaseEnum != DotsRoomStatus.PLAYING ||
-            game.currentTurnUid != currentUserId ||
+            (!isLocal && game.currentTurnUid != currentUserId) ||
             !DotsRulesEngine.isValidEdgeKey(edgeKey, grid) ||
             game.edges.containsKey(edgeKey)
         ) {
             return
         }
 
-        val updatedEdges = game.edges.toMutableMap().apply { put(edgeKey, currentUserId) }
+        val updatedEdges = game.edges.toMutableMap().apply { put(edgeKey, actorUid) }
         val newlyClaimed = DotsRulesEngine.findCompletedBoxesForEdge(
             edgeKey = edgeKey,
             updatedEdges = updatedEdges,
@@ -299,17 +374,24 @@ class DotsViewModel(
             grid = grid
         )
         val updatedBoxes = game.boxes.toMutableMap().apply {
-            newlyClaimed.forEach { put(it, currentUserId) }
+            newlyClaimed.forEach { put(it, actorUid) }
         }
         val updatedScores = game.scores.toMutableMap()
         room.orderedPlayers.forEach { if (!updatedScores.containsKey(it.uid)) updatedScores[it.uid] = 0 }
         if (newlyClaimed.isNotEmpty()) {
-            updatedScores[currentUserId] = (updatedScores[currentUserId] ?: 0) + newlyClaimed.size
+            updatedScores[actorUid] = (updatedScores[actorUid] ?: 0) + newlyClaimed.size
         }
         val ordered = room.orderedPlayers
-        val myIdx = ordered.indexOfFirst { it.uid == currentUserId }.coerceAtLeast(0)
+        val myIdx = ordered.indexOfFirst { it.uid == actorUid }.coerceAtLeast(0)
+        val isFinished = updatedBoxes.size >= grid.totalBoxes
+        val winnerUids = if (isFinished) {
+            val topScore = updatedScores.values.maxOrNull() ?: 0
+            updatedScores.filterValues { it == topScore }.keys.toList()
+        } else {
+            emptyList()
+        }
         val nextTurnUid = if (newlyClaimed.isNotEmpty() || ordered.isEmpty()) {
-            currentUserId
+            actorUid
         } else {
             ordered[(myIdx + 1) % ordered.size].uid
         }
@@ -319,56 +401,107 @@ class DotsViewModel(
             0
         }
         val nowMs = System.currentTimeMillis()
+        val nextPhase = if (isFinished) DotsRoomStatus.FINISHED.wire else DotsRoomStatus.PLAYING.wire
         val nextRoom = room.copy(
+            meta = if (isFinished) room.meta.copy(status = nextPhase, lastActivityAt = nowMs) else room.meta,
             game = game.copy(
+                phase = nextPhase,
                 edges = updatedEdges,
                 boxes = updatedBoxes,
                 scores = updatedScores,
                 currentTurnUid = nextTurnUid,
                 moveSeq = game.moveSeq + 1,
                 lastEdgeKey = edgeKey,
-                lastMoveUid = currentUserId,
+                lastMoveUid = actorUid,
                 lastClaimedBoxes = newlyClaimed,
                 currentChainCount = nextChainCount,
-                turnStartedAt = nowMs
+                turnStartedAt = nowMs,
+                winnerUids = winnerUids
             )
         )
-        _uiState.update { it.copy(room = nextRoom, isSubmittingEdge = true, errorMessage = null) }
+        _uiState.update { it.copy(room = nextRoom, isSubmittingEdge = !isLocal, errorMessage = null) }
 
-        viewModelScope.launch {
-            try {
-                repository.drawEdge(room, currentUserId, edgeKey).onFailure { err ->
-                    _uiState.update { current ->
-                        val restoredRoom = if ((current.room?.game?.moveSeq ?: 0) <= game.moveSeq + 1 &&
-                            current.room?.game?.roundNumber == game.roundNumber
-                        ) {
-                            room
-                        } else {
-                            current.room
+        if (!isLocal) {
+            viewModelScope.launch {
+                try {
+                    repository.drawEdge(room, currentUserId, edgeKey).onFailure { err ->
+                        _uiState.update { current ->
+                            val restoredRoom = if ((current.room?.game?.moveSeq ?: 0) <= game.moveSeq + 1 &&
+                                current.room?.game?.roundNumber == game.roundNumber
+                            ) {
+                                room
+                            } else {
+                                current.room
+                            }
+                            current.copy(
+                                room = restoredRoom,
+                                errorMessage = if (err is NonRetryableRoomConflict) null else err.message
+                            )
                         }
-                        current.copy(
-                            room = restoredRoom,
-                            errorMessage = if (err is NonRetryableRoomConflict) null else err.message
-                        )
                     }
+                } finally {
+                    _uiState.update { it.copy(isSubmittingEdge = false) }
                 }
-            } finally {
-                _uiState.update { it.copy(isSubmittingEdge = false) }
             }
         }
     }
 
     fun requestRematch() {
         val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) {
+            val nowMs = System.currentTimeMillis()
+            val ordered = room.orderedPlayers
+            val starterIdx = room.game.roundNumber % ordered.size.coerceAtLeast(1)
+            val starterUid = ordered.getOrNull(starterIdx)?.uid ?: currentUserId
+            val resetScores = ordered.associate { it.uid to 0 }
+            _uiState.update {
+                it.copy(
+                    room = room.copy(
+                        meta = room.meta.copy(status = DotsRoomStatus.PLAYING.wire, lastActivityAt = nowMs),
+                        game = DotsGameState(
+                            phase = DotsRoomStatus.PLAYING.wire,
+                            currentTurnUid = starterUid,
+                            moveSeq = 0,
+                            scores = resetScores,
+                            turnStartedAt = nowMs,
+                            roundNumber = room.game.roundNumber + 1
+                        )
+                    )
+                )
+            }
+            return
+        }
         viewModelScope.launch { repository.requestRematch(room, currentUserId) }
     }
 
     fun sendReaction(emoji: String) {
+        val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) {
+            val actorUid = room.game.currentTurnUid.ifBlank { currentUserId }
+            val updated = room.reactions.toMutableMap()
+            updated[actorUid] = DotsReaction(uid = actorUid, emoji = emoji, timestamp = System.currentTimeMillis())
+            _uiState.update { it.copy(room = room.copy(reactions = updated)) }
+            return
+        }
         val code = _uiState.value.activeRoomCode ?: return
         viewModelScope.launch { repository.sendReaction(code, currentUserId, emoji) }
     }
 
     fun sendChatMessage(text: String, senderName: String, stickerId: String = "") {
+        val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) {
+            val actor = room.players[room.game.currentTurnUid]
+            val msg = DotsChatMessage(
+                id = "loc_${System.nanoTime()}",
+                senderUid = actor?.uid ?: currentUserId,
+                senderName = actor?.bestName ?: senderName,
+                text = text,
+                stickerId = stickerId,
+                timestamp = System.currentTimeMillis()
+            )
+            _uiState.update { it.copy(room = room.copy(chat = (room.chat + msg).takeLast(60))) }
+            return
+        }
         val code = _uiState.value.activeRoomCode ?: return
         viewModelScope.launch {
             repository.sendChatMessage(code, currentUserId, senderName, text, stickerId)
@@ -377,6 +510,7 @@ class DotsViewModel(
 
     fun sendDirectInvite(targetUid: String, fromName: String) {
         val room = _uiState.value.room ?: return
+        if (room.meta.isLocalPassAndPlay) return
         viewModelScope.launch {
             repository.sendInvite(
                 targetUid = targetUid,
@@ -389,6 +523,8 @@ class DotsViewModel(
     }
 
     fun leaveRoom(myUsername: String = "Player") {
+        val room = _uiState.value.room
+        val isLocal = room?.meta?.isLocalPassAndPlay == true
         val code = _uiState.value.activeRoomCode
         roomObserverJob?.cancel()
         roomObserverJob = null
@@ -396,7 +532,7 @@ class DotsViewModel(
         watchdogJob = null
         repository.detachPresence()
         _uiState.value = DotsUiState()
-        if (!code.isNullOrBlank()) {
+        if (!isLocal && !code.isNullOrBlank()) {
             viewModelScope.launch {
                 repository.leaveRoom(code, currentUserId, myUsername)
             }
@@ -404,6 +540,8 @@ class DotsViewModel(
     }
 
     suspend fun leaveRoomAndAwait(myUsername: String = "Player") {
+        val room = _uiState.value.room
+        val isLocal = room?.meta?.isLocalPassAndPlay == true
         val code = _uiState.value.activeRoomCode
         roomObserverJob?.cancel()
         roomObserverJob = null
@@ -411,7 +549,7 @@ class DotsViewModel(
         watchdogJob = null
         repository.detachPresence()
         _uiState.value = DotsUiState()
-        if (!code.isNullOrBlank()) {
+        if (!isLocal && !code.isNullOrBlank()) {
             runCatching {
                 repository.leaveRoom(code, currentUserId, myUsername)
             }

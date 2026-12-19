@@ -385,9 +385,11 @@ fun SnakesGameScreen(
     val opponents = remember(orderedPlayers, currentUserId) {
         orderedPlayers.filter { it.uid != currentUserId }
     }
+    val isLocalPassAndPlay = meta.isLocalPassAndPlay
     val isMyTurn = meta.status == SnakesRoomStatus.PLAYING &&
         game.phase == SnakesGamePhase.ROLLING &&
-        game.turnUid == currentUserId
+        (isLocalPassAndPlay || game.turnUid == currentUserId)
+    val activeTurnPlayer = room.players[game.turnUid]
     val isFinished = meta.status == SnakesRoomStatus.FINISHED || game.phase == SnakesGamePhase.FINISHED
     val isRoomHost = !uiState.isSoloMode && meta.hostUid == currentUserId && currentUserId.isNotBlank()
 
@@ -433,8 +435,11 @@ fun SnakesGameScreen(
 
     var displayedTickerText by remember(meta.roomCode) {
         mutableStateOf(
-            if (isMyTurn) "Your Turn • Roll 1 to unlock"
-            else "${room.players[game.turnUid]?.bestName ?: "Player"}'s Turn"
+            when {
+                isLocalPassAndPlay -> "${activeTurnPlayer?.bestName ?: "Player 1"}'s Turn • Roll 1 to unlock"
+                isMyTurn -> "Your Turn • Roll 1 to unlock"
+                else -> "${activeTurnPlayer?.bestName ?: "Player"}'s Turn"
+            }
         )
     }
     var displayedEventType by remember(meta.roomCode) { mutableStateOf<SnakesEventType?>(SnakesEventType.NORMAL) }
@@ -532,13 +537,16 @@ fun SnakesGameScreen(
                 displayedPositions[p.uid] = room.positionOf(p.uid)
             }
             if (game.lastRoll == null) {
-                val myPos = room.positionOf(currentUserId)
+                val activePos = room.positionOf(if (isLocalPassAndPlay) game.turnUid else currentUserId)
+                val turnName = room.players[game.turnUid]?.bestName ?: "Player"
                 displayedTickerText = when {
                     isFinished -> "🏆 ${room.players[game.winnerUid]?.bestName ?: "Winner"} Wins!"
-                    isMyTurn && myPos == 0 -> "Your Turn • Roll 1 to unlock"
+                    isLocalPassAndPlay && activePos == 0 -> "$turnName's Turn • Roll 1 to unlock"
+                    isLocalPassAndPlay -> "$turnName's Turn • Tap Dice"
+                    isMyTurn && activePos == 0 -> "Your Turn • Roll 1 to unlock"
                     isMyTurn -> "Your Turn • Tap Dice"
                     uiState.isSoloMode && game.turnUid == SnakesViewModel.BOT_VIPER_UID -> "Viper Bot is thinking..."
-                    else -> "${room.players[game.turnUid]?.bestName ?: "Player"}'s Turn"
+                    else -> "$turnName's Turn"
                 }
             }
         }
@@ -1298,7 +1306,11 @@ fun SnakesGameScreen(
             }
 
             GameTopBar(
-                titleLabel = if (uiState.isSoloMode) "SNAKES · SOLO" else "SNAKES · ${orderedPlayers.size}P",
+                titleLabel = when {
+                    isLocalPassAndPlay -> "SNAKES · LOCAL ${orderedPlayers.size}P"
+                    uiState.isSoloMode -> "SNAKES · SOLO"
+                    else -> "SNAKES · ${orderedPlayers.size}P"
+                },
                 voiceChannelId = snakesVoiceChannelId,
                 voicePlayers = voicePlayers,
                 isSoloMode = uiState.isSoloMode,
@@ -1990,14 +2002,6 @@ fun SnakesGameScreen(
             }
         }
 
-        // Victory Confetti Overlay
-        if (showVictoryConfetti && confettiProgress.value < 0.99f) {
-            VictoryConfettiLayer(
-                progress = confettiProgress.value,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
         // Victory Podium Overlay
         if (isFinished && !isAnimatingTurn && showVictoryConfetti) {
             SnakesVictoryPodiumOverlay(
@@ -2005,6 +2009,17 @@ fun SnakesGameScreen(
                 currentUserId = currentUserId,
                 onRematch = onRematch,
                 onBackToLobby = handleLeaveConfirmed
+            )
+        }
+
+        // Lively non-blocking 3-wave Victory Confetti Cannon drawn over podium
+        if (isFinished && !isAnimatingTurn && showVictoryConfetti) {
+            val snakesCelebrateBig = game.winnerUid == currentUserId || meta.isLocalPassAndPlay
+            com.example.games.VictoryConfettiCannon(
+                triggerKey = "snakes_${meta.roomCode}_${game.turnNumber}_${game.winnerUid}",
+                style = com.example.games.ConfettiStyle.SNAKES,
+                isBigWin = snakesCelebrateBig,
+                modifier = Modifier.fillMaxSize()
             )
         }
 
@@ -2042,8 +2057,11 @@ fun SnakesGameScreen(
                 title = { Text("Leave Match?") },
                 text = {
                     Text(
-                        if (uiState.isSoloMode) "Exit your solo Snakes & Ladders game vs Viper Bot?"
-                        else "Leave room #${meta.roomCode}? You can start or join a new match anytime."
+                        when {
+                            isLocalPassAndPlay -> "Exit your local Pass & Play Snakes & Ladders game?"
+                            uiState.isSoloMode -> "Exit your solo Snakes & Ladders game vs Viper Bot?"
+                            else -> "Leave room #${meta.roomCode}? You can start or join a new match anytime."
+                        }
                     )
                 },
                 confirmButton = {

@@ -23,7 +23,7 @@ object LudoEngine {
     const val TURN_DURATION_SECONDS = (TURN_DURATION_MS / 1000L).toInt()
     const val OFFLINE_GRACE_MS = 5_000L
 
-    private const val ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    private const val ROOM_CODE_ALPHABET = "0123456789"
 
     /**
      * Exact 52-tile clockwise outer loop (row, col) on the 0-indexed 15x15 Ludo grid.
@@ -142,17 +142,17 @@ object LudoEngine {
         if (isSixPlayer) SIX_SAFE_GLOBAL_INDICES else SAFE_GLOBAL_INDICES
 
     fun generateRoomCode(random: Random = Random.Default): String =
-        buildString(6) {
-            repeat(6) {
+        buildString(4) {
+            repeat(4) {
                 append(ROOM_CODE_ALPHABET[random.nextInt(ROOM_CODE_ALPHABET.length)])
             }
         }
 
     fun normalizeRoomCode(raw: String): String =
-        raw.trim().uppercase().filter { it in ROOM_CODE_ALPHABET }.take(6)
+        raw.trim().filter { it.isDigit() }.take(4)
 
     fun isValidRoomCode(code: String): Boolean =
-        code.length == 6 && code.all { it in ROOM_CODE_ALPHABET }
+        code.length == 4 && code.all { it.isDigit() }
 
     /**
      * Standard Ludo seat layout:

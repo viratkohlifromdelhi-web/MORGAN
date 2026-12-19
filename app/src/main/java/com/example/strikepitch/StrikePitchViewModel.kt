@@ -47,7 +47,7 @@ class StrikePitchViewModel(
     }
 
     fun onJoinCodeChanged(raw: String) {
-        val filtered = raw.uppercase().filter { it.isLetterOrDigit() }.take(8)
+        val filtered = raw.filter { it.isDigit() }.take(4)
         _lobbyState.update { it.copy(joinCodeInput = filtered, errorMessage = null) }
     }
 
@@ -115,8 +115,8 @@ class StrikePitchViewModel(
             return
         }
         val cleanCode = StrikePitchRepository.normalizeCode(rawCode)
-        if (cleanCode.length < 4) {
-            val err = IllegalArgumentException("Enter the 6-character Strike Pitch room code.")
+        if (cleanCode.length != 4) {
+            val err = IllegalArgumentException("Enter the 4-digit Strike Pitch room code.")
             _lobbyState.update { it.copy(errorMessage = err.message) }
             onResult?.invoke(Result.failure(err))
             return

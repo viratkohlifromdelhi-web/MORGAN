@@ -160,4 +160,46 @@ class ChessEngineTest {
             report.blackStats.accuracyPercent > report.whiteStats.accuracyPercent
         )
     }
+
+    @Test
+    fun `search finds forced mate in two`() {
+        // Classic back-rank mate in 2: 1. Re8+ Rxe8 2. Rxe8#
+        val fen = "2r3k1/5ppp/8/8/8/8/4R3/4R1K1 w - - 0 1"
+        val result = ChessEvaluator.evaluatePosition(fen, maxDepth = 4, maxTimeMs = 2_000L)
+        assertTrue(
+            "Expected forced mate in 2 (+M2), got ${result.formatEval()} (${result.bestMoveSan})",
+            result.mateIn == 2
+        )
+    }
+
+    @Test
+    fun `endgame mop up prefers pushing losing king to corner`() {
+        // K+Q vs K: Black king trapped on h8 with White king close vs Black king in center e5
+        val cornerFen = "7k/5Q2/6K1/8/8/8/8/8 w - - 0 1"
+        val centerFen = "8/8/8/4k3/8/8/5Q2/6K1 w - - 0 1"
+        val cornerEval = ChessEvaluator.evaluateStaticWhite(cornerFen)
+        val centerEval = ChessEvaluator.evaluateStaticWhite(centerFen)
+        assertTrue(
+            "Expected cornered king ($cornerEval) to score higher than centered king ($centerEval)",
+            cornerEval > centerEval
+        )
+    }
+
+    @Test
+    fun `static eval rewards rook on 7th rank and penalizes isolated pawn`() {
+        val rook7th = ChessEvaluator.evaluateStaticWhite("4k3/3R4/8/8/8/8/8/4K3 w - - 0 1")
+        val rook2nd = ChessEvaluator.evaluateStaticWhite("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1")
+        assertTrue(
+            "Expected rook on 7th ($rook7th) > rook on 2nd ($rook2nd)",
+            rook7th > rook2nd
+        )
+
+        // Connected pawns (e4, d4) vs isolated pawns (a4, h4)
+        val connected = ChessEvaluator.evaluateStaticWhite("4k3/8/8/8/3PP3/8/8/4K3 w - - 0 1")
+        val isolated = ChessEvaluator.evaluateStaticWhite("4k3/8/8/8/P6P/8/8/4K3 w - - 0 1")
+        assertTrue(
+            "Expected connected center pawns ($connected) > isolated wing pawns ($isolated)",
+            connected > isolated
+        )
+    }
 }
